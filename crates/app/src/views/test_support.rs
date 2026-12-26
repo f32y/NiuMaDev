@@ -271,6 +271,10 @@ impl<'a> AppTestHarness<'a> {
         frames
     }
 
+    pub(super) fn advance_frames(&mut self, count: usize, step_ms: u64) {
+        advance_frames(self.visual_cx, count, step_ms);
+    }
+
     pub(super) async fn wait_visible(&mut self, selector: &str) {
         assert!(
             pump_until(self.visual_cx, |vcx| debug_bounds_of(vcx, selector)
@@ -383,6 +387,60 @@ pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
 }
 
+pub(super) fn advance_frames(visual_cx: &mut VisualTestContext, count: usize, step_ms: u64) {
+    for _ in 0..count {
+        if step_ms > 0 {
+            visual_cx
+                .background_executor
+                .advance_clock(Duration::from_millis(step_ms));
+        }
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+        visual_cx.run_until_parked();
+    }
+}
+
+pub(super) fn drain_animation_frames(
+    visual_cx: &mut VisualTestContext,
+    max_frames: usize,
+    step_ms: u64,
+) -> usize {
+    let mut executed = 0;
+
+    for _ in 0..max_frames {
+        if step_ms > 0 {
+            visual_cx
+                .background_executor
+                .advance_clock(Duration::from_millis(step_ms));
+        }
+
+        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+        visual_cx.run_until_parked();
+
+        if ran == 0 {
+            break;
+        }
+
+        executed += 1;
+    }
+
+    executed
+}
+
+pub(super) async fn settle_background(
+    visual_cx: &mut VisualTestContext,
+    iters: usize,
+    step_ms: u64,
+) {
+    for _ in 0..iters {
+        visual_cx.run_until_parked();
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(step_ms))
+            .await;
+    }
+}
+
 pub(super) async fn wait_until<F>(
     visual_cx: &mut VisualTestContext,
     max_iters: usize,
@@ -414,6 +472,58 @@ where
     }
 
     false
+}
+
+pub(super) async fn wait_until_value<T, F, Fut>(
+    visual_cx: &mut VisualTestContext,
+    max_iters: usize,
+    step_ms: u64,
+    mut fetch: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    for _ in 0..max_iters {
+        visual_cx.run_until_parked();
+
+        if let Some(value) = fetch().await {
+            return Some(value);
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(step_ms))
+            .await;
+
+        let real_yield = visual_cx.update(|_window, cx| {
+            let real_ms = step_ms.clamp(2, 8);
+            Tokio::spawn(cx, async move {
+                sleep(Duration::from_millis(real_ms)).await;
+            })
+        });
+        let _ = real_yield.await;
+    }
+
+    None
+}
+
+pub(super) async fn pump_until_async<F, Fut>(
+    visual_cx: &mut VisualTestContext,
+    max_iters: usize,
+    step_ms: u64,
+    mut predicate: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    wait_until_value(visual_cx, max_iters, step_ms, || {
+        let fut = predicate();
+        async move { fut.await.then_some(()) }
+    })
+    .await
+    .is_some()
 }
 
 pub(super) async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predicate: F) -> bool

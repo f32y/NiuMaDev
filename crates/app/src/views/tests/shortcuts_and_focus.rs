@@ -22,8 +22,8 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::super::test_support::{
-    click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until,
+    click_debug, click_debug_no_park, drain_animation_frames, init_test_app, mount_main_view,
+    mount_main_view_raw, pump_until,
 };
 use super::helpers::{ScriptedSubagentClient, ScriptedSubagentState};
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -758,17 +758,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     );
 
     // Pump frames until spring settles.
-    for _ in 0..40 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(16));
-        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-
-        if ran == 0 {
-            break;
-        }
-    }
+    drain_animation_frames(visual_cx, 40, 16);
 
     let expanded = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
     assert_eq!(
@@ -813,18 +803,7 @@ async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &m
     // Move cursor away and verify smooth fade-out collapse back to 15 bars.
     visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
     visual_cx.run_until_parked();
-
-    for _ in 0..40 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(16));
-        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-
-        if ran == 0 {
-            break;
-        }
-    }
+    drain_animation_frames(visual_cx, 40, 16);
 
     let collapsed = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
     assert_eq!(collapsed.visible_bar_count, MINIMAP_RESTING_MAX_BARS);
@@ -905,18 +884,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
 
     // Click the center of the minimap rail -> jumps cleanly to a middle turn and stays accurate.
     click_debug(visual_cx, "transcript-minimap");
-
-    for _ in 0..20 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(16));
-        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-
-        if ran == 0 {
-            break;
-        }
-    }
+    drain_animation_frames(visual_cx, 20, 16);
 
     let at_mid = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
     let mid_active = at_mid
@@ -935,18 +903,7 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
         pane.scroll_to_bottom(cx);
     });
     visual_cx.run_until_parked();
-
-    for _ in 0..40 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(16));
-        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-
-        if ran == 0 {
-            break;
-        }
-    }
+    drain_animation_frames(visual_cx, 40, 16);
 
     minimap_view.read_with(visual_cx, |minimap, _| minimap.reset_render_count());
 

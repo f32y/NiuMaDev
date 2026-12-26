@@ -3,8 +3,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
 
 use gpui::{
     Bounds, DisplayId, EntityInputHandler, Focusable, Modifiers, MouseButton, MouseDownEvent,
@@ -35,14 +33,9 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
 
-use super::super::test_support::{
-    click_debug, init_test_app, mount_main_view, mount_main_view_raw, selector_str,
-    wait_for_runtime, wait_until,
-};
+use super::super::test_support::{AppTestHarness, wait_until};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{ActiveSurface, detect_os_system_locale, parse_locale_tag};
-#[cfg(target_os = "windows")]
-use crate::views::MainView;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
@@ -53,35 +46,38 @@ use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 
 #[gpui::test]
 async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let h = AppTestHarness::disk(cx);
 
-    let tokio_probe = visual_cx.update(|_window, cx| Tokio::spawn(cx, async { true }));
+    let tokio_probe = h
+        .visual_cx
+        .update(|_window, cx| Tokio::spawn(cx, async { true }));
     assert!(tokio_probe.await.expect("tokio bridge ready"));
-    let initial_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
+    let initial_surface = h
+        .view
+        .read_with(h.visual_cx, |main_view, cx| main_view.active_surface(cx));
     assert_eq!(initial_surface, ActiveSurface::Workspace);
 
-    view.update(visual_cx, |main_view, cx| {
+    h.view.update(h.visual_cx, |main_view, cx| {
         main_view.set_surface(ActiveSurface::Feed, cx);
         main_view.toggle_quick_appearance(cx);
         main_view.toggle_locale(cx);
     });
 
-    visual_cx.run_until_parked();
-    let updated_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
+    h.visual_cx.run_until_parked();
+    let updated_surface = h
+        .view
+        .read_with(h.visual_cx, |main_view, cx| main_view.active_surface(cx));
     assert_eq!(updated_surface, ActiveSurface::Feed);
-    let (is_dark, locale) = visual_cx.update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
+    let (is_dark, locale) = h
+        .visual_cx
+        .update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
     assert!(is_dark);
     assert_eq!(locale, ResolvedLocale::ZhCn);
 
     // Reopen SQLite from disk and verify preferences survived restart.
-    view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone())
-        .flush_db()
-        .await;
+    h.runtime.flush_db().await;
 
-    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(h.temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
     assert_eq!(
         hydrated.persisted_app_state.preferences.locale,
@@ -97,14 +93,10 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
-
-    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+    let (bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
         let ws = store
             .add_workspace("/tmp/iso-repo".to_string(), Some("Iso".to_string()), cx)
             .expect("add workspace");
@@ -125,14 +117,14 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
         (c_bg, c_active)
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
+        store.read_with(h.visual_cx, |store, _| store.active_chat_id().cloned()),
         Some(active_chat.chat_id)
     );
 
-    let (topbar_before, chat_before, composer_before, status_before, sidebar_before) = view
-        .read_with(visual_cx, |v, cx| {
+    let (topbar_before, chat_before, composer_before, status_before, sidebar_before) =
+        h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
                 .active_chat_view()
@@ -148,17 +140,17 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
         });
 
     // Mutate only the background chat's status multiple times.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
     });
-    visual_cx.run_until_parked();
-    store.update(visual_cx, |store, cx| {
+    h.visual_cx.run_until_parked();
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     let (topbar_after, chat_after, composer_after, status_after, sidebar_after) =
-        view.read_with(visual_cx, |v, cx| {
+        h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
                 .active_chat_view()
@@ -201,18 +193,13 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 ) {
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
-    init_test_app(cx);
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-
-    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
-
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let mut h = AppTestHarness::builder().raw().mount(cx);
+    let store = h.store();
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
 
-    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+    let (bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
@@ -252,17 +239,17 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         (bg, active)
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Foreground active chat in active window must stay silent.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
     });
     assert!(captured.lock().is_empty());
 
     // Background chat waiting for approval must emit ApprovalNeeded.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
     });
@@ -275,7 +262,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
     }
 
     // Active chat finishing while the window is unfocused must emit TurnComplete and mark unread.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_active(false, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
@@ -303,31 +290,31 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
             })
             .expect("chat exists")
     };
-    assert!(unread_of(&active_chat.chat_id, visual_cx));
-    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
+    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
 
     // Regaining window focus must immediately clear unread on the active foreground tab and
     // notify subscribers, while leaving background tabs unread until selected.
     let notify_count = Arc::new(AtomicUsize::new(0));
     let notify_counter = Arc::clone(&notify_count);
 
-    let _sub = visual_cx.update(|_, cx| {
+    let _sub = h.visual_cx.update(|_, cx| {
         cx.observe(&store, move |_, _| {
             notify_counter.fetch_add(1, Ordering::SeqCst);
         })
     });
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_active(true, cx);
     });
-    visual_cx.run_until_parked();
-    assert!(!unread_of(&active_chat.chat_id, visual_cx));
-    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+    h.visual_cx.run_until_parked();
+    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
+    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
     assert!(notify_count.load(Ordering::SeqCst) >= 1);
 
     // If the window regains focus while on Feed, the workspace tab stays unread until returning to
     // the Workspace surface.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_surface(ActiveSurface::Feed, cx);
         store.set_window_active(false, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
@@ -335,14 +322,14 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         store.set_window_active(true, cx);
     });
 
-    assert!(unread_of(&active_chat.chat_id, visual_cx));
-    store.update(visual_cx, |store, cx| {
+    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
+    store.update(h.visual_cx, |store, cx| {
         store.set_surface(ActiveSurface::Workspace, cx);
     });
-    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
 
     // Restoring from minimized must clear unread even if activation precedes visibility.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_visible(false, cx);
         store.set_window_active(false, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
@@ -350,11 +337,11 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         store.set_window_active(true, cx);
     });
 
-    assert!(unread_of(&active_chat.chat_id, visual_cx));
-    store.update(visual_cx, |store, cx| {
+    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_visible(true, cx);
     });
-    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
 }
 
 #[gpui::test]
@@ -362,18 +349,13 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     use crate::app_state::ChatActivitySummary;
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
-    init_test_app(cx);
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-
-    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
-
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let mut h = AppTestHarness::builder().raw().mount(cx);
+    let store = h.store();
 
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
 
-    let bg_chat = store.update(visual_cx, |store, cx| {
+    let bg_chat = store.update(h.visual_cx, |store, cx| {
         assert!(
             store.preferences().notify_show_output_preview,
             "notify_show_output_preview must default to true"
@@ -418,7 +400,7 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     });
 
     // With notify_show_output_preview enabled (default), notifications show Harness output details.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.sync_chat_activity(
             &bg_chat.chat_id,
             ChatActivitySummary {
@@ -448,7 +430,7 @@ async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut Tes
     captured.lock().clear();
 
     // Disabling notify_show_output_preview hides Harness output and uses generic localized text.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.patch_preferences(
             AppPreferencesPatch {
                 notify_show_output_preview: Some(false),
@@ -506,16 +488,12 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let workspace_dir = temp_dir.path().join("visibility-repo");
+    let mut h = AppTestHarness::new(cx);
+    let workspace_dir = h.temp_dir.path().join("visibility-repo");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let store = h.store();
 
-    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
-
-    let chat = store.update(visual_cx, |store, cx| {
+    let chat = store.update(h.visual_cx, |store, cx| {
         store
             .add_workspace(workspace_dir.display().to_string(), None, cx)
             .expect("add workspace");
@@ -524,16 +502,10 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
             .expect("create chat")
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    let chat_view = h.active_chat_view();
 
-    let chat_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active chat view")
-    });
-
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_snapshot(
             ChatSnapshot {
                 chat_id: chat.chat_id.clone(),
@@ -573,28 +545,30 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
         );
     });
 
-    visual_cx.run_until_parked();
-    assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
-    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
-    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
-    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+    h.visual_cx.run_until_parked();
+    assert!(store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
+    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
 
     // Hide the window (minimized, Cmd+H, or occluded).
-    visual_cx.simulate_visibility_change(WindowVisibility::Hidden);
-    visual_cx.run_until_parked();
-    assert!(!store.read_with(visual_cx, |s, _| s.is_window_visible()));
+    h.visual_cx
+        .simulate_visibility_change(WindowVisibility::Hidden);
+    h.visual_cx.run_until_parked();
+
+    assert!(!store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
     assert_eq!(
-        bridge.desired_stream_coalesce_ms(),
+        h.runtime.desired_stream_coalesce_ms(),
         HIDDEN_PUBLISHER_COALESCE_MS
     );
-    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
-    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
-    let (reconciles_before, renders_before) = chat_view.read_with(visual_cx, |pane, _| {
+    assert!(!chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(!chat_view.read_with(h.visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+    let (reconciles_before, renders_before) = chat_view.read_with(h.visual_cx, |pane, _| {
         (pane.reconcile_count(), pane.render_count())
     });
 
     for rev in 2..=6 {
-        chat_view.update(visual_cx, |pane, cx| {
+        chat_view.update(h.visual_cx, |pane, cx| {
             pane.apply_patches_batch(
                 &[ChatPatch {
                     chat_id: chat.chat_id.clone(),
@@ -609,11 +583,11 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
             );
         });
 
-        visual_cx.run_until_parked();
+        h.visual_cx.run_until_parked();
     }
 
     let (reconciles_hidden, renders_hidden, has_deferred, hidden_item_text) =
-        chat_view.read_with(visual_cx, |pane, _| {
+        chat_view.read_with(h.visual_cx, |pane, _| {
             let text = pane.items().iter().find_map(|item| match item {
                 TranscriptItem::AssistantMessage(msg) => Some(msg.text.clone()),
                 _ => None,
@@ -642,15 +616,16 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
     );
 
     // Restore visibility and confirm a single flush reconciles all buffered text.
-    visual_cx.simulate_visibility_change(WindowVisibility::Visible);
-    visual_cx.run_until_parked();
-    assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
-    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
-    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
-    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+    h.visual_cx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    h.visual_cx.run_until_parked();
+    assert!(store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
+    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
 
     let (reconciles_after, has_deferred_after, rendered_text) =
-        chat_view.read_with(visual_cx, |pane, _| {
+        chat_view.read_with(h.visual_cx, |pane, _| {
             let text = pane.rows().iter().find_map(|row| match row.as_ref() {
                 PreparedRow::AssistantMarkdown(assistant) => {
                     assistant.preview_text.as_ref().map(ToString::to_string)
@@ -675,22 +650,14 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 
 #[gpui::test]
 async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let workspace_dir = temp_dir.path().join("fps-repo");
+    let mut h = AppTestHarness::new(cx);
+    let workspace_dir = h.temp_dir.path().join("fps-repo");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    let settings_dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
 
-    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (
-            main_view.state().clone(),
-            main_view.overlays().clone(),
-            main_view.settings_dialog(cx),
-        )
-    });
-
-    let chat = store.update(visual_cx, |store, cx| {
+    let chat = store.update(h.visual_cx, |store, cx| {
         store
             .add_workspace(workspace_dir.display().to_string(), None, cx)
             .expect("add workspace");
@@ -699,40 +666,47 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
             .expect("create chat")
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Default VSync tracks the initial 60Hz TestDisplay refresh interval (16ms).
     assert_eq!(
-        store.read_with(visual_cx, |s, _| s.frame_rate_limit()),
+        store.read_with(h.visual_cx, |s, _| s.frame_rate_limit()),
         FrameRateLimit::Vsync
     );
-    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
+    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
 
     // Moving to a 144Hz display under VSync lowers backend coalescing to 6ms.
-    visual_cx.simulate_display_refresh_interval_change(
+    h.visual_cx.simulate_display_refresh_interval_change(
         DisplayId::new(1),
         Some(Duration::from_secs(1) / 144),
     );
-    visual_cx.run_until_parked();
-    assert_eq!(bridge.desired_stream_coalesce_ms(), 6);
+    h.visual_cx.run_until_parked();
+    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 6);
 
     // Open Settings -> General and verify the frame rate dropdown renders and toggles.
-    overlays.update(visual_cx, |o, cx| {
+    overlays.update(h.visual_cx, |o, cx| {
         o.open_settings(cx);
     });
-    visual_cx.run_until_parked();
-    settings_dialog.update(visual_cx, |dialog, cx| {
+    h.visual_cx.run_until_parked();
+    settings_dialog.update(h.visual_cx, |dialog, cx| {
         dialog.scroll_to_bottom_for_test(cx);
     });
-    visual_cx.run_until_parked();
-    click_debug(visual_cx, "settings-frame-rate-select");
-    assert!(visual_cx.read(|cx| is_select_open("settings-frame-rate-select", cx)));
+    h.visual_cx.run_until_parked();
+    h.click("settings-frame-rate-select");
+
+    assert!(
+        h.visual_cx
+            .read(|cx| is_select_open("settings-frame-rate-select", cx))
+    );
 
     // Escape closes the dropdown without dismissing the Settings modal.
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
-    assert!(!visual_cx.read(|cx| is_select_open("settings-frame-rate-select", cx)));
-    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
+    assert!(
+        !h.visual_cx
+            .read(|cx| is_select_open("settings-frame-rate-select", cx))
+    );
+    assert!(overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()));
 
     // Verify all explicit FPS options update backend coalescing and persist cleanly.
     let cases = [
@@ -744,7 +718,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     ];
 
     for (limit, expected_ms) in cases {
-        store.update(visual_cx, |store, cx| {
+        store.update(h.visual_cx, |store, cx| {
             store.patch_preferences(
                 AppPreferencesPatch {
                     frame_rate_limit: Some(limit),
@@ -754,13 +728,15 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
             );
         });
 
-        visual_cx.run_until_parked();
-        assert_eq!(bridge.desired_stream_coalesce_ms(), expected_ms);
+        h.visual_cx.run_until_parked();
+        assert_eq!(h.runtime.desired_stream_coalesce_ms(), expected_ms);
 
-        let hydrated = bridge
+        let hydrated = h
+            .runtime
             .rehydrate_state_for_test()
             .await
             .expect("rehydrate saved preferences");
+
         assert_eq!(
             hydrated.persisted_app_state.preferences.frame_rate_limit,
             limit
@@ -768,7 +744,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     }
 
     // Verify 30 fps pacing coalesces back-to-back streaming patches until the 33ms interval elapses.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.patch_preferences(
             AppPreferencesPatch {
                 frame_rate_limit: Some(FrameRateLimit::Fps30),
@@ -778,19 +754,14 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         );
     });
 
-    overlays.update(visual_cx, |o, cx| {
+    overlays.update(h.visual_cx, |o, cx| {
         o.dismiss_dialogs(cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    let chat_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active chat view")
-    });
+    let chat_view = h.active_chat_view();
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_snapshot(
             ChatSnapshot {
                 chat_id: chat.chat_id.clone(),
@@ -821,11 +792,11 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         );
     });
 
-    visual_cx.run_until_parked();
-    let reconciles_before = chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count());
+    h.visual_cx.run_until_parked();
+    let reconciles_before = chat_view.read_with(h.visual_cx, |pane, _| pane.reconcile_count());
 
     for rev in 2..=4 {
-        chat_view.update(visual_cx, |pane, cx| {
+        chat_view.update(h.visual_cx, |pane, cx| {
             pane.apply_patches_batch(
                 &[ChatPatch {
                     chat_id: chat.chat_id.clone(),
@@ -841,26 +812,26 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         });
     }
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count()),
+        chat_view.read_with(h.visual_cx, |pane, _| pane.reconcile_count()),
         reconciles_before + 1,
         "first patch flushes immediately while rapid follow-up patches wait for the 30fps budget"
     );
-    assert!(chat_view.read_with(visual_cx, |pane, _| pane.has_deferred_updates()));
+    assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.has_deferred_updates()));
 
-    visual_cx
+    h.visual_cx
         .background_executor
         .advance_clock(Duration::from_millis(35));
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count()),
+        chat_view.read_with(h.visual_cx, |pane, _| pane.reconcile_count()),
         reconciles_before + 2
     );
-    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.has_deferred_updates()));
+    assert!(!chat_view.read_with(h.visual_cx, |pane, _| pane.has_deferred_updates()));
 
-    let final_text = chat_view.read_with(visual_cx, |pane, _| {
+    let final_text = chat_view.read_with(h.visual_cx, |pane, _| {
         pane.rows().iter().find_map(|row| match row.as_ref() {
             PreparedRow::AssistantMarkdown(assistant) => {
                 assistant.preview_text.as_ref().map(ToString::to_string)
@@ -874,27 +845,21 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 #[cfg(target_os = "windows")]
 #[gpui::test]
 async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (_view, visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::new(cx);
 
-    let viewport = visual_cx.update(|window, _cx| window.viewport_size());
-    let strip = visual_cx
-        .debug_bounds("topbar-window-controls")
+    let viewport = h.visual_cx.update(|window, _cx| window.viewport_size());
+    let strip = h
+        .bounds("topbar-window-controls")
         .expect("Windows caption strip bounds");
-    let min_bounds = visual_cx
-        .debug_bounds("window-control-minimize")
+    let min_bounds = h
+        .bounds("window-control-minimize")
         .expect("Windows minimize button bounds");
 
-    let max_bounds = visual_cx
-        .debug_bounds("window-control-maximize")
+    let max_bounds = h
+        .bounds("window-control-maximize")
         .expect("Windows maximize button bounds");
-    let close_bounds = visual_cx
-        .debug_bounds("window-control-close")
+    let close_bounds = h
+        .bounds("window-control-close")
         .expect("Windows close button bounds");
 
     assert_eq!(min_bounds.size.width, px(WINDOWS_CAPTION_BUTTON_WIDTH));
@@ -916,14 +881,11 @@ async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut Test
 async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outside_click(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let topbar = h.view.read_with(h.visual_cx, |v, _| v.topbar().clone());
 
-    let (store, topbar) = view.read_with(visual_cx, |v, _| (v.state().clone(), v.topbar().clone()));
-
-    let chat = store.update(visual_cx, |store, cx| {
+    let chat = store.update(h.visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
                 "/tmp/niumadev-repo".to_string(),
@@ -942,15 +904,15 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
             .expect("create named chat")
     });
 
-    visual_cx.run_until_parked();
-    let title_bounds = visual_cx
-        .debug_bounds("breadcrumb-chat-title")
+    h.visual_cx.run_until_parked();
+    let title_bounds = h
+        .bounds("breadcrumb-chat-title")
         .expect("breadcrumb chat title bounds");
-    let title_text_bounds = visual_cx
-        .debug_bounds("breadcrumb-chat-title-text")
+    let title_text_bounds = h
+        .bounds("breadcrumb-chat-title-text")
         .expect("breadcrumb chat title text bounds");
 
-    visual_cx.simulate_event(MouseDownEvent {
+    h.visual_cx.simulate_event(MouseDownEvent {
         position: title_bounds.center(),
         modifiers: Modifiers::none(),
         button: MouseButton::Left,
@@ -958,25 +920,25 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         first_mouse: false,
     });
 
-    visual_cx.simulate_event(MouseUpEvent {
+    h.visual_cx.simulate_event(MouseUpEvent {
         position: title_bounds.center(),
         modifiers: Modifiers::none(),
         button: MouseButton::Left,
         click_count: 2,
     });
 
-    visual_cx.run_until_parked();
-    let rename_input = topbar.read_with(visual_cx, |bar, _| {
+    h.visual_cx.run_until_parked();
+    let rename_input = topbar.read_with(h.visual_cx, |bar, _| {
         assert!(bar.is_renaming(), "double-click should enter inline rename");
         bar.rename_input().clone()
     });
 
-    assert!(visual_cx.debug_bounds("breadcrumb-chat-title").is_none());
-    let rename_bounds = visual_cx
-        .debug_bounds("breadcrumb-chat-rename")
+    assert!(h.bounds("breadcrumb-chat-title").is_none());
+    let rename_bounds = h
+        .bounds("breadcrumb-chat-rename")
         .expect("inline rename container bounds");
-    let rename_text_bounds = visual_cx
-        .debug_bounds("text-input-inline-slot")
+    let rename_text_bounds = h
+        .bounds("text-input-inline-slot")
         .expect("inline rename text slot bounds");
 
     assert_eq!(rename_bounds.size.height, px(26.0));
@@ -999,7 +961,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         rename_bounds.size.width
     );
 
-    rename_input.update_in(visual_cx, |input, window, cx| {
+    rename_input.update_in(h.visual_cx, |input, window, cx| {
         assert_eq!(input.text(), "Windows UI Display Issues");
         assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
         assert!(input.focus_handle(cx).is_focused(window));
@@ -1007,16 +969,17 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         assert_eq!(input.text(), "Unsaved Draft Title");
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Clicking inside the rename input keeps editing active.
-    let updated_rename_bounds = visual_cx
-        .debug_bounds("breadcrumb-chat-rename")
+    let updated_rename_bounds = h
+        .bounds("breadcrumb-chat-rename")
         .expect("rename bounds after typing");
-    visual_cx.simulate_click(updated_rename_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_click(updated_rename_bounds.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
     assert!(
-        topbar.read_with(visual_cx, |bar, _| bar.is_renaming()),
+        topbar.read_with(h.visual_cx, |bar, _| bar.is_renaming()),
         "clicking inside the inline rename input must keep rename mode active"
     );
 
@@ -1025,17 +988,17 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         updated_rename_bounds.center().x,
         updated_rename_bounds.bottom() + px(120.0),
     );
-    visual_cx.simulate_click(outside_point, Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_click(outside_point, Modifiers::none());
+    h.visual_cx.run_until_parked();
 
     assert!(
-        !topbar.read_with(visual_cx, |bar, _| bar.is_renaming()),
+        !topbar.read_with(h.visual_cx, |bar, _| bar.is_renaming()),
         "clicking outside the inline rename input must cancel rename mode"
     );
-    assert!(visual_cx.debug_bounds("breadcrumb-chat-rename").is_none());
-    assert!(visual_cx.debug_bounds("breadcrumb-chat-title").is_some());
+    assert!(h.bounds("breadcrumb-chat-rename").is_none());
+    assert!(h.bounds("breadcrumb-chat-title").is_some());
     assert_eq!(
-        store.read_with(visual_cx, |s, _| {
+        store.read_with(h.visual_cx, |s, _| {
             s.active_chat().map(|entry| entry.title.clone())
         }),
         Some("Windows UI Display Issues".to_string())
@@ -1043,22 +1006,21 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     // Entering rename via the overflow menu also pre-fills and selects the existing title,
     // and pressing Enter commits the updated title.
-    click_debug(visual_cx, "topbar-more-menu-trigger");
+    h.click("topbar-more-menu-trigger");
+    h.click("topbar-rename-chat");
+    assert!(topbar.read_with(h.visual_cx, |bar, _| bar.is_renaming()));
 
-    click_debug(visual_cx, "topbar-rename-chat");
-    assert!(topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
-
-    rename_input.update_in(visual_cx, |input, window, cx| {
+    rename_input.update_in(h.visual_cx, |input, window, cx| {
         assert_eq!(input.text(), "Windows UI Display Issues");
         assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
         input.replace_text_in_range(None, "Committed Breadcrumb Title", window, cx);
     });
 
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
-    assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
+    assert!(!topbar.read_with(h.visual_cx, |bar, _| bar.is_renaming()));
     assert_eq!(
-        store.read_with(visual_cx, |s, _| {
+        store.read_with(h.visual_cx, |s, _| {
             s.chats()
                 .iter()
                 .find(|entry| entry.chat_id == chat.chat_id)
@@ -1068,7 +1030,7 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     );
 
     // Committing topbar inline rename must restore focus so workspace shortcuts keep working.
-    let mod_prefix = visual_cx.update(|_w, cx| {
+    let mod_prefix = h.visual_cx.update(|_w, cx| {
         if cx.platform_info().os == OperatingSystem::Mac {
             "cmd"
         } else {
@@ -1076,38 +1038,34 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         }
     });
 
-    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    h.visual_cx.run_until_parked();
 
-    let active_chat_after_commit = view
-        .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view()
-        })
-        .expect("active chat view after commit rename");
+    let active_chat_after_commit = h.active_chat_view();
 
     assert!(
-        active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()),
+        active_chat_after_commit.read_with(h.visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must still work immediately after committing topbar inline rename"
     );
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
-    assert!(!active_chat_after_commit.read_with(visual_cx, |p, _| p.is_find_open()));
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
+    assert!(!active_chat_after_commit.read_with(h.visual_cx, |p, _| p.is_find_open()));
 
     // Default-titled chats must also keep and select the displayed fallback title on rename.
     let ws_id = chat.workspace_id.clone();
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store
             .create_chat(Some(ws_id), None, None, cx)
             .expect("create default-titled chat")
     });
 
-    visual_cx.run_until_parked();
-    let default_title_bounds = visual_cx
-        .debug_bounds("breadcrumb-chat-title")
+    h.visual_cx.run_until_parked();
+    let default_title_bounds = h
+        .bounds("breadcrumb-chat-title")
         .expect("default breadcrumb chat title bounds");
 
-    visual_cx.simulate_event(MouseDownEvent {
+    h.visual_cx.simulate_event(MouseDownEvent {
         position: default_title_bounds.center(),
         modifiers: Modifiers::none(),
         button: MouseButton::Left,
@@ -1115,50 +1073,43 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
         first_mouse: false,
     });
 
-    visual_cx.simulate_event(MouseUpEvent {
+    h.visual_cx.simulate_event(MouseUpEvent {
         position: default_title_bounds.center(),
         modifiers: Modifiers::none(),
         button: MouseButton::Left,
         click_count: 2,
     });
 
-    visual_cx.run_until_parked();
-    rename_input.read_with(visual_cx, |input, _| {
+    h.visual_cx.run_until_parked();
+    rename_input.read_with(h.visual_cx, |input, _| {
         assert_eq!(input.text(), "New Chat");
         assert_eq!(input.selected_text(), Some("New Chat"));
     });
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
-    assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
+    assert!(!topbar.read_with(h.visual_cx, |bar, _| bar.is_renaming()));
 
     // Canceling topbar inline rename with Escape must also preserve workspace shortcut focus.
-    visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes(&format!("{mod_prefix}-f"));
+    h.visual_cx.run_until_parked();
 
-    let active_chat_after_cancel = view
-        .read_with(visual_cx, |v, cx| {
-            v.workspace_view().read(cx).active_chat_view()
-        })
-        .expect("active chat view after cancel rename");
+    let active_chat_after_cancel = h.active_chat_view();
 
     assert!(
-        active_chat_after_cancel.read_with(visual_cx, |p, _| p.is_find_open()),
+        active_chat_after_cancel.read_with(h.visual_cx, |p, _| p.is_find_open()),
         "FindInChat shortcut must still work immediately after canceling topbar inline rename"
     );
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
 }
 
 #[gpui::test]
 async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (store, sidebar) =
-        view.read_with(visual_cx, |v, _| (v.state().clone(), v.sidebar().clone()));
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let sidebar = h.view.read_with(h.visual_cx, |v, _| v.sidebar().clone());
 
-    let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+    let (ws, chat_a, chat_b) = store.update(h.visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
                 "/tmp/niumadev-menus".to_string(),
@@ -1188,169 +1139,170 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
         (ws, chat_a, chat_b)
     });
 
-    visual_cx.run_until_parked();
-
-    let flush_popover_exit = |visual_cx: &mut VisualTestContext| {
-        visual_cx
-            .background_executor
-            .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    };
+    h.visual_cx.run_until_parked();
+    let popover_exit_ms = OverlayMotion::POPOVER_EXIT_DURATION.as_millis() as u64 + 20;
 
     // 1. Topbar PopoverMenu: 1st click opens below trigger, 2nd click dismisses, 3rd re-opens.
-    let more_trigger = visual_cx
-        .debug_bounds("topbar-more-menu-trigger")
+    let more_trigger = h
+        .bounds("topbar-more-menu-trigger")
         .expect("topbar more menu trigger");
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-    let rename_item = visual_cx
-        .debug_bounds("topbar-rename-chat")
+    h.visual_cx
+        .simulate_click(more_trigger.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
+
+    let rename_item = h
+        .bounds("topbar-rename-chat")
         .expect("topbar menu must open on 1st click");
     assert!(
         rename_item.top() >= more_trigger.bottom(),
         "topbar menu must open below its trigger without overlapping it"
     );
 
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-    flush_popover_exit(visual_cx);
+    h.visual_cx
+        .simulate_click(more_trigger.center(), Modifiers::none());
+    let _ = h.step_frame(popover_exit_ms);
     assert!(
-        visual_cx.debug_bounds("topbar-rename-chat").is_none(),
+        h.bounds("topbar-rename-chat").is_none(),
         "2nd click on topbar more button must dismiss the open menu"
     );
-    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+
+    h.visual_cx
+        .simulate_click(more_trigger.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
     assert!(
-        visual_cx.debug_bounds("topbar-rename-chat").is_some(),
+        h.bounds("topbar-rename-chat").is_some(),
         "3rd click on topbar more button must re-open the menu"
     );
 
     // 2. Clicking a sidebar menu button while topbar menu is open switches directly to the new menu.
-    let ws_more_sel: &'static str = selector_str(&format!("ws-more:{}", ws.id.as_str()));
-    let ws_more_bounds = visual_cx
-        .debug_bounds(ws_more_sel)
+    let ws_more_bounds = h
+        .bounds(&format!("ws-more:{}", ws.id.as_str()))
         .expect("workspace more button bounds");
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-    flush_popover_exit(visual_cx);
+    h.visual_cx
+        .simulate_click(ws_more_bounds.center(), Modifiers::none());
+    let _ = h.step_frame(popover_exit_ms);
 
     assert!(
-        visual_cx.debug_bounds("topbar-rename-chat").is_none(),
+        h.bounds("topbar-rename-chat").is_none(),
         "opening sidebar menu must dismiss the open topbar menu"
     );
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_workspace_menu_id()),
+        sidebar.read_with(h.visual_cx, |s, _| s.test_open_workspace_menu_id()),
         Some(ws.id.clone())
     );
-    assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
+    assert!(!store.read_with(h.visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
 
     // 3. Clicking the same workspace more button a 2nd time closes it without collapsing the workspace.
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-    assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
-    assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
+    h.visual_cx
+        .simulate_click(ws_more_bounds.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
+    assert!(!sidebar.read_with(h.visual_cx, |s, _| s.is_context_menu_open()));
+    assert!(!store.read_with(h.visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
 
     // 4. Switching directly between two sidebar menu trigger buttons advances open_epoch cleanly.
-    let ws_add_sel: &'static str = selector_str(&format!("ws-add-chat:{}", ws.id.as_str()));
-    let ws_add_bounds = visual_cx
-        .debug_bounds(ws_add_sel)
+    let ws_add_bounds = h
+        .bounds(&format!("ws-add-chat:{}", ws.id.as_str()))
         .expect("workspace add-chat button bounds");
-    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_click(ws_more_bounds.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_workspace_menu_id()),
+        sidebar.read_with(h.visual_cx, |s, _| s.test_open_workspace_menu_id()),
         Some(ws.id.clone())
     );
 
-    let sidebar_epoch_a = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-    visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    let sidebar_epoch_a = sidebar.read_with(h.visual_cx, |s, _| s.context_menu_open_epoch());
+    h.visual_cx
+        .simulate_click(ws_add_bounds.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
+        sidebar.read_with(h.visual_cx, |s, _| s.test_open_new_tab_menu_id()),
         Some(ws.id.clone())
     );
-    let sidebar_epoch_b = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    let sidebar_epoch_b = sidebar.read_with(h.visual_cx, |s, _| s.context_menu_open_epoch());
     assert!(
         sidebar_epoch_b > sidebar_epoch_a,
         "switching between sidebar menus must advance open_epoch for a fresh enter transition"
     );
 
     // Clicking the same workspace add-chat button a 2nd time closes its menu.
-    visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-    assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    h.visual_cx
+        .simulate_click(ws_add_bounds.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
+    assert!(!sidebar.read_with(h.visual_cx, |s, _| s.is_context_menu_open()));
 
     // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel,
     //    and right-clicking another chat switches the chat context menu cleanly.
-    let chat_a_row_sel: &'static str =
-        selector_str(&format!("chat-row:{}", chat_a.chat_id.as_str()));
-    let chat_b_row_sel: &'static str =
-        selector_str(&format!("chat-row:{}", chat_b.chat_id.as_str()));
-    let chat_a_row = visual_cx
-        .debug_bounds(chat_a_row_sel)
+    let chat_a_row = h
+        .bounds(&format!("chat-row:{}", chat_a.chat_id.as_str()))
         .expect("chat A row bounds");
-    let chat_b_row = visual_cx
-        .debug_bounds(chat_b_row_sel)
+    let chat_b_row = h
+        .bounds(&format!("chat-row:{}", chat_b.chat_id.as_str()))
         .expect("chat B row bounds");
 
-    visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let rc_epoch_1 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+    h.visual_cx
+        .simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx.run_until_parked();
+    let rc_epoch_1 = sidebar.read_with(h.visual_cx, |s, _| s.context_menu_open_epoch());
 
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        sidebar.read_with(h.visual_cx, |s, _| s.test_open_chat_menu_id()),
         Some(chat_a.chat_id.clone())
     );
-    visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let rc_epoch_2 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
-    assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    h.visual_cx
+        .simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx.run_until_parked();
+    let rc_epoch_2 = sidebar.read_with(h.visual_cx, |s, _| s.context_menu_open_epoch());
+    assert!(sidebar.read_with(h.visual_cx, |s, _| s.is_context_menu_open()));
     assert!(rc_epoch_2 > rc_epoch_1);
 
-    visual_cx.simulate_mouse_down(chat_b_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(chat_b_row.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.run_until_parked();
-    let rc_epoch_3 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+    h.visual_cx
+        .simulate_mouse_down(chat_b_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(chat_b_row.center(), MouseButton::Right, Modifiers::none());
+    h.visual_cx.run_until_parked();
+    let rc_epoch_3 = sidebar.read_with(h.visual_cx, |s, _| s.context_menu_open_epoch());
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        sidebar.read_with(h.visual_cx, |s, _| s.test_open_chat_menu_id()),
         Some(chat_b.chat_id.clone())
     );
     assert!(rc_epoch_3 > rc_epoch_2);
 
     // 6. Status bar PopoverMenu toggles open -> closed -> open cleanly above the gear button.
-    let gear = visual_cx
-        .debug_bounds("status-bar-settings-trigger")
+    let gear = h
+        .bounds("status-bar-settings-trigger")
         .expect("status bar gear trigger bounds");
-    visual_cx.simulate_click(gear.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-    let popover_bounds = visual_cx
-        .debug_bounds("status-bar-popover")
+    h.visual_cx.simulate_click(gear.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
+    let popover_bounds = h
+        .bounds("status-bar-popover")
         .expect("status bar popover must open on 1st click");
     assert!(
         popover_bounds.bottom() <= gear.top(),
         "status bar popover must attach above the gear trigger"
     );
 
-    visual_cx.simulate_click(gear.center(), Modifiers::none());
-    flush_popover_exit(visual_cx);
+    h.visual_cx.simulate_click(gear.center(), Modifiers::none());
+    let _ = h.step_frame(popover_exit_ms);
     assert!(
-        visual_cx.debug_bounds("status-bar-popover").is_none(),
+        h.bounds("status-bar-popover").is_none(),
         "2nd click on status bar gear button must dismiss the popover"
     );
-    visual_cx.simulate_click(gear.center(), Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_click(gear.center(), Modifiers::none());
+    h.visual_cx.run_until_parked();
     assert!(
-        visual_cx.debug_bounds("status-bar-popover").is_some(),
+        h.bounds("status-bar-popover").is_some(),
         "3rd click on status bar gear button must re-open the popover"
     );
 }
 
 #[gpui::test]
 async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mut TestAppContext) {
-    init_test_app(cx);
-
-    let data_dir = TempDir::new().expect("data dir");
     let ws_dir = TempDir::new().expect("ws dir");
     let (release_tx, release_rx) = oneshot::channel();
     let release_slot = Arc::new(Mutex::new(Some(release_rx)));
@@ -1397,46 +1349,24 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
         })
         .build_factory();
 
-    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
-        .expect("in-memory bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
+    let mut h = AppTestHarness::with_factory(factory, cx);
+    h.wait_ready().await;
 
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let (_ws, chat) = h.create_workspace_and_chat(
+        ws_dir.path(),
+        Some("Metrics Lab"),
+        Some(ProviderId::from("claude")),
+        Some("Metrics Chat"),
+    );
 
-    let ws = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            ws_dir.path().to_string_lossy().to_string(),
-            Some("Metrics Lab".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
-
-    let chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(ws.id.clone()),
-            Some(ProviderId::from("claude")),
-            Some("Metrics Chat".to_string()),
-            cx,
-        )
-        .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
-
-    let (chat_view, composer, status_bar) = view.read_with(visual_cx, |v, cx| {
-        let ws_view = v.workspace_view().read(cx);
-        (
-            ws_view.active_chat_view().expect("active chat view"),
-            ws_view.composer_view().clone(),
-            ws_view.status_bar().clone(),
-        )
+    let chat_view = h.active_chat_view();
+    let status_bar = h.view.read_with(h.visual_cx, |v, cx| {
+        v.workspace_view().read(cx).status_bar().clone()
     });
 
     // 1. Idle chat renders placeholder entries for all visible status bar items without pulsing.
     let initial_displays =
-        status_bar.read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx));
+        status_bar.read_with(h.visual_cx, |bar, cx| bar.item_displays_for_test(cx));
 
     let initial_ttft = initial_displays
         .iter()
@@ -1465,12 +1395,9 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     assert!(initial_tps.is_placeholder);
 
     // 2. Submitting starts the turn; before first token arrives, TTFT enters pulsing waiting state.
-    composer.update_in(visual_cx, |c, window, cx| {
-        c.set_draft_text("Measure latency", window, cx);
-        c.submit_current(window, cx);
-    });
+    h.submit_prompt("Measure latency");
 
-    wait_until(visual_cx, 80, 10, |visual_cx| {
+    wait_until(h.visual_cx, 80, 10, |visual_cx| {
         status_bar.read_with(visual_cx, |bar, cx| {
             bar.item_displays_for_test(cx)
                 .into_iter()
@@ -1481,7 +1408,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     .await;
 
     let waiting_ttft = status_bar
-        .read_with(visual_cx, |bar, cx| {
+        .read_with(h.visual_cx, |bar, cx| {
             bar.item_displays_for_test(cx)
                 .into_iter()
                 .find(|(id, _)| *id == StatusBarItemId::Ttft)
@@ -1494,7 +1421,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     // 3. Release stream and usage sample; settled StatusBar reflects TTFT, Cache %, exact tok/s.
     let _ = release_tx.send(());
 
-    wait_until(visual_cx, 100, 15, |visual_cx| {
+    wait_until(h.visual_cx, 100, 15, |visual_cx| {
         chat_view.read_with(visual_cx, |pane, _| {
             pane.slots().phase == ChatPhase::Ready
                 && pane
@@ -1507,7 +1434,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     .await;
 
     let settled_displays =
-        status_bar.read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx));
+        status_bar.read_with(h.visual_cx, |bar, cx| bar.item_displays_for_test(cx));
 
     let settled_ttft = settled_displays
         .iter()
@@ -1540,7 +1467,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     assert!(!settled_tps.label.starts_with('~'));
     assert!(settled_tps.tooltip.contains("120 tokens"));
     let settled_metrics = status_bar
-        .read_with(visual_cx, |bar, _| bar.metrics_for_test().cloned())
+        .read_with(h.visual_cx, |bar, _| bar.metrics_for_test().cloned())
         .expect("settled status bar metrics");
     assert!(!settled_metrics.streaming);
     assert_eq!(settled_metrics.api_ttft_ms, Some(340));
@@ -1549,7 +1476,8 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     assert!(!settled_metrics.tokens_per_sec_estimated);
 
     // 4. Persisted metrics survive reload from SQLite backend_meta.
-    let reloaded = bridge
+    let reloaded = h
+        .runtime
         .rehydrate_state_for_test()
         .await
         .expect("hydrate initial state")
@@ -1568,8 +1496,6 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
 
 #[gpui::test]
 async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestAppContext) {
-    init_test_app(cx);
-
     // 1. Window bounds resolution clamps minimums, preserves maximized state, and rejects off-screen rects.
     let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
     let fallback = Bounds::new(point(px(370.0), px(160.0)), size(px(1180.0), px(760.0)));
@@ -1628,12 +1554,9 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     assert_eq!(offscreen, WindowBounds::Windowed(fallback));
 
     // 2. Persistent window bounds, "Don't ask again", and window close guard.
-    let temp_dir = TempDir::new().expect("sys integration data dir");
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (store, overlays) =
-        view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
+    let mut h = AppTestHarness::disk(cx);
+    let store = h.store();
+    let overlays = h.overlays();
 
     let saved = PersistedWindowBounds {
         x: 160,
@@ -1643,17 +1566,14 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
         maximized: false,
     };
 
-    store.update(visual_cx, |s, _| {
+    store.update(h.visual_cx, |s, _| {
         s.set_window_bounds(saved);
     });
-    store
-        .read_with(visual_cx, |s, _| s.runtime().clone())
-        .flush_db()
-        .await;
-    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    h.runtime.flush_db().await;
+    let reopened = AppRuntime::open_at(h.temp_dir.path().to_path_buf()).expect("reopen bridge");
     assert_eq!(reopened.load_saved_window_bounds(), Some(saved));
 
-    let chat = store.update(visual_cx, |s, cx| {
+    let chat = store.update(h.visual_cx, |s, cx| {
         let ws = s
             .add_workspace(
                 "/tmp/niumadev-close-guard".to_string(),
@@ -1666,67 +1586,58 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
             .expect("create chat")
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Busy chat blocks window close/quit with a Warning confirm dialog and no "Don't ask again" checkbox.
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
     });
-    visual_cx.run_until_parked();
-    view.update_in(visual_cx, |main_view, window, cx| {
+    h.visual_cx.run_until_parked();
+    h.view.update_in(h.visual_cx, |main_view, window, cx| {
         main_view.request_window_close(true, window, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+    assert!(overlays.read_with(h.visual_cx, |o, _| o.is_confirm_open()));
+    assert!(h.bounds("confirm-tone-icon:confirm-close-window").is_some());
     assert!(
-        visual_cx
-            .debug_bounds("confirm-tone-icon:confirm-close-window")
-            .is_some()
-    );
-    assert!(
-        visual_cx
-            .debug_bounds("confirm-checkbox:confirm-close-window")
-            .is_none(),
+        h.bounds("confirm-checkbox:confirm-close-window").is_none(),
         "busy close-window prompt must not offer Don't ask again"
     );
 
-    click_debug(visual_cx, "confirm-cancel:confirm-close-window");
+    h.click("confirm-cancel:confirm-close-window");
 
     // Idle chat with confirm_before_close_window enabled offers "Don't ask again".
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.update_chat_phase(&chat.chat_id, ChatPhase::Ready, cx);
         s.update_prefs(|p| p.confirm_before_close_window = Some(true), cx);
     });
-    visual_cx.run_until_parked();
-    view.update_in(visual_cx, |main_view, window, cx| {
+    h.visual_cx.run_until_parked();
+    h.view.update_in(h.visual_cx, |main_view, window, cx| {
         main_view.request_window_close(false, window, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert!(
-        visual_cx
-            .debug_bounds("confirm-checkbox:confirm-close-window")
-            .is_some(),
+        h.bounds("confirm-checkbox:confirm-close-window").is_some(),
         "idle close-window prompt must offer Don't ask again"
     );
 
-    click_debug(visual_cx, "confirm-cancel:confirm-close-window");
+    h.click("confirm-cancel:confirm-close-window");
 
     // Close Tab with "Don't ask again" checked disables confirm_before_close_tab upon confirmation.
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.update_prefs(|p| p.confirm_before_close_tab = Some(true), cx);
     });
-    visual_cx.run_until_parked();
-    overlays.update(visual_cx, |o, cx| {
+    h.visual_cx.run_until_parked();
+    overlays.update(h.visual_cx, |o, cx| {
         o.confirm_close_chat(chat.chat_id.clone(), "Guarded".to_string(), false, cx);
     });
-    visual_cx.run_until_parked();
-    click_debug(visual_cx, "confirm-checkbox:confirm-close-chat");
+    h.visual_cx.run_until_parked();
+    h.click("confirm-checkbox:confirm-close-chat");
+    h.click("confirm-ok:confirm-close-chat");
 
-    click_debug(visual_cx, "confirm-ok:confirm-close-chat");
-
-    store.read_with(visual_cx, |s, _| {
+    store.read_with(h.visual_cx, |s, _| {
         assert!(s.chats().is_empty());
         assert!(
             !s.preferences().confirm_before_close_tab,
@@ -1737,7 +1648,6 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 
 #[gpui::test]
 async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestAppContext) {
-    init_test_app(cx);
     assert_eq!(parse_locale_tag("zh-CN"), ResolvedLocale::ZhCn);
     assert_eq!(parse_locale_tag("zh_Hans_CN.UTF-8"), ResolvedLocale::ZhCn);
     assert_eq!(parse_locale_tag("zh-TW"), ResolvedLocale::ZhCn);
@@ -1748,36 +1658,32 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     assert_eq!(parse_locale_tag(""), ResolvedLocale::En);
     let _os_locale = detect_os_system_locale();
 
-    let temp_dir = TempDir::new().expect("system locale data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-    store.update(visual_cx, |s, cx| {
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    store.update(h.visual_cx, |s, cx| {
         s.set_system_locale_for_test(ResolvedLocale::ZhCn, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        visual_cx.update(|_window, cx| cx.ui_locale()),
+        h.visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::ZhCn
     );
 
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.update_prefs(|p| p.locale = Some(LocalePreference::En), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        visual_cx.update(|_window, cx| cx.ui_locale()),
+        h.visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::En
     );
 
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.update_prefs(|p| p.locale = Some(LocalePreference::System), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        visual_cx.update(|_window, cx| cx.ui_locale()),
+        h.visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::ZhCn
     );
 }
@@ -1788,17 +1694,12 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
 ) {
     use crate::notifications::{DesktopNotification, DesktopNotificationType};
 
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
-    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open bridge");
-
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
+    let mut h = AppTestHarness::new(cx);
     let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
     let sink = Arc::clone(&captured);
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let store = h.store();
 
-    let bg_chat_id = store.update(visual_cx, |store, cx| {
+    let bg_chat_id = store.update(h.visual_cx, |store, cx| {
         store.set_notification_sink_for_test(Some(Rc::new(move |note| {
             sink.lock().push(note);
         })));
@@ -1827,9 +1728,9 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
         chat_a.chat_id
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase_with_approval_subagent(
             &bg_chat_id,
             ChatPhase::AwaitingPermission,
@@ -1852,43 +1753,14 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
 async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let dir = TempDir::new().expect("temp dir");
-    let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory db");
+    let mut h = AppTestHarness::builder().raw().mount(cx);
+    h.wait_ready().await;
+    let store = h.store();
+    let dir_path = h.temp_dir.path().to_path_buf();
 
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let ws = store.update(visual_cx, |store, cx| {
-        store
-            .add_workspace(
-                dir.path().to_string_lossy().to_string(),
-                Some("Recency".to_string()),
-                cx,
-            )
-            .expect("add workspace")
-    });
-
-    let chat = store.update(visual_cx, |store, cx| {
-        store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Dynamic Timestamp".to_string()),
-                cx,
-            )
-            .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
-
-    let chat_view = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_view()
-            .expect("active chat pane mounted")
-    });
+    let (_ws, chat) =
+        h.create_workspace_and_chat(&dir_path, Some("Recency"), None, Some("Dynamic Timestamp"));
+    let chat_view = h.active_chat_view();
 
     let base_ts = chat.updated_at_ms;
     let t_user_1 = base_ts + 120_000;
@@ -1910,7 +1782,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     };
 
     // Turn 1: user message -> assistant reply -> settled turn.
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -1941,10 +1813,10 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    assert_eq!(read_sidebar_updated_at(visual_cx), t_user_1);
+    h.visual_cx.run_until_parked();
+    assert_eq!(read_sidebar_updated_at(h.visual_cx), t_user_1);
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -1988,11 +1860,11 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_1);
+    h.visual_cx.run_until_parked();
+    assert_eq!(read_sidebar_updated_at(h.visual_cx), t_turn_1);
 
     // Turn 2: user follow-up -> streaming assistant reply -> settled turn.
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -2023,10 +1895,10 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    assert_eq!(read_sidebar_updated_at(visual_cx), t_user_2);
+    h.visual_cx.run_until_parked();
+    assert_eq!(read_sidebar_updated_at(h.visual_cx), t_user_2);
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -2052,11 +1924,13 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    assert_eq!(read_sidebar_updated_at(visual_cx), t_reply_2);
-    let sidebar_before_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+    h.visual_cx.run_until_parked();
+    assert_eq!(read_sidebar_updated_at(h.visual_cx), t_reply_2);
+    let sidebar_before_stream = h
+        .view
+        .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -2071,14 +1945,16 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    let sidebar_after_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+    h.visual_cx.run_until_parked();
+    let sidebar_after_stream = h
+        .view
+        .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
     assert_eq!(
         sidebar_after_stream, sidebar_before_stream,
         "streaming AppendText chunks must not redraw SidebarView"
     );
 
-    chat_view.update(visual_cx, |pane, cx| {
+    chat_view.update(h.visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
                 chat_id: chat.chat_id.clone(),
@@ -2115,16 +1991,21 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         );
     });
 
-    visual_cx.run_until_parked();
-    assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_2);
+    h.visual_cx.run_until_parked();
+    assert_eq!(read_sidebar_updated_at(h.visual_cx), t_turn_2);
 
     // Relative-time timer refreshes SidebarView when the bucket boundary arrives.
-    let sidebar_before_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
-    visual_cx
+    let sidebar_before_tick = h
+        .view
+        .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
+    h.visual_cx
         .background_executor
         .advance_clock(Duration::from_secs(65));
-    visual_cx.run_until_parked();
-    let sidebar_after_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+    h.visual_cx.run_until_parked();
+
+    let sidebar_after_tick = h
+        .view
+        .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
     assert!(
         sidebar_after_tick > sidebar_before_tick,
         "SidebarView must redraw when the relative-time bucket rollover timer fires"
@@ -2133,14 +2014,10 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
 
 #[gpui::test]
 async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut TestAppContext) {
-    init_test_app(cx);
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
+    let mut h = AppTestHarness::builder().raw().mount(cx);
+    let store = h.store();
 
-    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+    let (bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
         store.set_window_visible(true, cx);
         store.set_window_active(true, cx);
 
@@ -2168,7 +2045,7 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
         (bg, active)
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     let unread_of = |chat_id: &ChatId, cx: &VisualTestContext| {
         store
@@ -2183,40 +2060,40 @@ async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut T
     };
 
     // Foreground error while viewing the active tab stays read.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
     });
-    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
 
     // Background chat error marks unread (blue dot) and clears when selected.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
     });
-    assert!(unread_of(&bg_chat.chat_id, visual_cx));
-    store.update(visual_cx, |store, cx| {
+    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
+    store.update(h.visual_cx, |store, cx| {
         store.select_chat(&bg_chat.chat_id, cx);
     });
-    assert!(!unread_of(&bg_chat.chat_id, visual_cx));
+    assert!(!unread_of(&bg_chat.chat_id, h.visual_cx));
 
     // Error during startup on a background tab also marks unread.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Starting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Error, cx);
     });
-    assert!(unread_of(&active_chat.chat_id, visual_cx));
+    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
 
     // Unfocused foreground tab error marks unread and clears on window focus.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_active(false, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Error, cx);
     });
 
-    assert!(unread_of(&bg_chat.chat_id, visual_cx));
-    store.update(visual_cx, |store, cx| {
+    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
+    store.update(h.visual_cx, |store, cx| {
         store.set_window_active(true, cx);
     });
-    assert!(!unread_of(&bg_chat.chat_id, visual_cx));
+    assert!(!unread_of(&bg_chat.chat_id, h.visual_cx));
 }

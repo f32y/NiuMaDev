@@ -39,12 +39,6 @@ fn end_turn_ok() -> Result<PromptOutcome, ChatError> {
     })
 }
 
-fn settle_spring(h: &mut AppTestHarness<'_>, frames: usize) {
-    for _ in 0..frames {
-        let _ = h.step_frame(45);
-    }
-}
-
 #[gpui::test]
 async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &mut TestAppContext) {
     #[derive(Default)]
@@ -262,7 +256,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     // Toggle docked PlanBar open and check geometry alignment with inline PlanCard.
     h.click("composer-plan-toggle");
-    settle_spring(&mut h, 8);
+    h.advance_frames(8, 45);
     assert!(h.bounds("composer-plan-steps").is_some());
 
     let docked_bar = h.bounds("composer-plan-bar").expect("docked PlanBar");
@@ -754,7 +748,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
         Modifiers::none(),
     );
     h.visual_cx.run_until_parked();
-    settle_spring(&mut h, 8);
+    h.advance_frames(8, 45);
     assert!(h.bounds("question-prompt-card").is_some());
     assert!(h.bounds("question-form-body").is_some());
 
@@ -767,7 +761,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     h.visual_cx.run_until_parked();
     assert!(h.bounds("question-card-collapsed").is_some());
     h.click("question-header-toggle");
-    settle_spring(&mut h, 6);
+    h.advance_frames(6, 45);
     assert!(h.bounds("question-prompt-card").is_some());
 
     // Step 1 ("2" -> Production) -> Step 2 ("1" -> true) -> Step 3 (Optional Integer).

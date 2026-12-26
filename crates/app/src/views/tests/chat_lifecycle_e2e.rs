@@ -6,11 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use gpui_tokio::Tokio;
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use nmd_app_core::MAX_CACHED_BACKGROUND_VIEWS;
 use nmd_base::FieldPatch;
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId, SubagentId, ToolCallId};
+use nmd_base::id::{ExternalChatId, ProviderId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
     BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
     PromptStopReason, PromptSubmission, SharedAgentClient, SubagentDelta, TranscriptEvent,
@@ -21,7 +20,7 @@ use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmd_chat::test_support::{
     ScriptedAgentClient, TestAgentClient, TurnScript, fn_client_factory, simple_client_factory,
 };
-use nmd_chat_ui::{MessageActionTarget, PreparedRow};
+use nmd_chat_ui::{ChatView, MessageActionTarget, PreparedRow};
 use nmd_protocol::chat::{
     ChatConfigOption, ChatPhase, ConfigSelectOption, PermissionOption, PermissionOptionType,
     PermissionPrompt, SubagentOperation, SubagentStatus, ToolCallType, TranscriptItem,
@@ -35,17 +34,33 @@ use nmd_storage::preferences::StatusBarItemId;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::sleep;
 
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, wait_for_runtime, wait_until,
+    pump_until, settle_background, wait_for_runtime, wait_until, wait_until_value,
 };
 use super::helpers::{
     ScriptedSubagentClient, ScriptedSubagentState, mock_capture_factory, mock_streaming_factory,
 };
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::views::composer_view::ComposerEvent;
+
+async fn wait_for_turn_footers(
+    visual_cx: &mut VisualTestContext,
+    chat_view: &Entity<ChatView>,
+    min_footers: usize,
+) -> bool {
+    wait_until(visual_cx, 120, 15, |vcx| {
+        chat_view.read_with(vcx, |pane, _| {
+            pane.rows()
+                .iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+                >= min_footers
+        })
+    })
+    .await
+}
 
 #[gpui::test]
 async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
@@ -88,31 +103,20 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     });
 
     // Wait for mock turn stream + TurnFooter diff summary to arrive in ChatView.
-    for _ in 0..50 {
-        visual_cx.run_until_parked();
-
-        let settled = view.read_with(visual_cx, |v, cx| {
-            let Some(pane) = v.workspace_view().read(cx).active_chat_view() else {
-                return false;
-            };
-
-            pane.read(cx)
-                .rows()
-                .iter()
-                .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-        });
-
-        if settled {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(15)).await;
-            })
-        });
-        let _ = wait.await;
-    }
+    pump_until(visual_cx, |vcx| {
+        view.read_with(vcx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|pane| {
+                    pane.read(cx)
+                        .rows()
+                        .iter()
+                        .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                })
+        })
+    })
+    .await;
 
     let has_expected_rows = view.read_with(visual_cx, |v, cx| {
         let pane = v
@@ -242,25 +246,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
             composer.submit_current(window, cx);
         });
 
-        for _ in 0..120 {
-            visual_cx.run_until_parked();
-
-            let footer_count = chat_view.read_with(visual_cx, |pane, _| {
-                pane.rows()
-                    .iter()
-                    .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                    .count()
-            });
-
-            if footer_count >= expected_footers {
-                break;
-            }
-
-            visual_cx
-                .background_executor
-                .timer(Duration::from_millis(15))
-                .await;
-        }
+        wait_for_turn_footers(visual_cx, &chat_view, expected_footers).await;
     }
 
     visual_cx.run_until_parked();
@@ -435,25 +421,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     assert!(submissions[0].text.ends_with("Try Option B instead"));
 
     // Wait for the follow-up turn to settle and verify ForkBoundary remains between turn 1 and turn 2.
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        let footer_count = forked_view.read_with(visual_cx, |pane, _| {
-            pane.rows()
-                .iter()
-                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                .count()
-        });
-
-        if footer_count >= 2 {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_for_turn_footers(visual_cx, &forked_view, 2).await;
 
     visual_cx.run_until_parked();
 
@@ -604,25 +572,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         composer.submit_current(window, cx);
     });
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        let footers = acp_view.read_with(visual_cx, |pane, _| {
-            pane.rows()
-                .iter()
-                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                .count()
-        });
-
-        if footers >= 1 {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    wait_for_turn_footers(visual_cx, &acp_view, 1).await;
 
     let acp_user_key = acp_view.read_with(visual_cx, |pane, _| {
         pane.rows()
@@ -643,13 +593,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         );
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(16))
-            .await;
-    }
+    settle_background(visual_cx, 20, 16).await;
 
     assert!(
         visual_cx.debug_bounds("user-rewind:turn-1").is_none(),
@@ -686,25 +630,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             composer.submit_current(window, cx);
         });
 
-        for _ in 0..120 {
-            visual_cx.run_until_parked();
-
-            let footers = chat_view.read_with(visual_cx, |pane, _| {
-                pane.rows()
-                    .iter()
-                    .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                    .count()
-            });
-
-            if footers >= expected_footers {
-                break;
-            }
-
-            visual_cx
-                .background_executor
-                .timer(Duration::from_millis(15))
-                .await;
-        }
+        wait_for_turn_footers(visual_cx, &chat_view, expected_footers).await;
     }
 
     let turn_2_user_key = chat_view.read_with(visual_cx, |pane, _| {
@@ -736,22 +662,13 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     click_debug_no_park(visual_cx, "confirm-ok:confirm-rewind-turn");
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if !rewinds.lock().is_empty()
-            && chat_view.read_with(visual_cx, |pane, _| {
+    wait_until(visual_cx, 120, 16, |vcx| {
+        !rewinds.lock().is_empty()
+            && chat_view.read_with(vcx, |pane, _| {
                 !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() < 2)
             })
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(16))
-            .await;
-    }
+    })
+    .await;
 
     let _ = chat;
     let captured_rewinds = rewinds.lock().clone();
@@ -1219,12 +1136,9 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     );
 
     click_debug_no_park(visual_cx, "trust-approve-btn");
-    let mut turn_1_done = false;
 
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        turn_1_done = view.read_with(visual_cx, |v, cx| {
+    let turn_1_done = wait_until(visual_cx, 120, 15, |vcx| {
+        view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
@@ -1236,17 +1150,9 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
                             .iter()
                             .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
                 })
-        });
-
-        if turn_1_done {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+        })
+    })
+    .await;
 
     assert!(turn_1_done, "first turn must finish and return to Ready");
 
@@ -1425,27 +1331,15 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         composer.set_draft_text("/import", window, cx);
         composer.submit_current(window, cx);
     });
-    let mut scanned = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
-            .debug_bounds("external-session-row:claude-ext-1")
+    let scanned = wait_until(visual_cx, 80, 15, |vcx| {
+        vcx.debug_bounds("external-session-row:claude-ext-1")
             .is_some()
-            && visual_cx
+            && vcx
                 .debug_bounds("external-session-row:codex-ext-1")
                 .is_some()
-        {
-            scanned = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     assert!(
         visual_cx
@@ -1494,12 +1388,9 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     .await;
 
     click_debug_no_park(visual_cx, "external-sessions-primary-action-btn");
-    let mut imported_claude_id: Option<ChatId> = None;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        imported_claude_id = bridge
+    let claude_chat_id = wait_until_value(visual_cx, 80, 15, || async {
+        bridge
             .list_workspace_chat_history(&ws.id)
             .await
             .expect("list workspace history")
@@ -1512,20 +1403,10 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                     "newly imported external session must be saved as Closed"
                 );
                 c.chat_id
-            });
-
-        if imported_claude_id.is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    let claude_chat_id =
-        imported_claude_id.expect("claude-ext-1 must be imported into SQLite history");
+            })
+    })
+    .await
+    .expect("claude-ext-1 must be imported into SQLite history");
 
     assert!(
         store.read_with(visual_cx, |s, _| {
@@ -1542,36 +1423,20 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     );
 
     // 4. Batch import remaining Codex session via Import All button.
-    let mut batch_ready = false;
-
-    for _ in 0..60 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
-            .debug_bounds("external-sessions-import-all-btn")
+    let batch_ready = wait_until(visual_cx, 60, 15, |vcx| {
+        vcx.debug_bounds("external-sessions-import-all-btn")
             .is_some()
-        {
-            batch_ready = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     assert!(
         batch_ready,
         "Import All button must be visible for remaining codex session"
     );
     click_debug_no_park(visual_cx, "external-sessions-import-all-btn");
-    let mut imported_codex_id: Option<ChatId> = None;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        imported_codex_id = bridge
+    let codex_chat_id = wait_until_value(visual_cx, 80, 15, || async {
+        bridge
             .list_workspace_chat_history(&ws.id)
             .await
             .expect("list workspace history")
@@ -1584,28 +1449,17 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                     "batch-imported external session must be saved as Closed"
                 );
                 c.chat_id
-            });
-
-        if imported_codex_id.is_some()
-            && visual_cx
-                .debug_bounds("external-sessions-import-all-btn")
-                .is_none()
-        {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
-
-    let codex_chat_id = imported_codex_id.expect("codex-ext-1 must be batch-imported");
+            })
+    })
+    .await
+    .expect("codex-ext-1 must be batch-imported");
 
     assert!(
-        visual_cx
-            .debug_bounds("external-sessions-import-all-btn")
-            .is_none(),
+        wait_until(visual_cx, 80, 15, |vcx| {
+            vcx.debug_bounds("external-sessions-import-all-btn")
+                .is_none()
+        })
+        .await,
         "Import All button must hide once all workspace sessions are imported"
     );
     assert!(
@@ -1622,54 +1476,30 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         .update(visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
         .expect("delete imported codex chat");
     click_debug_no_park(visual_cx, "external-sessions-refresh-btn");
-    let mut tombstone_visible = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
-            .debug_bounds("external-sessions-clear-deleted-btn")
+    let tombstone_visible = wait_until(visual_cx, 80, 15, |vcx| {
+        vcx.debug_bounds("external-sessions-clear-deleted-btn")
             .is_some()
-            && visual_cx
+            && vcx
                 .debug_bounds("external-sessions-import-all-btn")
                 .is_none()
-        {
-            tombstone_visible = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     assert!(
         tombstone_visible,
         "deleted imported session must be tombstoned (excluded from Import All) and show Clear Deleted button"
     );
     click_debug_no_park(visual_cx, "external-sessions-clear-deleted-btn");
-    let mut codex_restored = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx
-            .debug_bounds("external-sessions-clear-deleted-btn")
+    let codex_restored = wait_until(visual_cx, 80, 15, |vcx| {
+        vcx.debug_bounds("external-sessions-clear-deleted-btn")
             .is_none()
-            && visual_cx
+            && vcx
                 .debug_bounds("external-sessions-import-all-btn")
                 .is_some()
-        {
-            codex_restored = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    })
+    .await;
 
     assert!(
         codex_restored,
@@ -1788,13 +1618,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         ws.trigger_external_sync_check_for_test(cx);
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    settle_background(visual_cx, 20, 10).await;
 
     assert!(
         visual_cx.debug_bounds("external-sync-banner").is_none(),
@@ -1814,21 +1638,11 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     store.update(visual_cx, |store, cx| {
         store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
-    let mut banner_appeared = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("external-sync-banner").is_some() {
-            banner_appeared = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    let banner_appeared = wait_until(visual_cx, 80, 15, |vcx| {
+        vcx.debug_bounds("external-sync-banner").is_some()
+    })
+    .await;
 
     assert!(
         banner_appeared,
@@ -1930,33 +1744,20 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     ws_view.update(visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
     });
-    let mut banner_reappeared = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("external-sync-banner").is_some() {
-            banner_reappeared = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+    let banner_reappeared = wait_until(visual_cx, 80, 15, |vcx| {
+        vcx.debug_bounds("external-sync-banner").is_some()
+    })
+    .await;
 
     assert!(
         banner_reappeared,
         "newer external write must supersede dismissed watermark and show banner again"
     );
     click_debug_no_park(visual_cx, "external-sync-reload-btn");
-    let mut reloaded_rendered = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-
-        let texts: Vec<String> = view.read_with(visual_cx, |v, cx| {
+    let reloaded_rendered = wait_until(visual_cx, 80, 15, |vcx| {
+        let texts: Vec<String> = view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
@@ -1976,20 +1777,12 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
                 .unwrap_or_default()
         });
 
-        if texts
+        texts
             .iter()
             .any(|text| text.contains("Final hot-reloaded external message."))
-            && visual_cx.debug_bounds("external-sync-banner").is_none()
-        {
-            reloaded_rendered = true;
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+            && vcx.debug_bounds("external-sync-banner").is_none()
+    })
+    .await;
 
     assert!(
         reloaded_rendered,
@@ -3107,13 +2900,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         store.update_prefs(|p| p.monitor_external_session_changes = Some(true), cx);
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    settle_background(visual_cx, 20, 10).await;
 
     assert!(
         visual_cx.debug_bounds("external-sync-banner").is_none(),
@@ -3152,13 +2939,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         ws.trigger_external_sync_check_for_test(cx);
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    settle_background(visual_cx, 20, 10).await;
 
     assert!(
         visual_cx.debug_bounds("external-sync-banner").is_none(),
@@ -3228,13 +3009,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         ws.trigger_external_sync_check_for_test(cx);
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    settle_background(visual_cx, 20, 10).await;
 
     assert!(
         visual_cx.debug_bounds("external-sync-banner").is_none(),

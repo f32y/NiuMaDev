@@ -35,7 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::test_support::{
     click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, selector_str, wait_for_runtime, wait_until,
+    pump_until, selector_str, settle_background, wait_for_runtime, wait_until,
 };
 use super::helpers::{TINY_PNG, mock_capture_factory};
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -229,19 +229,11 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 1);
     visual_cx.simulate_keystrokes("escape");
 
-    for _ in 0..30 {
-        visual_cx.run_until_parked();
-        let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
-
-        if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(20))
-            .await;
-    }
+    wait_until(visual_cx, 30, 20, |vcx| {
+        let overlays = view.read_with(vcx, |v, _| v.overlays().clone());
+        !overlays.read_with(vcx, |o, _| o.is_image_lightbox_mounted())
+    })
+    .await;
 
     click_debug(visual_cx, "composer-remove-att:0");
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
@@ -2319,13 +2311,7 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
         composer.clear_draft(window, cx);
     });
 
-    for _ in 0..20 {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
+    settle_background(visual_cx, 20, 10).await;
 
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.attachments_len()),

@@ -29,11 +29,8 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::test_support::{
-    AppTestHarness, click_debug, click_debug_no_park, init_test_app, mount_main_view,
-    mount_main_view_raw, wait_for_runtime, wait_until,
-};
-use crate::app_runtime::{AppRuntime, now_ms};
+use super::super::test_support::{AppTestHarness, click_debug_no_park, wait_until};
+use crate::app_runtime::now_ms;
 use crate::views::composer_view::{ComposerEvent, ComposerSessionState, is_queued_item_expandable};
 
 struct RecordingPrestartClient {
@@ -186,9 +183,6 @@ impl TestAgentClient for RecordingPrestartClient {
 async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_working(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let workspace_dir = temp_dir.path().join("prestart-repo");
-    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
     let call_log = Arc::new(Mutex::new(Vec::new()));
     let (release_tx, release_rx) = oneshot::channel::<()>();
 
@@ -231,20 +225,15 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         turn_release: Arc::clone(&turn_release_for_factory),
         options: Arc::new(Mutex::new(live_initial_options.clone())),
     });
-    let bridge = AppRuntime::open_in_memory_with_factory(temp_dir.path(), Some(factory))
-        .expect("open bridge with recording factory");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
+    let mut h = AppTestHarness::builder().with_factory(factory).mount(cx);
+    let workspace_dir = h.temp_dir.path().join("prestart-repo");
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+    h.wait_ready().await;
 
-    let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
-        (
-            main_view.state().clone(),
-            main_view.workspace_view().read(cx).composer_view().clone(),
-        )
-    });
+    let store = h.store();
+    let composer = h.composer();
 
-    let ws_id = store.update(visual_cx, |s, cx| {
+    let ws_id = store.update(h.visual_cx, |s, cx| {
         s.set_provider_discovered_models(
             ProviderId::from("claude"),
             vec![
@@ -310,25 +299,25 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     });
 
     let chat_id = store
-        .update(visual_cx, |s, cx| {
+        .update(h.visual_cx, |s, cx| {
             s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
                 .expect("create new chat")
         })
         .chat_id;
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Before the provider launches, both Mode (with Full access) and Model selectors render immediately.
-    assert!(!bridge.is_chat_live(&chat_id));
-    let mode_bounds = visual_cx
-        .debug_bounds("composer-cfg-mode")
+    assert!(!h.runtime.is_chat_live(&chat_id));
+    let mode_bounds = h
+        .bounds("composer-cfg-mode")
         .expect("permission mode selector must render immediately on new chat");
-    let model_bounds = visual_cx
-        .debug_bounds("composer-model-select")
+    let model_bounds = h
+        .bounds("composer-model-select")
         .expect("model selector must render immediately on new chat");
     assert!(mode_bounds.origin.x < model_bounds.origin.x);
 
-    let has_full_access = composer.read_with(visual_cx, |c, _| {
+    let has_full_access = composer.read_with(h.visual_cx, |c, _| {
         c.session_config_options()
             .iter()
             .find(|opt| opt.id == "mode")
@@ -345,7 +334,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     );
 
     // Pre-start Mode, Model, and Effort selections update composer state without launching the provider.
-    composer.update(visual_cx, |_composer, cx| {
+    composer.update(h.visual_cx, |_composer, cx| {
         cx.emit(ComposerEvent::SetMode("plan".to_string()));
         cx.emit(ComposerEvent::SetConfigOption {
             config_id: "model".to_string(),
@@ -357,13 +346,13 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         });
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert!(
         call_log.lock().is_empty(),
         "provider must not be started just from queuing pre-start options"
     );
 
-    let queued_snapshot: Vec<(String, String)> = composer.read_with(visual_cx, |c, _| {
+    let queued_snapshot: Vec<(String, String)> = composer.read_with(h.visual_cx, |c, _| {
         c.session_config_options()
             .iter()
             .map(|opt| (opt.id.clone(), opt.current_value.clone()))
@@ -374,7 +363,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     assert!(queued_snapshot.contains(&("thought_level".to_string(), "max".to_string())));
 
     // First prompt starts the provider, flushes queued options in order, then sends the prompt.
-    composer.update(visual_cx, |_composer, cx| {
+    composer.update(h.visual_cx, |_composer, cx| {
         cx.emit(ComposerEvent::SubmitPrompt {
             text: "hello".to_string(),
             attachments: Vec::new(),
@@ -383,7 +372,7 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         });
     });
 
-    wait_until(visual_cx, 80, 10, |_visual_cx| {
+    wait_until(h.visual_cx, 80, 10, |_visual_cx| {
         call_log
             .lock()
             .iter()
@@ -403,44 +392,37 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     );
 
     // While a turn is active, Mode dropdown clicks and runtime set_mode calls are blocked.
-    for _ in 0..40 {
-        visual_cx.run_until_parked();
-        let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
+    wait_until(h.visual_cx, 40, 10, |vcx| {
+        store.read_with(vcx, |s, _| s.active_chat().map(|chat| chat.phase))
+            == Some(ChatPhase::Prompting)
+    })
+    .await;
 
-        if phase == Some(ChatPhase::Prompting) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
-
-    let working_mode_bounds = visual_cx
-        .debug_bounds("composer-cfg-mode")
+    let working_mode_bounds = h
+        .bounds("composer-cfg-mode")
         .expect("mode selector remains visible while disabled");
 
-    visual_cx.simulate_mouse_down(
+    h.visual_cx.simulate_mouse_down(
         working_mode_bounds.center(),
         MouseButton::Left,
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_up(
+    h.visual_cx.simulate_mouse_up(
         working_mode_bounds.center(),
         MouseButton::Left,
         Modifiers::none(),
     );
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert!(
-        !composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
+        !composer.read_with(h.visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
         "permission mode dropdown must stay closed while agent is working"
     );
-    let live_runtime = bridge.chat_runtime().expect("live runtime");
+    let live_runtime = h.runtime.chat_runtime().expect("live runtime");
 
-    let busy_set_mode_result = visual_cx
+    let busy_set_mode_result = h
+        .visual_cx
         .update(|_window, cx| {
             let rt = live_runtime.clone();
             let id = chat_id.clone();
@@ -460,39 +442,31 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
     // Releasing the turn restores Ready state and unlocks the Mode selector again.
     let _ = release_tx.send(());
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-        let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
+    wait_until(h.visual_cx, 80, 10, |vcx| {
+        store.read_with(vcx, |s, _| s.active_chat().map(|chat| chat.phase))
+            == Some(ChatPhase::Ready)
+    })
+    .await;
 
-        if phase == Some(ChatPhase::Ready) {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(10))
-            .await;
-    }
-
-    let ready_mode_bounds = visual_cx
-        .debug_bounds("composer-cfg-mode")
+    let ready_mode_bounds = h
+        .bounds("composer-cfg-mode")
         .expect("mode selector after turn completion");
 
-    visual_cx.simulate_mouse_down(
+    h.visual_cx.simulate_mouse_down(
         ready_mode_bounds.center(),
         MouseButton::Left,
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_up(
+    h.visual_cx.simulate_mouse_up(
         ready_mode_bounds.center(),
         MouseButton::Left,
         Modifiers::none(),
     );
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert!(
-        composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
+        composer.read_with(h.visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
         "permission mode dropdown must unlock after turn completes"
     );
 }
@@ -896,40 +870,19 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
 
 #[gpui::test]
 async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mut TestAppContext) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
     let project_dir = TempDir::new().expect("project dir");
-    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+    let mut h = AppTestHarness::builder().raw().mount(cx);
+    h.wait_ready().await;
+    let store = h.store();
 
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let (ws, chat) = h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("QueueInteractions"),
+        None,
+        Some("Queue Test"),
+    );
 
-    let ws = store.update(visual_cx, |store, cx| {
-        store
-            .add_workspace(
-                project_dir.path().to_string_lossy().to_string(),
-                Some("QueueInteractions".to_string()),
-                cx,
-            )
-            .expect("add workspace")
-    });
-
-    let chat = store.update(visual_cx, |store, cx| {
-        store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Queue Test".to_string()),
-                cx,
-            )
-            .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
+    let composer = h.composer();
     let captured_moves: Arc<Mutex<Vec<(String, isize)>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_submits: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_steers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -938,7 +891,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     let submits_clone = Arc::clone(&captured_submits);
     let steers_clone = Arc::clone(&captured_steers);
 
-    let _sub = visual_cx.update(|_window, cx| {
+    let _sub = h.visual_cx.update(|_window, cx| {
         cx.subscribe(&composer, move |_composer, event, _cx| match event {
             ComposerEvent::MoveQueuedPrompt { item_id, delta } => {
                 moves_clone.lock().push((item_id.clone(), *delta));
@@ -956,7 +909,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     let long_multiline = "Line 1: review the parser edge cases carefully\nLine 2: also inspect the error recovery table and add regression tests for empty blocks";
     assert!(is_queued_item_expandable(long_multiline));
     assert!(!is_queued_item_expandable("short queued prompt"));
-    let provider_id = store.read_with(visual_cx, |s, _| {
+    let provider_id = store.read_with(h.visual_cx, |s, _| {
         s.providers().first().expect("provider").id.clone()
     });
 
@@ -994,7 +947,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         ..ViewSlots::default()
     };
 
-    composer.update(visual_cx, |composer, cx| {
+    composer.update(h.visual_cx, |composer, cx| {
         composer.sync_session(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
@@ -1009,75 +962,78 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // 1. Drag handles appear when queue has >1 items; expand toggle only appears on long/multiline row.
-    assert!(visual_cx.debug_bounds("queued-drag-handle:0").is_some());
-    assert!(visual_cx.debug_bounds("queued-expand:0").is_some());
-    assert!(visual_cx.debug_bounds("queued-expand:1").is_none());
-    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
-    let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
-    click_debug(visual_cx, "queued-expand:0");
-    assert!(composer.read_with(visual_cx, |c, cx| {
+    assert!(h.bounds("queued-drag-handle:0").is_some());
+    assert!(h.bounds("queued-expand:0").is_some());
+    assert!(h.bounds("queued-expand:1").is_none());
+    assert!(h.bounds("queued-expanded-body:0").is_none());
+    let collapsed_height = composer.read_with(h.visual_cx, |c, cx| c.desired_height(cx));
+    h.click("queued-expand:0");
+    assert!(composer.read_with(h.visual_cx, |c, cx| {
         c.queued_panel().read(cx).is_expanded("q1")
     }));
-    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
+    assert!(h.bounds("queued-expanded-body:0").is_some());
 
-    let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+    let expanded_height = composer.read_with(h.visual_cx, |c, cx| c.desired_height(cx));
     assert!(
         expanded_height > collapsed_height,
         "expanding a multiline queued row must grow composer height"
     );
 
-    click_debug(visual_cx, "queued-expand:0");
-    assert!(!composer.read_with(visual_cx, |c, cx| {
+    h.click("queued-expand:0");
+    assert!(!composer.read_with(h.visual_cx, |c, cx| {
         c.queued_panel().read(cx).is_expanded("q1")
     }));
-    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
+    assert!(h.bounds("queued-expanded-body:0").is_none());
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.desired_height(cx)),
+        composer.read_with(h.visual_cx, |c, cx| c.desired_height(cx)),
         collapsed_height
     );
 
     // 2. Drag-and-drop reorder emits exact delta from source to target index.
-    composer.update(visual_cx, |composer, cx| {
+    composer.update(h.visual_cx, |composer, cx| {
         composer.queued_panel().update(cx, |panel, cx| {
             panel.handle_drop("q1", 2, cx);
             panel.handle_drop("q3", 0, cx);
         });
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
     assert_eq!(
         captured_moves.lock().as_slice(),
         &[("q1".to_string(), 2), ("q3".to_string(), -2)]
     );
 
     // 3. Pressing Up on empty composer edits the last queued prompt.
-    composer.update_in(visual_cx, |composer, window, cx| {
+    composer.update_in(h.visual_cx, |composer, window, cx| {
         composer.set_draft_text("", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("up");
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        composer.read_with(visual_cx, |c, _| c
+        composer.read_with(h.visual_cx, |c, _| c
             .editing_queued_id_for_test()
             .map(str::to_string)),
         Some("q3".to_string())
     );
     assert_eq!(
-        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
         "last queued prompt"
     );
 
     // Escape cancels queued edit and restores empty draft.
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
-    assert!(composer.read_with(visual_cx, |c, _| c.editing_queued_id_for_test().is_none()));
-    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
+    assert!(composer.read_with(h.visual_cx, |c, _| c.editing_queued_id_for_test().is_none()));
+    assert_eq!(
+        composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
+        ""
+    );
 
     // 4. Mod+Shift+Enter toggles opposite busy submit behavior (Queue <-> Steer) and steers #1 when empty.
     let alt_submit_keystroke = if cfg!(target_os = "macos") {
@@ -1086,7 +1042,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         "ctrl-shift-enter"
     };
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.patch_preferences(
             AppPreferencesPatch {
                 busy_submit_behavior: Some(BusySubmitBehavior::Queue),
@@ -1096,16 +1052,16 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         );
     });
 
-    composer.update_in(visual_cx, |composer, window, cx| {
+    composer.update_in(h.visual_cx, |composer, window, cx| {
         composer.set_draft_text("urgent interrupt", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
 
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes(alt_submit_keystroke);
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    h.visual_cx.run_until_parked();
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.patch_preferences(
             AppPreferencesPatch {
                 busy_submit_behavior: Some(BusySubmitBehavior::Steer),
@@ -1115,13 +1071,13 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         );
     });
 
-    composer.update_in(visual_cx, |composer, window, cx| {
+    composer.update_in(h.visual_cx, |composer, window, cx| {
         composer.set_draft_text("queue instead of steer", window, cx);
         window.focus(&composer.input_focus_handle(cx), cx);
     });
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes(alt_submit_keystroke);
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
         captured_submits.lock().as_slice(),
@@ -1131,7 +1087,7 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         ]
     );
 
-    composer.update_in(visual_cx, |composer, window, cx| {
+    composer.update_in(h.visual_cx, |composer, window, cx| {
         composer.sync_session(
             ComposerSessionState::from_slots(
                 Some(ws.clone()),
@@ -1149,8 +1105,8 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
         window.focus(&composer.input_focus_handle(cx), cx);
     });
 
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes(alt_submit_keystroke);
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    h.visual_cx.run_until_parked();
     assert_eq!(captured_steers.lock().as_slice(), &["q1".to_string()]);
 }

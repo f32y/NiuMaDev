@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use gpui::{
-    Entity, Focusable, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource,
-    TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
+    Entity, Focusable, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
@@ -24,9 +24,7 @@ use nmd_ui::{ActiveTheme, OverlayMotion, set_system_font_catalog};
 use tempfile::TempDir;
 
 use super::super::settings_dialog::{SettingsDialog, SettingsSection};
-use super::super::test_support::{
-    AppTestHarness, click_debug, init_test_app, mount_main_view, pump_until,
-};
+use super::super::test_support::{AppTestHarness, init_test_app, mount_main_view, pump_until};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::ActiveSurface;
 use crate::shortcuts::{ACTION_NAV_QUICK_SEARCH, ActiveShortcuts};
@@ -51,33 +49,21 @@ fn open_settings_section(
 
 #[gpui::test]
 async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (
-            main_view.state().clone(),
-            main_view.overlays().clone(),
-            main_view.settings_dialog(cx),
-        )
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::disk(cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::General);
 
     // Opening Settings as a modal must not replace the workspace surface or pollute nav history.
     assert_eq!(
-        view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx)),
+        h.view
+            .read_with(h.visual_cx, |main_view, cx| main_view.active_surface(cx)),
         ActiveSurface::Workspace
     );
-    assert!(!store.read_with(visual_cx, |store, _| store.can_go_back()));
+    assert!(!store.read_with(h.visual_cx, |store, _| store.can_go_back()));
 
-    let modal_bounds = visual_cx
-        .debug_bounds("modal-card:settings-modal")
+    let modal_bounds = h
+        .bounds("modal-card:settings-modal")
         .expect("settings modal card should render");
 
     assert!(
@@ -89,21 +75,19 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         "settings modal should render at full modal height, got {modal_bounds:?}"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-codex-merge-skills")
-            .is_some(),
+        h.bounds("settings-codex-merge-skills").is_some(),
         "Codex slash skill merge toggle should render under General"
     );
 
-    settings_dialog.update(visual_cx, |dialog, cx| {
+    settings_dialog.update(h.visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Appearance, cx);
     });
-    visual_cx.run_until_parked();
-    let accent_row_bounds = visual_cx
-        .debug_bounds("settings-accent-row")
+    h.visual_cx.run_until_parked();
+    let accent_row_bounds = h
+        .bounds("settings-accent-row")
         .expect("accent row should render in Appearance");
-    let accent_select_bounds = visual_cx
-        .debug_bounds("settings-accent-select")
+    let accent_select_bounds = h
+        .bounds("settings-accent-select")
         .expect("accent color dropdown should render in Appearance");
 
     assert!(
@@ -119,18 +103,17 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     let select_y_before = f32::from(accent_select_bounds.origin.y);
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(
             |p| p.accent_color = FieldPatch::Set("#8B5CF6".to_string()),
             cx,
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     let select_y_after = f32::from(
-        visual_cx
-            .debug_bounds("settings-accent-select")
+        h.bounds("settings-accent-select")
             .expect("accent dropdown after custom accent")
             .origin
             .y,
@@ -142,13 +125,13 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     );
 
     assert!(
-        !store.read_with(visual_cx, |s, _| {
+        !store.read_with(h.visual_cx, |s, _| {
             s.preferences().monitor_external_session_changes
         }),
         "external session change monitoring must default to off"
     );
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.patch_preferences(
             AppPreferencesPatch {
                 auto_pre_trust_workspaces: Some(false),
@@ -163,17 +146,15 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         );
     });
 
-    overlays.update(visual_cx, |overlays, cx| {
+    overlays.update(h.visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
-    visual_cx.run_until_parked();
-    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
-    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()));
-    view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone())
-        .flush_db()
-        .await;
+    h.visual_cx.run_until_parked();
+    assert!(!overlays.read_with(h.visual_cx, |overlays, _| overlays.is_settings_open()));
+    assert!(!overlays.read_with(h.visual_cx, |overlays, _| overlays.is_settings_mounted()));
+    h.runtime.flush_db().await;
 
-    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let reopened = AppRuntime::open_at(h.temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
     let prefs = hydrated.persisted_app_state.preferences;
     assert!(!prefs.auto_pre_trust_workspaces);
@@ -249,58 +230,41 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
 
 #[gpui::test]
 async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (main_view.overlays().clone(), main_view.settings_dialog(cx))
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::new(cx);
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::General);
 
     assert!(
-        visual_cx.debug_bounds("settings-nav-group:Agent").is_some(),
+        h.bounds("settings-nav-group:Agent").is_some(),
         "Settings sidebar must render the Agent group header"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-nav-item:Providers")
-            .is_some(),
+        h.bounds("settings-nav-item:Providers").is_some(),
         "Settings sidebar must render the Providers sub-item under Agent"
     );
 
-    settings_dialog.update(visual_cx, |dialog, cx| {
+    settings_dialog.update(h.visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Providers, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert!(
-        visual_cx.debug_bounds("settings-providers-panel").is_some(),
+        h.bounds("settings-providers-panel").is_some(),
         "Providers section must render full-bleed master-detail panel"
     );
-    assert!(
-        visual_cx
-            .debug_bounds("provider-rail-row:antigravity")
-            .is_some()
-    );
-    assert!(visual_cx.debug_bounds("provider-rail-row:claude").is_some());
-    assert!(visual_cx.debug_bounds("provider-rail-row:codex").is_some());
-    assert!(visual_cx.debug_bounds("provider-rail-row:dsh").is_some());
-    assert!(visual_cx.debug_bounds("provider-rail-global-env").is_some());
+    assert!(h.bounds("provider-rail-row:antigravity").is_some());
+    assert!(h.bounds("provider-rail-row:claude").is_some());
+    assert!(h.bounds("provider-rail-row:codex").is_some());
+    assert!(h.bounds("provider-rail-row:dsh").is_some());
+    assert!(h.bounds("provider-rail-global-env").is_some());
 
     // Select Claude Code (two-word name) and verify the detail title stays strictly single-line.
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
-    panel.update(visual_cx, |panel, cx| {
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
-    visual_cx.run_until_parked();
-    let title_bounds = visual_cx
-        .debug_bounds("provider-detail-title")
+    h.visual_cx.run_until_parked();
+    let title_bounds = h
+        .bounds("provider-detail-title")
         .expect("provider detail title must render");
 
     assert!(
@@ -311,9 +275,9 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     // Seed discovered models and verify merged single-row default selectors, compact row height,
     // and editing a model's display name and ID via the edit modal.
-    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
+    let store = h.store();
 
-    store.update(visual_cx, |s, cx| {
+    store.update(h.visual_cx, |s, cx| {
         s.set_provider_discovered_models(
             ProviderId::from("claude"),
             vec![
@@ -336,23 +300,23 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
         );
     });
 
-    visual_cx.run_until_parked();
-    let model_sel_bounds = visual_cx
-        .debug_bounds("provider-default-model")
+    h.visual_cx.run_until_parked();
+    let model_sel_bounds = h
+        .bounds("provider-default-model")
         .expect("default model select");
-    let effort_sel_bounds = visual_cx
-        .debug_bounds("provider-default-effort")
+    let effort_sel_bounds = h
+        .bounds("provider-default-effort")
         .expect("default effort select");
     assert!(
         (model_sel_bounds.center().y - effort_sel_bounds.center().y).abs() <= px(4.0),
         "default model and default effort selectors must be on the same horizontal row"
     );
 
-    let sonnet_initial = visual_cx
-        .debug_bounds("provider-model-row:claude-sonnet-4")
+    let sonnet_initial = h
+        .bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet model row");
-    let opus_initial = visual_cx
-        .debug_bounds("provider-model-row:claude-opus-4")
+    let opus_initial = h
+        .bounds("provider-model-row:claude-opus-4")
         .expect("opus model row");
 
     assert!(
@@ -365,23 +329,23 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     // Scroll the detail pane so the model list rows sit inside the visible scroll viewport
     // before simulating drag-and-drop and click interactions.
     let scroll_shift = (sonnet_initial.origin.y - px(260.0)).max(px(0.0));
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.scroll_detail_to_offset_for_test(-scroll_shift, cx);
     });
-    visual_cx.run_until_parked();
-    let sonnet_row = visual_cx
-        .debug_bounds("provider-model-row:claude-sonnet-4")
+    h.visual_cx.run_until_parked();
+    let sonnet_row = h
+        .bounds("provider-model-row:claude-sonnet-4")
         .expect("visible sonnet model row");
-    let opus_row = visual_cx
-        .debug_bounds("provider-model-row:claude-opus-4")
+    let opus_row = h
+        .bounds("provider-model-row:claude-opus-4")
         .expect("visible opus model row");
 
     // Verify the Hide button sits to the right of the Edit button (last button on the row).
-    let sonnet_edit_btn = visual_cx
-        .debug_bounds("model-edit-claude-sonnet-4")
+    let sonnet_edit_btn = h
+        .bounds("model-edit-claude-sonnet-4")
         .expect("sonnet edit button");
-    let sonnet_hide_btn = visual_cx
-        .debug_bounds("model-hide-claude-sonnet-4")
+    let sonnet_hide_btn = h
+        .bounds("model-hide-claude-sonnet-4")
         .expect("sonnet hide button");
     assert!(
         sonnet_hide_btn.origin.x > sonnet_edit_btn.origin.x,
@@ -389,27 +353,30 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     );
 
     // Drag claude-sonnet-4 down onto claude-opus-4 to reorder.
-    visual_cx.simulate_mouse_down(sonnet_row.center(), MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_down(sonnet_row.center(), MouseButton::Left, Modifiers::none());
 
-    visual_cx.simulate_mouse_move(
+    h.visual_cx.simulate_mouse_move(
         point(sonnet_row.center().x, sonnet_row.center().y + px(12.0)),
         Some(MouseButton::Left),
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_move(
+    h.visual_cx.simulate_mouse_move(
         opus_row.center(),
         Some(MouseButton::Left),
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_up(opus_row.center(), MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-    let sonnet_after = visual_cx
-        .debug_bounds("provider-model-row:claude-sonnet-4")
+    h.visual_cx
+        .simulate_mouse_up(opus_row.center(), MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
+
+    let sonnet_after = h
+        .bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet row after drag");
-    let opus_after = visual_cx
-        .debug_bounds("provider-model-row:claude-opus-4")
+    let opus_after = h
+        .bounds("provider-model-row:claude-opus-4")
         .expect("opus row after drag");
     assert!(
         opus_after.center().y < sonnet_after.center().y,
@@ -418,12 +385,12 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     // Click Hide on claude-opus-4 and confirm it stays in-place (above claude-sonnet-4)
     // instead of jumping into a separate Hidden section below.
-    click_debug(visual_cx, "model-hide-claude-opus-4");
-    let opus_hidden_bounds = visual_cx
-        .debug_bounds("provider-model-row:claude-opus-4")
+    h.click("model-hide-claude-opus-4");
+    let opus_hidden_bounds = h
+        .bounds("provider-model-row:claude-opus-4")
         .expect("hidden opus row stays rendered");
-    let sonnet_after_hide = visual_cx
-        .debug_bounds("provider-model-row:claude-sonnet-4")
+    let sonnet_after_hide = h
+        .bounds("provider-model-row:claude-sonnet-4")
         .expect("sonnet row after hiding opus");
     assert!(
         opus_hidden_bounds.center().y < sonnet_after_hide.center().y,
@@ -432,25 +399,23 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 
     // Verify Save, Revert, and Allow-bypass controls have been removed.
     assert!(
-        visual_cx.debug_bounds("provider-save-btn").is_none(),
+        h.bounds("provider-save-btn").is_none(),
         "Save button must be removed"
     );
     assert!(
-        visual_cx.debug_bounds("provider-revert-btn").is_none(),
+        h.bounds("provider-revert-btn").is_none(),
         "Revert button must be removed"
     );
     assert!(
-        visual_cx.debug_bounds("provider-allow-bypass").is_none(),
+        h.bounds("provider-allow-bypass").is_none(),
         "Allow bypass toggle must be removed"
     );
     assert!(
-        visual_cx
-            .debug_bounds("provider-default-permission")
-            .is_some(),
+        h.bounds("provider-default-permission").is_some(),
         "Default permission selector must render in Providers settings"
     );
 
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.edit_model_via_modal_for_test(
             "claude-sonnet-4",
             "Sonnet Custom",
@@ -460,7 +425,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
                 s.provider_by_id(&ProviderId::from("claude"))
                     .and_then(|p| p.models.as_ref())
@@ -475,7 +440,7 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
         "custom model edit should persist to store"
     );
 
-    let claude_models = store.read_with(visual_cx, |s, _| {
+    let claude_models = store.read_with(h.visual_cx, |s, _| {
         s.provider_by_id(&ProviderId::from("claude"))
             .and_then(|p| p.models.clone())
             .expect("claude model settings persisted immediately")
@@ -511,57 +476,39 @@ async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut T
 async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (main_view.overlays().clone(), main_view.settings_dialog(cx))
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
-        dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test(cx)
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::disk(cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
+    h.visual_cx.run_until_parked();
 
     // 1. Create a custom ACP provider via wizard.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.create_acp_provider_for_test("gemini-cli", "My Gemini", cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .providers()
-                    .iter()
-                    .any(|p| p.name == "My Gemini")
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.providers().iter().any(|p| p.name == "My Gemini")
             })
         })
         .await,
         "custom ACP provider must be persisted"
     );
 
-    let created_id = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .providers()
-            .iter()
-            .find(|p| p.name == "My Gemini")
-            .map(|p| p.id.clone())
-    });
-    let created_id = created_id.expect("custom ACP provider must be persisted");
+    let created_id = store
+        .read_with(h.visual_cx, |s, _| {
+            s.providers()
+                .iter()
+                .find(|p| p.name == "My Gemini")
+                .map(|p| p.id.clone())
+        })
+        .expect("custom ACP provider must be persisted");
 
     // 2. Import .env variables (discrete modal action) and verify immediate persistence + redaction.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(created_id.clone(), cx);
         panel.import_dotenv_for_test(
             "export GEMINI_API_KEY=\"sk-gem-secret\"\nHTTP_PROXY=http://127.0.0.1:7890",
@@ -570,12 +517,9 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .provider_by_id(&created_id)
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&created_id)
                     .is_some_and(|p| p.env.iter().any(|entry| entry.name == "GEMINI_API_KEY"))
             })
         })
@@ -584,11 +528,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     // Verify client-side state receives redacted secret immediately without manual Save.
-    let saved_provider = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&created_id)
+    let saved_provider = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&created_id)
             .cloned()
             .expect("provider present")
     });
@@ -604,18 +545,14 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     // 3. Edit a text input (command) and verify it stays deferred until switching provider,
     //    then auto-saves on provider switch while preserving existing encrypted ciphertext.
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_binary_path_input_for_test("gemini-custom-cmd", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_binary_path_input_for_test("gemini-custom-cmd", window, cx);
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    let before_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
-        match &main_view
-            .state()
-            .read(cx)
+    let before_switch_cmd = store.read_with(h.visual_cx, |s, _| {
+        match &s
             .provider_by_id(&created_id)
             .expect("provider present")
             .options
@@ -629,19 +566,15 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         before_switch_cmd, "gemini-custom-cmd",
         "text input edits must stay deferred while typing"
     );
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
                 matches!(
-                    main_view
-                        .state()
-                        .read(cx)
-                        .provider_by_id(&created_id)
-                        .map(|p| &p.options),
+                    s.provider_by_id(&created_id).map(|p| &p.options),
                     Some(ProviderOptions::Acp(opts)) if opts.command == "gemini-custom-cmd"
                 )
             })
@@ -650,10 +583,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         "switching to another provider must auto-save pending text edits"
     );
 
-    let after_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
-        match &main_view
-            .state()
-            .read(cx)
+    let after_switch_cmd = store.read_with(h.visual_cx, |s, _| {
+        match &s
             .provider_by_id(&created_id)
             .expect("provider present")
             .options
@@ -669,24 +600,19 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     // 4. Edit Display Name on Claude and verify switching Settings section auto-saves it.
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_display_name_input_for_test("Claude Renamed", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_display_name_input_for_test("Claude Renamed", window, cx);
     });
 
-    visual_cx.run_until_parked();
-    settings_dialog.update(visual_cx, |dlg, cx| {
+    h.visual_cx.run_until_parked();
+    settings_dialog.update(h.visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::General, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .provider_by_id(&ProviderId::from("claude"))
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&ProviderId::from("claude"))
                     .is_some_and(|p| p.name == "Claude Renamed")
             })
         })
@@ -694,11 +620,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         "switching Settings section must auto-save pending text edits"
     );
 
-    let claude_name_after_section = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&ProviderId::from("claude"))
+    let claude_name_after_section = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&ProviderId::from("claude"))
             .expect("claude present")
             .name
             .clone()
@@ -710,30 +633,24 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     // 5. Return to Providers, edit Claude executable path, and verify closing Settings auto-saves it.
-    settings_dialog.update(visual_cx, |dlg, cx| {
+    settings_dialog.update(h.visual_cx, |dlg, cx| {
         dlg.set_section_for_test(SettingsSection::Providers, cx);
     });
 
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_binary_path_input_for_test("/opt/bin/claude-custom", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_binary_path_input_for_test("/opt/bin/claude-custom", window, cx);
     });
 
-    visual_cx.run_until_parked();
-    overlays.update(visual_cx, |overlays, cx| {
+    h.visual_cx.run_until_parked();
+    overlays.update(h.visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
                 matches!(
-                    main_view
-                        .state()
-                        .read(cx)
-                        .provider_by_id(&ProviderId::from("claude"))
-                        .map(|p| &p.options),
+                    s.provider_by_id(&ProviderId::from("claude")).map(|p| &p.options),
                     Some(ProviderOptions::Claude(opts)) if opts.binary_path == "/opt/bin/claude-custom"
                 )
             })
@@ -742,10 +659,8 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         "closing Settings dialog must auto-save pending text edits"
     );
 
-    let claude_bin_after_close = view.read_with(visual_cx, |main_view, cx| {
-        match &main_view
-            .state()
-            .read(cx)
+    let claude_bin_after_close = store.read_with(h.visual_cx, |s, _| {
+        match &s
             .provider_by_id(&ProviderId::from("claude"))
             .expect("claude present")
             .options
@@ -762,21 +677,18 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     // 6. Reopen Settings, switch to Global Environment, import .env (immediate discrete save),
     //    edit a Global Env text value (deferred), then close the window to verify window-close flush.
-    overlays.update(visual_cx, |overlays, cx| {
+    overlays.update(h.visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
     });
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_global_env_for_test(cx);
         panel.import_dotenv_for_test("SHARED_API_TOKEN=global-tok-99\nNO_PROXY=localhost", cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .global_env()
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.global_env()
                     .iter()
                     .any(|entry| entry.name == "NO_PROXY" && entry.value == "localhost")
             })
@@ -785,19 +697,14 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
         "global env dotenv import must persist"
     );
 
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_global_env_row_value_for_test("NO_PROXY", "localhost,127.0.0.1", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_global_env_row_value_for_test("NO_PROXY", "localhost,127.0.0.1", window, cx);
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    let no_proxy_before_close = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .global_env()
+    let no_proxy_before_close = store.read_with(h.visual_cx, |s, _| {
+        s.global_env()
             .iter()
             .find(|entry| entry.name == "NO_PROXY")
             .map(|entry| entry.value.clone())
@@ -810,18 +717,24 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     // Closing the window triggers on_window_closed (and releases panel entities) to flush pending edits.
+    let AppTestHarness {
+        temp_dir,
+        runtime,
+        view,
+        visual_cx,
+    } = h;
+
     visual_cx.update(|window, _| {
         window.remove_window();
     });
     drop(panel);
-    let bridge_for_flush =
-        view.read_with(visual_cx, |mv, cx| mv.state().read(cx).runtime().clone());
     drop(settings_dialog);
     drop(overlays);
+    drop(store);
     drop(view);
     cx.run_until_parked();
 
-    bridge_for_flush.flush_db().await;
+    runtime.flush_db().await;
 
     // 7. Reopen SQLite + secret.key from disk and verify everything survived & decrypts.
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
@@ -874,26 +787,22 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let store = view.read_with(visual_cx, |main_view, _| main_view.state().clone());
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
 
     // Disabling the current default provider automatically reassigns default_provider_id.
-    let initial_default = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
-    let disable_task = store.update(visual_cx, |s, cx| {
+    let initial_default = store.read_with(h.visual_cx, |s, _| s.default_provider_id().clone());
+    let disable_task = store.update(h.visual_cx, |s, cx| {
         s.set_provider_enabled(&initial_default, false, cx)
     });
     disable_task
         .await
         .expect("disable default when others are enabled");
-    let reassigned = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
+    let reassigned = store.read_with(h.visual_cx, |s, _| s.default_provider_id().clone());
     assert_ne!(reassigned, initial_default);
 
     // Disable two more built-ins so only one remains enabled.
-    let all_ids: Vec<ProviderId> = store.read_with(visual_cx, |s, _| {
+    let all_ids: Vec<ProviderId> = store.read_with(h.visual_cx, |s, _| {
         s.providers().iter().map(|p| p.id.clone()).collect()
     });
     let mut enabled_remaining: Vec<ProviderId> = all_ids
@@ -903,13 +812,14 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     let last_enabled = enabled_remaining.pop().expect("at least one remaining");
 
     for id in enabled_remaining {
-        let disable_task = store.update(visual_cx, |s, cx| s.set_provider_enabled(&id, false, cx));
+        let disable_task =
+            store.update(h.visual_cx, |s, cx| s.set_provider_enabled(&id, false, cx));
         disable_task.await.expect("disable secondary provider");
     }
 
     // Disabling the final enabled provider must be rejected.
     let disable_last_err = store
-        .update(visual_cx, |s, cx| {
+        .update(h.visual_cx, |s, cx| {
             s.set_provider_enabled(&last_enabled, false, cx)
         })
         .await;
@@ -920,12 +830,12 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     );
 
     // Built-in providers cannot be deleted, but can be reset to defaults.
-    let delete_builtin_err = store.update(visual_cx, |s, cx| {
+    let delete_builtin_err = store.update(h.visual_cx, |s, cx| {
         s.delete_provider(&ProviderId::from("claude"), cx)
     });
     assert!(delete_builtin_err.is_err());
 
-    let mut modified_claude = store.read_with(visual_cx, |s, _| {
+    let mut modified_claude = store.read_with(h.visual_cx, |s, _| {
         s.provider_by_id(&ProviderId::from("claude"))
             .cloned()
             .expect("claude")
@@ -933,11 +843,11 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
     modified_claude.name = "Custom Claude".to_string();
     modified_claude.enabled = true;
     store
-        .update(visual_cx, |s, cx| s.save_provider(modified_claude, cx))
+        .update(h.visual_cx, |s, cx| s.save_provider(modified_claude, cx))
         .await
         .expect("save modified");
 
-    let restored = store.update(visual_cx, |s, cx| {
+    let restored = store.update(h.visual_cx, |s, cx| {
         s.reset_builtin_provider(&ProviderId::from("claude"), cx)
             .expect("reset built-in")
     });
@@ -949,104 +859,82 @@ async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
 async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     cx: &mut TestAppContext,
 ) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    let (store, overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-        (
-            v.state().clone(),
-            v.overlays().clone(),
-            v.settings_dialog(cx),
-        )
-    });
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    settings_dialog.update(visual_cx, |d, cx| {
-        d.set_section_for_test(SettingsSection::Appearance, cx);
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Appearance);
 
     assert!(
-        visual_cx
-            .debug_bounds("settings-light-theme-select")
-            .is_some(),
+        h.bounds("settings-light-theme-select").is_some(),
         "Appearance section should render independent light theme selector"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-dark-theme-select")
-            .is_some(),
+        h.bounds("settings-dark-theme-select").is_some(),
         "Appearance section should render independent dark theme selector"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-code-theme-select")
-            .is_some(),
+        h.bounds("settings-code-theme-select").is_some(),
         "Appearance section should render code syntax theme selector"
     );
     assert!(
-        visual_cx.debug_bounds("settings-accent-select").is_some(),
+        h.bounds("settings-accent-select").is_some(),
         "Appearance section should render color-dot accent dropdown"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-diff-palette-select")
-            .is_some(),
+        h.bounds("settings-diff-palette-select").is_some(),
         "Appearance section should render diff palette selector"
     );
     assert!(
-        visual_cx
-            .debug_bounds("settings-font-family-select")
-            .is_some(),
+        h.bounds("settings-font-family-select").is_some(),
         "Appearance section should render searchable font family selector"
     );
 
-    let dec_bounds_before = visual_cx
-        .debug_bounds("settings-font-size-dec")
+    let dec_bounds_before = h
+        .bounds("settings-font-size-dec")
         .expect("Appearance section should render font size decrement button");
-    let input_bounds_before = visual_cx
-        .debug_bounds("settings-font-size-input")
+    let input_bounds_before = h
+        .bounds("settings-font-size-input")
         .expect("Appearance section should render manual font size input");
-    let inc_bounds_before = visual_cx
-        .debug_bounds("settings-font-size-inc")
+    let inc_bounds_before = h
+        .bounds("settings-font-size-inc")
         .expect("Appearance section should render font size increment button");
 
     assert!(
-        visual_cx.debug_bounds("settings-font-size-reset").is_none(),
+        h.bounds("settings-font-size-reset").is_none(),
         "Reset button should be hidden at default font size"
     );
 
     // Verify manual font size typing, live apply, clamping on Enter, arrow stepping, and invalid revert.
-    let appearance_panel =
-        settings_dialog.update(visual_cx, |dialog, cx| dialog.appearance_panel_for_test(cx));
-    let font_size_input = appearance_panel.read_with(visual_cx, |panel, _| {
+    let appearance_panel = settings_dialog.update(h.visual_cx, |dialog, cx| {
+        dialog.appearance_panel_for_test(cx)
+    });
+    let font_size_input = appearance_panel.read_with(h.visual_cx, |panel, _| {
         panel.font_size_input_for_test().clone()
     });
 
-    font_size_input.update_in(visual_cx, |input, window, cx| {
+    font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
         let handle = input.focus_handle(cx);
         window.focus(&handle, cx);
     });
 
-    visual_cx.simulate_input("20.5");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.simulate_input("20.5");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 20.5).abs() < 0.01);
     });
 
-    let reset_bounds = visual_cx
-        .debug_bounds("settings-font-size-reset")
+    let reset_bounds = h
+        .bounds("settings-font-size-reset")
         .expect("Reset button should appear when font size differs from default");
-    let dec_bounds_after = visual_cx
-        .debug_bounds("settings-font-size-dec")
+    let dec_bounds_after = h
+        .bounds("settings-font-size-dec")
         .expect("Font size decrement button should remain rendered");
-    let input_bounds_after = visual_cx
-        .debug_bounds("settings-font-size-input")
+    let input_bounds_after = h
+        .bounds("settings-font-size-input")
         .expect("Font size input should remain rendered");
-    let inc_bounds_after = visual_cx
-        .debug_bounds("settings-font-size-inc")
+    let inc_bounds_after = h
+        .bounds("settings-font-size-inc")
         .expect("Font size increment button should remain rendered");
 
     assert!(
@@ -1061,124 +949,122 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     );
 
     // Out-of-range value clamps to CHAT_FONT_SIZE_MAX (24) on Enter.
-    font_size_input.update_in(visual_cx, |input, window, cx| {
+    font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-    visual_cx.simulate_input("99");
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.simulate_input("99");
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 24.0).abs() < 0.01);
     });
 
     assert_eq!(
-        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "24"
     );
 
     // Arrow down steps font size by 0.5 while input is focused.
-    visual_cx.simulate_keystrokes("down");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.simulate_keystrokes("down");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.body_font_size - 23.5).abs() < 0.01);
     });
     assert_eq!(
-        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "23.5"
     );
 
     // Non-half decimal snaps to nearest 0.5 on Enter (14.3 -> 14.5).
-    font_size_input.update_in(visual_cx, |input, window, cx| {
+    font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-    visual_cx.simulate_input("14.3");
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_input("14.3");
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "14.5"
     );
 
     // Invalid input reverts to last committed value on Enter; Escape does not close Settings.
-    font_size_input.update_in(visual_cx, |input, window, cx| {
+    font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-    visual_cx.simulate_input("abc");
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_input("abc");
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
     assert_eq!(
-        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "14.5"
     );
 
-    font_size_input.update_in(visual_cx, |input, window, cx| {
+    font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
     });
-    visual_cx.simulate_input("5");
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_input("5");
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "14.5"
     );
     assert!(
-        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()),
         "Escape from font size input should revert draft without dismissing Settings"
     );
 
     // Verify independent Chat transcript font size defaults to 14px, supports manual input + arrow stepping, and renders reset on the left.
-    let transcript_font_size_input = appearance_panel.read_with(visual_cx, |panel, _| {
+    let transcript_font_size_input = appearance_panel.read_with(h.visual_cx, |panel, _| {
         panel.transcript_font_size_input_for_test().clone()
     });
 
     assert_eq!(
-        transcript_font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        transcript_font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "14"
     );
 
     assert!(
-        visual_cx
-            .debug_bounds("settings-transcript-font-size-reset")
-            .is_none(),
+        h.bounds("settings-transcript-font-size-reset").is_none(),
         "Transcript font size reset button should be hidden at default 14px"
     );
 
-    transcript_font_size_input.update_in(visual_cx, |input, window, cx| {
+    transcript_font_size_input.update_in(h.visual_cx, |input, window, cx| {
         input.clear(window, cx);
         let handle = input.focus_handle(cx);
         window.focus(&handle, cx);
     });
 
-    visual_cx.simulate_input("16.5");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.simulate_input("16.5");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.compact_font_size - 16.5).abs() < 0.01);
     });
 
-    let transcript_reset_bounds = visual_cx
-        .debug_bounds("settings-transcript-font-size-reset")
+    let transcript_reset_bounds = h
+        .bounds("settings-transcript-font-size-reset")
         .expect("Transcript reset button should appear when size differs from default");
-    let transcript_dec_bounds = visual_cx
-        .debug_bounds("settings-transcript-font-size-dec")
+    let transcript_dec_bounds = h
+        .bounds("settings-transcript-font-size-dec")
         .expect("Transcript decrement button should remain rendered");
     assert!(
         transcript_reset_bounds.right() < transcript_dec_bounds.left(),
         "Transcript reset button should appear to the left of the minus button"
     );
 
-    visual_cx.simulate_keystrokes("up");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.simulate_keystrokes("up");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.compact_font_size - 17.0).abs() < 0.01);
     });
     assert_eq!(
-        transcript_font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        transcript_font_size_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "17"
     );
 
     // Seed system fonts and verify FontSelect search, Enter commit, and Escape dismissal without closing Settings.
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.update(|_window, cx| {
         set_system_font_catalog(
             vec![
                 ".AppleSystemUIFont".to_string(),
@@ -1194,11 +1080,12 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         );
     });
 
-    let appearance_panel =
-        settings_dialog.update(visual_cx, |dialog, cx| dialog.appearance_panel_for_test(cx));
+    let appearance_panel = settings_dialog.update(h.visual_cx, |dialog, cx| {
+        dialog.appearance_panel_for_test(cx)
+    });
 
     let (ui_font_select, mono_font_select, font_select) =
-        appearance_panel.read_with(visual_cx, |panel, _| {
+        appearance_panel.read_with(h.visual_cx, |panel, _| {
             (
                 panel.ui_font_select_for_test().clone(),
                 panel.mono_font_select_for_test().clone(),
@@ -1207,61 +1094,61 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         });
 
     // Pick a custom UI font and monospace font through the new FontSelect controls.
-    ui_font_select.update_in(visual_cx, |picker, window, cx| {
+    ui_font_select.update_in(h.visual_cx, |picker, window, cx| {
         picker.open(window, cx);
         picker.set_search_query_for_test("inter", cx);
     });
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().ui_font_family.as_ref(), "Inter");
     });
 
-    mono_font_select.update_in(visual_cx, |picker, window, cx| {
+    mono_font_select.update_in(h.visual_cx, |picker, window, cx| {
         picker.open(window, cx);
         picker.set_search_query_for_test("cascadia", cx);
     });
 
-    visual_cx.run_until_parked();
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().mono_font_family.as_ref(), "Cascadia Mono");
     });
-    font_select.update_in(visual_cx, |picker, window, cx| {
+    font_select.update_in(h.visual_cx, |picker, window, cx| {
         picker.open(window, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert!(
-        font_select.read_with(visual_cx, |picker, _| picker.is_open()),
+        font_select.read_with(h.visual_cx, |picker, _| picker.is_open()),
         "Font selector should open without blocking"
     );
 
     // Pressing Escape closes the font popover while keeping the Settings modal open.
-    visual_cx.simulate_keystrokes("escape");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("escape");
+    h.visual_cx.run_until_parked();
     assert!(
-        !font_select.read_with(visual_cx, |picker, _| picker.is_open()),
+        !font_select.read_with(h.visual_cx, |picker, _| picker.is_open()),
         "Escape should close the open font selector"
     );
     assert!(
-        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()),
         "Escape from font selector should not dismiss the Settings modal"
     );
 
     // Reopen, search for JetBrains Mono, and commit with Enter.
-    font_select.update_in(visual_cx, |picker, window, cx| {
+    font_select.update_in(h.visual_cx, |picker, window, cx| {
         picker.open(window, cx);
         picker.set_search_query_for_test("jet", cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    visual_cx.simulate_keystrokes("enter");
-    visual_cx.run_until_parked();
+    h.visual_cx.simulate_keystrokes("enter");
+    h.visual_cx.run_until_parked();
 
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.update(|_window, cx| {
         assert_eq!(
             cx.theme().prose_font_family.as_deref(),
             Some("JetBrains Mono")
@@ -1294,14 +1181,14 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         }
     }"##;
 
-    let imported = store.update(visual_cx, |store, cx| {
+    let imported = store.update(h.visual_cx, |store, cx| {
         store
             .import_custom_theme(custom_json, cx)
             .expect("import custom theme")
     });
     assert_eq!(imported.id, ThemeId::from("amber-lab"));
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(
             |p| {
                 p.theme = Some(ThemePreference::Light);
@@ -1321,9 +1208,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.update(|_window, cx| {
         let theme = cx.theme();
         assert_eq!(theme.id.as_ref(), "amber-lab");
         assert!((theme.typography.body_font_size - 18.5).abs() < 0.01);
@@ -1335,29 +1222,29 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Aliased);
     });
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(
             |p| p.font_antialiasing = Some(FontAntialiasing::Grayscale),
             cx,
         );
     });
 
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Grayscale);
     });
 
     // Switch to Dark mode and verify independent dark theme ("ocean") activates.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.update_prefs(|p| p.theme = Some(ThemePreference::Dark), cx);
     });
-    visual_cx.run_until_parked();
-    visual_cx.update(|_window, cx| {
+    h.visual_cx.run_until_parked();
+    h.visual_cx.update(|_window, cx| {
         assert_eq!(cx.theme().id.as_ref(), "ocean");
     });
 
     // Deleting the selected light custom theme falls back to "default".
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         assert!(
             store
                 .delete_custom_theme(&ThemeId::from("amber-lab"), cx)
@@ -1365,9 +1252,10 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    let prefs = bridge
+    let prefs = h
+        .runtime
         .rehydrate_state_for_test()
         .await
         .expect("rehydrate state")
@@ -1388,35 +1276,22 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
 #[gpui::test]
 async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    let (store, overlays, settings_dialog, status_bar) = view.update(visual_cx, |v, cx| {
-        (
-            v.state().clone(),
-            v.overlays().clone(),
-            v.settings_dialog(cx),
-            v.workspace_view().read(cx).status_bar().clone(),
-        )
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let status_bar = h.view.read_with(h.visual_cx, |v, cx| {
+        v.workspace_view().read(cx).status_bar().clone()
     });
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    settings_dialog.update(visual_cx, |d, cx| {
-        d.set_section_for_test(SettingsSection::Appearance, cx);
-    });
-
-    visual_cx.run_until_parked();
-    settings_dialog.update(visual_cx, |d, cx| {
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Appearance);
+    settings_dialog.update(h.visual_cx, |d, cx| {
         d.scroll_to_bottom_for_test(cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    let available_lane = visual_cx
-        .debug_bounds("status-bar-lane:available")
+    let available_lane = h
+        .bounds("status-bar-lane:available")
         .expect("available status bar lane");
-    let active_lane = visual_cx
-        .debug_bounds("status-bar-lane:active")
+    let active_lane = h
+        .bounds("status-bar-lane:active")
         .expect("active status bar lane");
 
     assert!(
@@ -1432,23 +1307,22 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         "available lane must render above active lane"
     );
 
-    let simulate_drag = |visual_cx: &mut gpui::VisualTestContext,
-                         from: gpui::Point<gpui::Pixels>,
-                         to: gpui::Point<gpui::Pixels>| {
-        visual_cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let simulate_drag =
+        |visual_cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>| {
+            visual_cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
 
-        visual_cx.simulate_mouse_move(
-            point(from.x + px(10.0), from.y),
-            Some(MouseButton::Left),
-            Modifiers::none(),
-        );
+            visual_cx.simulate_mouse_move(
+                point(from.x + px(10.0), from.y),
+                Some(MouseButton::Left),
+                Modifiers::none(),
+            );
 
-        visual_cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
-        visual_cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        visual_cx.run_until_parked();
-    };
+            visual_cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            visual_cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            visual_cx.run_until_parked();
+        };
 
-    let active_ids = |visual_cx: &mut gpui::VisualTestContext| -> Vec<StatusBarItemId> {
+    let active_ids = |visual_cx: &mut VisualTestContext| -> Vec<StatusBarItemId> {
         store.read_with(visual_cx, |s, _| {
             s.preferences()
                 .status_bar_items
@@ -1459,7 +1333,7 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         })
     };
 
-    let available_ids = |visual_cx: &mut gpui::VisualTestContext| -> Vec<StatusBarItemId> {
+    let available_ids = |visual_cx: &mut VisualTestContext| -> Vec<StatusBarItemId> {
         store.read_with(visual_cx, |s, _| {
             s.preferences()
                 .status_bar_items
@@ -1471,8 +1345,8 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     };
 
     // 1. Drag TTFT from Active lane into empty Available lane to hide it.
-    let ttft_chip = visual_cx
-        .debug_bounds("status-bar-chip:ttft")
+    let ttft_chip = h
+        .bounds("status-bar-chip:ttft")
         .expect("ttft chip in active lane");
     assert!(
         active_lane.contains(&ttft_chip.center()),
@@ -1480,14 +1354,14 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     );
 
     simulate_drag(
-        visual_cx,
+        h.visual_cx,
         point(ttft_chip.origin.x + px(14.0), ttft_chip.center().y),
         available_lane.center(),
     );
 
-    assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::Ttft]);
+    assert_eq!(available_ids(h.visual_cx), vec![StatusBarItemId::Ttft]);
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::GitBranch,
             StatusBarItemId::CacheHitRate,
@@ -1495,11 +1369,11 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         ]
     );
 
-    let ttft_in_available = visual_cx
-        .debug_bounds("status-bar-chip:ttft")
+    let ttft_in_available = h
+        .bounds("status-bar-chip:ttft")
         .expect("ttft chip after moving to available lane");
-    let available_lane_after = visual_cx
-        .debug_bounds("status-bar-lane:available")
+    let available_lane_after = h
+        .bounds("status-bar-lane:available")
         .expect("available lane after drop");
     assert!(
         available_lane_after.contains(&ttft_in_available.center()),
@@ -1507,21 +1381,21 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     );
 
     // 2. Reorder within Active lane: drag TokensPerSec onto the left half of GitBranch.
-    let tps_chip = visual_cx
-        .debug_bounds("status-bar-chip:tokens-per-sec")
+    let tps_chip = h
+        .bounds("status-bar-chip:tokens-per-sec")
         .expect("tokens-per-sec chip");
-    let git_chip = visual_cx
-        .debug_bounds("status-bar-chip:git-branch")
+    let git_chip = h
+        .bounds("status-bar-chip:git-branch")
         .expect("git-branch chip");
 
     simulate_drag(
-        visual_cx,
+        h.visual_cx,
         point(tps_chip.origin.x + px(14.0), tps_chip.center().y),
         point(git_chip.origin.x + px(6.0), git_chip.center().y),
     );
 
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::TokensPerSec,
             StatusBarItemId::GitBranch,
@@ -1530,21 +1404,21 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     );
 
     // 3. Reorder forward within Active lane: drag TokensPerSec onto the right half of CacheHitRate.
-    let tps_chip = visual_cx
-        .debug_bounds("status-bar-chip:tokens-per-sec")
+    let tps_chip = h
+        .bounds("status-bar-chip:tokens-per-sec")
         .expect("tokens-per-sec chip at index 0");
-    let cache_chip = visual_cx
-        .debug_bounds("status-bar-chip:cache-hit-rate")
+    let cache_chip = h
+        .bounds("status-bar-chip:cache-hit-rate")
         .expect("cache-hit-rate chip at index 2");
 
     simulate_drag(
-        visual_cx,
+        h.visual_cx,
         point(tps_chip.origin.x + px(14.0), tps_chip.center().y),
         point(cache_chip.right() - px(6.0), cache_chip.center().y),
     );
 
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::GitBranch,
             StatusBarItemId::CacheHitRate,
@@ -1553,22 +1427,22 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
     );
 
     // 4. Drag TTFT from Available lane back into Active lane right before CacheHitRate.
-    let ttft_chip = visual_cx
-        .debug_bounds("status-bar-chip:ttft")
+    let ttft_chip = h
+        .bounds("status-bar-chip:ttft")
         .expect("ttft chip in available lane");
-    let cache_chip = visual_cx
-        .debug_bounds("status-bar-chip:cache-hit-rate")
+    let cache_chip = h
+        .bounds("status-bar-chip:cache-hit-rate")
         .expect("cache-hit-rate chip in active lane");
 
     simulate_drag(
-        visual_cx,
+        h.visual_cx,
         point(ttft_chip.origin.x + px(14.0), ttft_chip.center().y),
         point(cache_chip.origin.x + px(6.0), cache_chip.center().y),
     );
 
-    assert!(available_ids(visual_cx).is_empty());
+    assert!(available_ids(h.visual_cx).is_empty());
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::GitBranch,
             StatusBarItemId::Ttft,
@@ -1579,17 +1453,17 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
 
     // Verify live StatusBar reflects the exact active order.
     let live_ids: Vec<StatusBarItemId> = status_bar
-        .read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx))
+        .read_with(h.visual_cx, |bar, cx| bar.item_displays_for_test(cx))
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    assert_eq!(live_ids, active_ids(visual_cx));
+    assert_eq!(live_ids, active_ids(h.visual_cx));
 
     // 5. Quick-click x removes GitBranch to Available, and clicking + appends it back to Active.
-    click_debug(visual_cx, "status-bar-chip-action:git-branch");
-    assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::GitBranch]);
+    h.click("status-bar-chip-action:git-branch");
+    assert_eq!(available_ids(h.visual_cx), vec![StatusBarItemId::GitBranch]);
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::Ttft,
             StatusBarItemId::CacheHitRate,
@@ -1597,10 +1471,10 @@ async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &m
         ]
     );
 
-    click_debug(visual_cx, "status-bar-chip-action:git-branch");
-    assert!(available_ids(visual_cx).is_empty());
+    h.click("status-bar-chip-action:git-branch");
+    assert!(available_ids(h.visual_cx).is_empty());
     assert_eq!(
-        active_ids(visual_cx),
+        active_ids(h.visual_cx),
         vec![
             StatusBarItemId::Ttft,
             StatusBarItemId::CacheHitRate,
@@ -1720,18 +1594,8 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
 #[gpui::test]
 async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-
-    let (store, overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (
-            main_view.state().clone(),
-            main_view.overlays().clone(),
-            main_view.settings_dialog(cx),
-        )
-    });
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
 
     let profiles: Vec<TerminalProfile> = (0..16)
         .map(|idx| TerminalProfile {
@@ -1748,21 +1612,17 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
         })
         .collect();
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_detected_terminal_profiles(profiles, cx);
     });
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    settings_dialog.update(visual_cx, |dialog, cx| {
-        dialog.set_section_for_test(SettingsSection::Terminal, cx);
-    });
-    visual_cx.run_until_parked();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Terminal);
 
-    let terminal_panel = settings_dialog.update(visual_cx, |d, cx| d.terminal_panel_for_test(cx));
-    let rail_bounds = visual_cx
-        .debug_bounds("terminal-profiles-rail-scroll")
+    let terminal_panel = settings_dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
+    let rail_bounds = h
+        .bounds("terminal-profiles-rail-scroll")
         .expect("terminal-profiles-rail-scroll rendered");
-    let outer_max = settings_dialog.read_with(visual_cx, |d, _| d.scroll_max_y_for_test());
-    let rail_max = terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_max_y_for_test());
+    let outer_max = settings_dialog.read_with(h.visual_cx, |d, _| d.scroll_max_y_for_test());
+    let rail_max = terminal_panel.read_with(h.visual_cx, |p, _| p.rail_scroll_max_y_for_test());
     assert!(outer_max > 0.0, "outer settings scroll must overflow");
     assert!(rail_max > 0.0, "profiles rail must overflow");
     let scroll_point = point(rail_bounds.center().x, rail_bounds.top() + px(24.0));
@@ -1780,10 +1640,12 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     };
 
     // Scrolling inside the Profiles rail must scroll only the inner rail, not the outer dialog.
-    wheel_down(visual_cx, -40.0);
+    wheel_down(h.visual_cx, -40.0);
     let rail_offset_1 =
-        terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_offset_y_for_test());
-    let outer_offset_1 = settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+        terminal_panel.read_with(h.visual_cx, |p, _| p.rail_scroll_offset_y_for_test());
+    let outer_offset_1 =
+        settings_dialog.read_with(h.visual_cx, |d, _| d.scroll_offset_y_for_test());
+
     assert!(
         rail_offset_1 < -1.0,
         "profiles rail should scroll down, got {rail_offset_1}"
@@ -1794,17 +1656,17 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     );
 
     // Reaching the bottom of the Profiles rail still consumes that delta; the next scroll chains.
-    wheel_down(visual_cx, -(rail_max + 200.0));
+    wheel_down(h.visual_cx, -(rail_max + 200.0));
     let outer_offset_at_edge =
-        settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+        settings_dialog.read_with(h.visual_cx, |d, _| d.scroll_offset_y_for_test());
     assert!(
         outer_offset_at_edge.abs() < 0.5,
         "outer dialog must remain still on the wheel event that reaches the rail boundary"
     );
 
-    wheel_down(visual_cx, -40.0);
+    wheel_down(h.visual_cx, -40.0);
     let outer_offset_after_chain =
-        settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+        settings_dialog.read_with(h.visual_cx, |d, _| d.scroll_offset_y_for_test());
     assert!(
         outer_offset_after_chain < -1.0,
         "outer settings dialog should scroll once profiles rail is already at bottom, got {outer_offset_after_chain}"
@@ -1818,20 +1680,12 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
         RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus,
     };
 
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge, cx);
-    let (overlays, settings_dialog) = view.update(visual_cx, |v, cx| {
-        (v.overlays().clone(), v.settings_dialog(cx))
-    });
-    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
-    let remote_panel = settings_dialog.update(visual_cx, |dialog, cx| {
-        dialog.set_section_for_test(SettingsSection::Remote, cx);
-        dialog.remote_panel_for_test(cx)
-    });
+    let mut h = AppTestHarness::new(cx);
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Remote);
+    let remote_panel =
+        settings_dialog.update(h.visual_cx, |dialog, cx| dialog.remote_panel_for_test(cx));
 
-    remote_panel.update(visual_cx, |panel, cx| {
+    remote_panel.update(h.visual_cx, |panel, cx| {
         panel.set_status_for_test(
             RemoteHostStatus {
                 enabled: false,
@@ -1861,15 +1715,15 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
         );
     });
 
-    visual_cx.run_until_parked();
-    let modal_bounds = visual_cx
-        .debug_bounds("modal-card:settings-modal")
+    h.visual_cx.run_until_parked();
+    let modal_bounds = h
+        .bounds("modal-card:settings-modal")
         .expect("settings modal card bounds");
-    let row_bounds = visual_cx
-        .debug_bounds("remote-pair-idle-row")
+    let row_bounds = h
+        .bounds("remote-pair-idle-row")
         .expect("remote-pair-idle-row bounds");
-    let button_bounds = visual_cx
-        .debug_bounds("remote-show-qr-slot")
+    let button_bounds = h
+        .bounds("remote-show-qr-slot")
         .expect("remote-show-qr-slot bounds");
 
     assert!(
@@ -1896,69 +1750,46 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
 async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_clear(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
-    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
-
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (main_view.overlays().clone(), main_view.settings_dialog(cx))
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
-        dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test(cx)
-    });
-    visual_cx.run_until_parked();
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let overlays = h.overlays();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
+    h.visual_cx.run_until_parked();
 
     // Select Codex provider and configure Custom API endpoint + Custom API key.
     let codex_id = ProviderId::from("codex");
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_api_endpoint_input_for_test("https://custom-codex.example/v1", window, cx);
-            panel.set_api_key_input_for_test("sk-custom-codex-secret", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_api_endpoint_input_for_test("https://custom-codex.example/v1", window, cx);
+        panel.set_api_key_input_for_test("sk-custom-codex-secret", window, cx);
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Switch to another provider to trigger auto-save flush.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(ProviderId::from("claude"), cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .provider_by_id(&codex_id)
-                    .is_some_and(|p| {
-                        p.options.custom_api_endpoint() == "https://custom-codex.example/v1"
-                    })
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&codex_id).is_some_and(|p| {
+                    p.options.custom_api_endpoint() == "https://custom-codex.example/v1"
+                })
             })
         })
         .await,
         "switching provider should persist custom API endpoint"
     );
 
-    let saved_codex = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&codex_id)
-            .cloned()
-            .expect("codex present")
+    let saved_codex = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&codex_id).cloned().expect("codex present")
     });
 
     assert_eq!(
@@ -1977,31 +1808,25 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     assert!(saved_api.is_redacted());
 
     // Return to Codex, edit unrelated field (binary path), and verify saved API key stays redacted.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_binary_path_input_for_test("codex-custom", window, cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_binary_path_input_for_test("codex-custom", window, cx);
     });
 
-    visual_cx.run_until_parked();
-    overlays.update(visual_cx, |overlays, cx| {
+    h.visual_cx.run_until_parked();
+    overlays.update(h.visual_cx, |overlays, cx| {
         overlays.dismiss_dialogs(cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
                 matches!(
-                    main_view
-                        .state()
-                        .read(cx)
-                        .provider_by_id(&codex_id)
-                        .map(|p| &p.options),
+                    s.provider_by_id(&codex_id).map(|p| &p.options),
                     Some(ProviderOptions::Codex(opts)) if opts.binary_path == "codex-custom"
                 )
             })
@@ -2010,13 +1835,8 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
         "dismissing settings dialog should flush binary_path edit"
     );
 
-    let codex_after_edit = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&codex_id)
-            .cloned()
-            .expect("codex present")
+    let codex_after_edit = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&codex_id).cloned().expect("codex present")
     });
 
     assert_eq!(
@@ -2040,44 +1860,25 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
 
     use crate::app_state::ProviderModelNotice;
 
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
-    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
+    h.visual_cx.run_until_parked();
 
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    let (overlays, settings_dialog, store) = view.update(visual_cx, |main_view, cx| {
-        (
-            main_view.overlays().clone(),
-            main_view.settings_dialog(cx),
-            main_view.state().clone(),
-        )
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
-        dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test(cx)
-    });
-
-    visual_cx.run_until_parked();
     let codex_id = ProviderId::from("codex");
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(codex_id.clone(), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    visual_cx.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.set_api_endpoint_input_for_test("https://anthropic-proxy.example", window, cx);
-            panel.set_api_protocol_for_test(Some(ProviderApiProtocol::Anthropic), cx);
-        });
+    panel.update_in(h.visual_cx, |panel, window, cx| {
+        panel.set_api_endpoint_input_for_test("https://anthropic-proxy.example", window, cx);
+        panel.set_api_protocol_for_test(Some(ProviderApiProtocol::Anthropic), cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
+        pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |store, _| {
                 store.provider_by_id(&codex_id).is_some_and(|p| {
                     p.options.custom_api_protocol() == Some(ProviderApiProtocol::Anthropic)
@@ -2092,7 +1893,7 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     // Setting a fallback notice surfaces the warning banner inside the Models section without
     // bumping data_revision, settings_revision, or providers_revision.
     let (data_rev_before, settings_rev_before, providers_rev_before) =
-        store.read_with(visual_cx, |store, _| {
+        store.read_with(h.visual_cx, |store, _| {
             (
                 store.data_revision(),
                 store.settings_revision(),
@@ -2100,7 +1901,7 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
             )
         });
 
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_provider_model_notice(
             codex_id.clone(),
             Some(ProviderModelNotice::FallbackWarning("HTTP 404".to_string())),
@@ -2108,10 +1909,10 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
         );
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        store.read_with(visual_cx, |store, _| (
+        store.read_with(h.visual_cx, |store, _| (
             store.data_revision(),
             store.settings_revision(),
             store.providers_revision()
@@ -2121,22 +1922,18 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
     );
 
     assert!(
-        visual_cx
-            .debug_bounds("provider-models-fallback-warning")
-            .is_some(),
+        h.bounds("provider-models-fallback-warning").is_some(),
         "fallback warning banner should render when endpoint model fetch falls back to CLI"
     );
 
     // Clearing the notice removes the banner.
-    store.update(visual_cx, |store, cx| {
+    store.update(h.visual_cx, |store, cx| {
         store.set_provider_model_notice(codex_id.clone(), None, cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert!(
-        visual_cx
-            .debug_bounds("provider-models-fallback-warning")
-            .is_none(),
+        h.bounds("provider-models-fallback-warning").is_none(),
         "clearing fallback warning should hide the banner"
     );
 }
@@ -2145,106 +1942,77 @@ async fn provider_settings_protocol_override_persists_and_shows_fallback_warning
 async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-    let data_dir = TempDir::new().expect("data dir");
-    let bridge = AppRuntime::open_in_memory(data_dir.path()).expect("open runtime");
+    let mut h = AppTestHarness::new(cx);
+    let store = h.store();
+    let settings_dialog = open_settings_section(&mut h, SettingsSection::Providers);
+    let panel = settings_dialog.update(h.visual_cx, |dlg, cx| dlg.providers_panel_for_test(cx));
+    h.visual_cx.run_until_parked();
 
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-
-    let (overlays, settings_dialog) = view.update(visual_cx, |main_view, cx| {
-        (main_view.overlays().clone(), main_view.settings_dialog(cx))
-    });
-
-    overlays.update(visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
-        dlg.set_section_for_test(SettingsSection::Providers, cx);
-        dlg.providers_panel_for_test(cx)
-    });
-
-    visual_cx.run_until_parked();
     let claude_id = ProviderId::from("claude");
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_provider_for_test(claude_id.clone(), cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     assert!(
-        visual_cx
-            .debug_bounds("env-preset-select-Provider")
-            .is_some(),
+        h.bounds("env-preset-select-Provider").is_some(),
         "quick-add preset dropdown must render"
     );
     assert!(
-        visual_cx.debug_bounds("env-preset-add-Provider").is_some(),
+        h.bounds("env-preset-add-Provider").is_some(),
         "quick-add plus button must render beside the preset dropdown"
     );
     assert!(
-        visual_cx.debug_bounds("env-preset-Provider-0").is_none(),
+        h.bounds("env-preset-Provider-0").is_none(),
         "legacy quick-add chip buttons must be removed"
     );
 
     // Select the second Claude preset (ANTHROPIC_AUTH_TOKEN) and add it via the quick-add action.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.select_env_preset_for_test(1, cx);
         panel.add_selected_env_preset_for_test(cx);
     });
-    visual_cx.run_until_parked();
-    let row_ids = panel.read_with(visual_cx, |panel, _| panel.provider_env_row_ids_for_test());
+    h.visual_cx.run_until_parked();
+    let row_ids = panel.read_with(h.visual_cx, |panel, _| {
+        panel.provider_env_row_ids_for_test()
+    });
     assert_eq!(row_ids.len(), 1);
     let row_id = row_ids[0].clone();
 
     assert!(
-        visual_cx
-            .debug_bounds("env-table-header-Provider")
-            .is_some(),
+        h.bounds("env-table-header-Provider").is_some(),
         "env table header must render when rows exist"
     );
 
-    let checkbox_bounds = visual_cx
-        .debug_bounds("env-checkbox-row-0")
-        .expect("checkbox bounds");
-
-    let type_bounds = visual_cx
-        .debug_bounds("env-type-row-0")
-        .expect("type select bounds");
-    let name_bounds = visual_cx
-        .debug_bounds("env-name-row-0")
-        .expect("name input bounds");
+    let checkbox_bounds = h.bounds("env-checkbox-row-0").expect("checkbox bounds");
+    let type_bounds = h.bounds("env-type-row-0").expect("type select bounds");
+    let name_bounds = h.bounds("env-name-row-0").expect("name input bounds");
     assert!(
         checkbox_bounds.right() <= type_bounds.left() && type_bounds.right() <= name_bounds.left(),
         "Type dropdown must sit between the left checkbox and name input (cb={checkbox_bounds:?}, type={type_bounds:?}, name={name_bounds:?})"
     );
 
     // Switch Type to Unset and verify persistence, then switch back to Set.
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.set_env_row_unset_for_test(&row_id, true, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .provider_by_id(&claude_id)
-                    .is_some_and(|p| {
-                        p.env
-                            .iter()
-                            .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset == Some(true))
-                    })
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&claude_id).is_some_and(|p| {
+                    p.env
+                        .iter()
+                        .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset == Some(true))
+                })
             })
         })
         .await,
         "unset env toggle should persist to store"
     );
 
-    let env_after_unset = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&claude_id)
+    let env_after_unset = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&claude_id)
             .expect("claude present")
             .env
             .clone()
@@ -2253,33 +2021,26 @@ async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox
     assert_eq!(env_after_unset[0].name, "ANTHROPIC_AUTH_TOKEN");
     assert_eq!(env_after_unset[0].unset, Some(true));
 
-    panel.update(visual_cx, |panel, cx| {
+    panel.update(h.visual_cx, |panel, cx| {
         panel.set_env_row_unset_for_test(&row_id, false, cx);
     });
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |main_view, cx| {
-                main_view
-                    .state()
-                    .read(cx)
-                    .provider_by_id(&claude_id)
-                    .is_some_and(|p| {
-                        p.env
-                            .iter()
-                            .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset.is_none())
-                    })
+        pump_until(h.visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.provider_by_id(&claude_id).is_some_and(|p| {
+                    p.env
+                        .iter()
+                        .any(|e| e.name == "ANTHROPIC_AUTH_TOKEN" && e.unset.is_none())
+                })
             })
         })
         .await,
         "clearing unset env toggle should persist to store"
     );
 
-    let env_after_set = view.read_with(visual_cx, |main_view, cx| {
-        main_view
-            .state()
-            .read(cx)
-            .provider_by_id(&claude_id)
+    let env_after_set = store.read_with(h.visual_cx, |s, _| {
+        s.provider_by_id(&claude_id)
             .expect("claude present")
             .env
             .clone()

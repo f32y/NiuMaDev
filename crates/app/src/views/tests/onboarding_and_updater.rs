@@ -28,7 +28,6 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::time::sleep;
 #[cfg(windows)]
 use zip::ZipWriter;
 #[cfg(windows)]
@@ -1554,14 +1553,13 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
         d.commit_harnesses_and_advance_for_test(cx);
     });
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
-        let claude_ready = store.read_with(visual_cx, |s, app| {
+    pump_until(visual_cx, |vcx| {
+        let claude_ready = store.read_with(vcx, |s, app| {
             !s.provider_models(&ProviderId::from("claude")).is_empty()
                 && !s.is_provider_models_refreshing(&ProviderId::from("claude"), app)
         });
 
-        let gemini_ready = store.read_with(visual_cx, |s, app| {
+        let gemini_ready = store.read_with(vcx, |s, app| {
             s.providers()
                 .iter()
                 .find(|p| {
@@ -1576,21 +1574,13 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                 })
         });
 
-        let codex_settled = store.read_with(visual_cx, |s, app| {
+        let codex_settled = store.read_with(vcx, |s, app| {
             !s.is_provider_models_refreshing(&ProviderId::from("codex"), app)
         });
 
-        if claude_ready && gemini_ready && codex_settled {
-            break;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(10)).await;
-            })
-        });
-        let _ = wait.await;
-    }
+        claude_ready && gemini_ready && codex_settled
+    })
+    .await;
 
     // Back -> Next again must remain idempotent and not duplicate the newly created ACP provider.
     onboarding.update(visual_cx, |d, cx| {

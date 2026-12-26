@@ -1,49 +1,29 @@
 use std::sync::Arc;
 
 use gpui::{
-    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext, TouchPhase,
-    WindowAppearance, point, px,
+    Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
+    ScrollSource, SharedString, TestAppContext, TouchPhase, WindowAppearance, point, px,
 };
-use nmd_base::id::ChatId;
-use nmd_chat_ui::{ChatView, ChatViewEvent};
-use nmd_i18n::ResolvedLocale;
-use nmd_protocol::chat::{ChatPhase, ChatSnapshot, ViewCursor, ViewSlots};
-use nmd_protocol::state::ChatWidthPreference;
+use nmd_chat_ui::{ChatViewEvent, TABLE_RESIZE_MIN_COL_WIDTH, clear_math_cache};
+use nmd_protocol::chat::ChatPhase;
+use nmd_ui::Theme;
 use parking_lot::Mutex;
 
-use super::common::{assistant_item, click_debug, init_chat_ui_test, mount_chat_view, user_item};
+use super::common::{ChatViewHarness, assistant_item, user_item};
 
 #[gpui::test]
 fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_scroll(
     cx: &mut TestAppContext,
 ) {
-    use nmd_ui::init as init_ui;
-
-    cx.update(|cx| {
-        init_ui(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
-    });
-    let chat_id = ChatId::from("chat-markdown-upgrades");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "Workspace",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let mut h = ChatViewHarness::mount(cx, "chat-markdown-upgrades", "Workspace");
 
     let opened_urls: Arc<Mutex<Vec<SharedString>>> = Arc::new(Mutex::new(Vec::new()));
     let urls_for_sub = Arc::clone(&opened_urls);
 
-    visual_cx.update(|_window, cx| {
-        cx.subscribe(&pane, move |_pane, event, _cx| {
-            if let ChatViewEvent::OpenUrl(url) = event {
-                urls_for_sub.lock().push(url.clone());
-            }
-        })
-        .detach();
+    h.subscribe(move |event| {
+        if let ChatViewEvent::OpenUrl(url) = event {
+            urls_for_sub.lock().push(url.clone());
+        }
     });
 
     let tiny_png_data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
@@ -60,35 +40,18 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
         [^ref]: Verified footnote explanation."
     );
 
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                items: vec![
-                    user_item("u1", 1, "Show rich markdown", 1_000),
-                    assistant_item("a1", 1, &markdown, false, 2_000),
-                ],
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: 2,
-                    total_items: 2,
-                },
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-    });
+    h.apply_items(
+        vec![
+            user_item("u1", 1, "Show rich markdown", 1_000),
+            assistant_item("a1", 1, &markdown, false, 2_000),
+        ],
+        ChatPhase::Ready,
+    );
 
-    visual_cx.run_until_parked();
-    assert!(visual_cx.debug_bounds("assistant-a1-table-1").is_some());
-    assert!(visual_cx.debug_bounds("assistant-a1-footnotes-5").is_some());
-    click_debug(visual_cx, "assistant-a1-ext-img-2");
-
-    click_debug(visual_cx, "assistant-a1-img-link-3");
+    assert!(h.bounds("assistant-a1-table-1").is_some());
+    assert!(h.bounds("assistant-a1-footnotes-5").is_some());
+    h.click("assistant-a1-ext-img-2");
+    h.click("assistant-a1-img-link-3");
 
     assert_eq!(
         *opened_urls.lock(),
@@ -101,10 +64,8 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
 
 #[gpui::test]
 async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut TestAppContext) {
-    use nmd_chat_ui::clear_math_cache;
-
-    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-latex-math", "NiuMaDev");
-    visual_cx.update(|_window, cx| clear_math_cache(cx));
+    let mut h = ChatViewHarness::mount(cx, "chat-latex-math", "NiuMaDev");
+    h.visual_cx.update(|_window, cx| clear_math_cache(cx));
 
     let items = vec![assistant_item(
         "a-math",
@@ -119,68 +80,39 @@ async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut 
         1_000,
     )];
 
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: items.len(),
-                    total_items: items.len(),
-                },
-                items,
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    title: "LaTeX Math".to_string(),
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-    });
-
-    visual_cx.run_until_parked();
+    h.apply_items(items, ChatPhase::Ready);
 
     // Both valid display formulas render as math cards and the invalid one falls back cleanly.
     assert!(
-        visual_cx
-            .debug_bounds("assistant-a-math-math-card-1")
-            .is_some(),
+        h.bounds("assistant-a-math-math-card-1").is_some(),
         "first display math block should render into a math card"
     );
     assert!(
-        visual_cx
-            .debug_bounds("assistant-a-math-math-card-2")
-            .is_some(),
+        h.bounds("assistant-a-math-math-card-2").is_some(),
         "second display math block should render into a math card"
     );
     assert!(
-        visual_cx
-            .debug_bounds("assistant-a-math-math-fallback-3")
-            .is_some(),
+        h.bounds("assistant-a-math-math-fallback-3").is_some(),
         "invalid LaTeX block should render fallback banner"
     );
 
     // Warm cache must not trigger any additional background dispatches or redraws.
-    let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-    visual_cx.run_until_parked();
-    let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+    let settled_renders = h.read(|pane| pane.render_count());
+    h.visual_cx.run_until_parked();
+    let after_idle_renders = h.read(|pane| pane.render_count());
     assert_eq!(
         after_idle_renders, settled_renders,
         "warm math cache must not cause redundant GPUI redraws"
     );
-    visual_cx.update(|_window, cx| clear_math_cache(cx));
+    h.visual_cx.update(|_window, cx| clear_math_cache(cx));
 }
 
 #[gpui::test]
 async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
     cx: &mut TestAppContext,
 ) {
-    use nmd_chat_ui::clear_math_cache;
-
-    let (chat_id, pane, visual_cx) = mount_chat_view(cx, "chat-inline-math", "NiuMaDev");
-    visual_cx.update(|_window, cx| clear_math_cache(cx));
+    let mut h = ChatViewHarness::mount(cx, "chat-inline-math", "NiuMaDev");
+    h.visual_cx.update(|_window, cx| clear_math_cache(cx));
 
     let items = vec![assistant_item(
         "a-inline",
@@ -195,72 +127,41 @@ async fn chat_view_renders_inline_math_flow_with_find_and_zero_extra_redraws(
         1_000,
     )];
 
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: items.len(),
-                    total_items: items.len(),
-                },
-                items,
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    title: "Inline LaTeX".to_string(),
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-    });
-
-    visual_cx.run_until_parked();
+    h.apply_items(items, ChatPhase::Ready);
 
     // Find bar locates inline math matches across headings and table cells.
-    pane.update_in(visual_cx, |pane, window, cx| {
+    h.pane.update_in(h.visual_cx, |pane, window, cx| {
         pane.open_find(window, cx);
         pane.set_find_query("mc^2", cx);
     });
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
-    pane.update(visual_cx, |pane, cx| {
+    h.update(|pane, cx| {
         assert_eq!(pane.find_match_count(), 2);
         assert_eq!(pane.find_active_index(), Some(0));
         pane.close_find(cx);
     });
 
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
 
     // Warm inline math cache must not schedule any background jobs or redraws when idle.
-    let settled_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
-    visual_cx.run_until_parked();
-    let after_idle_renders = pane.read_with(visual_cx, |pane, _| pane.render_count());
+    let settled_renders = h.read(|pane| pane.render_count());
+    h.visual_cx.run_until_parked();
+    let after_idle_renders = h.read(|pane| pane.render_count());
     assert_eq!(
         after_idle_renders, settled_renders,
         "warm inline math cache must not trigger extra GPUI redraws"
     );
-    visual_cx.update(|_window, cx| clear_math_cache(cx));
+    h.visual_cx.update(|_window, cx| clear_math_cache(cx));
 }
 
 #[gpui::test]
 fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without_redraw_churn(
     cx: &mut TestAppContext,
 ) {
-    use gpui::MouseButton;
-
-    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Dark));
-    let chat_id = ChatId::from("chat-wide-table-code");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev".to_string(),
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let mut h = ChatViewHarness::mount(cx, "chat-wide-table-code", "NiuMaDev");
+    h.visual_cx
+        .update(|_window, cx| Theme::init(cx, WindowAppearance::Dark));
 
     let long_code_line = "let very_long_identifier_for_horizontal_scroll_testing = ".to_string()
         + &"segment_".repeat(28)
@@ -276,43 +177,26 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         ),
         long_code_line
     );
-    let items = vec![assistant_item("a-wide", 1, &md, false, 1_000)];
 
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: items.len(),
-                    total_items: items.len(),
-                },
-                items,
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    title: "Wide Table & Code".to_string(),
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-    });
+    h.apply_items(
+        vec![assistant_item("a-wide", 1, &md, false, 1_000)],
+        ChatPhase::Ready,
+    );
 
-    visual_cx.run_until_parked();
-    let table_scroll_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-table-0-scroll")
+    let table_scroll_bounds = h
+        .bounds("assistant-a-wide-table-0-scroll")
         .expect("wide table HorizontalScrollArea must be mounted");
-    let code_wrapped_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-code-1-scroll")
+    let code_wrapped_bounds = h
+        .bounds("assistant-a-wide-code-1-scroll")
         .expect("wide code block body must be mounted");
-
-    let short_code_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-code-2-scroll")
+    let short_code_bounds = h
+        .bounds("assistant-a-wide-code-2-scroll")
         .expect("short code block body must be mounted");
-    let wrap_btn_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-code-1-wrap")
-        .expect("wide code block header wrap toggle button must be mounted");
+
+    assert!(
+        h.bounds("assistant-a-wide-code-1-wrap").is_some(),
+        "wide code block header wrap toggle button must be mounted"
+    );
 
     assert!(f32::from(table_scroll_bounds.size.width) > 100.0);
     assert!(f32::from(code_wrapped_bounds.size.width) > 100.0);
@@ -325,15 +209,12 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     );
 
     // Turning off word wrap on the wide code block mounts its horizontal scrollbar container.
-    let wrap_pos = wrap_btn_bounds.center();
-    visual_cx.simulate_mouse_down(wrap_pos, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(wrap_pos, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-    let code_scroll_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-code-1-scroll")
+    h.click("assistant-a-wide-code-1-wrap");
+    let code_scroll_bounds = h
+        .bounds("assistant-a-wide-code-1-scroll")
         .expect("unwrapped wide code block HorizontalScrollArea must be mounted");
-    let short_code_after_toggle = visual_cx
-        .debug_bounds("assistant-a-wide-code-2-scroll")
+    let short_code_after_toggle = h
+        .bounds("assistant-a-wide-code-2-scroll")
         .expect("short code block body must stay mounted");
 
     assert!(
@@ -351,11 +232,11 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
     );
 
     // Settled frames must not cause continuous redraws.
-    let settled = pane.read_with(visual_cx, |pane, _| pane.render_count());
-    visual_cx.run_until_parked();
+    let settled = h.read(|pane| pane.render_count());
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        pane.read_with(visual_cx, |pane, _| pane.render_count()),
+        h.read(|pane| pane.render_count()),
         settled,
         "horizontal scrollbars in Markdown must not trigger idle redraw churn"
     );
@@ -366,11 +247,13 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         table_scroll_bounds.right() - px(16.0),
         table_scroll_bounds.bottom() - px(6.0),
     );
-    visual_cx.simulate_mouse_down(table_track, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(table_track, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_mouse_down(table_track, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(table_track, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
 
-    visual_cx.simulate_event(ScrollEvent {
+    h.visual_cx.simulate_event(ScrollEvent {
         position: code_scroll_bounds.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
         modifiers: Modifiers {
@@ -381,26 +264,20 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
         source: ScrollSource::default(),
     });
 
-    visual_cx.run_until_parked();
-    let after_interact = pane.read_with(visual_cx, |pane, _| pane.render_count());
-    visual_cx.run_until_parked();
+    h.visual_cx.run_until_parked();
+    let after_interact = h.read(|pane| pane.render_count());
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        pane.read_with(visual_cx, |pane, _| pane.render_count()),
+        h.read(|pane| pane.render_count()),
         after_interact,
         "after horizontal scroll interaction, ChatView must settle with zero extra redraws"
     );
 
     // Toggling word wrap back on restores the multi-line wrapped height.
-    let wrap_btn_again = visual_cx
-        .debug_bounds("assistant-a-wide-code-1-wrap")
-        .expect("wrap toggle button remains mounted");
-    let wrap_pos_again = wrap_btn_again.center();
-    visual_cx.simulate_mouse_down(wrap_pos_again, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(wrap_pos_again, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-    let code_rewrapped_bounds = visual_cx
-        .debug_bounds("assistant-a-wide-code-1-scroll")
+    h.click("assistant-a-wide-code-1-wrap");
+    let code_rewrapped_bounds = h
+        .bounds("assistant-a-wide-code-1-scroll")
         .expect("rewrapped code block body must be mounted");
 
     assert!(
@@ -417,20 +294,7 @@ fn wide_markdown_table_and_code_block_mount_horizontal_scroll_containers_without
 fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     cx: &mut TestAppContext,
 ) {
-    use gpui::{MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent};
-    use nmd_chat_ui::TABLE_RESIZE_MIN_COL_WIDTH;
-
-    init_chat_ui_test(cx);
-    let chat_id = ChatId::from("chat-table-col-resize");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let mut h = ChatViewHarness::mount(cx, "chat-table-col-resize", "NiuMaDev");
 
     let md = concat!(
         "| # | Feature Description | Implementation Notes |\n",
@@ -438,30 +302,11 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         "| 1 | Interactive column resizing lets readers widen long descriptions or narrow short columns on demand without reflow jitter | Keeps horizontal scroll synergy active |\n",
         "| 2 | Double clicking any column boundary quickly restores default automatic column sizing | Preserves text selection isolation |"
     );
-    let items = vec![assistant_item("a-resize", 1, md, false, 1_000)];
 
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: items.len(),
-                    total_items: items.len(),
-                },
-                items,
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    title: "Table Resize".to_string(),
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-    });
-
-    visual_cx.run_until_parked();
+    h.apply_items(
+        vec![assistant_item("a-resize", 1, md, false, 1_000)],
+        ChatPhase::Ready,
+    );
 
     const TABLE_KEY: &str = "assistant-a-resize-table-0";
     const COL0_KEY: &str = "assistant-a-resize-table-0-col-0";
@@ -469,39 +314,33 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
     const COL2_KEY: &str = "assistant-a-resize-table-0-col-2";
     const SCROLL_KEY: &str = "assistant-a-resize-table-0-scroll";
 
-    let col0_initial = visual_cx
-        .debug_bounds(COL0_KEY)
-        .expect("col 0 initial bounds");
-    let col1_initial = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 initial bounds");
-    let table_card_initial = visual_cx
-        .debug_bounds(TABLE_KEY)
-        .expect("table card initial bounds");
+    let col0_initial = h.bounds(COL0_KEY).expect("col 0 initial bounds");
+    let col1_initial = h.bounds(COL1_KEY).expect("col 1 initial bounds");
+    let table_card_initial = h.bounds(TABLE_KEY).expect("table card initial bounds");
 
     // 1. Drag divider 1 from the body row region (below the header) rightward by +260px.
     let body_divider_y = col1_initial.bottom() + px(18.0);
     let drag_start = point(col1_initial.right(), body_divider_y);
     let drag_mid = point(col1_initial.right() + px(130.0), body_divider_y);
     let drag_end = point(col1_initial.right() + px(260.0), body_divider_y);
-    visual_cx.simulate_mouse_move(drag_start, None, Modifiers::none());
-    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
 
-    let col0_after_widen = visual_cx
-        .debug_bounds(COL0_KEY)
-        .expect("col 0 bounds after widen");
-    let col1_after_widen = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 bounds after widen");
-    let col2_after_widen = visual_cx
-        .debug_bounds(COL2_KEY)
-        .expect("col 2 bounds after widen");
-    let scroll_after_widen = visual_cx
-        .debug_bounds(SCROLL_KEY)
+    h.visual_cx
+        .simulate_mouse_move(drag_start, None, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_move(drag_mid, Some(MouseButton::Left), Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
+
+    let col0_after_widen = h.bounds(COL0_KEY).expect("col 0 bounds after widen");
+    let col1_after_widen = h.bounds(COL1_KEY).expect("col 1 bounds after widen");
+    let col2_after_widen = h.bounds(COL2_KEY).expect("col 2 bounds after widen");
+    let scroll_after_widen = h
+        .bounds(SCROLL_KEY)
         .expect("table scroll bounds after widen");
 
     assert!(
@@ -525,7 +364,7 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         f32::from(scroll_after_widen.right())
     );
     assert!(
-        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        h.read(|p| p.selected_text().is_empty()),
         "dragging table column divider must never trigger ChatView text selection"
     );
 
@@ -534,11 +373,13 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         scroll_after_widen.right() - px(16.0),
         scroll_after_widen.bottom() - px(6.0),
     );
-    visual_cx.simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
-    let col1_scrolled_right = visual_cx
-        .debug_bounds(COL1_KEY)
+    h.visual_cx
+        .simulate_mouse_down(track_right, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(track_right, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
+    let col1_scrolled_right = h
+        .bounds(COL1_KEY)
         .expect("col 1 bounds while scrolled right");
 
     assert!(
@@ -552,30 +393,30 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         scroll_after_widen.left() + px(16.0),
         scroll_after_widen.bottom() - px(6.0),
     );
-    visual_cx.simulate_mouse_down(track_left, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_up(track_left, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_mouse_down(track_left, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(track_left, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
 
     // 2. Drag divider 1 far left to verify the 48px minimum column width clamp and row remeasure.
-    let col1_before_narrow = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 bounds before narrow");
+    let col1_before_narrow = h.bounds(COL1_KEY).expect("col 1 bounds before narrow");
     let narrow_start = point(col1_before_narrow.right(), col1_before_narrow.center().y);
     let narrow_end = point(
         col1_before_narrow.right() - px(700.0),
         col1_before_narrow.center().y,
     );
-    visual_cx.simulate_mouse_down(narrow_start, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_move(narrow_end, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_up(narrow_end, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
 
-    let col1_narrow = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 bounds after narrow");
-    let table_card_narrow = visual_cx
-        .debug_bounds(TABLE_KEY)
-        .expect("table card bounds after narrow");
+    h.visual_cx
+        .simulate_mouse_down(narrow_start, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_move(narrow_end, Some(MouseButton::Left), Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(narrow_end, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
+
+    let col1_narrow = h.bounds(COL1_KEY).expect("col 1 bounds after narrow");
+    let table_card_narrow = h.bounds(TABLE_KEY).expect("table card bounds after narrow");
 
     assert!(
         (f32::from(col1_narrow.size.width) - TABLE_RESIZE_MIN_COL_WIDTH).abs() <= 1.0,
@@ -590,7 +431,7 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         f32::from(table_card_narrow.size.height)
     );
     assert!(
-        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        h.read(|p| p.selected_text().is_empty()),
         "narrowing table column must not trigger text selection"
     );
 
@@ -604,7 +445,7 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         .min(table_card_narrow.bottom() - px(24.0));
     let reset_pos = point(col1_narrow.right(), visible_reset_y);
 
-    visual_cx.simulate_event(MouseDownEvent {
+    h.visual_cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: reset_pos,
         modifiers: Modifiers::none(),
@@ -612,16 +453,16 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         first_mouse: false,
     });
 
-    visual_cx.simulate_event(MouseUpEvent {
+    h.visual_cx.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position: reset_pos,
         modifiers: Modifiers::none(),
         click_count: 2,
     });
 
-    visual_cx.run_until_parked();
-    let col1_reset = visual_cx
-        .debug_bounds(COL1_KEY)
+    h.visual_cx.run_until_parked();
+    let col1_reset = h
+        .bounds(COL1_KEY)
         .expect("col 1 bounds after double-click reset");
 
     assert!(
@@ -631,42 +472,43 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         f32::from(col1_reset.size.width)
     );
     assert!(
-        pane.read_with(visual_cx, |p, _| p.selected_text().is_empty()),
+        h.read(|p| p.selected_text().is_empty()),
         "double-clicking a table column divider must never trigger word selection"
     );
 
     // 4. Releasing mouse outside the window (MouseMove with pressed_button = None) ends drag cleanly,
     // and settled hover/exit incurs zero idle redraws.
     let stray_start = point(col1_reset.right(), col1_reset.center().y);
-    visual_cx.simulate_mouse_down(stray_start, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_down(stray_start, MouseButton::Left, Modifiers::none());
 
-    visual_cx.simulate_mouse_move(
+    h.visual_cx.simulate_mouse_move(
         point(stray_start.x + px(40.0), stray_start.y),
         Some(MouseButton::Left),
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_move(
+    h.visual_cx.simulate_mouse_move(
         point(stray_start.x + px(120.0), stray_start.y),
         None,
         Modifiers::none(),
     );
 
-    visual_cx.simulate_mouse_move(
+    h.visual_cx.simulate_mouse_move(
         point(stray_start.x + px(220.0), stray_start.y),
         None,
         Modifiers::none(),
     );
 
-    visual_cx.simulate_event(MouseExitEvent {
+    h.visual_cx.simulate_event(MouseExitEvent {
         position: point(px(-10.0), px(-10.0)),
         pressed_button: None,
         modifiers: Modifiers::none(),
     });
 
-    visual_cx.run_until_parked();
-    let col1_after_released_move = visual_cx
-        .debug_bounds(COL1_KEY)
+    h.visual_cx.run_until_parked();
+    let col1_after_released_move = h
+        .bounds(COL1_KEY)
         .expect("col 1 bounds after released move");
 
     assert!(
@@ -679,11 +521,11 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
         f32::from(col1_after_released_move.size.width)
     );
 
-    let settled_renders = pane.read_with(visual_cx, |p, _| p.render_count());
-    visual_cx.run_until_parked();
+    let settled_renders = h.read(|p| p.render_count());
+    h.visual_cx.run_until_parked();
 
     assert_eq!(
-        pane.read_with(visual_cx, |p, _| p.render_count()),
+        h.read(|p| p.render_count()),
         settled_renders,
         "settled table after column resize and mouse exit must incur zero idle redraws"
     );
@@ -693,22 +535,8 @@ fn markdown_table_column_drag_resize_scroll_overflow_and_double_click_reset(
 fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_col_reset(
     cx: &mut TestAppContext,
 ) {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
-
-    init_chat_ui_test(cx);
-    cx.update(|cx| {
-        cx.set_reduce_motion(true);
-    });
-    let chat_id = ChatId::from("chat-table-resize-scroll-persist");
-
-    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
-        ChatView::new(
-            chat_id.clone(),
-            "NiuMaDev",
-            ChatWidthPreference::Comfortable,
-            cx,
-        )
-    });
+    let mut h = ChatViewHarness::mount(cx, "chat-table-resize-scroll-persist", "NiuMaDev");
+    h.visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
 
     let table_md = concat!(
         "| ID | Summary | Details |\n",
@@ -731,68 +559,43 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         ));
     }
 
-    let total_items = items.len();
-
-    pane.update(visual_cx, |pane, cx| {
-        pane.apply_snapshot(
-            ChatSnapshot {
-                chat_id: chat_id.clone(),
-                cursor: ViewCursor {
-                    revision: 1,
-                    start_index: 0,
-                    end_index: total_items,
-                    total_items,
-                },
-                items,
-                slots: ViewSlots {
-                    phase: ChatPhase::Ready,
-                    title: "Table Scroll Persistence".to_string(),
-                    ..ViewSlots::default()
-                },
-            },
-            cx,
-        );
-
-        pane.scroll_to_top(cx);
-    });
-
-    visual_cx.run_until_parked();
+    h.apply_items(items, ChatPhase::Ready);
+    h.update(|pane, cx| pane.scroll_to_top(cx));
+    h.visual_cx.run_until_parked();
 
     const TABLE_KEY: &str = "assistant-a-top-table-table-0";
     const COL0_KEY: &str = "assistant-a-top-table-table-0-col-0";
     const COL1_KEY: &str = "assistant-a-top-table-table-0-col-1";
 
-    let col0_initial = visual_cx
-        .debug_bounds(COL0_KEY)
-        .expect("top table col 0 must be mounted");
-    let col1_initial = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("top table col 1 must be mounted");
+    let col0_initial = h.bounds(COL0_KEY).expect("top table col 0 must be mounted");
+    let col1_initial = h.bounds(COL1_KEY).expect("top table col 1 must be mounted");
 
     // Resize both column 0 (+60px) and column 1 (+80px).
     let d0_start = point(col0_initial.right(), col0_initial.center().y);
     let d0_end = point(col0_initial.right() + px(60.0), col0_initial.center().y);
-    visual_cx.simulate_mouse_down(d0_start, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_move(d0_end, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_up(d0_end, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_mouse_down(d0_start, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_move(d0_end, Some(MouseButton::Left), Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(d0_end, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
 
-    let col1_mid = visual_cx
-        .debug_bounds(COL1_KEY)
+    let col1_mid = h
+        .bounds(COL1_KEY)
         .expect("col 1 bounds after resizing col 0");
     let d1_start = point(col1_mid.right(), col1_mid.center().y);
     let d1_end = point(col1_mid.right() + px(80.0), col1_mid.center().y);
-    visual_cx.simulate_mouse_down(d1_start, MouseButton::Left, Modifiers::none());
-    visual_cx.simulate_mouse_move(d1_end, Some(MouseButton::Left), Modifiers::none());
-    visual_cx.simulate_mouse_up(d1_end, MouseButton::Left, Modifiers::none());
-    visual_cx.run_until_parked();
+    h.visual_cx
+        .simulate_mouse_down(d1_start, MouseButton::Left, Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_move(d1_end, Some(MouseButton::Left), Modifiers::none());
+    h.visual_cx
+        .simulate_mouse_up(d1_end, MouseButton::Left, Modifiers::none());
+    h.visual_cx.run_until_parked();
 
-    let col0_resized = visual_cx
-        .debug_bounds(COL0_KEY)
-        .expect("col 0 resized bounds");
-    let col1_resized = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 resized bounds");
+    let col0_resized = h.bounds(COL0_KEY).expect("col 0 resized bounds");
+    let col1_resized = h.bounds(COL1_KEY).expect("col 1 resized bounds");
 
     assert!(
         (f32::from(col0_resized.size.width) - (f32::from(col0_initial.size.width) + 60.0)).abs()
@@ -803,25 +606,21 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     );
 
     // Scroll all the way to the bottom so turn 1 is evicted from the virtualized list viewport.
-    pane.update(visual_cx, |pane, cx| {
-        pane.scroll_to_bottom(cx);
-    });
-    visual_cx.run_until_parked();
+    h.update(|pane, cx| pane.scroll_to_bottom(cx));
+    h.visual_cx.run_until_parked();
     assert!(
-        visual_cx.debug_bounds(TABLE_KEY).is_none(),
+        h.bounds(TABLE_KEY).is_none(),
         "top table must be evicted from virtualized list when scrolled to bottom"
     );
 
     // Scroll back to the top and confirm both resized column widths survived eviction.
-    pane.update(visual_cx, |pane, cx| {
-        pane.scroll_to_top(cx);
-    });
-    visual_cx.run_until_parked();
-    let col0_returned = visual_cx
-        .debug_bounds(COL0_KEY)
+    h.update(|pane, cx| pane.scroll_to_top(cx));
+    h.visual_cx.run_until_parked();
+    let col0_returned = h
+        .bounds(COL0_KEY)
         .expect("col 0 bounds after scrolling back to top");
-    let col1_returned = visual_cx
-        .debug_bounds(COL1_KEY)
+    let col1_returned = h
+        .bounds(COL1_KEY)
         .expect("col 1 bounds after scrolling back to top");
 
     assert!(
@@ -836,7 +635,7 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     // Double-click divider 1 only: col 1 resets while col 0 keeps its custom width.
     let reset_d1 = point(col1_returned.right(), col1_returned.center().y);
 
-    visual_cx.simulate_event(MouseDownEvent {
+    h.visual_cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: reset_d1,
         modifiers: Modifiers::none(),
@@ -844,20 +643,16 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         first_mouse: false,
     });
 
-    visual_cx.simulate_event(MouseUpEvent {
+    h.visual_cx.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position: reset_d1,
         modifiers: Modifiers::none(),
         click_count: 2,
     });
 
-    visual_cx.run_until_parked();
-    let col0_after_d1_reset = visual_cx
-        .debug_bounds(COL0_KEY)
-        .expect("col 0 after resetting col 1");
-    let col1_after_d1_reset = visual_cx
-        .debug_bounds(COL1_KEY)
-        .expect("col 1 after resetting col 1");
+    h.visual_cx.run_until_parked();
+    let col0_after_d1_reset = h.bounds(COL0_KEY).expect("col 0 after resetting col 1");
+    let col1_after_d1_reset = h.bounds(COL1_KEY).expect("col 1 after resetting col 1");
 
     assert!(
         (f32::from(col0_after_d1_reset.size.width) - f32::from(col0_resized.size.width)).abs()
@@ -874,7 +669,7 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
     // Double-click divider 0 (the last remaining customized column): entire table restores auto-flex.
     let reset_d0 = point(col0_after_d1_reset.right(), col0_after_d1_reset.center().y);
 
-    visual_cx.simulate_event(MouseDownEvent {
+    h.visual_cx.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position: reset_d0,
         modifiers: Modifiers::none(),
@@ -882,19 +677,19 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         first_mouse: false,
     });
 
-    visual_cx.simulate_event(MouseUpEvent {
+    h.visual_cx.simulate_event(MouseUpEvent {
         button: MouseButton::Left,
         position: reset_d0,
         modifiers: Modifiers::none(),
         click_count: 2,
     });
 
-    visual_cx.run_until_parked();
-    let col0_final = visual_cx
-        .debug_bounds(COL0_KEY)
+    h.visual_cx.run_until_parked();
+    let col0_final = h
+        .bounds(COL0_KEY)
         .expect("col 0 after resetting all columns");
-    let col1_final = visual_cx
-        .debug_bounds(COL1_KEY)
+    let col1_final = h
+        .bounds(COL1_KEY)
         .expect("col 1 after resetting all columns");
 
     assert!(

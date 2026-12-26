@@ -6,7 +6,6 @@ use gpui::{
     Modifiers, MouseButton, MouseExitEvent, OperatingSystem, ScrollDelta, ScrollEvent,
     ScrollSource, TestAppContext, TouchPhase, VisualTestContext, point, px,
 };
-use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     ChatId, ExternalChatId, ProviderId, TerminalProfileId, TranscriptItemId, WorkspaceId,
@@ -30,12 +29,11 @@ use nmd_storage::provider::ProviderOptions;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_ui::{CollapsibleMotion, OverlayMotion};
 use tempfile::TempDir;
-use tokio::time::sleep;
 
 use super::super::settings_dialog::SettingsSection;
 use super::super::test_support::{
-    click_debug, click_debug_no_park, init_test_app, mount_main_view, mount_main_view_raw,
-    pump_until, selector_str, wait_for_runtime,
+    advance_frames, click_debug, click_debug_no_park, init_test_app, mount_main_view,
+    mount_main_view_raw, pump_until, pump_until_async, selector_str, wait_for_runtime,
 };
 use super::helpers::mock_streaming_factory;
 use crate::app_runtime::{AppRuntime, now_ms};
@@ -541,12 +539,8 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
     click_debug_no_park(visual_cx, "trust-approve-btn");
 
     // Wait for deferred prompt submission to complete its streamed turn.
-    let mut completed = false;
-
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        completed = view.read_with(visual_cx, |v, cx| {
+    let completed = pump_until(visual_cx, |vcx| {
+        view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_view()
@@ -556,17 +550,9 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
                         .iter()
                         .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
                 })
-        });
-
-        if completed {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
+        })
+    })
+    .await;
 
     assert!(
         completed,
@@ -1805,34 +1791,23 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         composer.set_draft_text("Follow-up question", window, cx);
         composer.submit_current(window, cx);
     });
-    let mut title_updated = false;
 
-    for _ in 0..80 {
-        visual_cx.run_until_parked();
+    let title_updated = pump_until_async(visual_cx, 80, 12, || {
+        let db = bridge.db_for_test();
         let check_id = chat_id.clone();
 
-        if bridge
-            .db_for_test()
-            .read(move |db| db.get_chat(&check_id))
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|rec| {
-                rec.title == "Harness Late Override"
-                    && rec.custom_title.as_deref() == Some("My Pinned Tab")
-            })
-        {
-            title_updated = true;
-            break;
+        async move {
+            db.read(move |db| db.get_chat(&check_id))
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|rec| {
+                    rec.title == "Harness Late Override"
+                        && rec.custom_title.as_deref() == Some("My Pinned Tab")
+                })
         }
-
-        let real_yield = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(12)).await;
-            })
-        });
-        let _ = real_yield.await;
-    }
+    })
+    .await;
 
     assert!(
         title_updated,
@@ -2238,13 +2213,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         "workspace body should animate smoothly during collapse, got {mid_collapse_height} vs {open_height}"
     );
 
-    for _ in 0..6 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(35));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
+    advance_frames(visual_cx, 6, 35);
 
     assert!(
         visual_cx.debug_bounds(reveal_sel).is_none(),
@@ -2280,13 +2249,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         "workspace body should animate smoothly during expand, got {mid_expand_height} vs {open_height}"
     );
 
-    for _ in 0..8 {
-        visual_cx
-            .background_executor
-            .advance_clock(Duration::from_millis(35));
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
+    advance_frames(visual_cx, 8, 35);
 
     let settled_height = f32::from(
         visual_cx
@@ -3016,15 +2979,6 @@ async fn sidebar_scrollbar_sits_clear_of_rows_reveals_only_on_scroll_and_isolate
                     })
                 })
         })
-    };
-
-    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
-        for _ in 0..count {
-            vcx.background_executor
-                .advance_clock(Duration::from_millis(step_ms));
-            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
-            vcx.run_until_parked();
-        }
     };
 
     // 1. Scrollbar starts hidden with zero idle frames.
