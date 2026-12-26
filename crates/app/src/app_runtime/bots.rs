@@ -8,24 +8,21 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use gpui::App;
-use nmd_base::FieldPatch;
 use nmd_base::id::{BotAutomationId, BotId, ChatId};
 use nmd_bot::{
     AnswerBotItemResult, AutomationSchedulerService, BotHomeFiles, BotItemDetail, BotItemRef,
-    BotRuntimeService, CreateBotAutomationRequest, CreateBotInput, CreateBotItemRequest,
-    UpdateBotAutomationRequest, UpdateBotItemRequest, is_valid_bot_slug, resolve_bot_home_dir,
+    BotRuntimeService, CreateBotAutomationRequest, CreateBotChatRequest, CreateBotInput,
+    CreateBotItemRequest, UpdateBotAutomationRequest, UpdateBotItemRequest, is_valid_bot_slug,
 };
-use nmd_chat::runtime::new_local_chat_record;
 use nmd_protocol::bot::{
     BotAutomationRecord, BotAutomationRunRecord, BotAutomationsSnapshot, BotCatalogSnapshot,
     BotItemRecord, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch,
-    BotSessionMeta, BotSessionMode, BotSummary,
+    BotSessionMode, BotSummary,
 };
 use nmd_protocol::workspace::ChatType;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatListFilter, ChatRecord, WorkspaceConfig};
 use tokio::sync::watch;
-use tracing::warn;
 
 use super::{AppRuntime, call_tokio};
 
@@ -178,153 +175,23 @@ impl AppRuntime {
         set_as_home_chat: bool,
         cx: &App,
     ) -> impl Future<Output = Result<ChatRecord>> + 'static + use<> {
-        let service = self.bot_service();
-        let chat_runtime = Arc::clone(&self.inner.chat_runtime);
-        let bots_root = self.inner.bots_root.clone();
-
-        call_tokio(cx, "create bot chat task failed", async move {
-            let home_dir = resolve_bot_home_dir(&bots_root, &bot.slug)?;
-
-            let mut record = new_local_chat_record(
-                &bot.workspace_id,
-                &provider,
-                home_dir.to_string_lossy().into_owned(),
-                title.as_deref(),
-            );
-            record.last_model_id = bot.model_override.clone();
-            record.last_thought_level = bot.thought_level_override.clone();
-            record.last_mode_id = bot.permission_mode.clone();
-
-            record.backend_meta.bot_session = Some(BotSessionMeta {
-                bot_id: bot.id.clone(),
-                mode: BotSessionMode::Normal,
-                is_home_chat: set_as_home_chat,
-                automation_id: None,
-                automation_run_id: None,
-            });
-
-            chat_runtime.persist_local_chat(&record).await?;
-            chat_runtime.register_new_local_chat(record.clone(), &provider);
-
-            if set_as_home_chat && let Some(service) = service {
-                let _ = service
-                    .update_bot(
-                        bot.id,
-                        BotRecordPatch {
-                            home_chat_id: FieldPatch::Set(record.chat_id.clone()),
-                            ..BotRecordPatch::default()
-                        },
-                    )
-                    .await;
-            }
-
-            Ok(record)
-        })
-    }
-
-    /// Submits an owner answer to a `NeedsYou` Bot work item. If the origin chat is dormant,
-    /// attempts to reconnect and deliver the wake-up prompt off the UI thread.
-    pub fn answer_bot_item(
-        &self,
-        item_ref: BotItemRef,
-        answer_text: String,
-        expected_version: Option<u64>,
-        cx: &App,
-    ) -> impl Future<Output = Result<AnswerBotItemResult>> + 'static + use<> {
-        let bridge = self.clone();
-
         self.call_bot_service(
             cx,
-            "answer bot item task failed",
+            "create bot chat task failed",
             move |service| async move {
-                let mut outcome = service
-                    .answer_item(item_ref, answer_text, expected_version)
-                    .await?;
-
-                if !outcome.woke_live_chat
-                    && let Some(wake_chat_id) = outcome.wake_chat_id.clone()
-                    && !outcome.wake_prompt.trim().is_empty()
-                {
-                    outcome.woke_live_chat = bridge
-                        .try_wake_dormant_bot_chat(wake_chat_id, outcome.wake_prompt.clone())
-                        .await;
-                }
-
-                Ok::<_, anyhow::Error>(outcome)
+                service
+                    .create_bot_chat(CreateBotChatRequest {
+                        bot,
+                        provider,
+                        title,
+                        set_as_home_chat,
+                        mode: BotSessionMode::Normal,
+                        automation_id: None,
+                        automation_run_id: None,
+                    })
+                    .await
             },
         )
-    }
-
-    async fn try_wake_dormant_bot_chat(&self, chat_id: ChatId, wake_prompt: String) -> bool {
-        let inner = &self.inner;
-        let chat_lookup = chat_id.clone();
-
-        let Some(chat) = inner
-            .db
-            .read(move |db| db.get_chat(&chat_lookup))
-            .await
-            .ok()
-            .flatten()
-        else {
-            return false;
-        };
-
-        let provider_id = chat
-            .provider_id
-            .clone()
-            .unwrap_or_else(|| chat.provider_type.as_str().into());
-
-        let Some(provider) = inner
-            .db
-            .read(move |db| db.get_provider(&provider_id))
-            .await
-            .ok()
-            .flatten()
-        else {
-            return false;
-        };
-
-        let start_lock = self.chat_start_lock(&chat.chat_id);
-        let _start_guard = start_lock.lock().await;
-
-        let active = match inner.chat_runtime.get_active_chat(&chat.chat_id) {
-            Some(active) => Ok(active),
-            None => {
-                self.start_or_reconnect_chat_with(
-                    &inner.chat_runtime,
-                    &chat.chat_id,
-                    &chat.workspace_id,
-                    &provider,
-                    false,
-                )
-                .await
-            }
-        };
-
-        match active {
-            Ok(active) => match active
-                .submit_prompt(wake_prompt, Vec::new(), Vec::new())
-                .await
-            {
-                Ok(()) => true,
-                Err(err) => {
-                    warn!(
-                        chat_id = chat.chat_id.as_str(),
-                        %err,
-                        "failed to submit wake prompt to reconnected bot chat"
-                    );
-                    false
-                }
-            },
-            Err(err) => {
-                warn!(
-                    chat_id = chat.chat_id.as_str(),
-                    error = %err.message,
-                    "failed to reconnect dormant bot chat after answering item"
-                );
-                false
-            }
-        }
     }
 
     pub fn run_bot_automation_now(
@@ -349,6 +216,7 @@ impl AppRuntime {
         list_bot_memory_history(bot_id: BotId, limit: usize) -> Vec<BotMemoryHistoryEntry> => list_memory_history, "list bot memory history task failed";
         create_bot_item(request: CreateBotItemRequest) -> BotItemRecord => create_item, "create bot item task failed";
         update_bot_item(request: UpdateBotItemRequest) -> BotItemRecord => update_item, "update bot item task failed";
+        answer_bot_item(item_ref: BotItemRef, answer_text: String, expected_version: Option<u64>) -> AnswerBotItemResult => answer_item, "answer bot item task failed";
         get_bot_item_detail(item_ref: BotItemRef) -> BotItemDetail => get_item_detail, "get bot item detail task failed";
         create_bot_automation(request: CreateBotAutomationRequest) -> BotAutomationRecord => create_automation, "create bot automation task failed";
         update_bot_automation(request: UpdateBotAutomationRequest) -> BotAutomationRecord => update_automation, "update bot automation task failed";

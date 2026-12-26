@@ -58,6 +58,7 @@ pub enum HostEvent {
         workspace_id: WorkspaceId,
         outcome: TurnOutcome,
         assistant_text: String,
+        correlation_id: Option<String>,
     },
     Attention(Box<HostAttentionEvent>),
 }

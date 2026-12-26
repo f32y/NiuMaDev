@@ -6,17 +6,21 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    NoticeItem, NoticeLevel, NoticeType, ToolCallStatus, ToolCallType, TurnOutcome, TurnStatusItem,
+    BackgroundTaskStatus, NoticeItem, NoticeLevel, NoticeType, QueuePauseReason, ToolCallStatus,
+    ToolCallType, TurnOutcome, TurnStatusItem,
 };
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::*;
-use super::{ActiveChatHarness, immediate_reply_client, recv_phase_patch, user_msg_item};
+use super::{
+    ActiveChatHarness, bg_task, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
+};
 use crate::agent_client::{
     BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallUpdateData,
     TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
 };
+use crate::host_events::{HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1012,6 +1016,326 @@ async fn partial_window_rewind_handles_within_window_cross_boundary_and_empty_re
     assert_eq!(stored3.total_items, 0);
 
     assert_eq!(*recorded_rollbacks.lock(), vec![(5, 1), (2, 3), (1, 1)]);
+
+    active.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_teardown_and_queued_correlation_follow_unified_settlement() {
+    let bus = HostEventBus::new();
+    let mut host_rx = bus.subscribe();
+
+    let (scripted1, events_rx1, handle1) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: vec![ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("partial reply".to_string()),
+            )],
+        })
+        .build();
+
+    let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
+    let settled_notify = Arc::new(Notify::new());
+
+    let prompt_injector: Arc<dyn PromptInjector> = Arc::new(SequencePromptInjector {
+        prefixes: Mutex::new(vec![Some("[INJECTED]".to_string())]),
+        settled_outcomes: Arc::clone(&settled_outcomes),
+        settled_notify: Arc::clone(&settled_notify),
+    });
+
+    let opened = ActiveChatHarness::new("chat-unified-settle", "ws-settle", ProviderType::Codex)
+        .without_seed()
+        .with_client(Arc::new(scripted1), events_rx1)
+        .with_coalesce_ms(0)
+        .with_prompt_injector(prompt_injector)
+        .with_host_events(bus)
+        .open()
+        .await;
+    let active = opened.active;
+
+    // 1. Disconnect during an active turn restores handoff, clears active turn state, pauses queue
+    //    with Error, releases pending_steer back to the queue, appends TurnStatus, and notifies
+    //    prompt_injector with TurnOutcome::Error.
+    active.set_pending_handoff(Some("handoff-context".to_string()));
+
+    active
+        .submit_prompt_with_correlation(
+            "turn 1".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Some("corr-disconnect".to_string()),
+        )
+        .await
+        .expect("submit turn 1");
+
+    let _latch1 = timeout(Duration::from_secs(2), handle1.next_latch())
+        .await
+        .expect("turn 1 started");
+    active.drain_pending_events().await;
+
+    active
+        .submit_prompt("queued-1".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("enqueue 1");
+    active
+        .submit_prompt("queued-2".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("enqueue 2");
+
+    let first_queued_id = active
+        .slots()
+        .queued_prompts
+        .expect("queued prompts")
+        .first()
+        .expect("first queued item")
+        .id
+        .clone();
+
+    active
+        .steer_queued_prompt(&first_queued_id)
+        .await
+        .expect("move first queued prompt into pending_steer");
+
+    handle1.emit(ClientEvent::Disconnected {
+        reason: "backend crashed".to_string(),
+    });
+
+    wait_phase(&active, ChatPhase::Error).await;
+    timeout(Duration::from_secs(2), settled_notify.notified())
+        .await
+        .expect("disconnect must notify prompt_injector");
+
+    assert_eq!(*settled_outcomes.lock(), vec![TurnOutcome::Error]);
+    assert_eq!(
+        active.pending_handoff_text().as_deref(),
+        Some("handoff-context"),
+        "disconnect must restore in-flight handoff text"
+    );
+    assert!(active.is_queue_paused_by_error());
+    assert!(!active.status_snapshot().turn_active);
+
+    let (snap_after_disc, _) = active.attach(None).await;
+    assert_eq!(snap_after_disc.slots.active_turn_started_at_ms, None);
+    assert_eq!(
+        snap_after_disc.slots.queue_paused_reason,
+        Some(QueuePauseReason::Error)
+    );
+
+    let queued_texts: Vec<&str> = snap_after_disc
+        .slots
+        .queued_prompts
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect();
+    assert_eq!(queued_texts, vec!["queued-1", "queued-2"]);
+
+    assert!(
+        matches!(
+            snap_after_disc.items.last(),
+            Some(TranscriptItem::TurnStatus(status)) if status.status == TurnOutcome::Error
+        ),
+        "disconnect during active turn must append TurnStatus(Error)"
+    );
+
+    let (pending_steer_empty, pending_dispatch_empty) = active
+        .with_supervisor_for_test(|sup| {
+            (
+                sup.turn.pending_steer.is_none(),
+                sup.config.pending_turn_dispatch.is_none(),
+            )
+        })
+        .await;
+    assert!(pending_steer_empty);
+    assert!(pending_dispatch_empty);
+
+    let mut disc_settled_corr = None;
+
+    while let Ok(ev) = host_rx.try_recv() {
+        if let HostEvent::TurnSettled {
+            outcome: TurnOutcome::Error,
+            correlation_id,
+            ..
+        } = ev
+        {
+            disc_settled_corr = correlation_id;
+        }
+    }
+
+    assert_eq!(disc_settled_corr.as_deref(), Some("corr-disconnect"));
+
+    // 2. Teardown (hibernate) during an active turn notifies prompt_injector with Cancelled and
+    //    restores in-flight handoff text.
+    active.clear_queue();
+
+    let (scripted2, events_rx2, handle2) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: Vec::new(),
+        })
+        .build();
+
+    active
+        .attach_client(
+            ExternalChatId::from("ext-settle-2"),
+            ClientCapabilities::default(),
+            Arc::new(scripted2),
+            events_rx2,
+        )
+        .await;
+
+    active
+        .submit_prompt("turn before hibernate".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("submit turn 2");
+    let _latch2 = timeout(Duration::from_secs(2), handle2.next_latch())
+        .await
+        .expect("turn 2 started");
+
+    active.hibernate().await;
+    assert_eq!(active.phase(), ChatPhase::Idle);
+    assert_eq!(
+        *settled_outcomes.lock(),
+        vec![TurnOutcome::Error, TurnOutcome::Cancelled],
+        "teardown during in-flight turn must notify prompt_injector with Cancelled"
+    );
+    assert_eq!(
+        active.pending_handoff_text().as_deref(),
+        Some("handoff-context")
+    );
+    assert_eq!(active.slots().active_turn_started_at_ms, None);
+
+    // 3. Queued correlated prompt preserves its correlation_id until its own turn settles.
+    let (scripted3, events_rx3, handle3) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: vec![ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("user reply".to_string()),
+            )],
+        })
+        .on_next_turn(TurnScript::Reply("automation reply".to_string()))
+        .build();
+
+    active
+        .attach_client(
+            ExternalChatId::from("ext-settle-3"),
+            ClientCapabilities::default(),
+            Arc::new(scripted3),
+            events_rx3,
+        )
+        .await;
+
+    while host_rx.try_recv().is_ok() {}
+
+    active
+        .submit_prompt("user prompt".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("submit user prompt");
+    let latch3 = timeout(Duration::from_secs(2), handle3.next_latch())
+        .await
+        .expect("user turn started");
+
+    active
+        .submit_prompt_with_correlation(
+            "queued automation".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Some("corr-queued-auto".to_string()),
+        )
+        .await
+        .expect("queue correlated prompt");
+
+    latch3.end_turn();
+
+    let mut settled_pairs = Vec::new();
+
+    timeout(Duration::from_secs(3), async {
+        while settled_pairs.len() < 2 {
+            if let Ok(HostEvent::TurnSettled {
+                assistant_text,
+                correlation_id,
+                ..
+            }) = host_rx.recv().await
+            {
+                settled_pairs.push((assistant_text, correlation_id));
+            }
+        }
+    })
+    .await
+    .expect("both user and queued correlated turns should settle");
+
+    assert_eq!(
+        settled_pairs,
+        vec![
+            ("user reply".to_string(), None),
+            (
+                "automation reply".to_string(),
+                Some("corr-queued-auto".to_string())
+            ),
+        ]
+    );
+
+    active.close().await;
+}
+
+#[tokio::test]
+async fn cancel_during_background_wait_restores_handoff_and_notifies_prompt_injector() {
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::EmitAndFinish(
+            vec![
+                ClientEvent::BackgroundTaskUpserted(bg_task(
+                    "conv-bg/task-handoff",
+                    "cargo test",
+                    "cargo test",
+                    BackgroundTaskStatus::Running,
+                    false,
+                )),
+                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
+                    "Running background task...".to_string(),
+                )),
+            ],
+            PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            },
+        ))
+        .build();
+
+    let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
+    let settled_notify = Arc::new(Notify::new());
+
+    let prompt_injector: Arc<dyn PromptInjector> = Arc::new(SequencePromptInjector {
+        prefixes: Mutex::new(vec![Some("[BG PREAMBLE]".to_string())]),
+        settled_outcomes: Arc::clone(&settled_outcomes),
+        settled_notify: Arc::clone(&settled_notify),
+    });
+
+    let opened = ActiveChatHarness::new("chat-bg-handoff", "ws-bg-h", ProviderType::Antigravity)
+        .without_seed()
+        .with_client(Arc::new(scripted), events_rx)
+        .with_prompt_injector(prompt_injector)
+        .open()
+        .await;
+    let active = opened.active;
+
+    active.set_pending_handoff(Some("bg-handoff".to_string()));
+    active
+        .submit_prompt("Run job".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("submit");
+    sleep(Duration::from_millis(80)).await;
+    assert_eq!(active.phase(), ChatPhase::Prompting);
+
+    active.cancel_turn().await.expect("cancel background wait");
+    assert_eq!(active.phase(), ChatPhase::Ready);
+    timeout(Duration::from_secs(2), settled_notify.notified())
+        .await
+        .expect("background-wait cancel must notify prompt_injector");
+
+    assert_eq!(*settled_outcomes.lock(), vec![TurnOutcome::Cancelled]);
+    assert_eq!(
+        active.pending_handoff_text().as_deref(),
+        Some("bg-handoff"),
+        "cancelling during background wait must restore in-flight handoff"
+    );
 
     active.close().await;
 }

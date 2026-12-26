@@ -116,6 +116,12 @@ pub fn validate_item_create(
         ));
     }
 
+    if !status.is_open() {
+        return Err(BotError::InvalidInput(
+            "New items must start in planned, working, waiting, or needs_you".to_string(),
+        ));
+    }
+
     let sanitized = question.map(sanitize_item_question).transpose()?;
 
     if status == BotItemStatus::NeedsYou && sanitized.is_none() {

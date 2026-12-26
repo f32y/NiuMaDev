@@ -29,6 +29,7 @@ use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::mcp::McpServerConfig;
+use nmd_storage::records::ChatRecordPatch;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -106,6 +107,8 @@ pub(super) struct PendingTurnDispatch {
 pub(super) struct TurnState {
     pub(super) turn_gen: u64,
     pub(super) active_turn_started_at_ms: Option<u64>,
+    pub(super) active_turn_correlation_id: Option<String>,
+    pub(super) queued_correlation_ids: HashMap<String, String>,
     pub(super) turn_plan_updated: bool,
     pub(super) turn_in_flight: bool,
     pub(super) waiting_for_background_work: bool,
@@ -117,6 +120,54 @@ pub(super) struct TurnState {
     pub(super) handoff_in_flight: Option<String>,
     pub(super) metrics_tracker: SessionMetricsTracker,
     pub(super) prompt_injector: Option<Arc<dyn PromptInjector>>,
+}
+
+pub(super) enum SettleInteractionPolicy {
+    CancelBlocking,
+    CancelAll,
+}
+
+pub(super) enum SettleBackgroundWorkPolicy {
+    Keep,
+    Settle {
+        bg_status: BackgroundTaskStatus,
+        subagent_status: SubagentStatus,
+        only_non_background_subagents: bool,
+    },
+}
+
+pub(super) enum SettleQueuePolicy {
+    DrainOrPause(Option<QueuePauseReason>),
+    PauseRequeueSteer(QueuePauseReason),
+    DiscardPendingSteer,
+}
+
+pub(super) enum SettleDomainEventPolicy {
+    None,
+    TurnSettled { emit_attention: bool },
+    ErrorEntered { message: Option<String> },
+}
+
+pub(super) enum SettleCheckpointPolicy {
+    None,
+    Explicit { schedule_followup: bool },
+}
+
+pub(super) struct SettleTurnPolicy {
+    pub(super) target_phase: Option<ChatPhase>,
+    pub(super) interactions: SettleInteractionPolicy,
+    pub(super) background_work: SettleBackgroundWorkPolicy,
+    pub(super) abort_in_flight_tasks: bool,
+    pub(super) bump_turn_gen: bool,
+    pub(super) clear_client: bool,
+    pub(super) push_turn_status: bool,
+    pub(super) explicit_started_at_ms: Option<u64>,
+    pub(super) ended_at_ms: u64,
+    pub(super) queue: SettleQueuePolicy,
+    pub(super) domain_event: SettleDomainEventPolicy,
+    pub(super) notify_prompt_injector: bool,
+    pub(super) checkpoint: SettleCheckpointPolicy,
+    pub(super) await_post_settle: bool,
 }
 
 pub(super) struct InteractionState {
@@ -306,6 +357,7 @@ pub(super) enum SessionCmd {
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
+        correlation_id: Option<String>,
         reply: oneshot::Sender<Result<(), ChatError>>,
     },
     CancelTurn {
@@ -845,9 +897,11 @@ impl SessionSupervisor {
                 text,
                 attachments,
                 references,
+                correlation_id,
                 reply,
             } => {
-                let res = self.handle_submit_prompt(text, attachments, references, None);
+                let res =
+                    self.handle_submit_prompt(text, attachments, references, None, correlation_id);
                 let _ = reply.send(res);
             }
             SessionCmd::CancelTurn { reply } => {
@@ -1185,6 +1239,10 @@ impl SessionSupervisor {
         self.turn.turn_in_flight
             || self.active_turn_handle.is_some()
             || self.config.pending_turn_dispatch.is_some()
+    }
+
+    pub(super) fn has_active_turn(&self) -> bool {
+        self.is_turn_active() || self.turn.waiting_for_background_work
     }
 
     pub(super) fn is_reactive_settle_armed(&self) -> bool {
@@ -1619,9 +1677,8 @@ impl SessionSupervisor {
         persist_checkpoint: bool,
         reply: oneshot::Sender<Option<SharedAgentClient>>,
     ) {
+        let was_in_turn = self.has_active_turn();
         self.stop_all_activities();
-        self.turn.turn_gen = self.turn.turn_gen.saturating_add(1);
-        self.turn.pending_turn_finish = None;
         self.conn.tearing_down = true;
         self.conn.closed = mark_closed;
 
@@ -1646,35 +1703,42 @@ impl SessionSupervisor {
                 .send(Err(ChatError::not_ready(err_msg)));
         }
 
-        if let Some(steered) = self.turn.pending_steer.take() {
-            self.release_queued_item_reservation(&steered);
-        }
+        let client = self.conn.client.clone();
 
-        self.reset_active_turn_for_stop(
-            BackgroundTaskStatus::Stopped,
-            SubagentStatus::Stopped,
+        let post_settle = self.settle_turn(
             TurnOutcome::Cancelled,
-            now_ms(),
+            SettleTurnPolicy {
+                target_phase: Some(final_phase),
+                interactions: SettleInteractionPolicy::CancelAll,
+                background_work: SettleBackgroundWorkPolicy::Settle {
+                    bg_status: BackgroundTaskStatus::Stopped,
+                    subagent_status: SubagentStatus::Stopped,
+                    only_non_background_subagents: false,
+                },
+                abort_in_flight_tasks: true,
+                bump_turn_gen: true,
+                clear_client: false,
+                push_turn_status: false,
+                explicit_started_at_ms: None,
+                ended_at_ms: now_ms(),
+                queue: SettleQueuePolicy::DiscardPendingSteer,
+                domain_event: SettleDomainEventPolicy::None,
+                notify_prompt_injector: was_in_turn,
+                checkpoint: if persist_checkpoint {
+                    SettleCheckpointPolicy::Explicit {
+                        schedule_followup: false,
+                    }
+                } else {
+                    SettleCheckpointPolicy::None
+                },
+                await_post_settle: persist_checkpoint
+                    || (was_in_turn && self.turn.prompt_injector.is_some()),
+            },
         );
 
-        self.restore_in_flight_handoff();
-        self.turn.active_turn_started_at_ms = None;
-        self.publisher
-            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-        self.publisher
-            .replace_slot(ViewSlotPatch::Phase(final_phase));
-        self.summary_dirty = true;
-        self.publisher.flush();
-
-        let client = self.conn.client.clone();
-        self.commit_state_change(true);
-
-        if persist_checkpoint {
-            let (ckpt_tx, ckpt_rx) = oneshot::channel();
-            self.request_explicit_checkpoint(false, false, ckpt_tx);
-
+        if let Some(done_rx) = post_settle {
             tokio::spawn(async move {
-                let _ = ckpt_rx.await;
+                let _ = done_rx.await;
                 let _ = reply.send(client);
             });
         } else {
@@ -1890,109 +1954,245 @@ impl SessionSupervisor {
         }
     }
 
-    pub(super) fn reset_active_turn_for_stop(
+    /// Unified turn-settlement and teardown transition shared across turn RPC completion,
+    /// reactive background settle, background-wait cancel, disconnect, and session teardown.
+    pub(super) fn settle_turn(
         &mut self,
-        bg_status: BackgroundTaskStatus,
-        subagent_status: SubagentStatus,
         outcome: TurnOutcome,
-        now: u64,
-    ) {
+        policy: SettleTurnPolicy,
+    ) -> Option<oneshot::Receiver<()>> {
         self.turn.turn_in_flight = false;
         self.turn.waiting_for_background_work = false;
         self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
-        self.cancel_all_pending_interactions();
-        self.publisher.finish_streaming_blocks();
-        self.settle_active_background_work(bg_status, subagent_status, false, now);
+        self.cancel_reactive_and_background_timers();
 
-        if let MetricsUpdate::EmitNow(metrics) = self.turn.metrics_tracker.settle_turn(outcome, now)
-        {
-            self.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+        if policy.abort_in_flight_tasks {
+            self.config.pending_turn_dispatch = None;
+            self.turn.pending_turn_finish = None;
+
+            if let Some(handle) = self.active_turn_handle.take() {
+                handle.abort();
+            }
         }
-    }
 
-    pub(super) fn settle_turn_state(
-        &mut self,
-        turn_outcome: TurnOutcome,
-        next_phase: ChatPhase,
-        pause_reason: Option<QueuePauseReason>,
-        explicit_started_at_ms: Option<u64>,
-        ended_at_ms: u64,
-        emit_attention: bool,
-    ) -> Option<QueuedPromptItem> {
-        let started_at_ms = explicit_started_at_ms.unwrap_or_else(|| {
+        if policy.bump_turn_gen {
+            self.turn.turn_gen = self.turn.turn_gen.saturating_add(1);
+        }
+
+        if policy.clear_client {
+            self.conn.client = None;
+        }
+
+        match policy.interactions {
+            SettleInteractionPolicy::CancelBlocking => self.cancel_blocking_pending_interactions(),
+            SettleInteractionPolicy::CancelAll => self.cancel_all_pending_interactions(),
+        }
+
+        self.publisher.finish_streaming_blocks();
+
+        if let SettleBackgroundWorkPolicy::Settle {
+            bg_status,
+            subagent_status,
+            only_non_background_subagents,
+        } = policy.background_work
+        {
+            self.settle_active_background_work(
+                bg_status,
+                subagent_status,
+                only_non_background_subagents,
+                policy.ended_at_ms,
+            );
+        }
+
+        let clear_handoff = if outcome == TurnOutcome::Completed {
+            self.turn.handoff_in_flight.take().is_some()
+        } else {
+            self.restore_in_flight_handoff();
+            false
+        };
+
+        let correlation_id = self.turn.active_turn_correlation_id.take();
+
+        let started_at_ms = policy.explicit_started_at_ms.unwrap_or_else(|| {
             self.turn
                 .active_turn_started_at_ms
                 .take()
-                .unwrap_or(ended_at_ms)
+                .unwrap_or(policy.ended_at_ms)
         });
 
         self.turn.active_turn_started_at_ms = None;
-        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-        let turn = self.publisher.turn_counter();
-        let assistant_text = extract_latest_turn_assistant_text(self.publisher.items());
-        let error_message = (turn_outcome == TurnOutcome::Error)
-            .then(|| self.publisher.slots().last_error.clone())
-            .flatten();
-
         self.publisher
             .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-        let turn_plan = self.take_turn_plan_snapshot(turn_outcome);
 
-        self.publisher
-            .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                turn,
-                status: turn_outcome,
-                started_at_ms,
-                ended_at_ms,
-                duration_ms,
-                plan: turn_plan,
-                created_at_ms: ended_at_ms,
-            })));
+        if policy.push_turn_status {
+            let duration_ms = policy.ended_at_ms.saturating_sub(started_at_ms);
+            let turn = self.publisher.turn_counter();
+            let turn_plan = self.take_turn_plan_snapshot(outcome);
 
-        let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
+            self.publisher
+                .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn,
+                    status: outcome,
+                    started_at_ms,
+                    ended_at_ms: policy.ended_at_ms,
+                    duration_ms,
+                    plan: turn_plan,
+                    created_at_ms: policy.ended_at_ms,
+                })));
+
+            let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
+            self.publisher
+                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+        } else {
+            self.turn.turn_plan_updated = false;
+        }
 
         if let MetricsUpdate::EmitNow(metrics) = self
             .turn
             .metrics_tracker
-            .settle_turn(turn_outcome, ended_at_ms)
+            .settle_turn(outcome, policy.ended_at_ms)
         {
             self.publisher
                 .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
         }
 
-        self.publisher
-            .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
-        self.publisher
-            .replace_slot(ViewSlotPatch::Phase(next_phase));
-        self.summary_dirty = true;
+        if let Some(target_phase) = policy.target_phase {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(target_phase));
+            self.summary_dirty = true;
+        }
 
-        self.push_domain_event(SessionDomainEvent::TurnSettled {
-            outcome: turn_outcome,
-            assistant_text,
-            error_message,
-            emit_attention,
-        });
+        match policy.domain_event {
+            SettleDomainEventPolicy::None => {}
+            SettleDomainEventPolicy::TurnSettled { emit_attention } => {
+                let assistant_text = extract_latest_turn_assistant_text(self.publisher.items());
+                let error_message = (outcome == TurnOutcome::Error)
+                    .then(|| self.publisher.slots().last_error.clone())
+                    .flatten();
 
-        let popped = if let Some(steered) = self.turn.pending_steer.take() {
-            if turn_outcome == TurnOutcome::Error {
-                self.queue.push_front(steered);
-                self.queue.pause(QueuePauseReason::Error);
-                None
-            } else {
-                Some(steered)
+                self.push_domain_event(SessionDomainEvent::TurnSettled {
+                    outcome,
+                    assistant_text,
+                    error_message,
+                    emit_attention,
+                    correlation_id,
+                });
             }
-        } else if let Some(reason) = pause_reason {
-            self.queue.pause(reason);
-            None
-        } else {
-            self.queue.pop_next()
+            SettleDomainEventPolicy::ErrorEntered { message } => {
+                self.push_domain_event(SessionDomainEvent::ErrorEntered { message });
+            }
+        }
+
+        let next_queued = match policy.queue {
+            SettleQueuePolicy::DrainOrPause(pause_reason) => {
+                if let Some(steered) = self.turn.pending_steer.take() {
+                    if outcome == TurnOutcome::Error {
+                        self.queue.push_front(steered);
+                        self.queue.pause(QueuePauseReason::Error);
+                        None
+                    } else {
+                        Some(steered)
+                    }
+                } else if let Some(reason) = pause_reason {
+                    self.queue.pause(reason);
+                    None
+                } else {
+                    self.queue.pop_next()
+                }
+            }
+            SettleQueuePolicy::PauseRequeueSteer(reason) => {
+                if let Some(steered) = self.turn.pending_steer.take() {
+                    self.queue.push_front(steered);
+                }
+                self.queue.pause(reason);
+                None
+            }
+            SettleQueuePolicy::DiscardPendingSteer => {
+                if let Some(steered) = self.turn.pending_steer.take() {
+                    self.turn.queued_correlation_ids.remove(&steered.id);
+                    self.release_queued_item_reservation(&steered);
+                }
+                None
+            }
         };
 
         self.sync_queue_slots();
 
-        popped
+        let ckpt_rx = match policy.checkpoint {
+            SettleCheckpointPolicy::Explicit { schedule_followup } => {
+                let (ckpt_tx, ckpt_rx) = oneshot::channel();
+                self.request_explicit_checkpoint(false, schedule_followup, ckpt_tx);
+                Some(ckpt_rx)
+            }
+            SettleCheckpointPolicy::None => None,
+        };
+
+        let injector = policy
+            .notify_prompt_injector
+            .then(|| self.turn.prompt_injector.clone())
+            .flatten();
+
+        let needs_async_post_settle = clear_handoff
+            || injector.is_some()
+            || next_queued.is_some()
+            || policy.await_post_settle;
+
+        let done_rx = if needs_async_post_settle {
+            let (done_tx, done_rx) = if policy.await_post_settle {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+
+            let turn_gen = self.turn.turn_gen;
+            let db = self.db.clone();
+            let chat_id = self.chat_id.clone();
+            let workspace_id = self.workspace_id.clone();
+            let internal_tx = self.internal_tx.clone();
+
+            tokio::spawn(async move {
+                if let Some(ckpt_rx) = ckpt_rx {
+                    let _ = ckpt_rx.await;
+                }
+
+                if clear_handoff {
+                    let chat_id_patch = chat_id.clone();
+                    let patch = ChatRecordPatch {
+                        pending_handoff_text: FieldPatch::Clear,
+                        ..ChatRecordPatch::default()
+                    };
+                    let _ = db
+                        .write(move |db| db.update_chat(&chat_id_patch, &patch))
+                        .await;
+                }
+
+                if let Some(injector) = injector {
+                    injector
+                        .on_turn_finished(&chat_id, &workspace_id, outcome)
+                        .await;
+                }
+
+                if let Some(item) = next_queued {
+                    let _ = internal_tx.send(InternalEvent::DispatchNextQueued { turn_gen, item });
+                }
+
+                if let Some(done_tx) = done_tx {
+                    let _ = done_tx.send(());
+                }
+            });
+
+            done_rx
+        } else {
+            None
+        };
+
+        self.cancel_flush();
+        self.publisher.flush();
+        self.commit_state_change(true);
+
+        done_rx
     }
 
     pub(super) fn has_active_background_work(&self) -> bool {

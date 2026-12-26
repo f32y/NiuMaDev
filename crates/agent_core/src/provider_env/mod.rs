@@ -9,11 +9,12 @@ pub use env::{
 };
 pub use options::{
     PendingChatOptions, apply_pending_option_overlay, apply_provider_model_curation,
-    build_prestart_config_options, default_mode_option_for_provider,
+    build_prestart_config_options, config_options_have_native_full_access,
+    default_mode_option_for_provider, ensure_full_access_mode_choice,
     extract_discovered_models_from_config_options, extract_thought_descriptor_from_config_options,
-    find_discovered_thought_option, normalize_provider_mode_id, resolve_effective_thought_option,
-    resolve_effective_thought_option_with_policy, resolve_provider_default_mode,
-    resolve_saved_model_choice,
+    find_discovered_thought_option, mode_option_has_native_full_access, normalize_provider_mode_id,
+    resolve_effective_thought_option, resolve_effective_thought_option_with_policy,
+    resolve_provider_default_mode, resolve_saved_model_choice,
 };
 pub use shell::{
     build_command_preview, build_command_preview_for_platform, build_command_preview_from_parts,

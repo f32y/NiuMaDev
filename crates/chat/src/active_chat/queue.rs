@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
-use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, TranscriptItemId};
 use nmd_protocol::chat::{
@@ -12,7 +11,6 @@ use nmd_protocol::chat::{
     NoticeLevel, NoticeType, QueuePauseReason, QueuedPromptItem, SubagentStatus, TranscriptItem,
     TurnOutcome, UserMessageItem, ViewSlotPatch, derive_last_model_activity_at_ms,
 };
-use nmd_storage::records::ChatRecordPatch;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -20,7 +18,8 @@ use super::background_tasks::settle_pending_artifact_reviews;
 use super::inline_images::{is_duplicate_error_text, load_prompt_images};
 use super::supervisor::{
     AsyncQuestionSourceOwned, InternalEvent, PendingTurnDispatch, PendingTurnFinish,
-    SessionSupervisor,
+    SessionSupervisor, SettleBackgroundWorkPolicy, SettleCheckpointPolicy, SettleDomainEventPolicy,
+    SettleInteractionPolicy, SettleQueuePolicy, SettleTurnPolicy,
 };
 use crate::agent_client::{
     PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient, SteerOutcome,
@@ -100,6 +99,7 @@ impl SessionSupervisor {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
         async_question: Option<AsyncQuestionSourceOwned>,
+        correlation_id: Option<String>,
     ) -> Result<(), ChatError> {
         validate_prompt_non_empty(&text, &attachments, &references)?;
 
@@ -124,9 +124,10 @@ impl SessionSupervisor {
 
         if busy {
             let refs_opt = (!references.is_empty()).then_some(references);
+            let item_id = Uuid::new_v4().to_string();
 
             self.queue.enqueue_item(QueuedPromptItem {
-                id: Uuid::new_v4().to_string(),
+                id: item_id.clone(),
                 text,
                 async_question_message_id: async_question
                     .as_ref()
@@ -136,6 +137,12 @@ impl SessionSupervisor {
                 created_at_ms: now_ms(),
                 editing: None,
             })?;
+
+            if let Some(correlation_id) = correlation_id {
+                self.turn
+                    .queued_correlation_ids
+                    .insert(item_id, correlation_id);
+            }
 
             // Reserve the batch and clear its pending slot before publishing the queue.
             if let Some(source) = async_question {
@@ -148,7 +155,13 @@ impl SessionSupervisor {
 
             Ok(())
         } else {
-            self.start_turn(text, attachments, references, async_question)
+            self.start_turn(
+                text,
+                attachments,
+                references,
+                async_question,
+                correlation_id,
+            )
         }
     }
 
@@ -158,6 +171,7 @@ impl SessionSupervisor {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
         async_question: Option<AsyncQuestionSourceOwned>,
+        correlation_id: Option<String>,
     ) -> Result<(), ChatError> {
         let Some(client) = self.conn.client.clone() else {
             return Err(ChatError::not_ready("Chat client is not running"));
@@ -173,6 +187,7 @@ impl SessionSupervisor {
         self.turn.turn_gen = self.turn.turn_gen.saturating_add(1);
         let turn_gen = self.turn.turn_gen;
         self.turn.turn_in_flight = true;
+        self.turn.active_turn_correlation_id = correlation_id;
         self.turn.turn_plan_updated = false;
         self.turn.waiting_for_background_work = false;
         self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
@@ -357,7 +372,7 @@ impl SessionSupervisor {
         let ended_at_ms = now_ms();
 
         let PendingTurnFinish {
-            turn_gen,
+            turn_gen: _,
             result,
             started_at_ms,
         } = pending;
@@ -467,42 +482,42 @@ impl SessionSupervisor {
             }
         };
 
-        if turn_outcome == TurnOutcome::Cancelled {
-            let only_non_bg = self
-                .session_policy()
-                .cancel_turn_stops_only_non_background_work;
-
-            self.settle_active_background_work(
-                BackgroundTaskStatus::Stopped,
-                SubagentStatus::Stopped,
-                only_non_bg,
-                ended_at_ms,
-            );
-        }
-
-        let clear_handoff = if turn_outcome == TurnOutcome::Completed {
-            self.turn.handoff_in_flight.take().is_some()
+        let background_work = if turn_outcome == TurnOutcome::Cancelled {
+            SettleBackgroundWorkPolicy::Settle {
+                bg_status: BackgroundTaskStatus::Stopped,
+                subagent_status: SubagentStatus::Stopped,
+                only_non_background_subagents: self
+                    .session_policy()
+                    .cancel_turn_stops_only_non_background_work,
+            }
         } else {
-            self.restore_in_flight_handoff();
-            false
+            SettleBackgroundWorkPolicy::Keep
         };
 
         let emit_attention =
             turn_outcome != TurnOutcome::Cancelled && next_phase != ChatPhase::AuthRequired;
 
-        let next_queued = self.settle_turn_state(
+        self.settle_turn(
             turn_outcome,
-            next_phase,
-            pause_reason,
-            Some(started_at_ms),
-            ended_at_ms,
-            emit_attention,
+            SettleTurnPolicy {
+                target_phase: Some(next_phase),
+                interactions: SettleInteractionPolicy::CancelBlocking,
+                background_work,
+                abort_in_flight_tasks: false,
+                bump_turn_gen: false,
+                clear_client: false,
+                push_turn_status: true,
+                explicit_started_at_ms: Some(started_at_ms),
+                ended_at_ms,
+                queue: SettleQueuePolicy::DrainOrPause(pause_reason),
+                domain_event: SettleDomainEventPolicy::TurnSettled { emit_attention },
+                notify_prompt_injector: true,
+                checkpoint: SettleCheckpointPolicy::Explicit {
+                    schedule_followup: true,
+                },
+                await_post_settle: false,
+            },
         );
-
-        self.schedule_post_settle_effects(turn_gen, clear_handoff, Some(turn_outcome), next_queued);
-
-        self.publisher.flush();
-        self.commit_state_change(true);
     }
 
     pub(super) fn try_settle_reactive_turn(&mut self, expected_epoch: u64) {
@@ -512,83 +527,34 @@ impl SessionSupervisor {
             return;
         }
 
-        let ended_at_ms = now_ms();
-        self.turn.waiting_for_background_work = false;
-        self.publisher.finish_streaming_blocks();
-        let clear_handoff = self.turn.handoff_in_flight.take().is_some();
-
-        let next_queued = self.settle_turn_state(
+        self.settle_turn(
             TurnOutcome::Completed,
-            ChatPhase::Ready,
-            None,
-            None,
-            ended_at_ms,
-            true,
+            SettleTurnPolicy {
+                target_phase: Some(ChatPhase::Ready),
+                interactions: SettleInteractionPolicy::CancelBlocking,
+                background_work: SettleBackgroundWorkPolicy::Keep,
+                abort_in_flight_tasks: false,
+                bump_turn_gen: false,
+                clear_client: false,
+                push_turn_status: true,
+                explicit_started_at_ms: None,
+                ended_at_ms: now_ms(),
+                queue: SettleQueuePolicy::DrainOrPause(None),
+                domain_event: SettleDomainEventPolicy::TurnSettled {
+                    emit_attention: true,
+                },
+                notify_prompt_injector: true,
+                checkpoint: SettleCheckpointPolicy::Explicit {
+                    schedule_followup: true,
+                },
+                await_post_settle: false,
+            },
         );
-
-        self.cancel_background_poller();
-
-        self.schedule_post_settle_effects(
-            self.turn.turn_gen,
-            clear_handoff,
-            Some(TurnOutcome::Completed),
-            next_queued,
-        );
-
-        self.publisher.flush();
-        self.commit_state_change(true);
-    }
-
-    fn schedule_post_settle_effects(
-        &mut self,
-        turn_gen: u64,
-        clear_persisted_handoff: bool,
-        settled_outcome: Option<TurnOutcome>,
-        next_queued: Option<QueuedPromptItem>,
-    ) {
-        let (ckpt_tx, ckpt_rx) = oneshot::channel();
-        self.request_explicit_checkpoint(false, true, ckpt_tx);
-
-        let injector = settled_outcome
-            .and_then(|outcome| self.turn.prompt_injector.clone().map(|inj| (inj, outcome)));
-
-        if !clear_persisted_handoff && injector.is_none() && next_queued.is_none() {
-            return;
-        }
-
-        let db = self.db.clone();
-        let chat_id = self.chat_id.clone();
-        let workspace_id = self.workspace_id.clone();
-        let internal_tx = self.internal_tx.clone();
-
-        tokio::spawn(async move {
-            let _ = ckpt_rx.await;
-
-            if clear_persisted_handoff {
-                let chat_id_patch = chat_id.clone();
-                let patch = ChatRecordPatch {
-                    pending_handoff_text: FieldPatch::Clear,
-                    ..ChatRecordPatch::default()
-                };
-                let _ = db
-                    .write(move |db| db.update_chat(&chat_id_patch, &patch))
-                    .await;
-            }
-
-            if let Some((injector, outcome)) = injector {
-                injector
-                    .on_turn_finished(&chat_id, &workspace_id, outcome)
-                    .await;
-            }
-
-            if let Some(item) = next_queued {
-                let _ = internal_tx.send(InternalEvent::DispatchNextQueued { turn_gen, item });
-            }
-        });
     }
 
     pub(super) fn handle_dispatch_next_queued(&mut self, turn_gen: u64, item: QueuedPromptItem) {
         if turn_gen != self.turn.turn_gen || !self.is_ready_for_turn() {
+            self.turn.queued_correlation_ids.remove(&item.id);
             self.release_queued_item_reservation(&item);
             return;
         }
@@ -616,43 +582,37 @@ impl SessionSupervisor {
         self.note_local_external_activity();
 
         if self.turn.waiting_for_background_work && !self.turn.turn_in_flight {
-            let ended_at_ms = now_ms();
-            self.turn.waiting_for_background_work = false;
-            self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
-            self.publisher.finish_streaming_blocks();
-
-            self.settle_active_background_work(
-                BackgroundTaskStatus::Stopped,
-                SubagentStatus::Stopped,
-                false,
-                ended_at_ms,
-            );
-
-            self.settle_turn_state(
+            let post_settle = self.settle_turn(
                 TurnOutcome::Cancelled,
-                ChatPhase::Ready,
-                Some(QueuePauseReason::Cancelled),
-                None,
-                ended_at_ms,
-                false,
+                SettleTurnPolicy {
+                    target_phase: Some(ChatPhase::Ready),
+                    interactions: SettleInteractionPolicy::CancelBlocking,
+                    background_work: SettleBackgroundWorkPolicy::Settle {
+                        bg_status: BackgroundTaskStatus::Stopped,
+                        subagent_status: SubagentStatus::Stopped,
+                        only_non_background_subagents: false,
+                    },
+                    abort_in_flight_tasks: false,
+                    bump_turn_gen: false,
+                    clear_client: false,
+                    push_turn_status: true,
+                    explicit_started_at_ms: None,
+                    ended_at_ms: now_ms(),
+                    queue: SettleQueuePolicy::PauseRequeueSteer(QueuePauseReason::Cancelled),
+                    domain_event: SettleDomainEventPolicy::TurnSettled {
+                        emit_attention: false,
+                    },
+                    notify_prompt_injector: true,
+                    checkpoint: SettleCheckpointPolicy::Explicit {
+                        schedule_followup: true,
+                    },
+                    await_post_settle: true,
+                },
             );
-
-            let (ckpt_tx, ckpt_rx) = oneshot::channel();
-            self.request_explicit_checkpoint(false, true, ckpt_tx);
-            self.publisher.flush();
-            self.commit_state_change(true);
-
-            let injector = self.turn.prompt_injector.clone();
-            let chat_id = self.chat_id.clone();
-            let workspace_id = self.workspace_id.clone();
 
             tokio::spawn(async move {
-                let _ = ckpt_rx.await;
-
-                if let Some(injector) = injector {
-                    injector
-                        .on_turn_finished(&chat_id, &workspace_id, TurnOutcome::Cancelled)
-                        .await;
+                if let Some(done_rx) = post_settle {
+                    let _ = done_rx.await;
                 }
 
                 let res = client.cancel_turn(external_chat_id).await;
@@ -674,12 +634,14 @@ impl SessionSupervisor {
 
     pub(super) fn start_queued_item(&mut self, item: QueuedPromptItem) -> Result<(), ChatError> {
         let async_question_message_id = item.async_question_message_id.clone();
+        let correlation_id = self.turn.queued_correlation_ids.remove(&item.id);
 
         let result = self.start_turn(
             item.text,
             item.attachments,
             item.references.unwrap_or_default(),
             None,
+            correlation_id,
         );
 
         if result.is_err()
@@ -693,6 +655,7 @@ impl SessionSupervisor {
 
     fn fallback_submit_queued_item(&mut self, item: QueuedPromptItem) -> Result<(), ChatError> {
         let async_question_message_id = item.async_question_message_id.clone();
+        let correlation_id = self.turn.queued_correlation_ids.remove(&item.id);
 
         let result = self.handle_submit_prompt(
             item.text,
@@ -703,6 +666,7 @@ impl SessionSupervisor {
                     message_id,
                     pending_request_id: None,
                 }),
+            correlation_id,
         );
 
         if result.is_err()
@@ -757,9 +721,14 @@ impl SessionSupervisor {
 
     pub(super) fn handle_remove_queued_prompt(&mut self, id: &str) -> bool {
         let (removed, next) = self.mutate_queue_and_drain(true, |q| q.remove(id));
+
+        if removed {
+            self.turn.queued_correlation_ids.remove(id);
+        }
         if let Some(item) = next {
             let _ = self.start_queued_item(item);
         }
+
         removed
     }
 
@@ -774,13 +743,20 @@ impl SessionSupervisor {
     }
 
     pub(super) fn handle_clear_queue(&mut self) {
-        self.mutate_queue_and_drain(false, |q| {
+        let (cleared, _) = self.mutate_queue_and_drain(false, |q| {
             if q.is_empty() && q.paused_reason().is_none() {
                 return false;
             }
             q.clear();
             true
         });
+
+        if cleared {
+            let steer_id = self.turn.pending_steer.as_ref().map(|item| item.id.clone());
+            self.turn
+                .queued_correlation_ids
+                .retain(|id, _| steer_id.as_deref() == Some(id.as_str()));
+        }
     }
 
     pub(super) fn handle_set_queued_prompt_editing(
@@ -1121,6 +1097,7 @@ impl SessionSupervisor {
 
                 let (text, attachments, references, async_question, reply) = match context {
                     SteerRpcContext::Queued { item, reply } => {
+                        self.turn.queued_correlation_ids.remove(&item.id);
                         (item.text, item.attachments, item.references, None, reply)
                     }
                     SteerRpcContext::Fresh {
@@ -1184,8 +1161,13 @@ impl SessionSupervisor {
                     references,
                     reply,
                 } => {
-                    let _ =
-                        reply.send(self.handle_submit_prompt(text, attachments, references, None));
+                    let _ = reply.send(self.handle_submit_prompt(
+                        text,
+                        attachments,
+                        references,
+                        None,
+                        None,
+                    ));
                 }
                 SteerRpcContext::AsyncQuestion {
                     request_id,
@@ -1201,6 +1183,7 @@ impl SessionSupervisor {
                             message_id: source_message_id,
                             pending_request_id: Some(request_id.clone()),
                         }),
+                        None,
                     );
 
                     if res.is_err() {
@@ -1245,6 +1228,7 @@ impl SessionSupervisor {
                             message_id: source_message_id,
                             pending_request_id: Some(request_id.clone()),
                         }),
+                        None,
                     );
 
                     if res.is_err() {
@@ -1283,6 +1267,7 @@ impl SessionSupervisor {
         let client = match require_live_client(self) {
             Ok(client) => client,
             Err(err) => {
+                self.turn.queued_correlation_ids.remove(&item.id);
                 self.release_queued_item_reservation(&item);
                 let _ = reply.send(Err(err));
                 return;

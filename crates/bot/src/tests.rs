@@ -10,25 +10,30 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId,
 };
-use nmd_chat::ChatRuntime;
 use nmd_chat::active_chat::PromptInjector;
-use nmd_chat::agent_client::{BoxFuture, ClientCapabilities, SharedAgentClient};
+use nmd_chat::agent_client::{
+    BoxFuture, ClientCapabilities, ClientEvent, SharedAgentClient, TranscriptEvent,
+};
 use nmd_chat::host_events::{HostAttentionType, HostEvent};
 use nmd_chat::mcp::{
     BotMcpContext, BuiltinMcpEndpoint, BuiltinMcpGrant, HTML_RENDER_TOOL_NAME,
     post_mcp_loopback_request,
 };
 use nmd_chat::runtime::{
-    ChatRuntimeConfig, default_builtin_providers, ensure_default_providers_in_db,
+    AgentClientFactory, ChatRuntimeConfig, default_builtin_providers,
+    ensure_default_providers_in_db,
 };
-use nmd_chat::test_support::{ScriptedAgentClient, TurnScript};
+use nmd_chat::test_support::{
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
+};
+use nmd_chat::{ChatError, ChatRuntime};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
     BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
     BotAutomationTriggerType, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion,
     BotItemStatus, BotRecord, BotRecordPatch, BotSessionMode, BotSummary,
 };
-use nmd_protocol::chat::{ChatBackendMeta, TurnOutcome};
+use nmd_protocol::chat::{ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -70,9 +75,12 @@ use crate::schedule::{
 };
 use crate::scheduler::{
     AutomationPrecheckRunner, AutomationRunDispatcher, AutomationSchedulerConfig,
-    AutomationSchedulerService, SchedulerClock,
+    AutomationSchedulerService, SchedulerClock, automation_run_correlation_id,
 };
-use crate::service::{BotRuntimeService, BotServiceConfig, CreateBotInput};
+use crate::service::{
+    BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
+    CreateBotInput,
+};
 
 fn sample_bot_record(first_run: bool) -> BotRecord {
     BotRecord {
@@ -104,8 +112,20 @@ struct TestBotStack {
     provider_id: ProviderId,
 }
 
+fn failing_client_factory() -> Arc<dyn AgentClientFactory> {
+    fn_client_factory(|_req| {
+        Err(ChatError::not_ready(
+            "test runtime has no agent client factory",
+        ))
+    })
+}
+
 impl TestBotStack {
     async fn start() -> Self {
+        Self::start_with_factory(failing_client_factory()).await
+    }
+
+    async fn start_with_factory(factory: Arc<dyn AgentClientFactory>) -> Self {
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
         let cipher = Arc::new(SecretCipher::ephemeral());
@@ -123,6 +143,7 @@ impl TestBotStack {
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
         let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
         cfg.cipher = cipher;
+        cfg.client_factory = Some(factory);
         let chat_runtime = ChatRuntime::start(cfg).await.expect("start chat runtime");
 
         let service = BotRuntimeService::start(BotServiceConfig {
@@ -556,6 +577,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
             workspace_id: ws_id.clone(),
             outcome: TurnOutcome::Completed,
             assistant_text: "Done".to_string(),
+            correlation_id: None,
         });
 
     // Wait for actor to reconcile MEMORY.md and clear first_run.
@@ -1297,8 +1319,13 @@ impl AutomationPrecheckRunner for TogglePrecheckRunner {
     }
 }
 
+struct DispatchedAutomationRun {
+    chat_id: ChatId,
+    correlation_id: String,
+}
+
 struct MockAutomationDispatcher {
-    dispatched: Arc<Mutex<Vec<(BotAutomationId, BotAutomationRunId, ChatId)>>>,
+    dispatched: Arc<Mutex<Vec<DispatchedAutomationRun>>>,
     notify: Arc<Notify>,
 }
 
@@ -1306,19 +1333,25 @@ impl AutomationRunDispatcher for MockAutomationDispatcher {
     fn dispatch<'a>(
         &'a self,
         _bot: &'a BotRecord,
-        automation: &'a BotAutomationRecord,
+        _automation: &'a BotAutomationRecord,
         run: &'a BotAutomationRunRecord,
         _precheck: Option<&'a BotAutomationPrecheckResult>,
+        correlation_id: &'a str,
     ) -> BoxFuture<'a, BotResult<ChatId>> {
         let dispatched = Arc::clone(&self.dispatched);
         let notify = Arc::clone(&self.notify);
-        let auto_id = automation.id.clone();
         let run_id = run.id.clone();
+        let correlation_id = correlation_id.to_string();
 
         Box::pin(async move {
             let chat_id = ChatId::from(format!("chat-run-{}", run_id.as_str()));
-            dispatched.lock().push((auto_id, run_id, chat_id.clone()));
+
+            dispatched.lock().push(DispatchedAutomationRun {
+                chat_id: chat_id.clone(),
+                correlation_id,
+            });
             notify.notify_one();
+
             Ok(chat_id)
         })
     }
@@ -1508,7 +1541,11 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     timeout(Duration::from_secs(2), dispatch_notify.notified())
         .await
         .expect("manual run dispatched");
-    let run_chat_id = dispatched.lock()[0].2.clone();
+
+    let (run_chat_id, run_corr_id) = {
+        let guard = dispatched.lock();
+        (guard[0].chat_id.clone(), guard[0].correlation_id.clone())
+    };
 
     // Wait briefly so SchedulerActor handles WorkerOutcome::Dispatched and registers `chat_id`.
     let _ = wait_until(40, 20, || async {
@@ -1531,6 +1568,7 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
             workspace_id: ws_id.clone(),
             outcome: TurnOutcome::Completed,
             assistant_text: "All 12 checks passed.".to_string(),
+            correlation_id: Some(run_corr_id),
         });
 
     let succeeded = wait_until(40, 20, || async {
@@ -1677,6 +1715,612 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         mcp_delete["result"]["structuredContent"]["deleted"],
         json!(true)
     );
+    scheduler.shutdown().await;
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_item_create_rejects_terminal_statuses_and_answer_requires_needs_you() {
+    assert!(validate_item_create("Ship", BotItemStatus::Done, None).is_err());
+    assert!(validate_item_create("Drop", BotItemStatus::Canceled, None).is_err());
+
+    let stack = TestBotStack::start().await;
+    let created = stack.create_bot("Validator", None, None).await;
+    let bot_id = created.bot.id.clone();
+
+    for terminal in [BotItemStatus::Done, BotItemStatus::Canceled] {
+        let err = stack
+            .service
+            .create_item(CreateBotItemRequest {
+                bot_id: bot_id.clone(),
+                origin_chat_id: None,
+                title: "Cannot start closed".to_string(),
+                description: String::new(),
+                done_means: String::new(),
+                status: terminal,
+                wait_note: None,
+                question: None,
+                links: Vec::new(),
+                actor_type: BotActorType::Owner,
+            })
+            .await;
+
+        assert!(
+            matches!(err, Err(BotError::InvalidInput(_))),
+            "create_item must reject terminal status {terminal:?}"
+        );
+    }
+
+    let item = stack
+        .service
+        .create_item(CreateBotItemRequest {
+            bot_id: bot_id.clone(),
+            origin_chat_id: None,
+            title: "Audit metrics".to_string(),
+            description: String::new(),
+            done_means: String::new(),
+            status: BotItemStatus::Planned,
+            wait_note: None,
+            question: None,
+            links: Vec::new(),
+            actor_type: BotActorType::Owner,
+        })
+        .await
+        .expect("create planned item");
+
+    // Answering an item not in NeedsYou must fail across open and terminal statuses.
+    for status in [
+        BotItemStatus::Planned,
+        BotItemStatus::Working,
+        BotItemStatus::Done,
+        BotItemStatus::Canceled,
+    ] {
+        if status != BotItemStatus::Planned {
+            stack
+                .service
+                .update_item(UpdateBotItemRequest {
+                    item_ref: BotItemRef::Id(item.id.clone()),
+                    expected_version: None,
+                    title: None,
+                    description: None,
+                    done_means: None,
+                    status: Some(status),
+                    wait_note: FieldPatch::Unchanged,
+                    question: FieldPatch::Unchanged,
+                    append_links: Vec::new(),
+                    comment: None,
+                    actor_type: BotActorType::Owner,
+                })
+                .await
+                .expect("update status");
+        }
+
+        let err = stack
+            .service
+            .answer_item(BotItemRef::Id(item.id.clone()), "Go".to_string(), None)
+            .await;
+        assert!(
+            matches!(err, Err(BotError::InvalidInput(_))),
+            "answer_item must reject status {status:?}"
+        );
+
+        let detail = stack
+            .service
+            .get_item_detail(BotItemRef::Id(item.id.clone()))
+            .await
+            .expect("item detail");
+        assert_eq!(detail.item.status, status);
+    }
+
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn dormant_bot_chat_answer_wakes_once_without_double_delivery_and_applies_overrides() {
+    let initial_options = vec![
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("auto", "Auto"),
+            ],
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "base-model",
+            vec![
+                ConfigSelectOption::new("base-model", "Base"),
+                ConfigSelectOption::new("bot-opus", "Bot Opus"),
+            ],
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "low",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("high", "High"),
+            ],
+        ),
+    ];
+
+    let prompt_notify = Arc::new(Notify::new());
+    let prompt_notify_cb = Arc::clone(&prompt_notify);
+
+    let (factory, agent_handle) = ScriptedAgentClient::builder()
+        .config_options(initial_options)
+        .on_set_config_option(|config_id, value, opts| {
+            for opt in opts.iter_mut() {
+                if opt.id.eq_ignore_ascii_case(&config_id) {
+                    opt.current_value = value.clone();
+                }
+            }
+
+            Ok(opts.clone())
+        })
+        .default_turn(move |_submission| {
+            prompt_notify_cb.notify_one();
+            TurnScript::Reply("Understood, continuing".to_string())
+        })
+        .build_factory();
+
+    let stack = TestBotStack::start_with_factory(factory).await;
+
+    let created = stack
+        .service
+        .create_bot(CreateBotInput {
+            name: "OverrideBot".to_string(),
+            description: Some("Applies overrides on wake".to_string()),
+            provider_id: stack.provider_id.clone(),
+            model_override: Some("bot-opus".to_string()),
+            thought_level_override: Some("high".to_string()),
+            permission_mode: Some("auto".to_string()),
+            avatar_emoji: None,
+            avatar_color: None,
+        })
+        .await
+        .expect("create bot");
+
+    let provider = default_builtin_providers()
+        .into_iter()
+        .find(|p| p.id == stack.provider_id)
+        .expect("provider");
+
+    let chat_record = stack
+        .service
+        .create_bot_chat(CreateBotChatRequest {
+            bot: created.bot.clone(),
+            provider,
+            title: Some("OverrideBot".to_string()),
+            set_as_home_chat: true,
+            mode: BotSessionMode::Normal,
+            automation_id: None,
+            automation_run_id: None,
+        })
+        .await
+        .expect("create bot chat");
+
+    assert_eq!(chat_record.last_model_id.as_deref(), Some("bot-opus"));
+    assert_eq!(chat_record.last_thought_level.as_deref(), Some("high"));
+    assert_eq!(chat_record.last_mode_id.as_deref(), Some("auto"));
+    assert_eq!(
+        chat_record
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .map(|meta| (&meta.bot_id, meta.is_home_chat)),
+        Some((&created.bot.id, true))
+    );
+
+    let item = stack
+        .service
+        .create_item(CreateBotItemRequest {
+            bot_id: created.bot.id.clone(),
+            origin_chat_id: Some(chat_record.chat_id.clone()),
+            title: "Promote canary".to_string(),
+            description: String::new(),
+            done_means: String::new(),
+            status: BotItemStatus::NeedsYou,
+            wait_note: None,
+            question: Some(BotItemQuestion {
+                ask: "Promote canary to 100%?".to_string(),
+                options: vec!["Ship".to_string(), "Hold".to_string()],
+                answered_text: None,
+                answered_at_ms: None,
+            }),
+            links: Vec::new(),
+            actor_type: BotActorType::Bot,
+        })
+        .await
+        .expect("create needs_you item");
+
+    let answer = stack
+        .service
+        .answer_item(BotItemRef::Id(item.id), "Ship".to_string(), Some(1))
+        .await
+        .expect("answer dormant item");
+
+    assert!(answer.woke_live_chat);
+    assert_eq!(answer.wake_chat_id.as_ref(), Some(&chat_record.chat_id));
+
+    timeout(Duration::from_secs(2), prompt_notify.notified())
+        .await
+        .expect("dormant chat wake prompt should be submitted");
+
+    let prompts = agent_handle.recorded_prompts();
+
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0]
+            .text
+            .contains("[Answer to Bot Item #1: Promote canary]"),
+        "expected wake prompt in submission: {}",
+        prompts[0].text
+    );
+    assert!(
+        !prompts[0].text.contains("[Owner answered Bot Item #1"),
+        "dormant wake-up must not inject duplicate pending_chat_note on the same turn: {}",
+        prompts[0].text
+    );
+
+    assert_eq!(agent_handle.recorded_modes(), vec!["auto".to_string()]);
+    assert!(
+        agent_handle
+            .recorded_config_calls()
+            .contains(&("model".to_string(), "bot-opus".to_string()))
+    );
+    assert!(
+        agent_handle
+            .recorded_config_calls()
+            .contains(&("thought_level".to_string(), "high".to_string()))
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_home_chat_turns() {
+    // Part 1: TurnSettled arriving BEFORE WorkerOutcome::Dispatched must settle cleanly and
+    // must not be reverted back to Running when WorkerOutcome arrives afterwards.
+    struct EarlySettleDispatcher {
+        chat_runtime: Arc<ChatRuntime>,
+        target_chat_id: ChatId,
+    }
+
+    impl AutomationRunDispatcher for EarlySettleDispatcher {
+        fn dispatch<'a>(
+            &'a self,
+            bot: &'a BotRecord,
+            _automation: &'a BotAutomationRecord,
+            run: &'a BotAutomationRunRecord,
+            _precheck: Option<&'a BotAutomationPrecheckResult>,
+            correlation_id: &'a str,
+        ) -> BoxFuture<'a, BotResult<ChatId>> {
+            let bus = self.chat_runtime.host_events();
+            let ws_id = bot.workspace_id.clone();
+            let chat_id = self.target_chat_id.clone();
+            let corr = correlation_id.to_string();
+
+            Box::pin(async move {
+                assert_eq!(corr, automation_run_correlation_id(&run.id));
+
+                bus.emit(HostEvent::TurnSettled {
+                    chat_id: chat_id.clone(),
+                    workspace_id: ws_id,
+                    outcome: TurnOutcome::Completed,
+                    assistant_text: "Settled before dispatch returned".to_string(),
+                    correlation_id: Some(corr),
+                });
+
+                sleep(Duration::from_millis(50)).await;
+
+                Ok(chat_id)
+            })
+        }
+    }
+
+    let stack_early = TestBotStack::start().await;
+    let bot_early = stack_early.create_bot("EarlyBot", None, None).await;
+    let early_home_dir = stack_early
+        .service
+        .bot_home_dir(&bot_early.bot.slug)
+        .expect("early home dir");
+    let early_chat_id = ChatId::from("chat-early-persisted");
+
+    let _ = stack_early
+        .seed_chat(
+            &early_chat_id,
+            &bot_early.bot.workspace_id,
+            &early_home_dir,
+            "Early Chat",
+            false,
+            0,
+        )
+        .await;
+
+    let early_auto = stack_early
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: bot_early.bot.id.clone(),
+            name: "Fast Job".to_string(),
+            prompt: "Run fast check".to_string(),
+            schedule: BotAutomationSchedule::Hourly { minute: 0 },
+            timezone: Some("UTC".to_string()),
+            target_mode: BotAutomationTargetMode::NewChat,
+            precheck: None,
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect("create automation");
+
+    let early_scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig {
+        db: stack_early.db.clone(),
+        chat_runtime: Arc::clone(&stack_early.chat_runtime),
+        bot_service: stack_early.service.clone(),
+        tick_interval: Duration::from_secs(3600),
+        clock: None,
+        precheck_runner: None,
+        dispatcher: Some(Arc::new(EarlySettleDispatcher {
+            chat_runtime: Arc::clone(&stack_early.chat_runtime),
+            target_chat_id: early_chat_id.clone(),
+        })),
+    })
+    .await
+    .expect("start early scheduler");
+
+    let run1 = early_scheduler
+        .run_now(early_auto.id.clone())
+        .await
+        .expect("run fast job");
+
+    // Wait past the 50ms post-settle delay so WorkerOutcome::Dispatched has also been processed.
+    sleep(Duration::from_millis(120)).await;
+
+    let settled_early = wait_until(40, 20, || async {
+        stack_early
+            .service
+            .list_automation_runs(early_auto.id.clone(), 5)
+            .await
+            .expect("list runs")
+            .iter()
+            .any(|r| {
+                r.id == run1.id
+                    && r.status == BotAutomationRunStatus::Succeeded
+                    && r.chat_id.as_ref() == Some(&early_chat_id)
+                    && r.summary_text.as_deref() == Some("Settled before dispatch returned")
+            })
+    })
+    .await;
+
+    assert!(
+        settled_early,
+        "early TurnSettled must complete run and stay Succeeded after WorkerOutcome::Dispatched"
+    );
+
+    // Serial lane must be freed so a second run can launch immediately.
+    let run2 = early_scheduler
+        .run_now(early_auto.id.clone())
+        .await
+        .expect("second run after early settle must not hit serial lane conflict");
+    assert_ne!(run1.id, run2.id);
+
+    early_scheduler.shutdown().await;
+    stack_early.shutdown().await;
+
+    // Part 2: Real ChatRuntimeAutomationDispatcher with HomeChat busy on an unrelated user turn.
+    // The user turn settling must NOT steal completion of the queued automation run, and newly
+    // created automation chats must persist and apply bot overrides.
+    let initial_options = vec![
+        ChatConfigOption::select(
+            "mode",
+            "Mode",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("auto", "Auto"),
+            ],
+        ),
+        ChatConfigOption::select(
+            "model",
+            "Model",
+            "base-model",
+            vec![
+                ConfigSelectOption::new("base-model", "Base"),
+                ConfigSelectOption::new("auto-sonnet", "Auto Sonnet"),
+            ],
+        ),
+        ChatConfigOption::select(
+            "thought_level",
+            "Effort",
+            "low",
+            vec![
+                ConfigSelectOption::new("low", "Low"),
+                ConfigSelectOption::new("medium", "Medium"),
+            ],
+        ),
+    ];
+
+    let (factory, agent_handle) = ScriptedAgentClient::builder()
+        .config_options(initial_options)
+        .on_set_config_option(|config_id, value, opts| {
+            for opt in opts.iter_mut() {
+                if opt.id.eq_ignore_ascii_case(&config_id) {
+                    opt.current_value = value.clone();
+                }
+            }
+
+            Ok(opts.clone())
+        })
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: vec![ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("User chat reply".to_string()),
+            )],
+        })
+        .on_next_turn(TurnScript::HoldUntilLatch {
+            on_start: vec![ClientEvent::main_transcript(
+                TranscriptEvent::AssistantTextDelta("Automation audit done".to_string()),
+            )],
+        })
+        .build_factory();
+
+    let stack = TestBotStack::start_with_factory(factory).await;
+
+    let bot = stack
+        .service
+        .create_bot(CreateBotInput {
+            name: "HomeCronBot".to_string(),
+            description: None,
+            provider_id: stack.provider_id.clone(),
+            model_override: Some("auto-sonnet".to_string()),
+            thought_level_override: Some("medium".to_string()),
+            permission_mode: Some("auto".to_string()),
+            avatar_emoji: None,
+            avatar_color: None,
+        })
+        .await
+        .expect("create bot");
+
+    let provider = default_builtin_providers()
+        .into_iter()
+        .find(|p| p.id == stack.provider_id)
+        .expect("provider");
+
+    let home_chat = stack
+        .service
+        .create_bot_chat(CreateBotChatRequest {
+            bot: bot.bot.clone(),
+            provider,
+            title: Some("HomeCronBot".to_string()),
+            set_as_home_chat: true,
+            mode: BotSessionMode::Normal,
+            automation_id: None,
+            automation_run_id: None,
+        })
+        .await
+        .expect("create home chat");
+
+    let live_home = stack
+        .service
+        .ensure_live_bot_chat(&home_chat.chat_id, Some(&bot.bot))
+        .await
+        .expect("wake home chat");
+
+    assert_eq!(agent_handle.recorded_modes(), vec!["auto".to_string()]);
+    assert!(
+        agent_handle
+            .recorded_config_calls()
+            .contains(&("model".to_string(), "auto-sonnet".to_string()))
+    );
+    assert!(
+        agent_handle
+            .recorded_config_calls()
+            .contains(&("thought_level".to_string(), "medium".to_string()))
+    );
+
+    let home_auto = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: bot.bot.id.clone(),
+            name: "Home Digest".to_string(),
+            prompt: "Summarize alerts".to_string(),
+            schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
+            timezone: Some("UTC".to_string()),
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect("create home automation");
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig::new(
+        stack.db.clone(),
+        Arc::clone(&stack.chat_runtime),
+        stack.service.clone(),
+    ))
+    .await
+    .expect("start real scheduler");
+
+    // Start an unrelated user turn on HomeChat and hold it in flight.
+    live_home
+        .submit_prompt("User question".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("submit user prompt");
+    let user_latch = timeout(Duration::from_secs(2), agent_handle.next_latch())
+        .await
+        .expect("user turn started");
+
+    // Trigger automation while the user turn is active; it queues behind the user turn.
+    let auto_run = scheduler
+        .run_now(home_auto.id.clone())
+        .await
+        .expect("trigger home automation");
+
+    let dispatched_ok = wait_until(40, 20, || async {
+        stack
+            .service
+            .list_automation_runs(home_auto.id.clone(), 5)
+            .await
+            .expect("runs")
+            .iter()
+            .any(|r| r.id == auto_run.id && r.chat_id.as_ref() == Some(&home_chat.chat_id))
+    })
+    .await;
+    assert!(dispatched_ok, "automation run should queue onto HomeChat");
+
+    // Finish the unrelated user turn -> automation run must remain Running!
+    user_latch.end_turn();
+
+    let auto_latch = timeout(Duration::from_secs(2), agent_handle.next_latch())
+        .await
+        .expect("queued automation turn should start after user turn finishes");
+
+    sleep(Duration::from_millis(60)).await;
+
+    let mid_runs = stack
+        .service
+        .list_automation_runs(home_auto.id.clone(), 5)
+        .await
+        .expect("mid runs");
+
+    let mid_run = mid_runs
+        .iter()
+        .find(|r| r.id == auto_run.id)
+        .expect("run exists");
+
+    assert_eq!(
+        mid_run.status,
+        BotAutomationRunStatus::Running,
+        "unrelated user turn settling on HomeChat must not steal automation completion"
+    );
+
+    // Finish the automation turn -> run completes as Succeeded with the automation's own reply.
+    auto_latch.end_turn();
+
+    let auto_done = wait_until(40, 20, || async {
+        stack
+            .service
+            .list_automation_runs(home_auto.id.clone(), 5)
+            .await
+            .expect("runs")
+            .iter()
+            .any(|r| {
+                r.id == auto_run.id
+                    && r.status == BotAutomationRunStatus::Succeeded
+                    && r.summary_text.as_deref() == Some("Automation audit done")
+            })
+    })
+    .await;
+
+    assert!(
+        auto_done,
+        "correlated automation turn must settle the run with its own assistant summary"
+    );
+
     scheduler.shutdown().await;
     stack.shutdown().await;
 }

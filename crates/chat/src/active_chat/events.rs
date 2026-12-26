@@ -7,8 +7,8 @@ use gpui_tokio::spawn_blocking;
 use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, BlobRef, ChatPhase,
-    NoticeItem, NoticeLevel, NoticeType, PermissionOptionType, SubagentStatus, TranscriptItem,
-    TurnOutcome, ViewSlotPatch,
+    NoticeItem, NoticeLevel, NoticeType, PermissionOptionType, QueuePauseReason, SubagentStatus,
+    TranscriptItem, TurnOutcome, ViewSlotPatch,
 };
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::mcp::normalize_mcp_server_key;
@@ -17,12 +17,13 @@ use uuid::Uuid;
 use super::background_tasks::{rebind_background_task, upsert_artifact, upsert_background_task};
 use super::checkpoint::apply_metrics_update;
 use super::config::extract_selected_model_and_thought;
-use super::domain_events::{
-    SessionDomainEvent, extract_latest_turn_assistant_text, question_attention_body,
-};
+use super::domain_events::{SessionDomainEvent, question_attention_body};
 use super::inline_images::{persist_inline_images, take_transcript_event_images};
 use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
-use super::supervisor::{InternalEvent, SessionSupervisor};
+use super::supervisor::{
+    InternalEvent, SessionSupervisor, SettleBackgroundWorkPolicy, SettleCheckpointPolicy,
+    SettleDomainEventPolicy, SettleInteractionPolicy, SettleQueuePolicy, SettleTurnPolicy,
+};
 use super::{REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TranscriptTarget,
@@ -42,7 +43,6 @@ struct EventEffects {
     auto_title_persist: Option<(ChatId, String, Option<u64>)>,
     reactive_settle_action: ReactiveSettleAction,
     ensure_bg_poller: bool,
-    cancel_bg_poller: bool,
 }
 
 impl EventEffects {
@@ -63,6 +63,13 @@ impl SessionSupervisor {
     pub(super) async fn handle_client_event(&mut self, mut event: ClientEvent) {
         if self.checkpoint.allow_local_watermark_sync {
             self.note_local_external_activity();
+        }
+
+        if let ClientEvent::Disconnected { reason } = event {
+            if !self.conn.closed {
+                self.apply_disconnect_event(reason, now_ms());
+            }
+            return;
         }
 
         let persisted_images = persist_event_images(&self.blobs, &self.cwd, &mut event).await;
@@ -99,9 +106,7 @@ impl SessionSupervisor {
             }
         }
 
-        if effects.cancel_bg_poller {
-            self.cancel_background_poller();
-        } else if effects.ensure_bg_poller {
+        if effects.ensure_bg_poller {
             self.ensure_background_poller();
         }
 
@@ -289,9 +294,7 @@ fn dispatch_client_event(
         | ClientEvent::UrlCompleted { .. } => {
             apply_interaction_event(sup, event, now, effects);
         }
-        ClientEvent::Disconnected { reason } => {
-            apply_disconnect_event(sup, reason, now, effects);
-        }
+        ClientEvent::Disconnected { .. } => {}
     }
 }
 
@@ -461,25 +464,7 @@ fn apply_session_meta_event(
             effects.flush_immediately = true;
         }
         ClientEvent::ModeChanged { mode_id } => {
-            if mode_id == "plan" {
-                sup.config.full_access_active = false;
-            }
-
-            let effective_mode = if sup.config.full_access_active {
-                "full-access".to_string()
-            } else {
-                mode_id
-            };
-
-            sup.config.last_mode_id = Some(effective_mode.clone());
-            let mut options = sup.publisher.slots().config_options.clone();
-
-            for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
-                opt.current_value = effective_mode.clone();
-            }
-
-            sup.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(options));
+            sup.apply_mode_changed(mode_id);
             effects.flush_immediately = true;
         }
         ClientEvent::SessionInfoUpdated {
@@ -868,63 +853,81 @@ fn apply_interaction_event(
     }
 }
 
-fn apply_disconnect_event(
-    sup: &mut SessionSupervisor,
-    reason: String,
-    now: u64,
-    effects: &mut EventEffects,
-) {
-    let prev_phase = sup.publisher.slots().phase;
+impl SessionSupervisor {
+    fn apply_disconnect_event(&mut self, reason: String, now: u64) {
+        let prev_phase = self.publisher.slots().phase;
 
-    sup.reset_active_turn_for_stop(
-        BackgroundTaskStatus::Stopped,
-        SubagentStatus::Unknown,
-        TurnOutcome::Error,
-        now,
-    );
+        let was_in_turn = self.has_active_turn()
+            || matches!(
+                prev_phase,
+                ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
+            );
 
-    effects.reactive_settle_action = ReactiveSettleAction::Cancel;
-    effects.cancel_bg_poller = true;
-    sup.conn.client = None;
+        let (target_phase, push_turn_status, domain_event, notify_prompt_injector) =
+            if self.conn.tearing_down {
+                (None, false, SettleDomainEventPolicy::None, false)
+            } else {
+                self.publisher.finish_streaming_blocks();
+                let disconnect_turn = self.publisher.turn_counter().max(1);
+                self.publisher
+                    .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
 
-    if !sup.conn.tearing_down {
-        let disconnect_turn = sup.publisher.turn_counter().max(1);
-        sup.publisher
-            .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
+                self.publisher
+                    .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn: disconnect_turn,
+                        level: NoticeLevel::Error,
+                        notice_type: NoticeType::General,
+                        message: reason.clone(),
+                        created_at_ms: now,
+                    })));
 
-        sup.publisher
-            .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
-                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                turn: disconnect_turn,
-                level: NoticeLevel::Error,
-                notice_type: NoticeType::General,
-                message: reason.clone(),
-                created_at_ms: now_ms(),
-            })));
+                if was_in_turn {
+                    (
+                        Some(ChatPhase::Error),
+                        true,
+                        SettleDomainEventPolicy::TurnSettled {
+                            emit_attention: true,
+                        },
+                        true,
+                    )
+                } else {
+                    let event = if prev_phase != ChatPhase::Error {
+                        SettleDomainEventPolicy::ErrorEntered {
+                            message: Some(reason),
+                        }
+                    } else {
+                        SettleDomainEventPolicy::None
+                    };
 
-        sup.publisher
-            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
-        sup.summary_dirty = true;
+                    (Some(ChatPhase::Error), false, event, false)
+                }
+            };
 
-        if matches!(
-            prev_phase,
-            ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
-        ) {
-            let assistant_text = extract_latest_turn_assistant_text(sup.publisher.items());
-
-            sup.push_domain_event(SessionDomainEvent::TurnSettled {
-                outcome: TurnOutcome::Error,
-                assistant_text,
-                error_message: Some(reason),
-                emit_attention: true,
-            });
-        } else if prev_phase != ChatPhase::Error {
-            sup.push_domain_event(SessionDomainEvent::ErrorEntered {
-                message: Some(reason),
-            });
-        }
+        self.settle_turn(
+            TurnOutcome::Error,
+            SettleTurnPolicy {
+                target_phase,
+                interactions: SettleInteractionPolicy::CancelAll,
+                background_work: SettleBackgroundWorkPolicy::Settle {
+                    bg_status: BackgroundTaskStatus::Stopped,
+                    subagent_status: SubagentStatus::Unknown,
+                    only_non_background_subagents: false,
+                },
+                abort_in_flight_tasks: true,
+                bump_turn_gen: true,
+                clear_client: true,
+                push_turn_status,
+                explicit_started_at_ms: None,
+                ended_at_ms: now,
+                queue: SettleQueuePolicy::PauseRequeueSteer(QueuePauseReason::Error),
+                domain_event,
+                notify_prompt_injector,
+                checkpoint: SettleCheckpointPolicy::Explicit {
+                    schedule_followup: true,
+                },
+                await_post_settle: false,
+            },
+        );
     }
-
-    effects.flush_immediately = true;
-    effects.checkpoint_needed = true;
 }

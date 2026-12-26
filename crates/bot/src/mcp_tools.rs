@@ -413,17 +413,7 @@ impl BotMcpToolProvider {
         ctx: &BotMcpContext,
     ) -> ToolResult {
         let title = require_non_empty(&parsed.title, "`title` must be a non-empty string.")?;
-
-        let status = match parsed.status {
-            Some(BotItemStatus::Done | BotItemStatus::Canceled) => {
-                return Err(
-                    "New items must start in planned, working, waiting, or needs_you.".into(),
-                );
-            }
-            Some(status) => status,
-            None => BotItemStatus::Planned,
-        };
-
+        let status = parsed.status.unwrap_or(BotItemStatus::Planned);
         let links = parse_links(parsed.links)?;
 
         let question = trim_non_empty(parsed.ask).map(|ask| BotItemQuestion {

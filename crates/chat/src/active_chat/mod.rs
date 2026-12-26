@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use nmd_agent_core::provider_env::config_options_have_native_full_access;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
@@ -53,10 +54,7 @@ use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use self::background_tasks::{max_user_message_turn, scan_transcript_indices};
-use self::config::{
-    apply_client_full_access_overlay, config_options_have_native_full_access,
-    extract_selected_model_and_thought,
-};
+use self::config::{apply_client_full_access_overlay, extract_selected_model_and_thought};
 use self::interactions::PendingInteractionStore;
 use self::supervisor::{
     CheckpointState, ConfigState, ConnectionState, InteractionState, SessionCmd, SessionSupervisor,
@@ -298,17 +296,21 @@ impl ChatHandle {
             initial_slots.latest_plan_artifact = seeded_plan_artifact;
         }
 
+        let driver = driver_for_kind(record.provider_type);
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
         let driver_policy = capabilities
             .session_policy
-            .unwrap_or_else(|| driver_for_kind(record.provider_type).default_session_policy());
+            .unwrap_or_else(|| driver.default_session_policy());
+        let full_access_value = driver.full_access_mode_choice().value;
         let mut full_access_active = !driver_has_native_full_access
             && driver_policy.supports_client_side_full_access_overlay
-            && record.last_mode_id.as_deref() == Some("full-access");
+            && record.last_mode_id.as_deref() == Some(full_access_value.as_str());
+
         apply_client_full_access_overlay(
             &mut initial_slots.config_options,
             &mut full_access_active,
+            record.provider_type,
         );
 
         if initial_slots.rewind_capabilities.is_none() {
@@ -381,6 +383,8 @@ impl ChatHandle {
         let turn = TurnState {
             turn_gen: 0,
             active_turn_started_at_ms: None,
+            active_turn_correlation_id: None,
+            queued_correlation_ids: HashMap::new(),
             turn_plan_updated: false,
             turn_in_flight: false,
             waiting_for_background_work: false,
@@ -997,10 +1001,24 @@ impl ChatHandle {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), ChatError> {
+        self.submit_prompt_with_correlation(text, attachments, references, None)
+            .await
+    }
+
+    /// Submits a prompt with an optional correlation token echoed on `HostEvent::TurnSettled`
+    /// when this specific turn settles, even if queued behind an already-running turn.
+    pub async fn submit_prompt_with_correlation(
+        &self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        correlation_id: Option<String>,
+    ) -> Result<(), ChatError> {
         self.request_result(|reply| SessionCmd::SubmitPrompt {
             text,
             attachments,
             references,
+            correlation_id,
             reply,
         })
         .await

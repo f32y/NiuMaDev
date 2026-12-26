@@ -656,6 +656,7 @@ impl SessionSupervisor {
                 message_id: source_message_id,
                 pending_request_id: Some(request_id.clone()),
             }),
+            None,
         );
 
         if res.is_err() {

@@ -494,6 +494,14 @@ impl DbWrite<'_> {
 
             check_expected_version(&item, expected_version)?;
 
+            if item.status != BotItemStatus::NeedsYou {
+                return Err(StorageError::InvalidInput(format!(
+                    "bot item #{} is `{}` and cannot be answered (requires `needs_you`)",
+                    item.number,
+                    item.status.as_str()
+                )));
+            }
+
             let mut question = item.question.take().unwrap_or(BotItemQuestion {
                 ask: String::new(),
                 options: Vec::new(),
@@ -571,5 +579,147 @@ impl DbWrite<'_> {
         )?;
 
         Ok(self.raw().last_insert_rowid())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::FieldPatch;
+    use nmd_base::id::{BotId, BotItemId, WorkspaceId};
+    use nmd_protocol::bot::{
+        BotActorType, BotItemCreateInput, BotItemQuestion, BotItemStatus, BotItemUpdateInput,
+        BotRecord,
+    };
+    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::workspace::WorkspaceType;
+    use serde_json::json;
+
+    use crate::database::Database;
+    use crate::error::StorageError;
+    use crate::provider::ProviderConfig;
+    use crate::records::WorkspaceConfig;
+    use crate::secret_cipher::SecretCipher;
+
+    #[test]
+    fn answer_bot_item_question_rejects_non_needs_you_statuses() {
+        let cipher = SecretCipher::ephemeral();
+        let provider = ProviderConfig::test("claude", "Claude", ProviderType::Claude);
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-bot-guard"),
+            name: "Guard Bot".to_string(),
+            root_path: "/bots/guard".to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: Some(provider.id.clone()),
+            workspace_type: WorkspaceType::BotHome,
+            bot_id: Some(BotId::from("bot-guard")),
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+
+        let bot = BotRecord {
+            id: BotId::from("bot-guard"),
+            name: "Guard".to_string(),
+            slug: "guard".to_string(),
+            workspace_id: ws.id.clone(),
+            provider_id: provider.id.clone(),
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
+            avatar_emoji: None,
+            avatar_color: None,
+            home_chat_id: None,
+            first_run: false,
+            paused: false,
+            sort_order: 0,
+            config: json!({}),
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+
+        let _ = Database::open_in_memory_and_hydrate(|tx| {
+            tx.save_provider_with_secrets(&provider, &cipher, 100)?;
+            tx.create_bot_with_home_workspace(&ws, &bot)?;
+
+            let item = tx.create_bot_item(BotItemCreateInput {
+                id: BotItemId::from("item-guard"),
+                bot_id: bot.id.clone(),
+                origin_chat_id: None,
+                title: "Ship build".to_string(),
+                description: String::new(),
+                done_means: String::new(),
+                status: BotItemStatus::Planned,
+                wait_note: None,
+                question: None,
+                links: Vec::new(),
+                actor_type: BotActorType::Bot,
+                now_ms: 200,
+            })?;
+
+            // Planned, Working, Waiting, Done, and Canceled must all reject answers.
+            for (idx, status) in [
+                BotItemStatus::Planned,
+                BotItemStatus::Working,
+                BotItemStatus::Waiting,
+                BotItemStatus::Done,
+                BotItemStatus::Canceled,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ts = 300 + (idx as u64) * 10;
+
+                if idx > 0 {
+                    tx.update_bot_item(
+                        &item.id,
+                        BotItemUpdateInput {
+                            status: Some(status),
+                            now_ms: ts,
+                            ..BotItemUpdateInput::default()
+                        },
+                    )?;
+                }
+
+                let before = tx.read().get_bot_item(&item.id)?.expect("item exists");
+                let err = tx.answer_bot_item_question(&item.id, "Proceed", None, ts + 1);
+
+                assert!(
+                    matches!(err, Err(StorageError::InvalidInput(_))),
+                    "status {status:?} must reject answer_bot_item_question, got {err:?}"
+                );
+
+                let after = tx.read().get_bot_item(&item.id)?.expect("item exists");
+                assert_eq!(after.status, status);
+                assert_eq!(after.version, before.version);
+            }
+
+            // Transitioning to NeedsYou permits answering once, and a second answer is rejected.
+            let needs_you = tx.update_bot_item(
+                &item.id,
+                BotItemUpdateInput {
+                    status: Some(BotItemStatus::NeedsYou),
+                    question: FieldPatch::Set(BotItemQuestion {
+                        ask: "Deploy now?".to_string(),
+                        options: vec!["Yes".to_string()],
+                        answered_text: None,
+                        answered_at_ms: None,
+                    }),
+                    now_ms: 500,
+                    ..BotItemUpdateInput::default()
+                },
+            )?;
+            let answered =
+                tx.answer_bot_item_question(&item.id, "Yes", Some(needs_you.version), 600)?;
+            assert_eq!(answered.status, BotItemStatus::Working);
+
+            let second = tx.answer_bot_item_question(&item.id, "Again", None, 700);
+            assert!(matches!(second, Err(StorageError::InvalidInput(_))));
+
+            Ok(())
+        })
+        .expect("storage test");
     }
 }

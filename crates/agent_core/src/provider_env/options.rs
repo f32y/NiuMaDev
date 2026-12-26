@@ -144,16 +144,32 @@ impl PendingChatOptions {
     }
 }
 
-fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: ProviderType) {
-    if opt.options.iter().any(|choice| {
+pub fn mode_option_has_native_full_access(opt: &ChatConfigOption) -> bool {
+    opt.options.iter().any(|choice| {
         choice.is_elevated_permission
             || is_elevated_permission_mode(&choice.value, Some(&choice.name))
-    }) {
-        return;
+    })
+}
+
+pub fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> bool {
+    options
+        .iter()
+        .find(|opt| is_mode_opt(opt))
+        .is_some_and(mode_option_has_native_full_access)
+}
+
+pub fn ensure_full_access_mode_choice(
+    opt: &mut ChatConfigOption,
+    provider_kind: ProviderType,
+) -> bool {
+    if mode_option_has_native_full_access(opt) {
+        return false;
     }
 
     opt.options
         .push(driver_for_kind(provider_kind).full_access_mode_choice());
+
+    true
 }
 
 pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {

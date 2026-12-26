@@ -873,3 +873,126 @@ async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn(
         "prompt sent immediately after switching model must execute with new-model"
     );
 }
+
+#[tokio::test]
+async fn set_config_option_mode_full_access_matches_set_mode_on_acp_without_native_full_access() {
+    let initial_mode = ChatConfigOption::select(
+        "mode",
+        "Mode",
+        "plan",
+        vec![
+            ConfigSelectOption::new("plan", "Plan"),
+            ConfigSelectOption::new("default", "Default"),
+            ConfigSelectOption::new("auto", "Auto"),
+        ],
+    );
+
+    let (scripted, events_rx, handle) = ScriptedAgentClient::builder().build();
+
+    let opened = ActiveChatHarness::new("chat-acp-mode", "ws-acp-mode", ProviderType::Acp)
+        .with_initial_slots(ViewSlots {
+            phase: ChatPhase::Ready,
+            config_options: vec![initial_mode],
+            ..ViewSlots::default()
+        })
+        .with_client(Arc::new(scripted), events_rx)
+        .open()
+        .await;
+    let active = opened.active;
+
+    // Switching mode through `set_config_option("mode", "full-access")` must route through the
+    // single SetMode transition: leave `plan` mode via `set_mode("auto")` and enable client-side
+    // full-access without invoking `set_config_option` on the agent client.
+    active
+        .set_config_option("mode".to_string(), "full-access".to_string())
+        .await
+        .expect("set_config_option mode full-access");
+
+    assert_eq!(handle.recorded_modes(), vec!["auto".to_string()]);
+    assert!(handle.recorded_config_calls().is_empty());
+
+    let mode_opt = active
+        .config_options()
+        .into_iter()
+        .find(|opt| opt.is_mode())
+        .expect("mode config option");
+    assert_eq!(mode_opt.current_value, "full-access");
+    assert!(
+        mode_opt
+            .options
+            .iter()
+            .any(|choice| choice.value == "full-access" && choice.is_elevated_permission)
+    );
+
+    let (full_access_active, last_mode_id) = active
+        .with_supervisor_for_test(|sup| {
+            (
+                sup.config.full_access_active,
+                sup.config.last_mode_id.clone(),
+            )
+        })
+        .await;
+    assert!(full_access_active);
+    assert_eq!(last_mode_id.as_deref(), Some("full-access"));
+
+    let chat_id = ChatId::from("chat-acp-mode");
+
+    let stored_mode = opened
+        .db
+        .read(move |db| Ok(db.get_chat(&chat_id)?.and_then(|c| c.last_mode_id)))
+        .await
+        .expect("read persisted mode");
+    assert_eq!(stored_mode.as_deref(), Some("full-access"));
+
+    // Permission requests are auto-approved while client-side full-access is active.
+    let (perm_tx, perm_rx) = oneshot::channel();
+    handle.emit(ClientEvent::PermissionRequested {
+        prompt: perm_prompt("perm-acp-fa", "Run tool", None, true),
+        responder: perm_tx,
+    });
+    active.drain_pending_events().await;
+
+    assert_eq!(
+        perm_rx.await.expect("auto approved"),
+        PermissionDecision::Selected {
+            option_id: "driver_always".to_string(),
+        }
+    );
+
+    // Non-plan ModeChanged from the provider preserves the client-side full-access overlay.
+    handle.emit(ClientEvent::ModeChanged {
+        mode_id: "default".to_string(),
+    });
+    active.drain_pending_events().await;
+
+    assert_eq!(
+        active
+            .config_options()
+            .into_iter()
+            .find(|opt| opt.is_mode())
+            .map(|opt| opt.current_value),
+        Some("full-access".to_string())
+    );
+
+    // Entering plan mode from the provider disables client-side full-access via the shared overlay.
+    handle.emit(ClientEvent::ModeChanged {
+        mode_id: "plan".to_string(),
+    });
+    active.drain_pending_events().await;
+
+    assert_eq!(
+        active
+            .config_options()
+            .into_iter()
+            .find(|opt| opt.is_mode())
+            .map(|opt| opt.current_value),
+        Some("plan".to_string())
+    );
+
+    let still_full_access = active
+        .with_supervisor_for_test(|sup| sup.config.full_access_active)
+        .await;
+    assert!(!still_full_access);
+
+    active.close().await;
+}

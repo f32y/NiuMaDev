@@ -14,6 +14,7 @@ pub(crate) enum SessionDomainEvent {
         assistant_text: String,
         error_message: Option<String>,
         emit_attention: bool,
+        correlation_id: Option<String>,
     },
     InteractionRequested {
         ty: HostAttentionType,
@@ -89,6 +90,7 @@ pub(crate) fn emit_domain_event(
             assistant_text,
             error_message,
             emit_attention,
+            correlation_id,
         } => {
             if emit_attention {
                 match outcome {
@@ -130,6 +132,7 @@ pub(crate) fn emit_domain_event(
                 workspace_id: workspace_id.clone(),
                 outcome,
                 assistant_text,
+                correlation_id,
             });
         }
         SessionDomainEvent::InteractionRequested {

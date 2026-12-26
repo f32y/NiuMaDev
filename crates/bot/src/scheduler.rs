@@ -12,17 +12,14 @@ use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, ChatId};
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
-use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::host_events::HostEvent;
-use nmd_chat::runtime::{CreateChatRequest, ResumeChatRequest};
 use nmd_protocol::bot::{
     BotAutomationPatch, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
     BotAutomationRunPatch, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationTargetMode,
-    BotAutomationTriggerType, BotRecord, BotRecordPatch, BotSessionMeta, BotSessionMode,
+    BotAutomationTriggerType, BotRecord, BotSessionMode,
 };
 use nmd_protocol::chat::TurnOutcome;
-use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -34,8 +31,8 @@ use crate::error::{BotError, BotResult};
 use crate::precheck::{precheck_passed, run_precheck};
 use crate::schedule::compute_next_run_at_ms;
 use crate::service::{
-    BackgroundActorSlot, BotRuntimeService, require_automation, require_bot, send_actor_request,
-    shutdown_actor,
+    BackgroundActorSlot, BotRuntimeService, CreateBotChatRequest, require_automation, require_bot,
+    send_actor_request, shutdown_actor,
 };
 
 /// Default scheduler evaluation period (60 seconds).
@@ -81,6 +78,12 @@ impl AutomationPrecheckRunner for ProcessPrecheckRunner {
     }
 }
 
+/// Builds the unique turn correlation token attached to an automation run's prompt submission
+/// and matched on `HostEvent::TurnSettled`.
+pub fn automation_run_correlation_id(run_id: &BotAutomationRunId) -> String {
+    format!("bot-automation-run:{}", run_id.as_str())
+}
+
 /// Pluggable automation turn dispatcher launching or resuming the target Bot chat and submitting
 /// the automation prompt.
 pub trait AutomationRunDispatcher: Send + Sync + 'static {
@@ -90,90 +93,88 @@ pub trait AutomationRunDispatcher: Send + Sync + 'static {
         automation: &'a BotAutomationRecord,
         run: &'a BotAutomationRunRecord,
         precheck: Option<&'a BotAutomationPrecheckResult>,
+        correlation_id: &'a str,
     ) -> BoxFuture<'a, BotResult<ChatId>>;
 }
 
-/// Default dispatcher backed by `ChatRuntime` and `BotRuntimeService`.
+/// Default dispatcher backed by `BotRuntimeService`.
 pub struct ChatRuntimeAutomationDispatcher {
     db: Database,
-    chat_runtime: Arc<ChatRuntime>,
     bot_service: BotRuntimeService,
 }
 
 impl ChatRuntimeAutomationDispatcher {
     pub fn new(
         db: Database,
-        chat_runtime: Arc<ChatRuntime>,
+        _chat_runtime: Arc<ChatRuntime>,
         bot_service: BotRuntimeService,
     ) -> Self {
-        Self {
-            db,
-            chat_runtime,
-            bot_service,
-        }
+        Self { db, bot_service }
     }
 
-    async fn open_or_resume_chat(
-        &self,
-        chat_id: ChatId,
-        provider: ProviderConfig,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BotResult<Arc<ActiveChat>> {
-        if let Some(live) = self
-            .chat_runtime
-            .get_active_chat(&chat_id)
-            .filter(|chat| chat.is_live())
-        {
-            return Ok(live);
-        }
+    async fn require_bot_provider(&self, bot: &BotRecord) -> BotResult<ProviderConfig> {
+        let provider_id = bot.provider_id.clone();
 
-        Ok(self
-            .chat_runtime
-            .resume_chat(ResumeChatRequest {
-                chat_id,
-                provider,
-                mcp_servers,
-                allow_html_file_read: false,
-                bot_context: None,
+        self.db
+            .read(move |db| db.get_provider(&provider_id))
+            .await?
+            .ok_or_else(|| {
+                BotError::NotFound(format!(
+                    "Provider `{}` not found for bot `{}`",
+                    bot.provider_id.as_str(),
+                    bot.name
+                ))
             })
-            .await?)
     }
 
-    async fn create_automation_chat(
+    async fn resolve_target_chat(
         &self,
         bot: &BotRecord,
         automation: &BotAutomationRecord,
         run: &BotAutomationRunRecord,
-        provider: ProviderConfig,
-        cwd: String,
-        mcp_servers: Vec<McpServerConfig>,
-    ) -> BotResult<Arc<ActiveChat>> {
-        let is_home_chat = matches!(automation.target_mode, BotAutomationTargetMode::HomeChat);
+    ) -> BotResult<ChatId> {
+        match &automation.target_mode {
+            BotAutomationTargetMode::NewChat => {
+                let provider = self.require_bot_provider(bot).await?;
 
-        let title = if is_home_chat {
-            bot.name.clone()
-        } else {
-            automation.name.clone()
-        };
+                let record = self
+                    .bot_service
+                    .create_bot_chat(CreateBotChatRequest {
+                        bot: bot.clone(),
+                        provider,
+                        title: Some(automation.name.clone()),
+                        set_as_home_chat: false,
+                        mode: BotSessionMode::Normal,
+                        automation_id: Some(automation.id.clone()),
+                        automation_run_id: Some(run.id.clone()),
+                    })
+                    .await?;
 
-        Ok(self
-            .chat_runtime
-            .create_chat(CreateChatRequest {
-                workspace_id: bot.workspace_id.clone(),
-                provider,
-                cwd,
-                title: Some(title),
-                mcp_servers,
-                allow_html_file_read: false,
-                bot_session: Some(BotSessionMeta {
-                    bot_id: bot.id.clone(),
-                    mode: BotSessionMode::Normal,
-                    is_home_chat,
-                    automation_id: Some(automation.id.clone()),
-                    automation_run_id: Some(run.id.clone()),
-                }),
-            })
-            .await?)
+                Ok(record.chat_id)
+            }
+            BotAutomationTargetMode::HomeChat => match bot.home_chat_id.clone() {
+                Some(chat_id) => Ok(chat_id),
+                None => {
+                    let provider = self.require_bot_provider(bot).await?;
+
+                    let record = self
+                        .bot_service
+                        .create_bot_chat(CreateBotChatRequest {
+                            bot: bot.clone(),
+                            provider,
+                            title: Some(bot.name.clone()),
+                            set_as_home_chat: true,
+                            mode: BotSessionMode::Normal,
+                            automation_id: Some(automation.id.clone()),
+                            automation_run_id: Some(run.id.clone()),
+                        })
+                        .await?;
+
+                    Ok(record.chat_id)
+                }
+            },
+            BotAutomationTargetMode::SpecificChat { chat_id } => Ok(chat_id.clone()),
+        }
     }
 }
 
@@ -184,72 +185,19 @@ impl AutomationRunDispatcher for ChatRuntimeAutomationDispatcher {
         automation: &'a BotAutomationRecord,
         run: &'a BotAutomationRunRecord,
         precheck: Option<&'a BotAutomationPrecheckResult>,
+        correlation_id: &'a str,
     ) -> BoxFuture<'a, BotResult<ChatId>> {
         Box::pin(async move {
-            let provider_id = bot.provider_id.clone();
-
-            let provider = self
-                .db
-                .read(move |db| db.get_provider(&provider_id))
-                .await?
-                .ok_or_else(|| {
-                    BotError::NotFound(format!(
-                        "Provider `{}` not found for bot `{}`",
-                        bot.provider_id.as_str(),
-                        bot.name
-                    ))
-                })?;
-
-            let mcp_servers = self
-                .chat_runtime
-                .effective_mcp_servers(&bot.workspace_id)
-                .await
-                .unwrap_or_default();
-
-            let cwd = self
-                .bot_service
-                .bot_home_dir(&bot.slug)?
-                .to_string_lossy()
-                .into_owned();
-
+            let chat_id = self.resolve_target_chat(bot, automation, run).await?;
             let prompt_text = format_automation_prompt(automation, precheck);
 
-            let existing_chat_id = match &automation.target_mode {
-                BotAutomationTargetMode::NewChat => None,
-                BotAutomationTargetMode::HomeChat => bot.home_chat_id.clone(),
-                BotAutomationTargetMode::SpecificChat { chat_id } => Some(chat_id.clone()),
-            };
-
-            let active = if let Some(chat_id) = existing_chat_id {
-                self.open_or_resume_chat(chat_id, provider, mcp_servers)
-                    .await?
-            } else {
-                let is_home_chat =
-                    matches!(automation.target_mode, BotAutomationTargetMode::HomeChat);
-
-                let created = self
-                    .create_automation_chat(bot, automation, run, provider, cwd, mcp_servers)
-                    .await?;
-
-                if is_home_chat {
-                    let _ = self
-                        .bot_service
-                        .update_bot(
-                            bot.id.clone(),
-                            BotRecordPatch {
-                                home_chat_id: FieldPatch::Set(created.chat_id()),
-                                ..BotRecordPatch::default()
-                            },
-                        )
-                        .await;
-                }
-
-                created
-            };
-
-            let chat_id = active.chat_id();
-            active
-                .submit_prompt(prompt_text, Vec::new(), Vec::new())
+            self.bot_service
+                .wake_and_submit_prompt(
+                    &chat_id,
+                    Some(bot),
+                    prompt_text,
+                    Some(correlation_id.to_string()),
+                )
                 .await?;
 
             Ok(chat_id)
@@ -302,8 +250,14 @@ enum SchedulerCommand {
 struct WorkerOutcome {
     run_id: BotAutomationRunId,
     automation_id: BotAutomationId,
+    correlation_id: String,
     precheck: Option<BotAutomationPrecheckResult>,
     result: WorkerResult,
+}
+
+struct InFlightAutomationRun {
+    run_id: BotAutomationRunId,
+    automation_id: BotAutomationId,
 }
 
 enum WorkerResult {
@@ -351,7 +305,7 @@ impl AutomationSchedulerService {
             dispatcher,
             worker_tx,
             active_lanes: HashSet::new(),
-            in_flight_by_chat: HashMap::new(),
+            in_flight_by_correlation: HashMap::new(),
             tick_interval: config.tick_interval.max(Duration::from_millis(50)),
         };
         actor.recover_on_start().await?;
@@ -402,7 +356,7 @@ struct SchedulerActor {
     dispatcher: Arc<dyn AutomationRunDispatcher>,
     worker_tx: mpsc::UnboundedSender<WorkerOutcome>,
     active_lanes: HashSet<BotAutomationId>,
-    in_flight_by_chat: HashMap<ChatId, (BotAutomationRunId, BotAutomationId)>,
+    in_flight_by_correlation: HashMap<String, InFlightAutomationRun>,
     tick_interval: Duration,
 }
 
@@ -469,8 +423,15 @@ impl SchedulerActor {
                 Some(outcome) = worker_rx.recv() => self.handle_worker_outcome(outcome).await,
 
                 event = host_events_rx.recv() => match event {
-                    Ok(HostEvent::TurnSettled { chat_id, outcome, assistant_text, .. }) => {
-                        self.handle_turn_settled(chat_id, outcome, assistant_text).await;
+                    Ok(HostEvent::TurnSettled {
+                        chat_id,
+                        outcome,
+                        assistant_text,
+                        correlation_id,
+                        ..
+                    }) => {
+                        self.handle_turn_settled(chat_id, outcome, assistant_text, correlation_id)
+                            .await;
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -667,7 +628,16 @@ impl SchedulerActor {
             now,
         );
         self.persist_new_run(run.clone()).await?;
+        let correlation_id = automation_run_correlation_id(&run.id);
         self.active_lanes.insert(automation.id.clone());
+
+        self.in_flight_by_correlation.insert(
+            correlation_id.clone(),
+            InFlightAutomationRun {
+                run_id: run.id.clone(),
+                automation_id: automation.id.clone(),
+            },
+        );
 
         let precheck_runner = Arc::clone(&self.precheck_runner);
         let dispatcher = Arc::clone(&self.dispatcher);
@@ -689,7 +659,13 @@ impl SchedulerActor {
                 WorkerResult::SkippedPrecheck
             } else {
                 match dispatcher
-                    .dispatch(&bot, &automation, &run_for_task, precheck_result.as_ref())
+                    .dispatch(
+                        &bot,
+                        &automation,
+                        &run_for_task,
+                        precheck_result.as_ref(),
+                        &correlation_id,
+                    )
                     .await
                 {
                     Ok(chat_id) => WorkerResult::Dispatched(chat_id),
@@ -700,6 +676,7 @@ impl SchedulerActor {
             let _ = worker_tx.send(WorkerOutcome {
                 run_id: run_for_task.id,
                 automation_id: automation.id,
+                correlation_id,
                 precheck: precheck_result,
                 result,
             });
@@ -714,31 +691,52 @@ impl SchedulerActor {
             precheck: FieldPatch::from_option(outcome.precheck),
             ..BotAutomationRunPatch::default()
         };
+        let mut should_patch = !matches!(patch.precheck, FieldPatch::Unchanged);
 
         match outcome.result {
             WorkerResult::SkippedPrecheck => {
-                self.active_lanes.remove(&outcome.automation_id);
-                patch.status = Some(BotAutomationRunStatus::SkippedPrecheck);
-                patch.finished_at_ms = FieldPatch::Set(now);
+                if self
+                    .in_flight_by_correlation
+                    .remove(&outcome.correlation_id)
+                    .is_some()
+                {
+                    self.active_lanes.remove(&outcome.automation_id);
+                    patch.status = Some(BotAutomationRunStatus::SkippedPrecheck);
+                    patch.finished_at_ms = FieldPatch::Set(now);
+                    should_patch = true;
+                }
             }
             WorkerResult::Dispatched(chat_id) => {
-                self.in_flight_by_chat.insert(
-                    chat_id.clone(),
-                    (outcome.run_id.clone(), outcome.automation_id),
-                );
-                patch.status = Some(BotAutomationRunStatus::Running);
-                patch.chat_id = FieldPatch::Set(chat_id);
+                // If `HostEvent::TurnSettled` already settled this run before `WorkerOutcome`
+                // arrived, keep the terminal status intact and only persist any precheck output.
+                if self
+                    .in_flight_by_correlation
+                    .contains_key(&outcome.correlation_id)
+                {
+                    patch.status = Some(BotAutomationRunStatus::Running);
+                    patch.chat_id = FieldPatch::Set(chat_id);
+                    should_patch = true;
+                }
             }
             WorkerResult::Failed(error) => {
-                self.active_lanes.remove(&outcome.automation_id);
-                patch.status = Some(BotAutomationRunStatus::Failed);
-                patch.finished_at_ms = FieldPatch::Set(now);
-                patch.error_text = FieldPatch::Set(error);
+                if self
+                    .in_flight_by_correlation
+                    .remove(&outcome.correlation_id)
+                    .is_some()
+                {
+                    self.active_lanes.remove(&outcome.automation_id);
+                    patch.status = Some(BotAutomationRunStatus::Failed);
+                    patch.finished_at_ms = FieldPatch::Set(now);
+                    patch.error_text = FieldPatch::Set(error);
+                    should_patch = true;
+                }
             }
         }
 
-        self.patch_run(outcome.run_id, patch).await;
-        let _ = self.bot_service.refresh_snapshots().await;
+        if should_patch {
+            self.patch_run(outcome.run_id, patch).await;
+            let _ = self.bot_service.refresh_snapshots().await;
+        }
     }
 
     async fn handle_turn_settled(
@@ -746,12 +744,17 @@ impl SchedulerActor {
         chat_id: ChatId,
         outcome: TurnOutcome,
         assistant_text: String,
+        correlation_id: Option<String>,
     ) {
-        let Some((run_id, automation_id)) = self.in_flight_by_chat.remove(&chat_id) else {
+        let Some(correlation_id) = correlation_id else {
             return;
         };
 
-        self.active_lanes.remove(&automation_id);
+        let Some(in_flight) = self.in_flight_by_correlation.remove(&correlation_id) else {
+            return;
+        };
+
+        self.active_lanes.remove(&in_flight.automation_id);
         let now = self.clock.now_ms();
 
         let status = match outcome {
@@ -767,10 +770,11 @@ impl SchedulerActor {
             .then(|| "Automation turn failed".to_string());
 
         self.patch_run(
-            run_id,
+            in_flight.run_id,
             BotAutomationRunPatch {
                 status: Some(status),
                 finished_at_ms: FieldPatch::Set(now),
+                chat_id: FieldPatch::Set(chat_id),
                 summary_text: FieldPatch::from_option(summary_text),
                 error_text: FieldPatch::from_option(error_text),
                 ..BotAutomationRunPatch::default()
@@ -782,10 +786,29 @@ impl SchedulerActor {
     }
 
     async fn patch_run(&self, run_id: BotAutomationRunId, patch: BotAutomationRunPatch) {
-        let _ = self
+        let run_id_log = run_id.clone();
+
+        if let Err(error) = self
             .db
-            .write(move |db| db.update_bot_automation_run(&run_id, patch))
-            .await;
+            .write(move |db| {
+                let mut patch = patch;
+
+                if let FieldPatch::Set(ref chat_id) = patch.chat_id
+                    && db.read().get_chat(chat_id)?.is_none()
+                {
+                    patch.chat_id = FieldPatch::Unchanged;
+                }
+
+                db.update_bot_automation_run(&run_id, patch)
+            })
+            .await
+        {
+            warn!(
+                run_id = run_id_log.as_str(),
+                %error,
+                "failed to persist bot automation run update"
+            );
+        }
     }
 
     async fn persist_new_run(&self, run: BotAutomationRunRecord) -> BotResult<()> {

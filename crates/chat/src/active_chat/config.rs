@@ -1,9 +1,13 @@
 //! Serialized live session mode switching, config option updates, full-access overlay, and
 //! sticky thought levels inside `SessionSupervisor`.
 
+use nmd_agent_core::provider_env::{
+    config_options_have_native_full_access, ensure_full_access_mode_choice,
+};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
-use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ConfigSelectOption, ViewSlotPatch};
+use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ViewSlotPatch};
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
@@ -11,7 +15,7 @@ use tokio::sync::oneshot;
 
 use super::supervisor::{InternalEvent, PendingConfigCmd, SessionSupervisor};
 use crate::agent_client::{PromptOutcome, PromptStopReason, SharedAgentClient};
-use crate::drivers::is_elevated_permission_mode;
+use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::external_sessions::refresh_chat_sync_watermark;
 use crate::provider_ops::{
@@ -26,7 +30,6 @@ pub(super) struct ConfigStep1Outcome {
     pub(super) record_manual: bool,
     pub(super) sync_thought_on_model_switch: bool,
     pub(super) is_model_change: bool,
-    pub(super) is_mode_change: bool,
     pub(super) is_thought_change: bool,
     pub(super) external_chat_id: ExternalChatId,
     pub(super) provider_id: ProviderId,
@@ -70,56 +73,100 @@ pub(super) fn extract_selected_model_and_thought(
     )
 }
 
-pub(super) fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> bool {
-    options.iter().find(|opt| opt.is_mode()).is_some_and(|opt| {
-        opt.options.iter().any(|choice| {
-            choice.is_elevated_permission
-                || is_elevated_permission_mode(&choice.value, Some(&choice.name))
-        })
-    })
-}
-
-fn ensure_full_access_choice(opt: &mut ChatConfigOption) -> bool {
-    if opt
-        .options
-        .iter()
-        .any(|choice| choice.value == "full-access")
-    {
-        return false;
+pub(super) fn resolve_client_full_access_mode(
+    mode_id: &str,
+    full_access_active: &mut bool,
+    provider_kind: ProviderType,
+) -> Option<String> {
+    if !*full_access_active {
+        return None;
     }
 
-    opt.options.push(
-        ConfigSelectOption::new("full-access", "Full access")
-            .with_description("Auto-approve all tool permission requests without asking.")
-            .with_elevated_permission(true),
-    );
+    if mode_id == "plan" {
+        *full_access_active = false;
+        return None;
+    }
 
-    true
+    Some(
+        driver_for_kind(provider_kind)
+            .full_access_mode_choice()
+            .value,
+    )
 }
 
 pub(super) fn apply_client_full_access_overlay(
     options: &mut [ChatConfigOption],
     full_access_active: &mut bool,
-) {
+    provider_kind: ProviderType,
+) -> bool {
     if !*full_access_active {
-        return;
+        return false;
     }
 
+    let mut updated = false;
+
     for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
-        if opt.current_value == "plan" {
-            *full_access_active = false;
-        } else {
-            ensure_full_access_choice(opt);
-            opt.current_value = "full-access".to_string();
+        if let Some(overlay_mode) =
+            resolve_client_full_access_mode(&opt.current_value, full_access_active, provider_kind)
+        {
+            updated |= ensure_full_access_mode_choice(opt, provider_kind);
+
+            if opt.current_value != overlay_mode {
+                opt.current_value = overlay_mode;
+                updated = true;
+            }
         }
     }
+
+    updated
 }
 
 impl SessionSupervisor {
     pub(super) fn set_config_options(&mut self, mut options: Vec<ChatConfigOption>) {
         self.config.driver_has_native_full_access =
             config_options_have_native_full_access(&options);
-        apply_client_full_access_overlay(&mut options, &mut self.config.full_access_active);
+
+        apply_client_full_access_overlay(
+            &mut options,
+            &mut self.config.full_access_active,
+            self.conn.provider_kind,
+        );
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+    }
+
+    pub(super) fn apply_mode_changed(&mut self, mode_id: String) {
+        let mut options = self.publisher.slots().config_options.clone();
+        let mut has_mode_opt = false;
+
+        for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
+            opt.current_value = mode_id.clone();
+            has_mode_opt = true;
+        }
+
+        let effective_mode = if has_mode_opt {
+            apply_client_full_access_overlay(
+                &mut options,
+                &mut self.config.full_access_active,
+                self.conn.provider_kind,
+            );
+
+            options
+                .iter()
+                .find(|opt| opt.is_mode())
+                .map(|opt| opt.current_value.clone())
+                .unwrap_or(mode_id)
+        } else {
+            resolve_client_full_access_mode(
+                &mode_id,
+                &mut self.config.full_access_active,
+                self.conn.provider_kind,
+            )
+            .unwrap_or(mode_id)
+        };
+
+        self.config.last_mode_id = Some(effective_mode);
         self.publisher
             .replace_slot(ViewSlotPatch::ConfigOptions(options));
     }
@@ -199,7 +246,11 @@ impl SessionSupervisor {
                     .iter()
                     .find(|opt| opt.is_mode());
 
-                let client_side_full_access = mode_id == "full-access"
+                let full_access_value = driver_for_kind(self.conn.provider_kind)
+                    .full_access_mode_choice()
+                    .value;
+
+                let client_side_full_access = mode_id == full_access_value
                     && !self.config.driver_has_native_full_access
                     && self
                         .session_policy()
@@ -221,7 +272,7 @@ impl SessionSupervisor {
                                 opt.options
                                     .iter()
                                     .find(|choice| {
-                                        choice.value != "plan" && choice.value != "full-access"
+                                        choice.value != "plan" && choice.value != full_access_value
                                     })
                                     .map(|choice| choice.value.clone())
                             })
@@ -271,11 +322,11 @@ impl SessionSupervisor {
                 let is_mode_change = config_id.eq_ignore_ascii_case("mode")
                     || matched.is_some_and(ChatConfigOption::is_mode);
 
-                if is_mode_change && self.publisher.slots().phase.is_working() {
-                    let _ = reply.send(Err(ChatError::invalid_request(
-                        "Permissions cannot be changed while the agent is working",
-                    )));
-                    self.pump_pending_config_or_turn();
+                if is_mode_change {
+                    self.start_config_cmd(PendingConfigCmd::SetMode {
+                        mode_id: value,
+                        reply,
+                    });
                     return;
                 }
 
@@ -309,7 +360,6 @@ impl SessionSupervisor {
                             record_manual,
                             sync_thought_on_model_switch,
                             is_model_change,
-                            is_mode_change,
                             is_thought_change,
                             external_chat_id,
                             provider_id,
@@ -352,7 +402,7 @@ impl SessionSupervisor {
 
         for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
             if client_side_full_access {
-                updated |= ensure_full_access_choice(opt);
+                updated |= ensure_full_access_mode_choice(opt, self.conn.provider_kind);
             }
             if opt.current_value != mode_id {
                 opt.current_value = mode_id.clone();
@@ -388,7 +438,6 @@ impl SessionSupervisor {
             record_manual,
             sync_thought_on_model_switch,
             is_model_change,
-            is_mode_change,
             is_thought_change,
             external_chat_id,
             provider_id,
@@ -481,21 +530,11 @@ impl SessionSupervisor {
         self.config.config_in_flight = false;
         self.pump_pending_config_or_turn();
 
-        let patch = if is_model_change {
-            Some(ChatRecordPatch {
-                last_model_id: FieldPatch::Set(value),
-                updated_at_ms: Some(now_ms()),
-                ..ChatRecordPatch::default()
-            })
-        } else if is_mode_change {
-            Some(ChatRecordPatch {
-                last_mode_id: FieldPatch::Set(value),
-                updated_at_ms: Some(now_ms()),
-                ..ChatRecordPatch::default()
-            })
-        } else {
-            None
-        };
+        let patch = is_model_change.then(|| ChatRecordPatch {
+            last_model_id: FieldPatch::Set(value),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        });
 
         self.spawn_persist_config_patch_and_reply(patch, reply);
     }

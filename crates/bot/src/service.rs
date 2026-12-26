@@ -7,21 +7,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nmd_base::FieldPatch;
-use nmd_base::id::{BotAutomationId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId};
+use nmd_base::id::{
+    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
+};
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
+use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::host_events::HostEvent;
+use nmd_chat::provider_ops::{normalize_provider_mode_id, resolve_saved_model_choice};
+use nmd_chat::runtime::{ResumeChatRequest, new_local_chat_record};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationRecord,
     BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode, BotAutomationsSnapshot,
     BotCatalogSnapshot, BotItemCreateInput, BotItemRecord, BotItemStatus, BotItemUpdateInput,
-    BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch, BotSummary,
-    DEFAULT_BOT_MISSED_RUN_GRACE_MS,
+    BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch, BotSessionMeta,
+    BotSessionMode, BotSummary, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
 };
 use nmd_protocol::chat::TurnOutcome;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
-use nmd_storage::records::WorkspaceConfig;
+use nmd_storage::provider::ProviderConfig;
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::{DEFAULT_BOT_MEMORY_HISTORY_RETENTION, Database, StorageError};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -65,6 +72,18 @@ pub struct CreateBotInput {
     pub permission_mode: Option<String>,
     pub avatar_emoji: Option<String>,
     pub avatar_color: Option<String>,
+}
+
+/// Request payload for creating a persisted Bot conversation with Bot config overrides applied.
+#[derive(Clone, Debug)]
+pub struct CreateBotChatRequest {
+    pub bot: BotRecord,
+    pub provider: ProviderConfig,
+    pub title: Option<String>,
+    pub set_as_home_chat: bool,
+    pub mode: BotSessionMode,
+    pub automation_id: Option<BotAutomationId>,
+    pub automation_run_id: Option<BotAutomationRunId>,
 }
 
 /// Result returned by `BotRuntimeService::forget_memory`.
@@ -188,6 +207,7 @@ macro_rules! actor_methods {
 #[derive(Clone)]
 pub struct BotRuntimeService {
     db: Database,
+    chat_runtime: Arc<ChatRuntime>,
     cmd_tx: mpsc::UnboundedSender<BotCommand>,
     catalog_rx: watch::Receiver<Arc<BotCatalogSnapshot>>,
     items_rx: watch::Receiver<Arc<BotItemsSnapshot>>,
@@ -232,6 +252,7 @@ impl BotRuntimeService {
 
         let service = Self {
             db: db_for_handle,
+            chat_runtime: Arc::clone(&config.chat_runtime),
             cmd_tx,
             catalog_rx,
             items_rx,
@@ -280,11 +301,180 @@ impl BotRuntimeService {
         pub async fn undo_memory_history(&self, bot_id: BotId, history_id: i64) -> BotResult<BotMemoryHistoryEntry> => handle_undo_memory_history;
         pub async fn create_item(&self, request: CreateBotItemRequest) -> BotResult<BotItemRecord> => handle_create_item;
         pub async fn update_item(&self, request: UpdateBotItemRequest) -> BotResult<BotItemRecord> => handle_update_item;
-        pub async fn answer_item(&self, item_ref: BotItemRef, answer_text: String, expected_version: Option<u64>) -> BotResult<AnswerBotItemResult> => handle_answer_item;
         pub async fn create_automation(&self, request: CreateBotAutomationRequest) -> BotResult<BotAutomationRecord> => handle_create_automation;
         pub async fn update_automation(&self, request: UpdateBotAutomationRequest) -> BotResult<BotAutomationRecord> => handle_update_automation;
         pub async fn delete_automation(&self, automation_id: BotAutomationId) -> BotResult<bool> => handle_delete_automation;
         pub async fn refresh_snapshots(&self) -> BotResult<()> => refresh_all_snapshots;
+    }
+
+    /// Creates and persists a new main conversation inside a Bot's Home workspace with
+    /// `BotSessionMeta` and Bot model, thought-level, and permission-mode overrides applied,
+    /// registering a dormant `ActiveChat` and updating `bot.home_chat_id` when requested.
+    pub async fn create_bot_chat(&self, request: CreateBotChatRequest) -> BotResult<ChatRecord> {
+        let home_dir = resolve_bot_home_dir(&self.bots_root, &request.bot.slug)?;
+
+        let mut record = new_local_chat_record(
+            &request.bot.workspace_id,
+            &request.provider,
+            home_dir.to_string_lossy().into_owned(),
+            request.title.as_deref(),
+        );
+        record.last_model_id = request.bot.model_override.clone();
+        record.last_thought_level = request.bot.thought_level_override.clone();
+        record.last_mode_id = request.bot.permission_mode.clone();
+
+        record.backend_meta.bot_session = Some(BotSessionMeta {
+            bot_id: request.bot.id.clone(),
+            mode: request.mode,
+            is_home_chat: request.set_as_home_chat,
+            automation_id: request.automation_id,
+            automation_run_id: request.automation_run_id,
+        });
+
+        self.chat_runtime.persist_local_chat(&record).await?;
+        self.chat_runtime
+            .register_new_local_chat(record.clone(), &request.provider);
+
+        if request.set_as_home_chat {
+            let _ = self
+                .update_bot(
+                    request.bot.id,
+                    BotRecordPatch {
+                        home_chat_id: FieldPatch::Set(record.chat_id.clone()),
+                        ..BotRecordPatch::default()
+                    },
+                )
+                .await;
+        }
+
+        Ok(record)
+    }
+
+    /// Returns a live `ActiveChat` for `chat_id`, resuming dormant sessions and applying
+    /// persisted chat or Bot model, thought-level, and permission-mode overrides.
+    pub async fn ensure_live_bot_chat(
+        &self,
+        chat_id: &ChatId,
+        bot: Option<&BotRecord>,
+    ) -> BotResult<Arc<ActiveChat>> {
+        if let Some(live) = self
+            .chat_runtime
+            .get_active_chat(chat_id)
+            .filter(|chat| chat.is_live())
+        {
+            return Ok(live);
+        }
+
+        let chat_lookup = chat_id.clone();
+
+        let chat = self
+            .db
+            .read(move |db| db.get_chat(&chat_lookup))
+            .await?
+            .ok_or_else(|| BotError::NotFound(format!("Chat `{}` not found", chat_id.as_str())))?;
+
+        let provider_id = chat
+            .provider_id
+            .clone()
+            .or_else(|| bot.map(|record| record.provider_id.clone()))
+            .unwrap_or_else(|| ProviderId::from(chat.provider_type.as_str()));
+
+        let provider_lookup = provider_id.clone();
+
+        let provider = self
+            .db
+            .read(move |db| db.get_provider(&provider_lookup))
+            .await?
+            .ok_or_else(|| {
+                BotError::NotFound(format!("Provider `{}` not found", provider_id.as_str()))
+            })?;
+
+        let mcp_servers = self
+            .chat_runtime
+            .effective_mcp_servers(&chat.workspace_id)
+            .await
+            .unwrap_or_default();
+
+        let active = self
+            .chat_runtime
+            .resume_chat(ResumeChatRequest {
+                chat_id: chat.chat_id.clone(),
+                provider: provider.clone(),
+                mcp_servers,
+                allow_html_file_read: false,
+                bot_context: None,
+            })
+            .await?;
+
+        apply_bot_chat_overrides(&active, &provider, &chat, bot).await;
+
+        Ok(active)
+    }
+
+    /// Ensures `chat_id` is live and submits `prompt_text` with an optional correlation token.
+    pub async fn wake_and_submit_prompt(
+        &self,
+        chat_id: &ChatId,
+        bot: Option<&BotRecord>,
+        prompt_text: String,
+        correlation_id: Option<String>,
+    ) -> BotResult<Arc<ActiveChat>> {
+        let active = self.ensure_live_bot_chat(chat_id, bot).await?;
+        active
+            .submit_prompt_with_correlation(prompt_text, Vec::new(), Vec::new(), correlation_id)
+            .await?;
+        Ok(active)
+    }
+
+    /// Records an owner answer on a `NeedsYou` work item and wakes its target Bot chat through the
+    /// unified live-or-dormant submit path, queueing a fallback context note only if wake fails.
+    pub async fn answer_item(
+        &self,
+        item_ref: BotItemRef,
+        answer_text: String,
+        expected_version: Option<u64>,
+    ) -> BotResult<AnswerBotItemResult> {
+        let persisted = self
+            .run_actor(move |actor| {
+                Box::pin(actor.handle_answer_item(item_ref, answer_text, expected_version))
+            })
+            .await?;
+
+        let mut woke_live_chat = false;
+
+        if let Some(ref chat_id) = persisted.wake_chat_id {
+            match self
+                .wake_and_submit_prompt(
+                    chat_id,
+                    Some(&persisted.bot),
+                    persisted.wake_prompt.clone(),
+                    None,
+                )
+                .await
+            {
+                Ok(_) => woke_live_chat = true,
+                Err(error) => {
+                    warn!(
+                        chat_id = chat_id.as_str(),
+                        item_number = persisted.item.number,
+                        %error,
+                        "failed to wake or submit prompt to bot chat; queueing context note"
+                    );
+
+                    self.turn_context.enqueue_chat_note(
+                        chat_id,
+                        format_item_answer_context_note(&persisted.item, &persisted.trimmed_answer),
+                    );
+                }
+            }
+        }
+
+        Ok(AnswerBotItemResult {
+            item: persisted.item,
+            wake_chat_id: persisted.wake_chat_id,
+            woke_live_chat,
+            wake_prompt: persisted.wake_prompt,
+        })
     }
 
     pub async fn read_home_files(&self, bot_id: BotId) -> BotResult<BotHomeFiles> {
@@ -920,7 +1110,7 @@ impl BotActor {
         item_ref: BotItemRef,
         answer_text: String,
         expected_version: Option<u64>,
-    ) -> BotResult<AnswerBotItemResult> {
+    ) -> BotResult<AnsweredItemContext> {
         let trimmed = require_non_empty(&answer_text, "Answer text cannot be empty")?;
         let current = resolve_item(&self.db, &item_ref).await?;
         let bot = require_bot(&self.db, &current.bot_id).await?;
@@ -943,41 +1133,13 @@ impl BotActor {
             .clone()
             .or_else(|| bot.home_chat_id.clone());
         let wake_prompt = format_item_answer_prompt(&updated, &trimmed);
-        let mut woke_live_chat = false;
 
-        if let Some(ref chat_id) = wake_chat_id {
-            if let Some(active) = self
-                .chat_runtime
-                .get_active_chat(chat_id)
-                .filter(|active| active.is_live())
-            {
-                match active
-                    .submit_prompt(wake_prompt.clone(), Vec::new(), Vec::new())
-                    .await
-                {
-                    Ok(()) => woke_live_chat = true,
-                    Err(error) => warn!(
-                        chat_id = chat_id.as_str(),
-                        item_number = updated.number,
-                        %error,
-                        "failed to submit wake-up prompt to live bot chat; queueing context note"
-                    ),
-                }
-            }
-
-            if !woke_live_chat {
-                self.turn_context.enqueue_chat_note(
-                    chat_id,
-                    format_item_answer_context_note(&updated, &trimmed),
-                );
-            }
-        }
-
-        Ok(AnswerBotItemResult {
+        Ok(AnsweredItemContext {
             item: updated,
+            bot,
             wake_chat_id,
-            woke_live_chat,
             wake_prompt,
+            trimmed_answer: trimmed,
         })
     }
 
@@ -1376,6 +1538,112 @@ impl BotActor {
         }
 
         Ok(())
+    }
+}
+
+struct AnsweredItemContext {
+    item: BotItemRecord,
+    bot: BotRecord,
+    wake_chat_id: Option<ChatId>,
+    wake_prompt: String,
+    trimmed_answer: String,
+}
+
+async fn apply_bot_chat_overrides(
+    active: &ActiveChat,
+    provider: &ProviderConfig,
+    chat: &ChatRecord,
+    bot: Option<&BotRecord>,
+) {
+    let mode_target = chat
+        .last_mode_id
+        .as_deref()
+        .or_else(|| bot.and_then(|record| record.permission_mode.as_deref()))
+        .and_then(|raw| normalize_provider_mode_id(provider.ty(), raw));
+
+    if let Some(target_mode) = mode_target
+        && !active.phase().is_working()
+    {
+        let live_options = active.config_options();
+        let already_matches = live_options
+            .iter()
+            .find(|opt| opt.is_mode())
+            .is_some_and(|opt| opt.current_value == target_mode);
+
+        if !already_matches && let Err(error) = active.set_mode(target_mode.clone()).await {
+            warn!(
+                chat_id = chat.chat_id.as_str(),
+                mode_id = target_mode.as_str(),
+                %error,
+                "failed to apply bot permission mode override"
+            );
+        }
+    }
+
+    let thought_target = chat
+        .last_thought_level
+        .as_deref()
+        .or_else(|| bot.and_then(|record| record.thought_level_override.as_deref()))
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let model_target = chat
+        .last_model_id
+        .as_deref()
+        .or_else(|| bot.and_then(|record| record.model_override.as_deref()))
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    if let Some(raw_model) = model_target {
+        let live_options = active.config_options();
+        let model_opt = live_options.iter().find(|opt| opt.is_model());
+        let resolved_model = model_opt
+            .and_then(|opt| resolve_saved_model_choice(provider.ty(), raw_model, &opt.options))
+            .unwrap_or(raw_model);
+        let model_id = model_opt.map_or_else(|| "model".to_string(), |opt| opt.id.clone());
+        let already_matches = model_opt.is_some_and(|opt| opt.current_value == resolved_model);
+
+        if !already_matches
+            && let Err(error) = active
+                .set_config_option_with_options(
+                    model_id,
+                    resolved_model.to_string(),
+                    false,
+                    thought_target.is_none(),
+                )
+                .await
+        {
+            warn!(
+                chat_id = chat.chat_id.as_str(),
+                model = resolved_model,
+                %error,
+                "failed to apply bot model override"
+            );
+        }
+    }
+
+    if let Some(target_thought) = thought_target {
+        let live_options = active.config_options();
+        let thought_opt = live_options.iter().find(|opt| opt.is_thought_level());
+        let thought_id =
+            thought_opt.map_or_else(|| "thought_level".to_string(), |opt| opt.id.clone());
+        let force_sync = provider.ty() == ProviderType::Claude;
+        let already_matches =
+            !force_sync && thought_opt.is_some_and(|opt| opt.current_value == target_thought);
+
+        if !already_matches
+            && let Err(error) = active
+                .set_config_option_with_options(thought_id, target_thought.clone(), false, false)
+                .await
+        {
+            warn!(
+                chat_id = chat.chat_id.as_str(),
+                thought_level = target_thought.as_str(),
+                %error,
+                "failed to apply bot thought level override"
+            );
+        }
     }
 }
 

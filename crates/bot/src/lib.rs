@@ -42,11 +42,12 @@ pub use self::schedule::{
 pub use self::scheduler::{
     AutomationPrecheckRunner, AutomationRunDispatcher, AutomationSchedulerConfig,
     AutomationSchedulerService, ChatRuntimeAutomationDispatcher, DEFAULT_SCHEDULER_TICK_INTERVAL,
-    ProcessPrecheckRunner, SchedulerClock, SystemSchedulerClock, format_automation_prompt,
+    ProcessPrecheckRunner, SchedulerClock, SystemSchedulerClock, automation_run_correlation_id,
+    format_automation_prompt,
 };
 pub use self::service::{
-    BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotInput,
-    MemoryForgetResult, UpdateBotAutomationRequest,
+    BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
+    CreateBotInput, MemoryForgetResult, UpdateBotAutomationRequest,
 };
 pub use self::turn_context::BotTurnContext;
 
