@@ -9,36 +9,34 @@ mod model_edit_modal;
 mod models_section;
 mod wizard_modal;
 
+use std::fmt::Display;
+
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, SharedString,
-    Subscription, Window, px,
+    App, AppContext, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString,
+    Subscription, WeakEntity, Window, px,
 };
 #[cfg(test)]
-use gpui::{EntityInputHandler, Pixels, point};
+use gpui::{EntityInputHandler, point};
 use nmd_app_core::providers_form::{
     ProviderFormTextFields, apply_text_fields_to_config, apply_text_fields_to_options,
-    extract_provider_text_fields, parse_custom_cache_ttl,
+    parse_custom_cache_ttl,
 };
 use nmd_base::id::ProviderId;
 #[cfg(test)]
 use nmd_chat::drivers::ACP_PRESETS;
-use nmd_chat::provider_ops::{
-    build_command_preview_from_parts, format_shell_args, is_provider_runtime_equal,
-    parse_shell_args,
-};
+use nmd_chat::provider_ops::{build_command_preview_from_parts, is_provider_runtime_equal};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
     DEFAULT_CUSTOM_CACHE_TTL_MINUTES, PromptCacheTtl, ProviderApiConfig, ProviderConfig,
-    ProviderOptions,
 };
 use nmd_ui::{
-    MasterDetailLayout, OVERLAY_PRIORITY_DIALOG, ProviderLogo, TextInputEvent, TextInputView,
-    ToastTone, dismiss_active_select,
+    Button, MasterDetailLayout, ModalDialog, OVERLAY_PRIORITY_DIALOG, ProviderLogo, TextInputEvent,
+    TextInputView, ToastTone, UiSize, dismiss_active_select,
 };
 
 use self::env_editor::{EnvDraftList, EnvEditorTarget, GlobalEnvDraft, PasteEnvDialog};
-use self::helpers::{custom_api_endpoint_placeholder, default_command_hint};
+use self::helpers::{ProviderRuntimeInputs, api_key_placeholder, push_provider_error_async};
 use self::model_edit_modal::ModelEditDialog;
 use self::models_section::ModelsSectionCache;
 use self::wizard_modal::AddProviderWizard;
@@ -47,7 +45,7 @@ use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    SETTINGS_SELECT_PRIORITY, observe_section_theme_and_locale, pick_single_path,
+    OverlayToastExt, SETTINGS_SELECT_PRIORITY, observe_section_revisions, pick_single_path,
     probe_provider_and_warm_models, rounded_text_input,
 };
 use crate::app_state::{AppState, ProviderModelNotice};
@@ -80,14 +78,9 @@ enum RailSelection {
 
 struct ProviderDraft {
     base: ProviderConfig,
-    name_input: Entity<TextInputView>,
-    binary_input: Entity<TextInputView>,
-    dir_input: Entity<TextInputView>,
-    api_endpoint_input: Entity<TextInputView>,
-    api_key_input: Entity<TextInputView>,
+    inputs: ProviderRuntimeInputs,
     api_key_redacted: bool,
     api_key_revealed: bool,
-    args_input: Entity<TextInputView>,
     cache_minutes_input: Entity<TextInputView>,
     model_search_input: Entity<TextInputView>,
     env: EnvDraftList,
@@ -143,21 +136,12 @@ impl ProviderDraft {
         self.preview_rev = self.preview_rev.wrapping_add(1);
     }
 
-    fn custom_cache_ttl(&self, cx: &App) -> PromptCacheTtl {
-        parse_custom_cache_ttl(self.cache_minutes_input.read(cx).text())
-    }
-
     fn text_fields(&self, cx: &App) -> ProviderFormTextFields {
-        ProviderFormTextFields {
-            name: self.name_input.read(cx).text().to_string(),
-            binary: self.binary_input.read(cx).text().to_string(),
-            dir: self.dir_input.read(cx).text().to_string(),
-            api_endpoint: self.api_endpoint_input.read(cx).text().to_string(),
-            api_key: self.api_key_input.read(cx).text().to_string(),
-            api_key_redacted: self.api_key_redacted,
-            args: parse_shell_args(self.args_input.read(cx).text()),
-            custom_cache_minutes_raw: self.cache_minutes_input.read(cx).text().to_string(),
-        }
+        self.inputs.text_fields(
+            self.api_key_redacted,
+            self.cache_minutes_input.read(cx).text().to_string(),
+            cx,
+        )
     }
 
     pub(super) fn sync_api_key_redaction(
@@ -166,15 +150,10 @@ impl ProviderDraft {
         clear_value: bool,
         cx: &mut App,
     ) {
-        let placeholder = if redacted {
-            tr!(cx, "providers_page.env_redacted_placeholder")
-        } else {
-            tr!(cx, "providers_page.custom_api_key_placeholder")
-        };
-
+        let placeholder = api_key_placeholder(redacted, cx);
         self.api_key_redacted = redacted;
         self.api_key_revealed = false;
-        let input = self.api_key_input.clone();
+        let input = self.inputs.api_key.clone();
 
         input.update(cx, |view, cx| {
             if clear_value {
@@ -201,69 +180,59 @@ impl ProvidersSettingsPanel {
                 RailSelection::Provider(p.id.clone())
             });
 
+        let mut subscriptions = observe_section_revisions(
+            &store,
+            &overlays,
+            SettingsSection::Providers,
+            AppState::settings_revision,
+            cx,
+            |this, store, cx| {
+                this.sync_after_store_change(store, cx);
+            },
+        );
+
         let provider_health_store = store.read(cx).provider_health_store().clone();
-        let mut last_settings_rev = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Providers)
-            {
-                return;
-            }
-
-            let settings_rev = store.read(cx).settings_revision();
-
-            if settings_rev == last_settings_rev {
-                return;
-            }
-
-            last_settings_rev = settings_rev;
-            this.sync_after_store_change(&store, cx);
-        });
 
         let mut last_health_revs = {
             let health = provider_health_store.read(cx);
             (health.notices_revision(), health.status_revision())
         };
 
-        let health_sub = cx.observe(&provider_health_store, move |this, health_store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Providers)
-            {
-                return;
-            }
+        subscriptions.push(
+            cx.observe(&provider_health_store, move |this, health_store, cx| {
+                if !this
+                    .overlays
+                    .read(cx)
+                    .is_settings_section_active(SettingsSection::Providers)
+                {
+                    return;
+                }
 
-            let revs = {
-                let health = health_store.read(cx);
-                (health.notices_revision(), health.status_revision())
-            };
+                let revs = {
+                    let health = health_store.read(cx);
+                    (health.notices_revision(), health.status_revision())
+                };
 
-            if revs == last_health_revs {
-                return;
-            }
+                if revs != last_health_revs {
+                    last_health_revs = revs;
+                    cx.notify();
+                }
+            }),
+        );
 
-            last_health_revs = revs;
-            cx.notify();
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Providers, cx);
-        let quit_sub = cx.on_app_quit(|this, cx| {
+        subscriptions.push(cx.on_app_quit(|this, cx| {
             this.flush_pending_saves_in_app(None, cx, false, false);
             async {}
-        });
+        }));
+
         let panel_weak_on_close = cx.entity().downgrade();
 
-        let window_closed_sub = cx.on_window_closed(move |cx, _window_id| {
+        subscriptions.push(cx.on_window_closed(move |cx, _window_id| {
             let panel_weak = panel_weak_on_close.clone();
             let _ = panel_weak_on_close.update(cx, |this, cx| {
                 this.flush_pending_saves_in_app(Some(panel_weak), cx, false, false);
             });
-        });
+        }));
 
         // Flush pending text edits if the panel entity is released directly.
         cx.on_release(|this, cx| {
@@ -287,14 +256,7 @@ impl ProvidersSettingsPanel {
             submodal: None,
             probing_all: false,
             has_probed_once: false,
-            _subscriptions: vec![
-                store_sub,
-                health_sub,
-                theme_sub,
-                locale_sub,
-                quit_sub,
-                window_closed_sub,
-            ],
+            _subscriptions: subscriptions,
         };
 
         if let Some(provider) = initial_provider {
@@ -317,6 +279,8 @@ impl ProvidersSettingsPanel {
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         self.sync_after_store_change(&store, cx);
+        cx.notify();
+
         if !self.has_probed_once && !self.probing_all {
             self.has_probed_once = true;
             self.refresh_all_statuses(cx);
@@ -332,8 +296,52 @@ impl ProvidersSettingsPanel {
             cx.notify();
             return true;
         }
-
         false
+    }
+
+    pub(super) fn submodal_dialog(
+        &self,
+        id: &'static str,
+        width: Pixels,
+        title: SharedString,
+        cx: &Context<Self>,
+    ) -> ModalDialog {
+        let entity = cx.entity().clone();
+
+        ModalDialog::new(id)
+            .width(width)
+            .priority(PROVIDERS_SUBMODAL_PRIORITY)
+            .title(title)
+            .on_close(move |_window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.dismiss_active_submodal(cx);
+                });
+            })
+    }
+
+    pub(super) fn submodal_cancel_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
+        Button::new(id, tr!(cx, "common.cancel"))
+            .size(UiSize::Md)
+            .ghost()
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.dismiss_active_submodal(cx);
+            }))
+    }
+
+    pub(super) fn toast_provider_error(&self, error: impl Display, cx: &mut App) {
+        let title = tr!(cx, "providers_page.toast_error");
+        self.overlays
+            .toast_err(title, Some(SharedString::from(error.to_string())), cx);
+    }
+
+    fn select_first_or_global(&mut self, first: Option<ProviderConfig>, cx: &mut Context<Self>) {
+        if let Some(provider) = first {
+            self.selection = RailSelection::Provider(provider.id.clone());
+            self.provider_draft = Some(self.build_provider_draft(provider, cx));
+        } else {
+            self.selection = RailSelection::GlobalEnv;
+            self.provider_draft = None;
+        }
     }
 
     fn sync_after_store_change(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
@@ -342,50 +350,33 @@ impl ProvidersSettingsPanel {
 
         if let RailSelection::Provider(selected_id) = &self.selection {
             if let Some(stored) = providers.iter().find(|entry| &entry.id == selected_id) {
-                let has_pending_edits = self
-                    .provider_draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.text_dirty || draft.env.dirty);
+                let prev = self.provider_draft.as_ref().map(|d| {
+                    (
+                        d.base == *stored,
+                        d.text_dirty || d.env.dirty,
+                        d.verify_result.clone(),
+                        d.verifying,
+                        d.refreshing_models,
+                        d.env.selected_preset_index,
+                    )
+                });
 
-                if !has_pending_edits {
-                    let existing_verify = self
-                        .provider_draft
-                        .as_ref()
-                        .and_then(|draft| draft.verify_result.clone());
-                    let existing_verifying = self
-                        .provider_draft
-                        .as_ref()
-                        .is_some_and(|draft| draft.verifying);
+                if !prev.as_ref().is_some_and(|p| p.0 || p.1) {
+                    let mut next = self.build_provider_draft(stored.clone(), cx);
 
-                    let existing_refreshing = self
-                        .provider_draft
-                        .as_ref()
-                        .is_some_and(|draft| draft.refreshing_models);
-                    let existing_preset_index = self
-                        .provider_draft
-                        .as_ref()
-                        .map_or(0, |draft| draft.env.selected_preset_index);
-                    let needs_rebuild = self
-                        .provider_draft
-                        .as_ref()
-                        .is_none_or(|draft| &draft.base != stored);
-
-                    if needs_rebuild {
-                        let mut next_draft = self.build_provider_draft(stored.clone(), cx);
-                        next_draft.verify_result = existing_verify;
-                        next_draft.verifying = existing_verifying;
-                        next_draft.refreshing_models = existing_refreshing;
-                        next_draft.env.selected_preset_index = existing_preset_index;
-
-                        self.provider_draft = Some(next_draft);
+                    if let Some((_, _, verify_result, verifying, refreshing_models, preset_idx)) =
+                        prev
+                    {
+                        next.verify_result = verify_result;
+                        next.verifying = verifying;
+                        next.refreshing_models = refreshing_models;
+                        next.env.selected_preset_index = preset_idx;
                     }
+
+                    self.provider_draft = Some(next);
                 }
-            } else if let Some(first) = providers.first().cloned() {
-                self.selection = RailSelection::Provider(first.id.clone());
-                self.provider_draft = Some(self.build_provider_draft(first, cx));
             } else {
-                self.selection = RailSelection::GlobalEnv;
-                self.provider_draft = None;
+                self.select_first_or_global(providers.into_iter().next(), cx);
             }
         }
 
@@ -394,8 +385,6 @@ impl ProvidersSettingsPanel {
                 self.build_env_rows(&global_env, EnvEditorTarget::Global, cx);
             self.global_env_draft.last_saved = global_env;
         }
-
-        cx.notify();
     }
 
     fn build_provider_draft(
@@ -406,69 +395,26 @@ impl ProvidersSettingsPanel {
         self.models_cache = None;
         self.command_preview_cache = None;
 
-        let (binary_val, dir_val, args_list) = extract_provider_text_fields(&provider.options);
-
-        let binary_placeholder = tr!(
-            cx,
-            "providers_page.binary_placeholder",
-            default = default_command_hint(&provider.options)
-        );
-
-        let dir_placeholder = tr!(cx, "providers_page.config_dir_placeholder");
-        let args_placeholder = tr!(cx, "providers_page.args_placeholder");
-        let name_placeholder = tr!(cx, "providers_page.display_name_placeholder");
-        let search_placeholder = tr!(cx, "providers_page.search_models");
-        let api_endpoint_placeholder = custom_api_endpoint_placeholder(&provider.options);
-        let api_endpoint_val = provider.options.custom_api_endpoint().to_string();
-
-        let api_key_val = provider
-            .options
-            .custom_api()
-            .and_then(|api| api.plaintext_key())
-            .map(str::to_string)
-            .unwrap_or_default();
-
         let api_key_redacted = provider
             .options
             .custom_api()
             .is_some_and(ProviderApiConfig::is_redacted);
-
-        let api_key_placeholder = if api_key_redacted {
-            tr!(cx, "providers_page.env_redacted_placeholder")
-        } else {
-            tr!(cx, "providers_page.custom_api_key_placeholder")
-        };
+        let inputs = ProviderRuntimeInputs::new(Some(&provider), api_key_redacted, cx);
 
         let cache_minutes_text = match provider.prompt_cache_ttl {
             Some(PromptCacheTtl::Custom { minutes }) => minutes.to_string(),
             _ => DEFAULT_CUSTOM_CACHE_TTL_MINUTES.to_string(),
         };
 
-        let name_input = rounded_text_input(name_placeholder, &provider.name, cx);
-        let binary_input = rounded_text_input(binary_placeholder, binary_val, cx);
-        let dir_input = rounded_text_input(dir_placeholder, dir_val, cx);
-        let api_endpoint_input = rounded_text_input(api_endpoint_placeholder, api_endpoint_val, cx);
-
-        let api_key_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(api_key_placeholder)
-                .value(api_key_val)
-                .masked(true)
-        });
-
-        let args_input = rounded_text_input(args_placeholder, format_shell_args(args_list), cx);
         let cache_minutes_input = rounded_text_input("15", cache_minutes_text, cx);
 
-        let model_search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(search_placeholder)
-        });
+        let search_ph = tr!(cx, "providers_page.search_models");
+        let model_search_input =
+            cx.new(|cx| TextInputView::new(cx).search().placeholder(search_ph));
 
-        let mut subs = Vec::new();
+        let mut subs = Vec::with_capacity(8);
 
-        for input in [&name_input, &cache_minutes_input] {
+        for input in [&inputs.name, &cache_minutes_input] {
             subs.push(cx.subscribe(input, |this, _input, event, cx| {
                 if matches!(event, TextInputEvent::Changed(_))
                     && let Some(draft) = &mut this.provider_draft
@@ -479,13 +425,7 @@ impl ProvidersSettingsPanel {
             }));
         }
 
-        for input in [
-            &binary_input,
-            &dir_input,
-            &api_endpoint_input,
-            &api_key_input,
-            &args_input,
-        ] {
+        for input in inputs.launch_inputs() {
             subs.push(cx.subscribe(input, |this, _input, event, cx| {
                 if matches!(event, TextInputEvent::Changed(_))
                     && let Some(draft) = &mut this.provider_draft
@@ -509,14 +449,9 @@ impl ProvidersSettingsPanel {
 
         ProviderDraft {
             base: provider,
-            name_input,
-            binary_input,
-            dir_input,
-            api_endpoint_input,
-            api_key_input,
+            inputs,
             api_key_redacted,
             api_key_revealed: false,
-            args_input,
             cache_minutes_input,
             model_search_input,
             env: EnvDraftList::new(env_rows),
@@ -528,20 +463,6 @@ impl ProvidersSettingsPanel {
             refreshing_models: false,
             _subs: subs,
         }
-    }
-
-    fn apply_text_inputs_to_options(
-        draft: &ProviderDraft,
-        options: &mut ProviderOptions,
-        cx: &App,
-    ) {
-        let fields = draft.text_fields(cx);
-        apply_text_fields_to_options(&fields, options);
-    }
-
-    fn apply_text_inputs_to_config(draft: &ProviderDraft, config: &mut ProviderConfig, cx: &App) {
-        let fields = draft.text_fields(cx);
-        apply_text_fields_to_config(&fields, config);
     }
 
     fn ensure_command_preview_cache(&mut self, cx: &App) {
@@ -561,7 +482,7 @@ impl ProvidersSettingsPanel {
         }
 
         let mut options = draft.base.options.clone();
-        Self::apply_text_inputs_to_options(draft, &mut options, cx);
+        apply_text_fields_to_options(&draft.text_fields(cx), &mut options);
         let provider_env = self.materialize_env_rows(&draft.env.rows, cx);
 
         let preview = build_command_preview_from_parts(
@@ -581,7 +502,7 @@ impl ProvidersSettingsPanel {
     fn materialize_provider_draft(&self, cx: &App) -> Option<ProviderConfig> {
         let draft = self.provider_draft.as_ref()?;
         let mut config = draft.base.clone();
-        Self::apply_text_inputs_to_config(draft, &mut config, cx);
+        apply_text_fields_to_config(&draft.text_fields(cx), &mut config);
         config.env = self.materialize_env_rows(&draft.env.rows, cx);
         Some(config)
     }
@@ -688,7 +609,9 @@ impl ProvidersSettingsPanel {
             0 => None,
             1 => Some(PromptCacheTtl::FiveMinutes),
             2 => Some(PromptCacheTtl::OneHour),
-            3 => Some(draft.custom_cache_ttl(cx)),
+            3 => Some(parse_custom_cache_ttl(
+                draft.cache_minutes_input.read(cx).text(),
+            )),
             _ => return,
         };
 
@@ -709,12 +632,14 @@ impl ProvidersSettingsPanel {
             }
 
             let mut updated = draft.base.clone();
-            Self::apply_text_inputs_to_config(draft, &mut updated, cx);
+            apply_text_fields_to_config(&draft.text_fields(cx), &mut updated);
 
-            let next_api = match updated.options.custom_api().cloned() {
-                Some(cfg) => cfg.with_protocol(protocol),
-                None => ProviderApiConfig::redacted("", false).with_protocol(protocol),
-            };
+            let next_api = updated
+                .options
+                .custom_api()
+                .cloned()
+                .unwrap_or_else(|| ProviderApiConfig::redacted("", false))
+                .with_protocol(protocol);
 
             updated.options.set_custom_api(Some(next_api));
             draft.base = updated;
@@ -743,12 +668,11 @@ impl ProvidersSettingsPanel {
             return;
         };
 
-        let has_dirty = self
+        if self
             .provider_draft
             .as_ref()
-            .is_some_and(|draft| draft.text_dirty || draft.env.dirty);
-
-        if has_dirty {
+            .is_some_and(|draft| draft.text_dirty || draft.env.dirty)
+        {
             let weak = cx.weak_entity();
             self.flush_pending_saves_in_app(Some(weak), cx, true, true);
         }
@@ -794,28 +718,24 @@ impl ProvidersSettingsPanel {
                     });
 
                     overlays.update(async_cx, |overlays, cx| {
-                        if is_fallback {
-                            overlays.push_toast(
+                        let (tone, title) = if is_fallback {
+                            (
                                 ToastTone::Warning,
                                 tr!(cx, "providers_page.toast_models_fallback", count = count),
-                                None,
-                                cx,
-                            );
+                            )
                         } else if count > 0 {
-                            overlays.push_toast(
+                            (
                                 ToastTone::Success,
                                 tr!(cx, "providers_page.toast_models_updated", count = count),
-                                None,
-                                cx,
-                            );
+                            )
                         } else {
-                            overlays.push_toast(
+                            (
                                 ToastTone::Info,
                                 tr!(cx, "providers_page.toast_models_empty"),
-                                None,
-                                cx,
-                            );
-                        }
+                            )
+                        };
+
+                        overlays.push_toast(tone, title, None, cx);
                     });
                 }
                 Err(error) => {
@@ -823,14 +743,9 @@ impl ProvidersSettingsPanel {
                     store.update(async_cx, |store, cx| {
                         store.complete_provider_models_refresh(target_id.clone(), None, notice, cx);
                     });
-
                     overlays.update(async_cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            tr!(cx, "providers_page.toast_models_failed"),
-                            Some(SharedString::from(error)),
-                            cx,
-                        );
+                        let title = tr!(cx, "providers_page.toast_models_failed");
+                        overlays.push_toast(ToastTone::Error, title, Some(error.into()), cx);
                     });
                 }
             }
@@ -849,7 +764,7 @@ impl ProvidersSettingsPanel {
 
     fn persist_provider_config_in_app(
         &mut self,
-        panel: Option<gpui::WeakEntity<Self>>,
+        panel: Option<WeakEntity<Self>>,
         config: ProviderConfig,
         allow_probe: bool,
         show_errors: bool,
@@ -930,15 +845,8 @@ impl ProvidersSettingsPanel {
                     });
                 }
             }
-            Err(error) => {
-                if show_errors {
-                    overlays.update(cx, |overlays, cx| {
-                        let title = tr!(cx, "providers_page.toast_error");
-                        let detail = Some(SharedString::from(error.to_string()));
-                        overlays.push_toast(ToastTone::Error, title, detail, cx);
-                    });
-                }
-            }
+            Err(error) if show_errors => push_provider_error_async(&overlays, error, cx),
+            Err(_) => {}
         })
         .detach();
     }
@@ -962,7 +870,7 @@ impl ProvidersSettingsPanel {
 
     fn flush_pending_saves_in_app(
         &mut self,
-        panel: Option<gpui::WeakEntity<Self>>,
+        panel: Option<WeakEntity<Self>>,
         cx: &mut App,
         allow_probe: bool,
         show_errors: bool,
@@ -980,25 +888,23 @@ impl ProvidersSettingsPanel {
 
             if env_invalid && show_errors {
                 let msg = tr!(cx, "providers_page.env_invalid_name");
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(ToastTone::Error, msg, None, cx);
-                });
+                self.overlays.toast_err(msg, None, cx);
             }
 
             let save_env = env_dirty && !env_invalid;
 
             if text_dirty || save_env {
-                let mut restore_empty_name: Option<(Entity<TextInputView>, String)> = None;
+                let mut restore_empty_name = None;
 
                 let next_config = self.provider_draft.as_ref().map(|draft| {
                     let mut config = draft.base.clone();
 
                     if text_dirty {
-                        if draft.name_input.read(cx).text().trim().is_empty() {
+                        if draft.inputs.name.read(cx).text().trim().is_empty() {
                             restore_empty_name =
-                                Some((draft.name_input.clone(), draft.base.name.clone()));
+                                Some((draft.inputs.name.clone(), draft.base.name.clone()));
                         }
-                        Self::apply_text_inputs_to_config(draft, &mut config, cx);
+                        apply_text_fields_to_config(&draft.text_fields(cx), &mut config);
                     }
 
                     if save_env {
@@ -1014,12 +920,8 @@ impl ProvidersSettingsPanel {
 
                 if let Some(config) = next_config {
                     if let Some(draft) = &mut self.provider_draft {
-                        if text_dirty {
-                            draft.text_dirty = false;
-                        }
-                        if save_env {
-                            draft.env.dirty = false;
-                        }
+                        draft.text_dirty &= !text_dirty;
+                        draft.env.dirty &= !save_env;
                     }
 
                     self.persist_provider_config_in_app(
@@ -1039,9 +941,7 @@ impl ProvidersSettingsPanel {
             if self.has_invalid_env_names(EnvEditorTarget::Global, cx) {
                 if show_errors {
                     let msg = tr!(cx, "providers_page.env_invalid_name");
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(ToastTone::Error, msg, None, cx);
-                    });
+                    self.overlays.toast_err(msg, None, cx);
                 }
             } else {
                 let entries = self.materialize_env_rows(&self.global_env_draft.env.rows, cx);
@@ -1079,13 +979,7 @@ impl ProvidersSettingsPanel {
                     probe_provider_and_warm_models(&this.store, provider_id, enabled, cx);
                     cx.notify();
                 }
-                Err(error) => {
-                    this.push_error_toast(
-                        tr!(cx, "providers_page.toast_error"),
-                        Some(SharedString::from(error.to_string())),
-                        cx,
-                    );
-                }
+                Err(error) => this.toast_provider_error(error, cx),
             });
         })
         .detach();
@@ -1095,11 +989,7 @@ impl ProvidersSettingsPanel {
         if let Err(error) = self.store.update(cx, |store, cx| {
             store.set_default_provider_id(provider_id, cx)
         }) {
-            self.push_error_toast(
-                tr!(cx, "providers_page.toast_error"),
-                Some(SharedString::from(error.to_string())),
-                cx,
-            );
+            self.toast_provider_error(error, cx);
         }
     }
 
@@ -1111,23 +1001,11 @@ impl ProvidersSettingsPanel {
         }) {
             Ok(restored) => {
                 self.provider_draft = Some(self.build_provider_draft(restored, cx));
-
-                self.push_toast(
-                    ToastTone::Success,
-                    tr!(cx, "providers_page.toast_reset"),
-                    None,
-                    cx,
-                );
-
+                let title = tr!(cx, "providers_page.toast_reset");
+                self.overlays.toast_ok(title, None, cx);
                 cx.notify();
             }
-            Err(error) => {
-                self.push_error_toast(
-                    tr!(cx, "providers_page.toast_error"),
-                    Some(SharedString::from(error.to_string())),
-                    cx,
-                );
-            }
+            Err(error) => self.toast_provider_error(error, cx),
         }
     }
 
@@ -1139,38 +1017,20 @@ impl ProvidersSettingsPanel {
             .update(cx, |store, cx| store.delete_provider(&provider_id, cx))
         {
             Ok(()) => {
-                if let Some(first) = self.store.read(cx).providers().first().cloned() {
-                    self.selection = RailSelection::Provider(first.id.clone());
-                    self.provider_draft = Some(self.build_provider_draft(first, cx));
-                } else {
-                    self.selection = RailSelection::GlobalEnv;
-                    self.provider_draft = None;
-                }
-
-                self.push_toast(
-                    ToastTone::Success,
-                    tr!(cx, "providers_page.toast_deleted"),
-                    None,
-                    cx,
-                );
-
+                let first = self.store.read(cx).providers().first().cloned();
+                self.select_first_or_global(first, cx);
+                let title = tr!(cx, "providers_page.toast_deleted");
+                self.overlays.toast_ok(title, None, cx);
                 cx.notify();
             }
-            Err(error) => {
-                self.push_error_toast(
-                    tr!(cx, "providers_page.toast_error"),
-                    Some(SharedString::from(error.to_string())),
-                    cx,
-                );
-            }
+            Err(error) => self.toast_provider_error(error, cx),
         }
     }
 
-    fn browse_directory_for_input(
+    fn browse_provider_dir(
         &self,
         input: Entity<TextInputView>,
         prompt_label: SharedString,
-        save_immediately: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1182,62 +1042,39 @@ impl ProvidersSettingsPanel {
             cx,
             move |this, chosen, cx| {
                 let _ = this.update(cx, |panel, cx| {
-                    let display = chosen.to_string_lossy();
+                    let Some(draft) = &mut panel.provider_draft else {
+                        return;
+                    };
 
-                    if save_immediately {
-                        let Some(draft) = &mut panel.provider_draft else {
-                            return;
-                        };
-
-                        // A new draft can have the same provider ID after switching away and back.
-                        if draft.dir_input != input
-                            || !matches!(&panel.selection, RailSelection::Provider(id) if *id == draft.base.id)
-                        {
-                            return;
-                        }
-
-                        input.update(cx, |view, cx| view.set_value(&display, cx));
-
-                        if draft.base.options.config_dir() == Some(display.as_ref()) {
-                            return;
-                        }
-
-                        draft.base.options.set_config_dir(display.into_owned());
-                        draft.bump_preview_rev();
-                        panel.save_discrete_provider_change(cx);
-                    } else if let Some(ProvidersSubmodal::AddProvider(wizard)) = &panel.submodal
-                        && wizard.dir_input == input && input.read(cx).text() != display
+                    // A new draft can have the same provider ID after switching away and back.
+                    if draft.inputs.dir != input
+                        || !matches!(&panel.selection, RailSelection::Provider(id) if *id == draft.base.id)
                     {
-                        input.update(cx, |view, cx| view.set_value(&display, cx));
-                        cx.notify();
+                        return;
                     }
+
+                    let display = chosen.to_string_lossy();
+                    input.update(cx, |view, cx| view.set_value(&display, cx));
+
+                    if draft.base.options.config_dir() == Some(display.as_ref()) {
+                        return;
+                    }
+
+                    draft.base.options.set_config_dir(display.into_owned());
+                    draft.bump_preview_rev();
+                    panel.save_discrete_provider_change(cx);
                 });
             },
         );
     }
 
-    fn push_toast(
-        &self,
-        tone: ToastTone,
-        title: SharedString,
-        detail: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(tone, title, detail, cx);
-        });
+    #[cfg(test)]
+    fn active_env_target(&self) -> EnvEditorTarget {
+        match self.selection {
+            RailSelection::Provider(_) => EnvEditorTarget::Provider,
+            RailSelection::GlobalEnv => EnvEditorTarget::Global,
+        }
     }
-
-    fn push_error_toast(
-        &self,
-        title: SharedString,
-        detail: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.push_toast(ToastTone::Error, title, detail, cx);
-    }
-
-    // --- Render Sections ---
 
     #[cfg(test)]
     pub(crate) fn select_provider_for_test(
@@ -1263,22 +1100,12 @@ impl ProvidersSettingsPanel {
 
     #[cfg(test)]
     pub(crate) fn select_env_preset_for_test(&mut self, index: usize, cx: &mut Context<Self>) {
-        let target = match self.selection {
-            RailSelection::Provider(_) => EnvEditorTarget::Provider,
-            RailSelection::GlobalEnv => EnvEditorTarget::Global,
-        };
-
-        self.set_selected_env_preset_index(target, index, cx);
+        self.set_selected_env_preset_index(self.active_env_target(), index, cx);
     }
 
     #[cfg(test)]
     pub(crate) fn add_selected_env_preset_for_test(&mut self, cx: &mut Context<Self>) {
-        let target = match self.selection {
-            RailSelection::Provider(_) => EnvEditorTarget::Provider,
-            RailSelection::GlobalEnv => EnvEditorTarget::Global,
-        };
-
-        self.add_selected_env_preset(target, cx);
+        self.add_selected_env_preset(self.active_env_target(), cx);
     }
 
     #[cfg(test)]
@@ -1288,12 +1115,7 @@ impl ProvidersSettingsPanel {
         unset: bool,
         cx: &mut Context<Self>,
     ) {
-        let target = match self.selection {
-            RailSelection::Provider(_) => EnvEditorTarget::Provider,
-            RailSelection::GlobalEnv => EnvEditorTarget::Global,
-        };
-
-        self.set_env_row_unset(target, row_id, unset, cx);
+        self.set_env_row_unset(self.active_env_target(), row_id, unset, cx);
     }
 
     #[cfg(test)]
@@ -1306,12 +1128,7 @@ impl ProvidersSettingsPanel {
 
     #[cfg(test)]
     pub(crate) fn import_dotenv_for_test(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let target = match self.selection {
-            RailSelection::Provider(_) => EnvEditorTarget::Provider,
-            RailSelection::GlobalEnv => EnvEditorTarget::Global,
-        };
-
-        self.apply_dotenv_text(target, raw, cx);
+        self.apply_dotenv_text(self.active_env_target(), raw, cx);
     }
 
     #[cfg(test)]
@@ -1330,8 +1147,9 @@ impl ProvidersSettingsPanel {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_api_endpoint_input_for_test(
-        &mut self,
+    fn replace_draft_input_for_test(
+        &self,
+        pick: fn(&ProviderRuntimeInputs) -> &Entity<TextInputView>,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1339,8 +1157,18 @@ impl ProvidersSettingsPanel {
         let input = self
             .provider_draft
             .as_ref()
-            .map(|d| d.api_endpoint_input.clone());
+            .map(|d| pick(&d.inputs).clone());
         Self::replace_input_for_test(input, value, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_api_endpoint_input_for_test(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_draft_input_for_test(|i| &i.api_endpoint, value, window, cx);
     }
 
     #[cfg(test)]
@@ -1350,11 +1178,7 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = self
-            .provider_draft
-            .as_ref()
-            .map(|d| d.api_key_input.clone());
-        Self::replace_input_for_test(input, value, window, cx);
+        self.replace_draft_input_for_test(|i| &i.api_key, value, window, cx);
     }
 
     #[cfg(test)]
@@ -1364,8 +1188,7 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = self.provider_draft.as_ref().map(|d| d.binary_input.clone());
-        Self::replace_input_for_test(input, value, window, cx);
+        self.replace_draft_input_for_test(|i| &i.binary, value, window, cx);
     }
 
     #[cfg(test)]
@@ -1375,8 +1198,7 @@ impl ProvidersSettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = self.provider_draft.as_ref().map(|d| d.name_input.clone());
-        Self::replace_input_for_test(input, value, window, cx);
+        self.replace_draft_input_for_test(|i| &i.name, value, window, cx);
     }
 
     #[cfg(test)]
@@ -1414,10 +1236,10 @@ impl ProvidersSettingsPanel {
         if let Some(ProvidersSubmodal::EditModel(dialog)) = &self.submodal {
             dialog
                 .name_input
-                .update(cx, |input, cx| input.set_value(new_name, cx));
+                .update(cx, |i, cx| i.set_value(new_name, cx));
             dialog
                 .slug_input
-                .update(cx, |input, cx| input.set_value(new_slug, cx));
+                .update(cx, |i, cx| i.set_value(new_slug, cx));
         }
 
         self.save_model_edit_modal(cx);
@@ -1438,8 +1260,9 @@ impl ProvidersSettingsPanel {
 
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
             wizard
-                .name_input
-                .update(cx, |input, cx| input.set_value(custom_name, cx));
+                .inputs
+                .name
+                .update(cx, |i, cx| i.set_value(custom_name, cx));
         }
 
         self.submit_wizard(cx);
@@ -1510,7 +1333,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use nmd_storage::provider::CustomModelEntry;
+    use nmd_storage::provider::{CustomModelEntry, ProviderOptions};
     use tempfile::TempDir;
 
     use super::*;
@@ -1598,8 +1421,8 @@ mod tests {
             let input = visual_cx.update(|window, cx| {
                 panel.update(cx, |p, cx| {
                     p.select_provider(claude.clone(), cx);
-                    let input = p.provider_draft.as_ref().unwrap().dir_input.clone();
-                    p.browse_directory_for_input(input.clone(), "Config".into(), true, window, cx);
+                    let input = p.provider_draft.as_ref().unwrap().inputs.dir.clone();
+                    p.browse_provider_dir(input.clone(), "Config".into(), window, cx);
                     p.select_provider(codex.clone(), cx);
 
                     if switch_back {
@@ -1615,10 +1438,10 @@ mod tests {
 
             panel.read_with(visual_cx, |p, cx| {
                 let draft = p.provider_draft.as_ref().unwrap();
-                assert_ne!(draft.dir_input, input);
+                assert_ne!(draft.inputs.dir, input);
                 assert!(input.read(cx).text().is_empty());
                 assert_eq!(draft.base.options.config_dir(), Some(""));
-                assert!(draft.dir_input.read(cx).text().is_empty());
+                assert!(draft.inputs.dir.read(cx).text().is_empty());
             });
 
             assert_eq!(
@@ -1677,18 +1500,18 @@ mod tests {
         panel.read_with(visual_cx, |p, cx| {
             let draft = p.provider_draft.as_ref().unwrap();
             assert!(draft.text_dirty);
-            assert_eq!(draft.binary_input.read(cx).text(), "/custom/claude");
+            assert_eq!(draft.inputs.binary.read(cx).text(), "/custom/claude");
         });
 
         // 2. Canceling config-dir browse leaves dir_input & store untouched; picking persists it.
         let dir_input = panel.read_with(visual_cx, |p, _| {
-            p.provider_draft.as_ref().unwrap().dir_input.clone()
+            p.provider_draft.as_ref().unwrap().inputs.dir.clone()
         });
         let rev_before = store.read_with(visual_cx, |s, _| s.settings_revision());
 
         visual_cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
-                p.browse_directory_for_input(dir_input.clone(), "Config".into(), true, window, cx);
+                p.browse_provider_dir(dir_input.clone(), "Config".into(), window, cx);
             });
         });
 
@@ -1704,7 +1527,7 @@ mod tests {
 
         visual_cx.update(|window, cx| {
             panel.update(cx, |p, cx| {
-                p.browse_directory_for_input(dir_input.clone(), "Config".into(), true, window, cx);
+                p.browse_provider_dir(dir_input.clone(), "Config".into(), window, cx);
             });
         });
 
@@ -1993,7 +1816,7 @@ mod tests {
 
         let (name_input, args_input) = panel.read_with(cx, |p, _| {
             let draft = p.provider_draft.as_ref().unwrap();
-            (draft.name_input.clone(), draft.args_input.clone())
+            (draft.inputs.name.clone(), draft.inputs.args.clone())
         });
 
         cx.update(|window, app| {
@@ -2076,9 +1899,6 @@ mod tests {
 
     #[gpui::test]
     async fn flush_pending_saves_skips_notify_when_no_draft_is_dirty(cx: &mut TestAppContext) {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
         init_test_app(cx);
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::open_in_memory(dir.path()).unwrap();

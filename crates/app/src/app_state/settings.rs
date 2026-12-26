@@ -27,10 +27,9 @@ use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
-use nmd_ui::ThemeContrast;
 use uuid::Uuid;
 
-use super::theme_locale::{contrast_from_preference, contrast_to_preference};
+use super::theme_locale::contrast_from_preference;
 use super::{AppState, ProviderModelNotice, StateChange};
 use crate::app_runtime::now_ms;
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
@@ -189,11 +188,6 @@ impl AppState {
         };
 
         self.update_prefs(|p| p.theme = Some(next), cx);
-    }
-
-    pub fn set_contrast(&mut self, contrast: ThemeContrast, cx: &mut Context<Self>) {
-        let pref = contrast_to_preference(contrast);
-        self.update_prefs(|p| p.theme_contrast = Some(pref), cx);
     }
 
     #[cfg(test)]

@@ -4,8 +4,8 @@ use std::fs;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-    Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Window, div, px,
 };
 use nmd_base::FieldPatch;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
@@ -13,8 +13,7 @@ use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
     TERMINAL_LINE_HEIGHT_MIN, TERMINAL_SCHEME_NAME_MAX_LEN, TerminalColorScheme,
-    TerminalColorSchemeSource, TerminalPreferencesPatch, detect_terminal_scheme_appearance,
-    normalize_hex_color,
+    TerminalColorSchemeSource, detect_terminal_scheme_appearance, normalize_hex_color,
 };
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal_ui::resolve_terminal_color_scheme;
@@ -25,16 +24,18 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView,
-    TextInputView, Theme, ToastTone, UiSize, UiTone, ValueStepper, dismiss_active_select,
-    parse_css_color,
+    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign,
+    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, UiSize, UiTone,
+    ValueStepper, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{observe_section_theme_and_locale, patch_terminal_prefs};
+use super::settings_helpers::{
+    OverlayToastExt, enum_segmented_control, observe_section_revisions, patch_terminal_prefs,
+    pick_single_path, rounded_text_input,
+};
 use crate::app_state::AppState;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
@@ -154,12 +155,11 @@ impl SchemeEditorState {
             format!("{} Custom", base.name)
         };
 
-        let name_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "terminal_appearance.scheme_name_placeholder"))
-                .value(initial_name)
-        });
+        let name_input = rounded_text_input(
+            tr!(cx, "terminal_appearance.scheme_name_placeholder"),
+            initial_name,
+            cx,
+        );
 
         let all_fields = SchemeColorField::CORE
             .iter()
@@ -293,7 +293,6 @@ pub(crate) struct TerminalAppearanceSection {
     font_select: Entity<FontSelect>,
     font_preview_override: Option<FontChoice>,
     schemes_cache: Option<TerminalSchemesCache>,
-    last_terminal_prefs_revision: u64,
     import_open: bool,
     import_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
@@ -337,35 +336,23 @@ impl TerminalAppearanceSection {
                 .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
         });
 
-        let last_terminal_prefs_revision = store.read(cx).terminal_prefs_revision();
+        let mut subscriptions = observe_section_revisions(
+            &store,
+            &overlays,
+            SettingsSection::Appearance,
+            AppState::terminal_prefs_revision,
+            cx,
+            Self::sync_font_select,
+        );
 
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(SettingsSection::Appearance)
-            {
-                return;
-            }
-
-            this.sync_from_store(&store, cx);
-        });
-
-        let font_sub = cx.subscribe(
+        subscriptions.push(cx.subscribe(
             &font_select,
             |this, _picker, event: &FontSelectEvent, cx| match event {
                 FontSelectEvent::Select(family) => {
                     this.font_preview_override = None;
                     let next = family.as_ref().map(ToString::to_string);
-
-                    this.store.update(cx, |store, cx| {
-                        store.patch_terminal_preferences(
-                            TerminalPreferencesPatch {
-                                font_family: FieldPatch::from_option(next),
-                                ..TerminalPreferencesPatch::default()
-                            },
-                            cx,
-                        );
+                    patch_terminal_prefs(&this.store, cx, |p| {
+                        p.font_family = FieldPatch::from_option(next);
                     });
                 }
                 FontSelectEvent::PreviewChanged(preview) => {
@@ -380,10 +367,7 @@ impl TerminalAppearanceSection {
                     }
                 }
             },
-        );
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
+        ));
 
         Self {
             store,
@@ -391,38 +375,31 @@ impl TerminalAppearanceSection {
             font_select,
             font_preview_override: None,
             schemes_cache: None,
-            last_terminal_prefs_revision,
             import_open: false,
             import_input,
             import_error: None,
             import_parse_seq: 0,
             editor: None,
-            _subscriptions: vec![store_sub, font_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
-    pub(super) fn sync_from_store(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
-        let (rev, target_font) = {
-            let s = store.read(cx);
+    fn sync_font_select(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
+        let target_font = store
+            .read(cx)
+            .preferences()
+            .terminal
+            .font_family
+            .clone()
+            .map(SharedString::from);
 
-            (
-                s.terminal_prefs_revision(),
-                s.preferences()
-                    .terminal
-                    .font_family
-                    .clone()
-                    .map(SharedString::from),
-            )
-        };
-
-        if rev == self.last_terminal_prefs_revision {
-            return;
-        }
-
-        self.last_terminal_prefs_revision = rev;
         self.font_select.update(cx, |picker, cx| {
             picker.set_selected(target_font, cx);
         });
+    }
+
+    pub(super) fn sync_from_store(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.sync_font_select(store, cx);
         cx.notify();
     }
 
@@ -464,15 +441,7 @@ impl TerminalAppearanceSection {
         ) as u8;
 
         if next != current {
-            self.store.update(cx, |store, cx| {
-                store.patch_terminal_preferences(
-                    TerminalPreferencesPatch {
-                        font_size: Some(next),
-                        ..TerminalPreferencesPatch::default()
-                    },
-                    cx,
-                );
-            });
+            patch_terminal_prefs(&self.store, cx, |p| p.font_size = Some(next));
         }
     }
 
@@ -483,16 +452,19 @@ impl TerminalAppearanceSection {
         let clamped = stepped.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
 
         if (clamped - current).abs() >= 0.005 {
-            self.store.update(cx, |store, cx| {
-                store.patch_terminal_preferences(
-                    TerminalPreferencesPatch {
-                        line_height: Some(clamped),
-                        ..TerminalPreferencesPatch::default()
-                    },
-                    cx,
-                );
-            });
+            patch_terminal_prefs(&self.store, cx, |p| p.line_height = Some(clamped));
         }
+    }
+
+    fn find_custom_scheme(&self, id: &str, cx: &App) -> Option<TerminalColorScheme> {
+        self.store
+            .read(cx)
+            .preferences()
+            .terminal
+            .color_schemes
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
     }
 
     fn active_preview_scheme(&self, cx: &App) -> TerminalColorScheme {
@@ -595,34 +567,21 @@ impl TerminalAppearanceSection {
             (None, None)
         };
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    color_schemes: Some(schemes),
-                    light_scheme_id: light_patch,
-                    dark_scheme_id: dark_patch,
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
+        patch_terminal_prefs(&self.store, cx, |p| {
+            p.color_schemes = Some(schemes);
+            p.light_scheme_id = light_patch;
+            p.dark_scheme_id = dark_patch;
         });
 
         let saved_name = scheme.name;
         self.editor = None;
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Success,
-                tr!(
-                    cx,
-                    "terminal_appearance.saved_toast",
-                    name = saved_name.as_str()
-                ),
-                None,
-                cx,
-            );
-        });
-
+        let title = tr!(
+            cx,
+            "terminal_appearance.saved_toast",
+            name = saved_name.as_str()
+        );
+        self.overlays.toast_ok(title, None, cx);
         cx.notify();
     }
 
@@ -657,17 +616,11 @@ impl TerminalAppearanceSection {
             }
         }
 
-        self.store.update(cx, |store, cx| {
-            store.patch_terminal_preferences(
-                TerminalPreferencesPatch {
-                    color_schemes: Some(schemes),
-                    light_scheme_id: light_patch,
-                    dark_scheme_id: dark_patch,
-                    profiles: profiles_changed.then_some(profiles),
-                    ..TerminalPreferencesPatch::default()
-                },
-                cx,
-            );
+        patch_terminal_prefs(&self.store, cx, |p| {
+            p.color_schemes = Some(schemes);
+            p.light_scheme_id = light_patch;
+            p.dark_scheme_id = dark_patch;
+            p.profiles = profiles_changed.then_some(profiles);
         });
 
         if self
@@ -679,39 +632,25 @@ impl TerminalAppearanceSection {
             self.editor = None;
         }
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Info,
-                tr!(
-                    cx,
-                    "terminal_appearance.deleted_toast",
-                    name = scheme_name.as_str()
-                ),
-                None,
-                cx,
-            );
-        });
-
+        let title = tr!(
+            cx,
+            "terminal_appearance.deleted_toast",
+            name = scheme_name.as_str()
+        );
+        self.overlays.toast_info(title, None, cx);
         cx.notify();
     }
 
     fn export_scheme_to_clipboard(&self, scheme: &TerminalColorScheme, cx: &mut Context<Self>) {
         let json = export_terminal_color_scheme_to_json(scheme);
         cx.write_to_clipboard(ClipboardItem::new_string(json));
-        let name = scheme.name.clone();
 
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Success,
-                tr!(
-                    cx,
-                    "terminal_appearance.export_copied_toast",
-                    name = name.as_str()
-                ),
-                None,
-                cx,
-            );
-        });
+        let title = tr!(
+            cx,
+            "terminal_appearance.export_copied_toast",
+            name = scheme.name.as_str()
+        );
+        self.overlays.toast_ok(title, None, cx);
     }
 
     fn apply_import_text(
@@ -772,16 +711,10 @@ impl TerminalAppearanceSection {
                     schemes.push(scheme);
                 }
 
-                self.store.update(cx, |store, cx| {
-                    store.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
-                            color_schemes: Some(schemes),
-                            light_scheme_id: last_light,
-                            dark_scheme_id: last_dark,
-                            ..TerminalPreferencesPatch::default()
-                        },
-                        cx,
-                    );
+                patch_terminal_prefs(&self.store, cx, |p| {
+                    p.color_schemes = Some(schemes);
+                    p.light_scheme_id = last_light;
+                    p.dark_scheme_id = last_dark;
                 });
 
                 self.import_open = false;
@@ -794,19 +727,12 @@ impl TerminalAppearanceSection {
                         .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
                 });
 
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Success,
-                        tr!(
-                            cx,
-                            "terminal_appearance.import_success_toast",
-                            count = count
-                        ),
-                        None,
-                        cx,
-                    );
-                });
-
+                let title = tr!(
+                    cx,
+                    "terminal_appearance.import_success_toast",
+                    count = count
+                );
+                self.overlays.toast_ok(title, None, cx);
                 cx.notify();
             }
             Err(err) => {
@@ -817,48 +743,45 @@ impl TerminalAppearanceSection {
     }
 
     fn pick_import_file(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr!(cx, "terminal_appearance.import_scheme")),
-            file_types: Vec::new(),
-        });
-
         self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
         let seq = self.import_parse_seq;
 
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
+        pick_single_path(
+            true,
+            false,
+            tr!(cx, "terminal_appearance.import_scheme"),
+            Vec::new(),
+            cx,
+            move |this, path, cx| {
+                let fallback = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
 
-            let fallback = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_string);
+                cx.spawn(async move |cx| {
+                    let parsed = cx
+                        .background_spawn(async move {
+                            let content =
+                                fs::read_to_string(&path).map_err(|err| err.to_string())?;
 
-            let parsed = cx
-                .background_spawn(async move {
-                    let content = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-                    parse_terminal_color_scheme_import(&content, fallback.as_deref(), || {
-                        format!("imported-{}", Uuid::new_v4())
-                    })
-                    .map_err(|err| err.to_string())
+                            parse_terminal_color_scheme_import(
+                                &content,
+                                fallback.as_deref(),
+                                || format!("imported-{}", Uuid::new_v4()),
+                            )
+                            .map_err(|err| err.to_string())
+                        })
+                        .await;
+
+                    let _ = this.update(cx, |this, cx| {
+                        if this.import_parse_seq == seq {
+                            this.finish_import_schemes(parsed, cx);
+                        }
+                    });
                 })
-                .await;
-
-            let _ = this.update(cx, |this, cx| {
-                if this.import_parse_seq != seq {
-                    return;
-                }
-                this.finish_import_schemes(parsed, cx);
-            });
-        })
-        .detach();
+                .detach();
+            },
+        );
     }
 
     fn render_font_card(&self, cx: &Context<Self>) -> AnyElement {
@@ -892,14 +815,8 @@ impl TerminalAppearanceSection {
             }))
             .show_reset(font_size != TERMINAL_FONT_SIZE_DEFAULT)
             .on_reset(cx.listener(|this, _ev, _window, cx| {
-                this.store.update(cx, |store, cx| {
-                    store.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
-                            font_size: Some(TERMINAL_FONT_SIZE_DEFAULT),
-                            ..TerminalPreferencesPatch::default()
-                        },
-                        cx,
-                    );
+                patch_terminal_prefs(&this.store, cx, |p| {
+                    p.font_size = Some(TERMINAL_FONT_SIZE_DEFAULT);
                 });
             }));
 
@@ -914,14 +831,8 @@ impl TerminalAppearanceSection {
             }))
             .show_reset((line_height - TERMINAL_LINE_HEIGHT_DEFAULT).abs() > 0.005)
             .on_reset(cx.listener(|this, _ev, _window, cx| {
-                this.store.update(cx, |store, cx| {
-                    store.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
-                            line_height: Some(TERMINAL_LINE_HEIGHT_DEFAULT),
-                            ..TerminalPreferencesPatch::default()
-                        },
-                        cx,
-                    );
+                patch_terminal_prefs(&this.store, cx, |p| {
+                    p.line_height = Some(TERMINAL_LINE_HEIGHT_DEFAULT);
                 });
             }));
 
@@ -1359,17 +1270,9 @@ impl TerminalAppearanceSection {
                                 .size(UiSize::Xs)
                                 .ghost()
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    let scheme = this
-                                        .store
-                                        .read(cx)
-                                        .preferences()
-                                        .terminal
-                                        .color_schemes
-                                        .iter()
-                                        .find(|entry| entry.id == scheme_id_edit)
-                                        .cloned();
-
-                                    if let Some(scheme) = scheme {
+                                    if let Some(scheme) =
+                                        this.find_custom_scheme(&scheme_id_edit, cx)
+                                    {
                                         this.open_edit_scheme_editor(&scheme, cx);
                                     }
                                 })),
@@ -1379,17 +1282,9 @@ impl TerminalAppearanceSection {
                                 .size(UiSize::Xs)
                                 .ghost()
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    let scheme = this
-                                        .store
-                                        .read(cx)
-                                        .preferences()
-                                        .terminal
-                                        .color_schemes
-                                        .iter()
-                                        .find(|entry| entry.id == scheme_id_export)
-                                        .cloned();
-
-                                    if let Some(scheme) = scheme {
+                                    if let Some(scheme) =
+                                        this.find_custom_scheme(&scheme_id_export, cx)
+                                    {
                                         this.export_scheme_to_clipboard(&scheme, cx);
                                     }
                                 })),
@@ -1428,7 +1323,7 @@ impl TerminalAppearanceSection {
     ) -> AnyElement {
         let theme = cx.theme();
         let preview_scheme = editor.build_preview_scheme(fallback, cx);
-        let appearance_idx = usize::from(editor.appearance == ThemeAppearance::Dark);
+        let section_entity = cx.entity().clone();
 
         let title = if editor.editing_existing_id.is_some() {
             tr!(cx, "terminal_appearance.editor_title_edit")
@@ -1538,32 +1433,24 @@ impl TerminalAppearanceSection {
                     .items_center()
                     .gap(px(10.0))
                     .child(div().flex_1().min_w_0().child(editor.name_input.clone()))
-                    .child(
-                        SegmentedControl::new(
-                            "terminal-scheme-editor-appearance",
-                            vec![
-                                SegmentOption::text(tr!(cx, "settings.light_mode")),
-                                SegmentOption::text(tr!(cx, "settings.dark_mode")),
-                            ],
-                            appearance_idx,
-                        )
-                        .on_select(cx.listener(
-                            |this, &idx, _window, cx| {
-                                if let Some(ed) = this.editor.as_mut() {
-                                    let next = if idx == 0 {
-                                        ThemeAppearance::Light
-                                    } else {
-                                        ThemeAppearance::Dark
-                                    };
-
-                                    if ed.appearance != next {
-                                        ed.appearance = next;
-                                        cx.notify();
-                                    }
+                    .child(enum_segmented_control(
+                        "terminal-scheme-editor-appearance",
+                        &[
+                            (ThemeAppearance::Light, tr!(cx, "settings.light_mode")),
+                            (ThemeAppearance::Dark, tr!(cx, "settings.dark_mode")),
+                        ],
+                        editor.appearance,
+                        move |next, _window, cx| {
+                            section_entity.update(cx, |this, cx| {
+                                if let Some(ed) = this.editor.as_mut()
+                                    && ed.appearance != next
+                                {
+                                    ed.appearance = next;
+                                    cx.notify();
                                 }
-                            },
-                        )),
-                    ),
+                            });
+                        },
+                    )),
             )
             .child(self.render_mock_terminal_preview(&preview_scheme, cx))
             .child(render_grid(

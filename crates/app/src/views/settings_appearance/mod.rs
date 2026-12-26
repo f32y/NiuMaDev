@@ -16,14 +16,14 @@ use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_protocol::theme::ThemeAppearance;
-use nmd_storage::preferences::{LocalePreference, ThemePreference};
+use nmd_storage::preferences::{LocalePreference, ThemeContrastPreference, ThemePreference};
 use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
 #[cfg(test)]
 use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, TextInputEvent, TextInputView, ThemeContrast, UiSize,
-    dismiss_active_select, ensure_system_fonts_loaded, parse_css_color,
+    SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, dismiss_active_select,
+    ensure_system_fonts_loaded, parse_css_color,
 };
 
 use self::custom_themes_section::CustomThemesSection;
@@ -34,7 +34,7 @@ use self::typography_section::{TypographySection, TypographySectionEvent};
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, observe_section_theme_and_locale,
+    OverlayToastExt, PrefsBinder, observe_settings_section, rounded_text_input,
 };
 use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_state::AppState;
@@ -105,12 +105,8 @@ impl AppearanceSettingsPanel {
     ) -> Self {
         let initial_accent = store.read(cx).preferences().accent_color.clone();
 
-        let accent_hex_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder("#2F75C3")
-                .value(initial_accent.as_deref().unwrap_or(""))
-        });
+        let accent_hex_input =
+            rounded_text_input("#2F75C3", initial_accent.as_deref().unwrap_or(""), cx);
 
         let custom_themes =
             cx.new(|cx| CustomThemesSection::new(store.clone(), overlays.clone(), cx));
@@ -121,44 +117,34 @@ impl AppearanceSettingsPanel {
             cx.new(|cx| StatusBarEditorSection::new(store.clone(), overlays.clone(), cx));
         #[cfg(test)]
         let typography_test_handles = typography.read(cx).test_handles();
-        let mut last_data_revision = store.read(cx).settings_revision();
 
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Appearance)
-            {
-                return;
-            }
+        let mut subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Appearance,
+            cx,
+            Self::sync_from_store,
+        );
 
-            let data_rev = store.read(cx).settings_revision();
+        subscriptions.push(cx.subscribe(
+            &accent_hex_input,
+            |this, _input, event, cx| match event {
+                TextInputEvent::Submit(_) => this.apply_custom_accent(cx),
+                TextInputEvent::Escape => {
+                    this.custom_accent_open = false;
+                    cx.notify();
+                }
+                TextInputEvent::Changed(_) => cx.notify(),
+            },
+        ));
 
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            this.sync_from_store(&store, cx);
-        });
-
-        let accent_sub = cx.subscribe(&accent_hex_input, |this, _input, event, cx| match event {
-            TextInputEvent::Submit(_) => this.apply_custom_accent(cx),
-            TextInputEvent::Escape => {
-                this.custom_accent_open = false;
-                cx.notify();
-            }
-            TextInputEvent::Changed(_) => cx.notify(),
-        });
-
-        let typography_sub = cx.subscribe(&typography, |_this, _section, event, cx| match event {
-            TypographySectionEvent::FontSelectOpened => {
-                dismiss_active_select(cx);
-            }
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
+        subscriptions.push(
+            cx.subscribe(&typography, |_this, _section, event, cx| match event {
+                TypographySectionEvent::FontSelectOpened => {
+                    dismiss_active_select(cx);
+                }
+            }),
+        );
 
         Self {
             store,
@@ -174,7 +160,7 @@ impl AppearanceSettingsPanel {
             status_bar,
             #[cfg(test)]
             typography_test_handles,
-            _subscriptions: vec![store_sub, accent_sub, typography_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -187,18 +173,19 @@ impl AppearanceSettingsPanel {
                 input.set_value(accent.as_deref().unwrap_or(""), cx);
             });
         }
-
-        cx.notify();
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
         let store = self.store.clone();
         self.sync_from_store(&store, cx);
-        self.typography
-            .update(cx, |section, cx| section.sync_from_store(&store, cx));
+        self.typography.update(cx, |section, cx| {
+            section.sync_from_store(&store, cx);
+            cx.notify();
+        });
         self.terminal_appearance
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -541,7 +528,7 @@ impl AppearanceSettingsPanel {
         let prefs = store.preferences();
 
         let theme_pref = prefs.theme;
-        let contrast = store.contrast();
+        let contrast_pref = prefs.theme_contrast;
         let locale_pref = prefs.locale;
 
         let diff_palettes = [
@@ -555,9 +542,7 @@ impl AppearanceSettingsPanel {
             .iter()
             .position(|&palette| palette == prefs.diff_palette)
             .unwrap_or(0);
-        let store_appearance = self.store.clone();
-        let store_contrast = self.store.clone();
-        let store_locale = self.store.clone();
+        let bind = PrefsBinder::app(&self.store);
 
         let accent_select = self
             .render_appearance_select(
@@ -646,22 +631,20 @@ impl AppearanceSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "settings.appearance_theme_group"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.theme")).control(enum_segmented_control(
-                    "settings-appearance-mode",
-                    &[
-                        (ThemePreference::System, tr!(cx, "settings.system_mode")),
-                        (ThemePreference::Light, tr!(cx, "settings.light_mode")),
-                        (ThemePreference::Dark, tr!(cx, "settings.dark_mode")),
-                    ],
-                    theme_pref,
-                    move |next, _window, cx| {
-                        store_appearance.update(cx, |store, cx| {
-                            store.update_prefs(|p| p.theme = Some(next), cx);
-                        });
-                    },
-                )),
-            )
+            .row(bind.segmented(
+                "settings-appearance-mode",
+                tr!(cx, "settings.theme"),
+                None,
+                &[
+                    (ThemePreference::System, tr!(cx, "settings.system_mode")),
+                    (ThemePreference::Light, tr!(cx, "settings.light_mode")),
+                    (ThemePreference::Dark, tr!(cx, "settings.dark_mode")),
+                ],
+                theme_pref,
+                None,
+                false,
+                |p, next| p.theme = Some(next),
+            ))
             .row(SettingRow::new(tr!(cx, "settings.light_theme")).control(
                 self.render_appearance_select(
                     "settings-light-theme-select",
@@ -702,35 +685,39 @@ impl AppearanceSettingsPanel {
                     cx,
                 ),
             ))
-            .row(
-                SettingRow::new(tr!(cx, "settings.contrast")).control(enum_segmented_control(
-                    "settings-contrast",
-                    &[
-                        (ThemeContrast::Default, tr!(cx, "settings.contrast_default")),
-                        (ThemeContrast::Strong, tr!(cx, "settings.contrast_strong")),
-                    ],
-                    contrast,
-                    move |next, _window, cx| {
-                        store_contrast.update(cx, |store, cx| store.set_contrast(next, cx));
-                    },
-                )),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.language")).control(enum_segmented_control(
-                    "settings-locale",
-                    &[
-                        (LocalePreference::System, tr!(cx, "settings.system_mode")),
-                        (LocalePreference::En, SharedString::new_static("English")),
-                        (LocalePreference::ZhCn, SharedString::new_static("中文")),
-                    ],
-                    locale_pref,
-                    move |next, _window, cx| {
-                        store_locale.update(cx, |store, cx| {
-                            store.update_prefs(|p| p.locale = Some(next), cx);
-                        });
-                    },
-                )),
-            )
+            .row(bind.segmented(
+                "settings-contrast",
+                tr!(cx, "settings.contrast"),
+                None,
+                &[
+                    (
+                        ThemeContrastPreference::Default,
+                        tr!(cx, "settings.contrast_default"),
+                    ),
+                    (
+                        ThemeContrastPreference::Strong,
+                        tr!(cx, "settings.contrast_strong"),
+                    ),
+                ],
+                contrast_pref,
+                None,
+                false,
+                |p, next| p.theme_contrast = Some(next),
+            ))
+            .row(bind.segmented(
+                "settings-locale",
+                tr!(cx, "settings.language"),
+                None,
+                &[
+                    (LocalePreference::System, tr!(cx, "settings.system_mode")),
+                    (LocalePreference::En, SharedString::new_static("English")),
+                    (LocalePreference::ZhCn, SharedString::new_static("中文")),
+                ],
+                locale_pref,
+                None,
+                false,
+                |p, next| p.locale = Some(next),
+            ))
             .row(
                 div()
                     .debug_selector(|| "settings-accent-row".to_string())

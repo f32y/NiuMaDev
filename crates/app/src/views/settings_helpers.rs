@@ -529,10 +529,30 @@ pub(super) fn observe_settings_section<V: 'static>(
     overlays: &Entity<ShellOverlayState>,
     section: SettingsSection,
     cx: &mut Context<V>,
-    mut on_settings_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
+    on_settings_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
+) -> Vec<Subscription> {
+    observe_section_revisions(
+        store,
+        overlays,
+        section,
+        AppState::settings_revision,
+        cx,
+        on_settings_change,
+    )
+}
+
+/// Subscribes a settings panel to an arbitrary revision tuple on `AppState` plus `Theme` and
+/// `UiLocale`, skipping `cx.notify()` whenever the section is inactive or revisions are unchanged.
+pub(super) fn observe_section_revisions<V: 'static, R: Copy + PartialEq + 'static>(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    read_rev: fn(&AppState) -> R,
+    cx: &mut Context<V>,
+    mut on_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
 ) -> Vec<Subscription> {
     let overlays_for_store = overlays.clone();
-    let mut last_revision = store.read(cx).settings_revision();
+    let mut last_revision = read_rev(store.read(cx));
 
     let store_sub = cx.observe(store, move |this, store, cx| {
         if !overlays_for_store
@@ -542,19 +562,172 @@ pub(super) fn observe_settings_section<V: 'static>(
             return;
         }
 
-        let revision = store.read(cx).settings_revision();
+        let revision = read_rev(store.read(cx));
 
         if revision == last_revision {
             return;
         }
 
         last_revision = revision;
-        on_settings_change(this, &store, cx);
+        on_change(this, &store, cx);
         cx.notify();
     });
 
     let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
     vec![store_sub, theme_sub, locale_sub]
+}
+
+/// Reusable state holder for a validated inline text input paired with a persisted scalar value
+/// (such as quiet-hour time inputs or font-size steppers).
+pub(super) struct ValidatedInputSlot<T: Copy + PartialEq> {
+    pub(super) input: Entity<TextInputView>,
+    blur_sub: Option<Subscription>,
+    pub(super) last_synced: T,
+    pub(super) invalid: bool,
+}
+
+impl<T: Copy + PartialEq> ValidatedInputSlot<T> {
+    pub(super) fn new(input: Entity<TextInputView>, initial: T) -> Self {
+        Self {
+            input,
+            blur_sub: None,
+            last_synced: initial,
+            invalid: false,
+        }
+    }
+
+    pub(super) fn ensure_blur_subscription<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_blur: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) {
+        if self.blur_sub.is_some() {
+            return;
+        }
+
+        let focus = self.input.read(cx).focus_handle(cx);
+
+        self.blur_sub = Some(
+            cx.on_focus_out(&focus, window, move |this, _event, window, cx| {
+                on_blur(this, window, cx);
+            }),
+        );
+    }
+
+    pub(super) fn sync_from_saved(
+        &mut self,
+        saved: T,
+        format: impl FnOnce(T) -> String,
+        cx: &mut App,
+    ) {
+        if self.last_synced == saved && !self.invalid {
+            return;
+        }
+
+        self.last_synced = saved;
+        self.invalid = false;
+        let formatted = format(saved);
+
+        self.input.update(cx, |input, cx| {
+            if input.text() != formatted {
+                input.set_value(formatted, cx);
+            }
+        });
+    }
+
+    pub(super) fn commit(
+        &mut self,
+        parse: impl FnOnce(&str) -> Option<T>,
+        format: impl FnOnce(T) -> String,
+        cx: &mut App,
+    ) -> Option<T> {
+        let raw = self.input.read(cx).text().trim().to_string();
+
+        let Some(parsed) = parse(&raw) else {
+            self.invalid = true;
+            return None;
+        };
+
+        self.invalid = false;
+        self.last_synced = parsed;
+        let formatted = format(parsed);
+
+        self.input.update(cx, |input, cx| {
+            if input.text() != formatted {
+                input.set_value(formatted, cx);
+            }
+        });
+
+        Some(parsed)
+    }
+
+    pub(super) fn clear_invalid(&mut self) -> bool {
+        let was_invalid = self.invalid;
+        self.invalid = false;
+        was_invalid
+    }
+}
+
+/// Splits a raw search query into lowercase whitespace-separated tokens.
+pub(super) fn tokenize_search_query(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .filter(|tok| !tok.is_empty())
+        .collect()
+}
+
+/// Returns whether every lowercase search token appears in at least one pre-lowercased field.
+pub(super) fn tokens_match_any(fields: &[&str], tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .all(|tok| fields.iter().any(|field| field.contains(tok.as_str())))
+}
+
+/// Revision- and query-keyed cache of filtered row indices plus caller-defined summary payload `M`.
+pub(super) struct IndexedFilterCache<K: PartialEq, M = ()> {
+    key: Option<(K, String)>,
+    indices: Vec<usize>,
+    meta: M,
+}
+
+impl<K: PartialEq, M: Default> Default for IndexedFilterCache<K, M> {
+    fn default() -> Self {
+        Self {
+            key: None,
+            indices: Vec::new(),
+            meta: M::default(),
+        }
+    }
+}
+
+impl<K: PartialEq, M: Default> IndexedFilterCache<K, M> {
+    pub(super) fn invalidate(&mut self) {
+        self.key = None;
+    }
+
+    pub(super) fn get_or_compute(
+        &mut self,
+        key: K,
+        query: &str,
+        compute: impl FnOnce(&[String]) -> (Vec<usize>, M),
+    ) -> (&[usize], &M) {
+        let hit = self
+            .key
+            .as_ref()
+            .is_some_and(|(cached_key, cached_query)| *cached_key == key && cached_query == query);
+
+        if !hit {
+            let tokens = tokenize_search_query(query);
+            let (indices, meta) = compute(&tokens);
+            self.indices = indices;
+            self.meta = meta;
+            self.key = Some((key, query.to_string()));
+        }
+
+        (&self.indices, &self.meta)
+    }
 }
 
 /// Spawns a watch-channel observer for a settings panel, updating state unconditionally and

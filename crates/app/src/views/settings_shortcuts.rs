@@ -11,13 +11,15 @@ use gpui::{
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, UiTone,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SettingGroup,
+    SettingRow, TextInputEvent, TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{eq_trimmed_ascii_lower, observe_section_theme_and_locale};
+use super::settings_helpers::{
+    IndexedFilterCache, enum_segmented_control, observe_settings_section, tokens_match_any,
+};
 use crate::app_state::AppState;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
@@ -47,6 +49,8 @@ struct PreparedShortcutRow {
     conflict_badge: Option<SharedString>,
 }
 
+type ShortcutsFilterKey = (u64, ResolvedLocale, OperatingSystem, ShortcutFilter);
+
 struct PreparedShortcutsCache {
     settings_revision: u64,
     locale: ResolvedLocale,
@@ -54,52 +58,43 @@ struct PreparedShortcutsCache {
     modified_count: usize,
     conflict_count: usize,
     rows: Vec<PreparedShortcutRow>,
-    filter: ShortcutFilter,
-    query_lower: String,
-    visible_indices: Vec<usize>,
 }
 
-fn collect_visible_shortcut_indices(
+fn filter_shortcut_rows(
     rows: &[PreparedShortcutRow],
     filter: ShortcutFilter,
-    query_lower: &str,
-    out: &mut Vec<usize>,
-) {
-    out.clear();
-
-    for (idx, row) in rows.iter().enumerate() {
-        match filter {
-            ShortcutFilter::All => {}
-            ShortcutFilter::Modified if !row.is_modified => continue,
-            ShortcutFilter::Conflicts if row.conflict_badge.is_none() => continue,
-            _ => {}
-        }
-
-        if !query_lower.is_empty() {
-            let matches_label = row.label_lower.contains(query_lower);
-            let matches_id = row.action_id_lower.contains(query_lower);
-            let matches_key = row
-                .formatted_lower
-                .as_deref()
-                .is_some_and(|key| key.contains(query_lower));
-
-            if !matches_label && !matches_id && !matches_key {
-                continue;
-            }
-        }
-
-        out.push(idx);
-    }
+    tokens: &[String],
+) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| match filter {
+            ShortcutFilter::All => true,
+            ShortcutFilter::Modified => row.is_modified,
+            ShortcutFilter::Conflicts => row.conflict_badge.is_some(),
+        })
+        .filter(|(_, row)| {
+            tokens.is_empty()
+                || tokens_match_any(
+                    &[
+                        &row.label_lower,
+                        &row.action_id_lower,
+                        row.formatted_lower.as_deref().unwrap_or(""),
+                    ],
+                    tokens,
+                )
+        })
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 pub(crate) struct ShortcutsSettingsPanel {
     store: Entity<AppState>,
-    overlays: Entity<ShellOverlayState>,
     search_input: Entity<TextInputView>,
     recorder_focus: FocusHandle,
     filter: ShortcutFilter,
     recording_action: Option<&'static str>,
     prepared_cache: Option<PreparedShortcutsCache>,
+    visible_cache: IndexedFilterCache<ShortcutsFilterKey>,
     blur_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -128,36 +123,13 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        let mut last_keybindings = store.read(cx).preferences().keybindings.clone();
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(SettingsSection::Shortcuts)
-            {
-                return;
-            }
-
-            let store_ref = store.read(cx);
-            let data_rev = store_ref.settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            let next = &store_ref.preferences().keybindings;
-
-            if *next != last_keybindings {
-                last_keybindings = next.clone();
-                cx.notify();
-            }
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Shortcuts, cx);
+        let mut subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Shortcuts,
+            cx,
+            |_, _, _| {},
+        );
 
         // Intercept keystrokes before GPUI's keymap runs so recording an already-bound global
         // shortcut captures the combo instead of triggering the bound action.
@@ -181,23 +153,18 @@ impl ShortcutsSettingsPanel {
             }
         });
 
+        subscriptions.extend([search_sub, keystroke_sub, release_sub]);
+
         Self {
             store,
-            overlays,
             search_input,
             recorder_focus: cx.focus_handle(),
             filter: ShortcutFilter::All,
             recording_action: None,
             prepared_cache: None,
+            visible_cache: IndexedFilterCache::default(),
             blur_sub: None,
-            _subscriptions: vec![
-                search_sub,
-                store_sub,
-                theme_sub,
-                locale_sub,
-                keystroke_sub,
-                release_sub,
-            ],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -285,35 +252,17 @@ impl ShortcutsSettingsPanel {
         true
     }
 
-    fn ensure_prepared_cache(&mut self, os: OperatingSystem, cx: &App) {
+    fn ensure_prepared_cache(&mut self, os: OperatingSystem, cx: &App) -> ShortcutsFilterKey {
         let settings_revision = self.store.read(cx).settings_revision();
         let locale = cx.ui_locale();
-        let raw_query = self.search_input.read(cx).text();
+        let filter_key = (settings_revision, locale, os, self.filter);
 
-        if let Some(cache) = &mut self.prepared_cache
-            && cache.settings_revision == settings_revision
-            && cache.locale == locale
-            && cache.os == os
-        {
-            let filter_changed = cache.filter != self.filter;
-            let query_changed = !eq_trimmed_ascii_lower(raw_query, &cache.query_lower);
+        let valid = self.prepared_cache.as_ref().is_some_and(|cache| {
+            cache.settings_revision == settings_revision && cache.locale == locale && cache.os == os
+        });
 
-            if filter_changed || query_changed {
-                cache.filter = self.filter;
-
-                if query_changed {
-                    cache.query_lower = raw_query.trim().to_ascii_lowercase();
-                }
-
-                collect_visible_shortcut_indices(
-                    &cache.rows,
-                    cache.filter,
-                    &cache.query_lower,
-                    &mut cache.visible_indices,
-                );
-            }
-
-            return;
+        if valid {
+            return filter_key;
         }
 
         let store_ref = self.store.read(cx);
@@ -342,7 +291,6 @@ impl ShortcutsSettingsPanel {
                 .as_deref()
                 .and_then(|s| format_shortcut_for_os(s, os));
             let formatted_lower = formatted_string.as_deref().map(str::to_ascii_lowercase);
-
             let formatted = formatted_string.map(SharedString::from);
             let is_modified = overrides.contains_key(spec.id);
 
@@ -369,10 +317,6 @@ impl ShortcutsSettingsPanel {
             });
         }
 
-        let query_lower = raw_query.trim().to_ascii_lowercase();
-        let mut visible_indices = Vec::with_capacity(rows.len());
-        collect_visible_shortcut_indices(&rows, self.filter, &query_lower, &mut visible_indices);
-
         self.prepared_cache = Some(PreparedShortcutsCache {
             settings_revision,
             locale,
@@ -380,10 +324,31 @@ impl ShortcutsSettingsPanel {
             modified_count,
             conflict_count,
             rows,
-            filter: self.filter,
-            query_lower,
-            visible_indices,
         });
+
+        self.visible_cache.invalidate();
+
+        filter_key
+    }
+
+    #[cfg(test)]
+    fn ensure_visible_indices(&mut self, os: OperatingSystem, cx: &App) -> &[usize] {
+        let key = self.ensure_prepared_cache(os, cx);
+        let raw_query = self.search_input.read(cx).text().to_string();
+
+        let rows = &self
+            .prepared_cache
+            .as_ref()
+            .expect("prepared cache populated above")
+            .rows;
+
+        let filter = self.filter;
+
+        self.visible_cache
+            .get_or_compute(key, &raw_query, |tokens| {
+                (filter_shortcut_rows(rows, filter, tokens), ())
+            })
+            .0
     }
 
     fn handle_recorder_key_down(
@@ -402,78 +367,52 @@ impl Render for ShortcutsSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let os = cx.platform_info().os;
-        self.ensure_prepared_cache(os, cx);
+        let filter_key = self.ensure_prepared_cache(os, cx);
         let send_shortcut = self.store.read(cx).preferences().send_shortcut;
-
-        let send_index = match send_shortcut {
-            SendShortcut::Enter => 0,
-            SendShortcut::ModEnter => 1,
-        };
-
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
         let store_send = self.store.clone();
         let store_reset_all = self.store.clone();
+        let entity_send = cx.entity().downgrade();
+        let entity_filter = cx.entity().downgrade();
+
         let (modified_count, conflict_count) = self
             .prepared_cache
             .as_ref()
             .map_or((0, 0), |cache| (cache.modified_count, cache.conflict_count));
 
-        let filter_index = match self.filter {
-            ShortcutFilter::All => 0,
-            ShortcutFilter::Modified => 1,
-            ShortcutFilter::Conflicts => 2,
-        };
-
         let send_group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "settings.send_message")).control(
-                SegmentedControl::new(
-                    "shortcuts-send-key",
-                    vec![
-                        SegmentOption::text("Enter"),
-                        SegmentOption::text(send_mod_label),
-                    ],
-                    send_index,
-                )
-                .on_select(cx.listener(
-                    move |this, &index: &usize, _window, cx| {
+            SettingRow::new(tr!(cx, "settings.send_message")).control(enum_segmented_control(
+                "shortcuts-send-key",
+                &[
+                    (SendShortcut::Enter, SharedString::new_static("Enter")),
+                    (SendShortcut::ModEnter, send_mod_label),
+                ],
+                send_shortcut,
+                move |next, _window, cx| {
+                    let _ = entity_send.update(cx, |this, cx| {
                         this.stop_recording(cx);
-
-                        store_send.update(cx, |store, cx| {
-                            let next = if index == 1 {
-                                SendShortcut::ModEnter
-                            } else {
-                                SendShortcut::Enter
-                            };
-
-                            store.update_prefs(|p| p.send_shortcut = Some(next), cx);
-                        });
-                    },
-                )),
-            ),
+                    });
+                    store_send.update(cx, |store, cx| {
+                        store.update_prefs(|p| p.send_shortcut = Some(next), cx);
+                    });
+                },
+            )),
         );
 
-        let modified_tab_label = if modified_count > 0 {
-            SharedString::from(format!(
-                "{} ({modified_count})",
-                tr!(cx, "shortcuts.filter_modified")
-            ))
-        } else {
-            tr!(cx, "shortcuts.filter_modified")
+        let format_filter_tab = |base: SharedString, count: usize| {
+            if count > 0 {
+                SharedString::from(format!("{base} ({count})"))
+            } else {
+                base
+            }
         };
 
-        let conflict_tab_label = if conflict_count > 0 {
-            SharedString::from(format!(
-                "{} ({conflict_count})",
-                tr!(cx, "shortcuts.filter_conflicts")
-            ))
-        } else {
-            tr!(cx, "shortcuts.filter_conflicts")
-        };
+        let modified_tab_label =
+            format_filter_tab(tr!(cx, "shortcuts.filter_modified"), modified_count);
+        let conflict_tab_label =
+            format_filter_tab(tr!(cx, "shortcuts.filter_conflicts"), conflict_count);
 
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let toolbar = h_between()
             .flex_wrap()
             .gap(px(10.0))
             .child(
@@ -485,37 +424,26 @@ impl Render for ShortcutsSettingsPanel {
                     .child(self.search_input.clone()),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        SegmentedControl::new(
-                            "shortcuts-filter",
-                            vec![
-                                SegmentOption::text(tr!(cx, "shortcuts.filter_all")),
-                                SegmentOption::text(modified_tab_label),
-                                SegmentOption::text(conflict_tab_label),
-                            ],
-                            filter_index,
-                        )
-                        .on_select(cx.listener(
-                            |this, &index: &usize, _window, cx| {
+                h_stack(8.0)
+                    .child(enum_segmented_control(
+                        "shortcuts-filter",
+                        &[
+                            (ShortcutFilter::All, tr!(cx, "shortcuts.filter_all")),
+                            (ShortcutFilter::Modified, modified_tab_label),
+                            (ShortcutFilter::Conflicts, conflict_tab_label),
+                        ],
+                        self.filter,
+                        move |next, _window, cx| {
+                            let _ = entity_filter.update(cx, |this, cx| {
                                 this.stop_recording(cx);
-
-                                let next = match index {
-                                    1 => ShortcutFilter::Modified,
-                                    2 => ShortcutFilter::Conflicts,
-                                    _ => ShortcutFilter::All,
-                                };
 
                                 if this.filter != next {
                                     this.filter = next;
                                     cx.notify();
                                 }
-                            },
-                        )),
-                    )
+                            });
+                        },
+                    ))
                     .child(
                         Button::new("shortcuts-reset-all", tr!(cx, "shortcuts.reset_all"))
                             .size(UiSize::Xs)
@@ -531,24 +459,18 @@ impl Render for ShortcutsSettingsPanel {
                     ),
             );
 
-        let mut root = div()
+        let mut root = v_stack(16.0)
             .id("shortcuts-settings-panel")
             .track_focus(&self.recorder_focus)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_recorder_key_down(event, window, cx);
             }))
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
             .child(send_group)
             .child(toolbar);
 
         if self.recording_action.is_some() {
             root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .px(px(12.0))
                     .py(px(8.0))
                     .rounded(px(10.0))
@@ -567,14 +489,23 @@ impl Render for ShortcutsSettingsPanel {
         }
 
         let mut any_visible = false;
+        let raw_query = self.search_input.read(cx).text().to_string();
 
         if let Some(cache) = &self.prepared_cache {
+            let filter = self.filter;
+
+            let (visible_indices, ()) =
+                self.visible_cache
+                    .get_or_compute(filter_key, &raw_query, |tokens| {
+                        (filter_shortcut_rows(&cache.rows, filter, tokens), ())
+                    });
+
             for category in ShortcutCategory::ALL {
                 let mut group =
                     SettingGroup::new().title(translate_in_app(cx, category.label_key()));
                 let mut category_rows = 0usize;
 
-                for &row_idx in &cache.visible_indices {
+                for &row_idx in visible_indices {
                     let row = &cache.rows[row_idx];
 
                     if row.category != category {
@@ -587,7 +518,7 @@ impl Render for ShortcutsSettingsPanel {
                     let action_id = row.action_id;
                     let is_recording = self.recording_action == Some(action_id);
 
-                    let mut title_line = div().flex().items_center().gap(px(6.0)).child(
+                    let mut title_line = h_stack(6.0).child(
                         div()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -656,12 +587,7 @@ impl Render for ShortcutsSettingsPanel {
                             .into_any_element()
                     };
 
-                    let mut controls = div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .flex_shrink_0()
-                        .child(record_pill);
+                    let mut controls = h_stack(4.0).flex_shrink_0().child(record_pill);
 
                     if row.has_binding {
                         let store_unbind = self.store.clone();
@@ -696,26 +622,17 @@ impl Render for ShortcutsSettingsPanel {
                     }
 
                     group = group.row(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        h_between()
                             .gap(px(12.0))
                             .px(px(16.0))
                             .py(px(10.0))
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .min_w_0()
-                                    .child(title_line)
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(theme.fg_muted)
-                                            .child(action_id),
-                                    ),
+                                v_stack(2.0).min_w_0().child(title_line).child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.fg_muted)
+                                        .child(action_id),
+                                ),
                             )
                             .child(controls),
                     );
@@ -775,10 +692,10 @@ mod tests {
 
         let (rows_ptr, total_visible) = panel.update(cx, |p, cx| {
             let os = cx.platform_info().os;
-            p.ensure_prepared_cache(os, cx);
+            let total = p.ensure_visible_indices(os, cx).len();
             let cache = p.prepared_cache.as_ref().unwrap();
             assert_eq!(cache.conflict_count, 0);
-            (cache.rows.as_ptr(), cache.visible_indices.len())
+            (cache.rows.as_ptr(), total)
         });
 
         // Search and filter changes reuse the prepared row buffer without recomputing conflicts.
@@ -787,11 +704,11 @@ mod tests {
             let search = p.search_input.clone();
             search.update(cx, |input, cx| input.set_value("settings", cx));
 
-            p.ensure_prepared_cache(os, cx);
+            let visible_len = p.ensure_visible_indices(os, cx).len();
             let cache = p.prepared_cache.as_ref().unwrap();
             assert_eq!(cache.rows.as_ptr(), rows_ptr);
-            assert!(cache.visible_indices.len() < total_visible);
-            assert!(!cache.visible_indices.is_empty());
+            assert!(visible_len < total_visible);
+            assert!(visible_len > 0);
         });
 
         // Creating a keybinding conflict bumps settings_revision and refreshes conflict badges.
@@ -809,14 +726,13 @@ mod tests {
             let search = p.search_input.clone();
             search.update(cx, |input, cx| input.set_value("", cx));
             p.filter = ShortcutFilter::Conflicts;
-            p.ensure_prepared_cache(os, cx);
+            let visible = p.ensure_visible_indices(os, cx).to_vec();
 
             let cache = p.prepared_cache.as_ref().unwrap();
             assert_eq!(cache.conflict_count, 2);
-            assert_eq!(cache.visible_indices.len(), 2);
+            assert_eq!(visible.len(), 2);
             assert!(
-                cache
-                    .visible_indices
+                visible
                     .iter()
                     .all(|&idx| cache.rows[idx].conflict_badge.is_some())
             );

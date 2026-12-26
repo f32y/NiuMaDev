@@ -909,10 +909,6 @@ impl AppState {
         self.preferences.frame_rate_limit
     }
 
-    pub fn contrast(&self) -> ThemeContrast {
-        self.contrast
-    }
-
     pub fn runtime_ready(&self) -> bool {
         self.runtime_ready
     }

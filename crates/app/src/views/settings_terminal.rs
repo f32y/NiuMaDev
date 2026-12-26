@@ -537,10 +537,6 @@ impl TerminalSettingsPanel {
 
     fn render_behavior_card(&self, cx: &Context<Self>) -> AnyElement {
         let prefs = &self.store.read(cx).preferences().terminal;
-        let prompt_position = prefs.prompt_position;
-        let command_blocks = prefs.command_blocks;
-        let shell_integration = prefs.shell_integration;
-        let option_as_meta = prefs.option_as_meta;
         let bind = PrefsBinder::terminal(&self.store);
 
         let mut group = SettingGroup::new()
@@ -559,7 +555,7 @@ impl TerminalSettingsPanel {
                         tr!(cx, "terminal_settings.prompt_top"),
                     ),
                 ],
-                prompt_position,
+                prefs.prompt_position,
                 None,
                 false,
                 |p, next| p.prompt_position = Some(next),
@@ -568,7 +564,7 @@ impl TerminalSettingsPanel {
                 "settings-terminal-command-blocks",
                 tr!(cx, "terminal_settings.command_blocks"),
                 Some(tr!(cx, "terminal_settings.command_blocks_desc")),
-                command_blocks,
+                prefs.command_blocks,
                 None,
                 |p, enabled| p.command_blocks = Some(enabled),
             ))
@@ -576,7 +572,7 @@ impl TerminalSettingsPanel {
                 "settings-terminal-shell-integration",
                 tr!(cx, "terminal_settings.shell_integration"),
                 Some(tr!(cx, "terminal_settings.shell_integration_desc")),
-                shell_integration,
+                prefs.shell_integration,
                 None,
                 |p, enabled| p.shell_integration = Some(enabled),
             ));
@@ -586,7 +582,7 @@ impl TerminalSettingsPanel {
                 "settings-terminal-option-as-meta",
                 tr!(cx, "terminal_settings.option_as_meta"),
                 Some(tr!(cx, "terminal_settings.option_as_meta_desc")),
-                option_as_meta,
+                prefs.option_as_meta,
                 None,
                 |p, enabled| p.option_as_meta = Some(enabled),
             ));

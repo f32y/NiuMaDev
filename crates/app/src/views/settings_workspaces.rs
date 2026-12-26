@@ -13,7 +13,7 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
     RailSectionLabel, SelectOption, SettingGroup, SettingRow, TextInputEvent, TextInputView,
-    UiSize, UiTone, dismiss_active_select, tooltip_text,
+    UiSize, UiTone, dismiss_active_select, h_between, h_stack, tooltip_text, v_stack,
 };
 
 use super::ShellOverlayState;
@@ -42,6 +42,13 @@ pub(crate) struct WorkspacesSettingsPanel {
     _subscriptions: Vec<Subscription>,
 }
 
+fn default_workspace_id(store: &AppState) -> Option<WorkspaceId> {
+    store
+        .active_workspace_id()
+        .cloned()
+        .or_else(|| store.workspaces().first().map(|ws| ws.id.clone()))
+}
+
 impl WorkspacesSettingsPanel {
     pub fn new(
         store: Entity<AppState>,
@@ -50,16 +57,11 @@ impl WorkspacesSettingsPanel {
     ) -> Self {
         let (initial_selection, had_workspaces) = {
             let store_ref = store.read(cx);
-            let workspaces = store_ref.workspaces();
-
-            let selection = store_ref
-                .active_workspace_id()
-                .cloned()
-                .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
+            let selection = default_workspace_id(store_ref)
                 .map(WorkspaceRailSelection::Workspace)
                 .unwrap_or(WorkspaceRailSelection::GlobalDefaults);
 
-            (selection, !workspaces.is_empty())
+            (selection, !store_ref.workspaces().is_empty())
         };
 
         let rename_input = rounded_text_input(tr!(cx, "workspace.name_placeholder"), "", cx);
@@ -101,10 +103,7 @@ impl WorkspacesSettingsPanel {
     }
 
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.renaming {
-            self.renaming = false;
-            cx.notify();
-        }
+        self.dismiss_active_submodal(cx);
     }
 
     pub fn has_active_submodal(&self) -> bool {
@@ -130,10 +129,7 @@ impl WorkspacesSettingsPanel {
             let (next_sel, dismiss) = match &self.selection {
                 WorkspaceRailSelection::Workspace(selected_id) => {
                     if !workspaces.iter().any(|ws| &ws.id == selected_id) {
-                        let fallback = store_ref
-                            .active_workspace_id()
-                            .cloned()
-                            .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
+                        let fallback = default_workspace_id(store_ref)
                             .map(WorkspaceRailSelection::Workspace)
                             .unwrap_or(WorkspaceRailSelection::GlobalDefaults);
 
@@ -145,10 +141,7 @@ impl WorkspacesSettingsPanel {
                 WorkspaceRailSelection::GlobalDefaults => {
                     if !self.had_workspaces
                         && has_workspaces_now
-                        && let Some(first_id) = store_ref
-                            .active_workspace_id()
-                            .cloned()
-                            .or_else(|| workspaces.first().map(|ws| ws.id.clone()))
+                        && let Some(first_id) = default_workspace_id(store_ref)
                     {
                         (Some(WorkspaceRailSelection::Workspace(first_id)), false)
                     } else {
@@ -171,9 +164,7 @@ impl WorkspacesSettingsPanel {
         self.had_workspaces = had_workspaces;
     }
 
-    pub(crate) fn select_workspace(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        let next = WorkspaceRailSelection::Workspace(workspace_id);
-
+    fn select_rail_item(&mut self, next: WorkspaceRailSelection, cx: &mut Context<Self>) {
         if self.selection == next {
             return;
         }
@@ -185,16 +176,12 @@ impl WorkspacesSettingsPanel {
         cx.notify();
     }
 
-    fn select_global_defaults(&mut self, cx: &mut Context<Self>) {
-        if self.selection == WorkspaceRailSelection::GlobalDefaults {
-            return;
-        }
+    pub(crate) fn select_workspace(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        self.select_rail_item(WorkspaceRailSelection::Workspace(workspace_id), cx);
+    }
 
-        self.selection = WorkspaceRailSelection::GlobalDefaults;
-        dismiss_active_select(cx);
-        self.renaming = false;
-        self.detail_scroll.set_offset(point(px(0.0), px(0.0)));
-        cx.notify();
+    fn select_global_defaults(&mut self, cx: &mut Context<Self>) {
+        self.select_rail_item(WorkspaceRailSelection::GlobalDefaults, cx);
     }
 
     fn selected_workspace_id(&self) -> Option<&WorkspaceId> {
@@ -222,10 +209,7 @@ impl WorkspacesSettingsPanel {
     }
 
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
-        if self.renaming {
-            self.renaming = false;
-            cx.notify();
-        }
+        self.dismiss_active_submodal(cx);
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
@@ -308,10 +292,7 @@ impl WorkspacesSettingsPanel {
         let overlays_add = self.overlays.clone();
 
         (
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
+            h_stack(10.0)
                 .child(
                     Badge::new(tr!(cx, "workspace.count", count = workspace_count))
                         .tone(UiTone::Neutral),
@@ -336,10 +317,7 @@ impl WorkspacesSettingsPanel {
         let workspaces = store.workspaces().to_vec();
         let active_workspace_id = store.active_workspace_id().cloned();
 
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
+        let mut list = v_stack(4.0)
             .p(px(10.0))
             .child(RailSectionLabel::new(tr!(cx, "settings.workspaces")));
 
@@ -447,10 +425,7 @@ impl WorkspacesSettingsPanel {
         let overlays_del = self.overlays.clone();
 
         let header_left: AnyElement = if self.renaming {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .flex_1()
                 .min_w_0()
                 .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
@@ -472,10 +447,7 @@ impl WorkspacesSettingsPanel {
                 )
                 .into_any_element()
         } else {
-            let mut title_row = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            let mut title_row = h_stack(8.0)
                 .w_full()
                 .min_w_0()
                 .child(
@@ -500,10 +472,7 @@ impl WorkspacesSettingsPanel {
                 );
             }
 
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
+            v_stack(3.0)
                 .flex_1()
                 .min_w_0()
                 .child(title_row)
@@ -519,11 +488,10 @@ impl WorkspacesSettingsPanel {
 
         let rename_tooltip = tr!(cx, "settings.workspace_rename");
         let delete_tooltip = tr!(cx, "settings.workspace_delete");
-
         let ws_for_activate = ws_id.clone();
         let store_activate = self.store.clone();
         let overlays_activate = self.overlays.clone();
-        let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+        let mut header_actions = h_stack(4.0).flex_shrink_0();
 
         if ws.temporary {
             header_actions = header_actions.child(
@@ -617,7 +585,7 @@ impl WorkspacesSettingsPanel {
             );
 
         // 2. Additional directories group.
-        let mut dirs_body = div().flex().flex_col().gap(px(6.0));
+        let mut dirs_body = v_stack(6.0);
 
         if ws.additional_dirs.is_empty() {
             dirs_body = dirs_body.child(
@@ -632,10 +600,7 @@ impl WorkspacesSettingsPanel {
                 let dir_to_rm = dir_path.clone();
 
                 dirs_body = dirs_body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(8.0))
                         .px(px(10.0))
                         .py(px(5.0))
@@ -644,10 +609,7 @@ impl WorkspacesSettingsPanel {
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_frame)
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                            h_stack(6.0)
                                 .min_w_0()
                                 .child(
                                     Icon::new(IconName::Folder)
@@ -711,10 +673,7 @@ impl WorkspacesSettingsPanel {
 
             let ws_for_revoke = ws_id.clone();
 
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+            h_stack(8.0)
                 .child(Badge::new(badge_label).tone(UiTone::Ok))
                 .child(
                     Button::new("settings-ws-revoke-trust", tr!(cx, "settings.trust_revoke"))
@@ -784,10 +743,7 @@ impl WorkspacesSettingsPanel {
                     .control(trust_ctrl),
             );
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
+        v_stack(16.0)
             .child(header)
             .child(agent_group)
             .child(directories_group)
@@ -802,18 +758,12 @@ impl WorkspacesSettingsPanel {
         let has_workspaces = !store.workspaces().is_empty();
         let overlays_add = self.overlays.clone();
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
+        let header = v_stack(4.0)
             .pb(px(14.0))
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .child(
                         Icon::new(IconName::Shield)
                             .size(px(19.0))
@@ -840,19 +790,11 @@ impl WorkspacesSettingsPanel {
             |patch, enabled| patch.auto_pre_trust_workspaces = Some(enabled),
         ));
 
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(header)
-            .child(global_trust);
+        let mut col = v_stack(16.0).child(header).child(global_trust);
 
         if !has_workspaces {
             col = col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(12.0))
                     .px(px(16.0))
                     .py(px(14.0))

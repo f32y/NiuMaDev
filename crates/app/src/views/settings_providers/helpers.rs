@@ -1,45 +1,381 @@
-//! Stateless UI and provider-metadata helper functions for `ProvidersSettingsPanel`.
+//! Stateless UI, provider-metadata, and shared form builders for `ProvidersSettingsPanel`.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
 use nmd_chat::drivers::driver_for_kind;
-use nmd_chat::provider_ops::provider_custom_api_env_names;
-use nmd_i18n::tr;
+use nmd_chat::provider_ops::{format_shell_args, parse_shell_args, provider_custom_api_env_names};
+use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::provider::{
     ModelOptionDescriptor, ProviderApiProtocol, ProviderStatus, ProviderStatusSnapshot,
     ProviderType,
 };
 use nmd_storage::provider::{
-    ModelThoughtLevelsPolicy, ProviderModelSettings, ProviderOptions, STANDARD_THOUGHT_LEVELS,
-    ThoughtLevelOption, format_thought_level_label, thought_level_sort_rank,
+    ModelThoughtLevelsPolicy, ProviderApiConfig, ProviderConfig, ProviderModelSettings,
+    ProviderOptions, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
+    thought_level_sort_rank,
 };
-use nmd_ui::{Banner, Icon, IconName, SelectOption, Theme, UiTone};
+use nmd_ui::{
+    Banner, Button, Disableable, Icon, IconName, PathInputField, Select, SelectAlign, SelectOption,
+    TextInputView, Theme, ToastTone, UiSize, UiTone,
+};
 
 use super::models_section::ResolvedModelRow;
+use super::{PROVIDERS_SELECT_PRIORITY, PROVIDERS_SUBMODAL_PRIORITY};
+use crate::views::ShellOverlayState;
+use crate::views::settings_helpers::rounded_text_input;
+
+type DirBrowseHandler = Box<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
+
+type ProtocolSelectHandler =
+    Box<dyn Fn(&Option<ProviderApiProtocol>, &mut Window, &mut App) + 'static>;
+
+pub(super) struct ProviderRuntimeInputs {
+    pub(super) name: Entity<TextInputView>,
+    pub(super) binary: Entity<TextInputView>,
+    pub(super) dir: Entity<TextInputView>,
+    pub(super) api_endpoint: Entity<TextInputView>,
+    pub(super) api_key: Entity<TextInputView>,
+    pub(super) args: Entity<TextInputView>,
+}
+
+impl ProviderRuntimeInputs {
+    pub(super) fn new(
+        provider: Option<&ProviderConfig>,
+        api_key_redacted: bool,
+        cx: &mut App,
+    ) -> Self {
+        let (bin_val, dir_val, args_val) = provider
+            .map(|cfg| {
+                let (bin, dir, args) = extract_provider_text_fields(&cfg.options);
+                (bin, dir, format_shell_args(args))
+            })
+            .unwrap_or(("", "", String::new()));
+
+        let binary_ph = provider
+            .map(|cfg| {
+                let hint = driver_for_kind(cfg.options.ty()).default_command_hint(&cfg.options);
+                tr!(cx, "providers_page.binary_placeholder", default = hint)
+            })
+            .unwrap_or_default();
+
+        let ep_ph = provider
+            .map(|cfg| SharedString::from(custom_api_endpoint_placeholder(&cfg.options)))
+            .unwrap_or_default();
+
+        let key_val = provider
+            .and_then(|cfg| cfg.options.custom_api())
+            .and_then(ProviderApiConfig::plaintext_key)
+            .unwrap_or("")
+            .to_string();
+
+        let key_ph = api_key_placeholder(api_key_redacted, cx);
+
+        Self {
+            name: rounded_text_input(
+                tr!(cx, "providers_page.display_name_placeholder"),
+                provider.map_or("", |cfg| cfg.name.as_str()),
+                cx,
+            ),
+            binary: rounded_text_input(binary_ph, bin_val, cx),
+            dir: rounded_text_input(
+                tr!(cx, "providers_page.config_dir_placeholder"),
+                dir_val,
+                cx,
+            ),
+            api_endpoint: rounded_text_input(
+                ep_ph,
+                provider.map_or("", |cfg| cfg.options.custom_api_endpoint()),
+                cx,
+            ),
+            api_key: cx.new(|cx| {
+                TextInputView::new(cx)
+                    .rounded_rect()
+                    .placeholder(key_ph)
+                    .value(key_val)
+                    .masked(true)
+            }),
+            args: rounded_text_input(tr!(cx, "providers_page.args_placeholder"), args_val, cx),
+        }
+    }
+
+    pub(super) fn text_fields(
+        &self,
+        api_key_redacted: bool,
+        custom_cache_minutes_raw: String,
+        cx: &App,
+    ) -> ProviderFormTextFields {
+        ProviderFormTextFields {
+            name: self.name.read(cx).text().to_string(),
+            binary: self.binary.read(cx).text().to_string(),
+            dir: self.dir.read(cx).text().to_string(),
+            api_endpoint: self.api_endpoint.read(cx).text().to_string(),
+            api_key: self.api_key.read(cx).text().to_string(),
+            api_key_redacted,
+            args: parse_shell_args(self.args.read(cx).text()),
+            custom_cache_minutes_raw,
+        }
+    }
+
+    pub(super) fn launch_inputs(&self) -> [&Entity<TextInputView>; 5] {
+        [
+            &self.binary,
+            &self.dir,
+            &self.api_endpoint,
+            &self.api_key,
+            &self.args,
+        ]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RuntimeFieldsMode {
+    Detail,
+    Wizard,
+}
+
+pub(super) struct ProviderFormField {
+    pub(super) label: SharedString,
+    pub(super) inline_in_settings: bool,
+    pub(super) control: AnyElement,
+}
+
+pub(super) struct ProviderRuntimeFieldsSpec<'a> {
+    pub(super) mode: RuntimeFieldsMode,
+    pub(super) options: &'a ProviderOptions,
+    pub(super) inputs: &'a ProviderRuntimeInputs,
+    pub(super) protocol_value: Option<ProviderApiProtocol>,
+    pub(super) api_key_control: AnyElement,
+    pub(super) on_browse_dir: DirBrowseHandler,
+    pub(super) on_select_protocol: ProtocolSelectHandler,
+}
+
+fn wrap_debug_selector(
+    el: impl IntoElement,
+    selector: Option<&'static str>,
+    full_width: bool,
+) -> AnyElement {
+    let Some(sel) = selector else {
+        return el.into_any_element();
+    };
+
+    let mut wrapped = div().debug_selector(move || sel.to_string()).child(el);
+
+    if full_width {
+        wrapped = wrapped.w_full();
+    }
+
+    wrapped.into_any_element()
+}
+
+pub(super) fn build_provider_runtime_fields(
+    spec: ProviderRuntimeFieldsSpec<'_>,
+    cx: &App,
+) -> Vec<ProviderFormField> {
+    let (browse_id, ep_dbg, proto_id, proto_dbg, proto_align, proto_w, proto_prio) = match spec.mode
+    {
+        RuntimeFieldsMode::Detail => (
+            "provider-browse-dir",
+            Some("provider-api-endpoint"),
+            "provider-api-protocol-select",
+            Some("provider-api-protocol"),
+            SelectAlign::Right,
+            px(184.0),
+            PROVIDERS_SELECT_PRIORITY,
+        ),
+        RuntimeFieldsMode::Wizard => (
+            "wizard-browse-dir",
+            None,
+            "wizard-api-protocol-select",
+            None,
+            SelectAlign::Left,
+            px(220.0),
+            PROVIDERS_SUBMODAL_PRIORITY + 2,
+        ),
+    };
+
+    let is_acp = matches!(spec.options, ProviderOptions::Acp(_));
+
+    let (binary_label, args_label) = if is_acp {
+        (
+            tr!(cx, "providers_page.command_label"),
+            tr!(cx, "providers_page.acp_args"),
+        )
+    } else {
+        (
+            tr!(cx, "providers_page.binary_path"),
+            tr!(cx, "providers_page.extra_args"),
+        )
+    };
+
+    let (endpoint_label, api_key_label) = custom_api_field_labels(spec.options, cx);
+
+    let field =
+        |label: SharedString, inline_in_settings: bool, control: AnyElement| ProviderFormField {
+            label,
+            inline_in_settings,
+            control,
+        };
+
+    let mut fields = Vec::with_capacity(6);
+
+    fields.push(field(
+        binary_label,
+        false,
+        spec.inputs.binary.clone().into_any_element(),
+    ));
+
+    if let Some(dir_spec) = driver_for_kind(spec.options.ty()).metadata().dir_field {
+        let dir_label = cx.t(dir_spec.i18n_label_key);
+        let prompt_label = dir_label.clone();
+        let on_browse = spec.on_browse_dir;
+
+        fields.push(field(
+            dir_label,
+            false,
+            PathInputField::new(spec.inputs.dir.clone())
+                .browse_icon(IconName::FolderOpen)
+                .browse_action(
+                    browse_id,
+                    tr!(cx, "common.browse"),
+                    false,
+                    move |_event, window, cx| on_browse(prompt_label.clone(), window, cx),
+                )
+                .into_any_element(),
+        ));
+    }
+
+    fields.push(field(
+        endpoint_label,
+        false,
+        wrap_debug_selector(spec.inputs.api_endpoint.clone(), ep_dbg, true),
+    ));
+
+    let (protocol_values, protocol_options) = build_api_protocol_select_options(spec.options, cx);
+    let on_select = spec.on_select_protocol;
+
+    let protocol_select = Select::for_value(
+        proto_id,
+        protocol_values,
+        protocol_options,
+        &spec.protocol_value,
+        move |chosen, window, cx| on_select(chosen, window, cx),
+    )
+    .align(proto_align)
+    .min_width(proto_w)
+    .priority(proto_prio);
+
+    fields.push(field(
+        tr!(cx, "providers_page.custom_api_protocol"),
+        true,
+        wrap_debug_selector(protocol_select, proto_dbg, false),
+    ));
+
+    fields.push(field(api_key_label, false, spec.api_key_control));
+
+    fields.push(field(
+        args_label,
+        false,
+        spec.inputs.args.clone().into_any_element(),
+    ));
+
+    fields
+}
+
+pub(super) fn api_key_placeholder(redacted: bool, cx: &App) -> SharedString {
+    if redacted {
+        tr!(cx, "providers_page.env_redacted_placeholder")
+    } else {
+        tr!(cx, "providers_page.custom_api_key_placeholder")
+    }
+}
+
+pub(super) fn verify_action_button(
+    id: &'static str,
+    verifying: bool,
+    size: UiSize,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(
+        id,
+        if verifying {
+            tr!(cx, "providers_page.verifying")
+        } else {
+            tr!(cx, "providers_page.verify")
+        },
+    )
+    .size(size)
+    .secondary()
+    .icon(IconName::Play)
+    .disabled(verifying)
+    .on_click(on_click)
+}
 
 pub(super) fn section_block(
     title: SharedString,
+    header_actions: Option<AnyElement>,
     body: impl IntoElement,
     theme: &Theme,
 ) -> AnyElement {
+    let title_el = div()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg_primary)
+        .child(title);
+
+    let header: AnyElement = match header_actions {
+        Some(actions) => div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .child(title_el)
+            .child(actions)
+            .into_any_element(),
+        None => title_el.into_any_element(),
+    };
+
     div()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .w_full()
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(title),
-        )
+        .child(header)
         .child(body)
+        .into_any_element()
+}
+
+pub(super) fn note_box(
+    message: SharedString,
+    compact: bool,
+    danger: bool,
+    theme: &Theme,
+) -> AnyElement {
+    let (pad_x, pad_y, radius, text_size) = if compact {
+        (px(10.0), px(8.0), px(8.0), px(11.5))
+    } else {
+        (px(14.0), px(14.0), px(10.0), px(12.0))
+    };
+
+    div()
+        .w_full()
+        .px(pad_x)
+        .py(pad_y)
+        .rounded(radius)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_canvas)
+        .text_size(text_size)
+        .text_color(if danger { theme.danger } else { theme.fg_muted })
+        .child(message)
         .into_any_element()
 }
 
@@ -56,27 +392,28 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
             }
 
             let detail = if parts.is_empty() {
-                tr!(cx, "providers_page.status_ready").to_string()
+                tr!(cx, "providers_page.status_ready")
             } else {
-                parts.join(" · ")
+                SharedString::from(parts.join(" · "))
             };
 
             (
                 UiTone::Ok,
                 tr!(cx, "providers_page.verify_ok_title"),
-                SharedString::from(detail),
+                detail,
             )
         }
         ProviderStatus::NotFound | ProviderStatus::Error => {
             let detail = snapshot
                 .error
                 .clone()
-                .unwrap_or_else(|| tr!(cx, "providers_page.status_not_found").to_string());
+                .map(SharedString::from)
+                .unwrap_or_else(|| tr!(cx, "providers_page.status_not_found"));
 
             (
                 UiTone::Danger,
                 tr!(cx, "providers_page.verify_fail_title"),
-                SharedString::from(detail),
+                detail,
             )
         }
         ProviderStatus::Disabled => (
@@ -89,23 +426,28 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
     Banner::new(tone, message).title(title).into_any_element()
 }
 
-pub(super) fn default_command_hint(options: &ProviderOptions) -> &'static str {
-    driver_for_kind(options.ty()).default_command_hint(options)
+pub(super) fn push_provider_error_async(
+    overlays: &Entity<ShellOverlayState>,
+    error: impl Display,
+    cx: &mut AsyncApp,
+) {
+    let detail = Some(SharedString::from(error.to_string()));
+    overlays.update(cx, |overlays, cx| {
+        let title = tr!(cx, "providers_page.toast_error");
+        overlays.push_toast(ToastTone::Error, title, detail, cx);
+    });
 }
 
 pub(super) fn driver_display_label(ty: ProviderType) -> &'static str {
     driver_for_kind(ty).metadata().display_name
 }
 
-pub(super) fn custom_api_endpoint_target_hint(options: &ProviderOptions) -> Option<&'static str> {
-    driver_for_kind(options.ty()).custom_api_endpoint_target(options)
+pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
+    driver_for_kind(options.ty()).custom_api_endpoint_placeholder(options)
 }
 
-pub(super) fn custom_api_field_labels(
-    options: &ProviderOptions,
-    cx: &App,
-) -> (SharedString, SharedString) {
-    let endpoint_label = match custom_api_endpoint_target_hint(options) {
+fn custom_api_field_labels(options: &ProviderOptions, cx: &App) -> (SharedString, SharedString) {
+    let endpoint_label = match driver_for_kind(options.ty()).custom_api_endpoint_target(options) {
         Some(target) => tr!(
             cx,
             "providers_page.custom_api_endpoint_with_target",
@@ -126,11 +468,7 @@ pub(super) fn custom_api_field_labels(
     (endpoint_label, key_label)
 }
 
-pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
-    driver_for_kind(options.ty()).custom_api_endpoint_placeholder(options)
-}
-
-pub(super) fn build_api_protocol_select_options(
+fn build_api_protocol_select_options(
     options: &ProviderOptions,
     cx: &App,
 ) -> (Vec<Option<ProviderApiProtocol>>, Vec<SelectOption>) {
@@ -193,6 +531,14 @@ pub(super) fn compact_row_icon_button(
         .into_any_element()
 }
 
+pub(super) fn toggle_in_vec(list: &mut Vec<String>, target: &str) {
+    if let Some(pos) = list.iter().position(|item| item == target) {
+        list.remove(pos);
+    } else {
+        list.push(target.to_string());
+    }
+}
+
 pub(super) fn replace_slug_in_vec(list: &mut Vec<String>, old_slug: &str, new_slug: &str) {
     let mut replaced = false;
 
@@ -212,16 +558,15 @@ pub(super) fn replace_slug_in_vec(list: &mut Vec<String>, old_slug: &str, new_sl
 pub(super) fn extract_discovered_thought_levels(
     options: Option<&[ModelOptionDescriptor]>,
 ) -> Vec<ThoughtLevelOption> {
-    let Some(options) = options else {
-        return Vec::new();
-    };
-    let Some(choices) = options.iter().find_map(|desc| match desc {
-        ModelOptionDescriptor::Select { id, choices, .. }
-            if is_thought_level_option_id(id) && !choices.is_empty() =>
-        {
-            Some(choices)
-        }
-        _ => None,
+    let Some(choices) = options.and_then(|items| {
+        items.iter().find_map(|desc| match desc {
+            ModelOptionDescriptor::Select { id, choices, .. }
+                if is_thought_level_option_id(id) && !choices.is_empty() =>
+            {
+                Some(choices)
+            }
+            _ => None,
+        })
     }) else {
         return Vec::new();
     };
@@ -254,11 +599,17 @@ pub(super) fn collect_provider_effort_choices(
     settings: Option<&ProviderModelSettings>,
     auto_label: SharedString,
 ) -> (Vec<Option<String>>, Vec<SelectOption>) {
-    let mut by_value: HashMap<String, String> = HashMap::new();
+    let mut by_value: HashMap<String, String> = STANDARD_THOUGHT_LEVELS
+        .iter()
+        .map(|std| (std.value.to_string(), std.label.to_string()))
+        .collect();
 
-    for standard in STANDARD_THOUGHT_LEVELS {
-        by_value.insert(standard.value.to_string(), standard.label.to_string());
-    }
+    let insert_raw_level = |map: &mut HashMap<String, String>, raw: Option<&str>| {
+        if let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty()) {
+            map.entry(val.to_string())
+                .or_insert_with(|| format_thought_level_label(val));
+        }
+    };
 
     for row in all_models {
         for level in extract_discovered_thought_levels(row.options.as_deref()) {
@@ -282,28 +633,10 @@ pub(super) fn collect_provider_effort_choices(
                 }
             }
 
-            if let Some(default_lvl) = spec
-                .default_level
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-            {
-                by_value
-                    .entry(default_lvl.to_string())
-                    .or_insert_with(|| format_thought_level_label(default_lvl));
-            }
+            insert_raw_level(&mut by_value, spec.default_level.as_deref());
         }
 
-        if let Some(saved_default) = settings
-            .default_thought_level
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            by_value
-                .entry(saved_default.to_string())
-                .or_insert_with(|| format_thought_level_label(saved_default));
-        }
+        insert_raw_level(&mut by_value, settings.default_thought_level.as_deref());
     }
 
     let mut sorted: Vec<(String, String)> = by_value.into_iter().collect();
@@ -314,8 +647,8 @@ pub(super) fn collect_provider_effort_choices(
             .then_with(|| a.cmp(b))
     });
 
-    let mut values: Vec<Option<String>> = Vec::with_capacity(sorted.len() + 1);
-    let mut options: Vec<SelectOption> = Vec::with_capacity(sorted.len() + 1);
+    let mut values = Vec::with_capacity(sorted.len() + 1);
+    let mut options = Vec::with_capacity(sorted.len() + 1);
     values.push(None);
     options.push(SelectOption::new(auto_label));
 

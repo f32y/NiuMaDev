@@ -174,137 +174,73 @@ trait SettingsPanel: Sized + 'static {
     }
 }
 
-impl SettingsPanel for AppearanceSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn close_panel_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        self.close_transient_popovers(cx);
-    }
-
-    fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        self.has_active_submodal(cx) && self.dismiss_active_submodal(cx)
-    }
+macro_rules! impl_settings_panel {
+    (@hook activate) => {
+        fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
+            self.on_activated(cx);
+        }
+    };
+    (@hook deactivate) => {
+        fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
+            self.on_deactivated();
+        }
+    };
+    (@hook flush) => {
+        fn flush_panel_pending_saves(&mut self, cx: &mut Context<Self>) {
+            self.flush_pending_saves(cx);
+        }
+    };
+    (@hook popovers) => {
+        fn close_panel_transient_popovers(&mut self, cx: &mut Context<Self>) {
+            self.close_transient_popovers(cx);
+        }
+    };
+    (@hook submodal) => {
+        fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
+            self.has_active_submodal() && self.dismiss_active_submodal(cx)
+        }
+    };
+    (@hook submodal_cx) => {
+        fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
+            self.has_active_submodal(cx) && self.dismiss_active_submodal(cx)
+        }
+    };
+    ( $( $ty:ty $( : [ $( $hook:ident ),* $(,)? ] )? ),* $(,)? ) => {
+        $(
+            impl SettingsPanel for $ty {
+                $( $( impl_settings_panel!(@hook $hook); )* )?
+            }
+        )*
+    };
 }
 
-impl SettingsPanel for NotificationsSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn flush_panel_pending_saves(&mut self, cx: &mut Context<Self>) {
-        self.flush_pending_saves(cx);
-    }
+impl_settings_panel! {
+    AppearanceSettingsPanel: [activate, popovers, submodal_cx],
+    NotificationsSettingsPanel: [activate, flush],
+    ShortcutsSettingsPanel: [popovers, submodal],
+    WorkspacesSettingsPanel: [activate, popovers, submodal],
+    TerminalSettingsPanel: [activate],
+    RemoteSettingsPanel: [activate, deactivate],
+    ProvidersSettingsPanel: [activate, flush, submodal],
+    UsageSettingsPanel: [activate, deactivate],
+    ChatRecapSettingsPanel: [activate, deactivate],
+    TokenStatsSettingsPanel: [activate, deactivate],
+    ExternalSessionsSettingsPanel,
+    McpSettingsPanel: [activate, submodal],
+    MemoryDiagnosticsPanel: [activate, deactivate],
+    AboutSettingsPanel,
 }
 
-impl SettingsPanel for ShortcutsSettingsPanel {
-    fn close_panel_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        self.close_transient_popovers(cx);
-    }
-
-    fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        self.has_active_submodal() && self.dismiss_active_submodal(cx)
-    }
+#[cfg(test)]
+macro_rules! define_test_panel_accessors {
+    ( $( $name:ident => $section:ident : $ty:ty ),* $(,)? ) => {
+        $(
+            pub(crate) fn $name(&mut self, cx: &mut Context<Self>) -> Entity<$ty> {
+                self.panel_as(SettingsSection::$section, cx)
+            }
+        )*
+    };
 }
-
-impl SettingsPanel for WorkspacesSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn close_panel_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        self.close_transient_popovers(cx);
-    }
-
-    fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        self.has_active_submodal() && self.dismiss_active_submodal(cx)
-    }
-}
-
-impl SettingsPanel for TerminalSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-}
-
-impl SettingsPanel for RemoteSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
-        self.on_deactivated();
-    }
-}
-
-impl SettingsPanel for ProvidersSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn flush_panel_pending_saves(&mut self, cx: &mut Context<Self>) {
-        self.flush_pending_saves(cx);
-    }
-
-    fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        self.has_active_submodal() && self.dismiss_active_submodal(cx)
-    }
-}
-
-impl SettingsPanel for UsageSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
-        self.on_deactivated();
-    }
-}
-
-impl SettingsPanel for ChatRecapSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
-        self.on_deactivated();
-    }
-}
-
-impl SettingsPanel for TokenStatsSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
-        self.on_deactivated();
-    }
-}
-
-impl SettingsPanel for ExternalSessionsSettingsPanel {}
-
-impl SettingsPanel for McpSettingsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn dismiss_panel_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        self.has_active_submodal() && self.dismiss_active_submodal(cx)
-    }
-}
-
-impl SettingsPanel for MemoryDiagnosticsPanel {
-    fn on_panel_activated(&mut self, cx: &mut Context<Self>) {
-        self.on_activated(cx);
-    }
-
-    fn on_panel_deactivated(&mut self, _cx: &mut Context<Self>) {
-        self.on_deactivated();
-    }
-}
-
-impl SettingsPanel for AboutSettingsPanel {}
 
 /// Type-erased registry entry owning a lazily allocated settings section panel.
 struct SettingsPanelHandle {
@@ -480,11 +416,15 @@ impl SettingsDialog {
             let store = self.store.clone();
             let overlays = self.overlays.clone();
 
+            macro_rules! panel {
+                ($panel:ty) => {
+                    SettingsPanelHandle::new(cx.new(|cx| <$panel>::new(store, overlays, cx)))
+                };
+            }
+
             let handle = match section {
                 SettingsSection::General => return None,
-                SettingsSection::Appearance => SettingsPanelHandle::new(
-                    cx.new(|cx| AppearanceSettingsPanel::new(store, overlays, cx)),
-                ),
+                SettingsSection::Appearance => panel!(AppearanceSettingsPanel),
                 SettingsSection::Notifications => {
                     let panel = cx.new(|cx| NotificationsSettingsPanel::new(store, overlays, cx));
 
@@ -497,36 +437,18 @@ impl SettingsDialog {
 
                     SettingsPanelHandle::new(panel)
                 }
-                SettingsSection::Shortcuts => SettingsPanelHandle::new(
-                    cx.new(|cx| ShortcutsSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Workspaces => SettingsPanelHandle::new(
-                    cx.new(|cx| WorkspacesSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Terminal => SettingsPanelHandle::new(
-                    cx.new(|cx| TerminalSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Remote => SettingsPanelHandle::new(
-                    cx.new(|cx| RemoteSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Providers => SettingsPanelHandle::new(
-                    cx.new(|cx| ProvidersSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Usage => SettingsPanelHandle::new(
-                    cx.new(|cx| UsageSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::ChatRecap => SettingsPanelHandle::new(
-                    cx.new(|cx| ChatRecapSettingsPanel::new(store, overlays, cx)),
-                ),
+                SettingsSection::Shortcuts => panel!(ShortcutsSettingsPanel),
+                SettingsSection::Workspaces => panel!(WorkspacesSettingsPanel),
+                SettingsSection::Terminal => panel!(TerminalSettingsPanel),
+                SettingsSection::Remote => panel!(RemoteSettingsPanel),
+                SettingsSection::Providers => panel!(ProvidersSettingsPanel),
+                SettingsSection::Usage => panel!(UsageSettingsPanel),
+                SettingsSection::ChatRecap => panel!(ChatRecapSettingsPanel),
                 SettingsSection::TokenStats => {
                     SettingsPanelHandle::new(cx.new(|cx| TokenStatsSettingsPanel::new(store, cx)))
                 }
-                SettingsSection::Sessions => SettingsPanelHandle::new(
-                    cx.new(|cx| ExternalSessionsSettingsPanel::new(store, overlays, cx)),
-                ),
-                SettingsSection::Mcp => SettingsPanelHandle::new(
-                    cx.new(|cx| McpSettingsPanel::new(store, overlays, cx)),
-                ),
+                SettingsSection::Sessions => panel!(ExternalSessionsSettingsPanel),
+                SettingsSection::Mcp => panel!(McpSettingsPanel),
                 SettingsSection::Diagnostics => {
                     let workspace = self.workspace.clone();
                     SettingsPanelHandle::new(
@@ -605,16 +527,11 @@ impl SettingsDialog {
                 self.refresh_windows_context_menu(cx);
             }
             SettingsSection::Sessions => {}
-            SettingsSection::Diagnostics => {
-                self.refresh_diagnostics(cx);
-                let _ = self.ensure_panel(SettingsSection::Diagnostics, cx);
-                if let Some(panel) = self.panels.get(&SettingsSection::Diagnostics) {
-                    panel.activate(cx);
-                }
-            }
             section => {
-                let _ = self.ensure_panel(section, cx);
-                if let Some(panel) = self.panels.get(&section) {
+                if section == SettingsSection::Diagnostics {
+                    self.refresh_diagnostics(cx);
+                }
+                if let Some(panel) = self.ensure_panel(section, cx) {
                     panel.activate(cx);
                 }
             }
@@ -721,83 +638,17 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn appearance_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<AppearanceSettingsPanel> {
-        self.panel_as(SettingsSection::Appearance, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn workspaces_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<WorkspacesSettingsPanel> {
-        self.panel_as(SettingsSection::Workspaces, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn providers_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<ProvidersSettingsPanel> {
-        self.panel_as(SettingsSection::Providers, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn shortcuts_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<ShortcutsSettingsPanel> {
-        self.panel_as(SettingsSection::Shortcuts, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mcp_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<McpSettingsPanel> {
-        self.panel_as(SettingsSection::Mcp, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn terminal_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<TerminalSettingsPanel> {
-        self.panel_as(SettingsSection::Terminal, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sessions_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<ExternalSessionsSettingsPanel> {
-        self.panel_as(SettingsSection::Sessions, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn remote_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<RemoteSettingsPanel> {
-        self.panel_as(SettingsSection::Remote, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn notifications_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<NotificationsSettingsPanel> {
-        self.panel_as(SettingsSection::Notifications, cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn chat_recap_panel_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Entity<ChatRecapSettingsPanel> {
-        self.panel_as(SettingsSection::ChatRecap, cx)
+    define_test_panel_accessors! {
+        appearance_panel_for_test => Appearance: AppearanceSettingsPanel,
+        workspaces_panel_for_test => Workspaces: WorkspacesSettingsPanel,
+        providers_panel_for_test => Providers: ProvidersSettingsPanel,
+        shortcuts_panel_for_test => Shortcuts: ShortcutsSettingsPanel,
+        mcp_panel_for_test => Mcp: McpSettingsPanel,
+        terminal_panel_for_test => Terminal: TerminalSettingsPanel,
+        sessions_panel_for_test => Sessions: ExternalSessionsSettingsPanel,
+        remote_panel_for_test => Remote: RemoteSettingsPanel,
+        notifications_panel_for_test => Notifications: NotificationsSettingsPanel,
+        chat_recap_panel_for_test => ChatRecap: ChatRecapSettingsPanel,
     }
 
     #[cfg(test)]
@@ -995,19 +846,10 @@ impl SettingsDialog {
         let store_ref = self.store.read(cx);
         let prefs = store_ref.preferences();
 
-        let send_shortcut = prefs.send_shortcut;
-        let busy_submit = prefs.busy_submit_behavior;
-        let codex_merge_skills = prefs.merge_provider_skills_in_slash;
-        let auto_pre_trust = prefs.auto_pre_trust_workspaces;
-        let monitor_external_sessions = prefs.monitor_external_session_changes;
-        let auto_load_external_images = prefs.auto_load_external_images;
-        let confirm_close_tab = prefs.confirm_before_close_tab;
-        let confirm_close_window = prefs.confirm_before_close_window;
-        let reduce_motion = prefs.reduce_motion;
-        let frame_rate_limit = prefs.frame_rate_limit;
-        let refresh_interval = store_ref.display_refresh_interval();
-
-        let vsync_label = match refresh_interval.and_then(refresh_rate_hz) {
+        let vsync_label = match store_ref
+            .display_refresh_interval()
+            .and_then(refresh_rate_hz)
+        {
             Some(hz) => tr!(cx, "settings.frame_rate_vsync_hz", hz = hz),
             None => tr!(cx, "settings.frame_rate_vsync"),
         };
@@ -1035,7 +877,7 @@ impl SettingsDialog {
                     (SendShortcut::Enter, SharedString::new_static("Enter")),
                     (SendShortcut::ModEnter, send_mod_label),
                 ],
-                send_shortcut,
+                prefs.send_shortcut,
                 None,
                 false,
                 |p, value| p.send_shortcut = Some(value),
@@ -1048,7 +890,7 @@ impl SettingsDialog {
                     (BusySubmitBehavior::Queue, tr!(cx, "settings.queue_option")),
                     (BusySubmitBehavior::Steer, tr!(cx, "settings.steer_option")),
                 ],
-                busy_submit,
+                prefs.busy_submit_behavior,
                 None,
                 false,
                 |p, value| p.busy_submit_behavior = Some(value),
@@ -1057,7 +899,7 @@ impl SettingsDialog {
                 "settings-codex-merge-skills",
                 tr!(cx, "settings.codex_merge_skills"),
                 Some(tr!(cx, "settings.codex_merge_skills_desc")),
-                codex_merge_skills,
+                prefs.merge_provider_skills_in_slash,
                 Some("settings-codex-merge-skills"),
                 |p, enabled| p.merge_provider_skills_in_slash = Some(enabled),
             ))
@@ -1065,7 +907,7 @@ impl SettingsDialog {
                 "settings-auto-pre-trust",
                 tr!(cx, "settings.auto_pre_trust"),
                 Some(tr!(cx, "settings.auto_pre_trust_desc")),
-                auto_pre_trust,
+                prefs.auto_pre_trust_workspaces,
                 None,
                 |p, enabled| p.auto_pre_trust_workspaces = Some(enabled),
             ))
@@ -1073,7 +915,7 @@ impl SettingsDialog {
                 "settings-monitor-external-sessions",
                 tr!(cx, "settings.monitor_external_session_changes"),
                 Some(tr!(cx, "settings.monitor_external_session_changes_desc")),
-                monitor_external_sessions,
+                prefs.monitor_external_session_changes,
                 Some("settings-monitor-external-sessions"),
                 |p, enabled| p.monitor_external_session_changes = Some(enabled),
             ))
@@ -1081,7 +923,7 @@ impl SettingsDialog {
                 "settings-auto-load-external-images",
                 tr!(cx, "settings.auto_load_external_images"),
                 Some(tr!(cx, "settings.auto_load_external_images_desc")),
-                auto_load_external_images,
+                prefs.auto_load_external_images,
                 Some("settings-auto-load-external-images"),
                 |p, enabled| p.auto_load_external_images = Some(enabled),
             ))
@@ -1089,7 +931,7 @@ impl SettingsDialog {
                 "settings-confirm-close-tab",
                 tr!(cx, "settings.confirm_close_tab"),
                 None,
-                confirm_close_tab,
+                prefs.confirm_before_close_tab,
                 None,
                 |p, enabled| p.confirm_before_close_tab = Some(enabled),
             ))
@@ -1097,7 +939,7 @@ impl SettingsDialog {
                 "settings-confirm-close-window",
                 tr!(cx, "settings.confirm_close_window"),
                 None,
-                confirm_close_window,
+                prefs.confirm_before_close_window,
                 None,
                 |p, enabled| p.confirm_before_close_window = Some(enabled),
             ))
@@ -1105,7 +947,7 @@ impl SettingsDialog {
                 "settings-reduce-motion",
                 tr!(cx, "settings.reduce_motion"),
                 Some(tr!(cx, "settings.reduce_motion_desc")),
-                reduce_motion,
+                prefs.reduce_motion,
                 None,
                 |p, enabled| p.reduce_motion = Some(enabled),
             ))
@@ -1115,7 +957,7 @@ impl SettingsDialog {
                 None,
                 FrameRateLimit::ALL.to_vec(),
                 frame_rate_options,
-                &frame_rate_limit,
+                &prefs.frame_rate_limit,
                 px(164.0),
                 |p, limit| p.frame_rate_limit = Some(limit),
             ));
@@ -1175,6 +1017,10 @@ impl SettingsDialog {
             );
         }
 
+        let badge_row = |label: SharedString, value: String, tone: UiTone| {
+            SettingRow::new(label).control(Badge::new(value).tone(tone))
+        };
+
         let mut storage_group = SettingGroup::new()
             .title(tr!(cx, "settings.diagnostics_storage"))
             .row(data_dir_row);
@@ -1196,10 +1042,11 @@ impl SettingsDialog {
             );
 
             storage_group = storage_group
-                .row(
-                    SettingRow::new(tr!(cx, "settings.storage_db_size"))
-                        .control(Badge::new(db_size).tone(UiTone::Neutral)),
-                )
+                .row(badge_row(
+                    tr!(cx, "settings.storage_db_size"),
+                    db_size,
+                    UiTone::Neutral,
+                ))
                 .row(
                     SettingRow::new(tr!(cx, "settings.storage_workspaces_chats")).control(
                         div()
@@ -1213,22 +1060,21 @@ impl SettingsDialog {
                             .child(Badge::new(chats_summary).tone(UiTone::Accent)),
                     ),
                 )
-                .row(
-                    SettingRow::new(tr!(cx, "settings.storage_transcript_rows")).control(
-                        Badge::new(format!("{}", snapshot.db.transcript_item_count))
-                            .tone(UiTone::Neutral),
-                    ),
-                )
-                .row(
-                    SettingRow::new(tr!(cx, "settings.storage_tombstones")).control(
-                        Badge::new(format!("{}", snapshot.db.deleted_tombstone_count))
-                            .tone(UiTone::Neutral),
-                    ),
-                )
-                .row(
-                    SettingRow::new(tr!(cx, "settings.storage_blobs"))
-                        .control(Badge::new(blobs_summary).tone(UiTone::Neutral)),
-                );
+                .row(badge_row(
+                    tr!(cx, "settings.storage_transcript_rows"),
+                    snapshot.db.transcript_item_count.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.storage_tombstones"),
+                    snapshot.db.deleted_tombstone_count.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.storage_blobs"),
+                    blobs_summary,
+                    UiTone::Neutral,
+                ));
         }
 
         let maintenance_bar = div()
@@ -1273,29 +1119,29 @@ impl SettingsDialog {
 
         let mut runtime_group = SettingGroup::new()
             .title(tr!(cx, "settings.diagnostics_runtime"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.window_bootstrap"))
-                    .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.live_rss"))
-                    .control(Badge::new(memory_text).tone(UiTone::Accent)),
-            );
+            .row(badge_row(
+                tr!(cx, "settings.window_bootstrap"),
+                cold_start_ms,
+                UiTone::Neutral,
+            ))
+            .row(badge_row(
+                tr!(cx, "settings.live_rss"),
+                memory_text,
+                UiTone::Accent,
+            ));
 
         if let Some(snapshot) = &self.storage_snapshot {
             runtime_group = runtime_group
-                .row(
-                    SettingRow::new(tr!(cx, "settings.diagnostics_terminal_ptys")).control(
-                        Badge::new(format!("{}", snapshot.active_terminal_ptys))
-                            .tone(UiTone::Neutral),
-                    ),
-                )
-                .row(
-                    SettingRow::new(tr!(cx, "settings.diagnostics_terminal_blocks")).control(
-                        Badge::new(format_iec_bytes(snapshot.terminal_blocks_bytes as u64))
-                            .tone(UiTone::Neutral),
-                    ),
-                );
+                .row(badge_row(
+                    tr!(cx, "settings.diagnostics_terminal_ptys"),
+                    snapshot.active_terminal_ptys.to_string(),
+                    UiTone::Neutral,
+                ))
+                .row(badge_row(
+                    tr!(cx, "settings.diagnostics_terminal_blocks"),
+                    format_iec_bytes(snapshot.terminal_blocks_bytes as u64),
+                    UiTone::Neutral,
+                ));
         }
 
         div()

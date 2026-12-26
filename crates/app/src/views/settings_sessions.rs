@@ -20,22 +20,27 @@ use nmd_protocol::workspace::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, FilterChipBar, FilterChipItem,
-    Icon, IconName, OVERLAY_PRIORITY_DIALOG, ProviderIcon, Scrollbar, Select, SelectAlign,
-    SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiSize,
-    UiTone, dismiss_active_select,
+    ActiveTheme, Badge, Button, Checkbox, Disableable, EmptyState, FilterChipBar, FilterChipItem,
+    Icon, IconName, MasterDetailLayout, ProviderIcon, Select, SelectAlign, SelectOption, Spinner,
+    TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select, h_between,
+    h_stack, v_flex, v_stack,
 };
 
 use super::ShellOverlayState;
-use super::settings_helpers::format_compact_byte_size;
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{
+    IndexedFilterCache, OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY,
+    format_compact_byte_size, observe_section_revisions, tokens_match_any,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
 use crate::utils::resolve_provider_logo;
 
-const SESSIONS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 const MAX_PREVIEW_CACHE: usize = 30;
 
 type CandidateKey = (ProviderType, ExternalChatId);
+
+type SessionsFilterKey = (u64, u64, SourceFilter, bool);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SourceFilter {
@@ -87,26 +92,91 @@ impl CandidateSearchText {
     }
 
     fn matches_all(&self, tokens: &[String]) -> bool {
-        tokens.iter().all(|tok| {
-            self.title_lower.contains(tok)
-                || self.id_lower.contains(tok)
-                || self.backend_lower.contains(tok)
-                || self.cwd_lower.contains(tok)
-                || self.snippet_lower.contains(tok)
-        })
+        tokens_match_any(
+            &[
+                &self.title_lower,
+                &self.id_lower,
+                &self.backend_lower,
+                &self.cwd_lower,
+                &self.snippet_lower,
+            ],
+            tokens,
+        )
     }
 }
 
-struct FilteredSessionsCache {
-    candidates_rev: u64,
-    providers_rev: u64,
-    query: String,
-    source_filter: SourceFilter,
-    show_all_folders: bool,
-    filtered_indices: Vec<usize>,
+#[derive(Default)]
+struct FilteredSessionsMeta {
     source_counts: [usize; 5],
     has_provider_by_kind: [bool; 5],
     importable_all_count: usize,
+}
+
+const fn source_count_index(source: ExternalChatSource) -> usize {
+    match source {
+        ExternalChatSource::Antigravity => 1,
+        ExternalChatSource::Claude => 2,
+        ExternalChatSource::Codex => 3,
+        ExternalChatSource::Acp => 4,
+    }
+}
+
+fn resolve_fallback_workspace_id(store: &AppState) -> Option<WorkspaceId> {
+    store
+        .active_workspace_id()
+        .cloned()
+        .or_else(|| store.workspaces().first().map(|ws| ws.id.clone()))
+}
+
+fn refresh_filtered_sessions<'a>(
+    cache: &'a mut IndexedFilterCache<SessionsFilterKey, FilteredSessionsMeta>,
+    store: &AppState,
+    candidates: &[ExternalChatCandidate],
+    search_index: &[CandidateSearchText],
+    key: SessionsFilterKey,
+    query: &str,
+) -> (&'a [usize], &'a FilteredSessionsMeta) {
+    let (_, _, source_filter, show_all_folders) = key;
+
+    cache.get_or_compute(key, query, |tokens| {
+        let mut meta = FilteredSessionsMeta::default();
+
+        for provider in store.providers() {
+            if provider.enabled {
+                meta.has_provider_by_kind[provider_kind_index(provider.ty())] = true;
+            }
+        }
+
+        let mut indices = Vec::new();
+
+        for (idx, candidate) in candidates.iter().enumerate() {
+            if !show_all_folders && !candidate.cwd_matches_workspace {
+                continue;
+            }
+
+            meta.source_counts[0] += 1;
+            meta.source_counts[source_count_index(candidate.source)] += 1;
+
+            if !source_filter.matches(candidate) {
+                continue;
+            }
+            if !tokens.is_empty() && !search_index[idx].matches_all(tokens) {
+                continue;
+            }
+
+            if candidate.cwd_matches_workspace
+                && !candidate.was_deleted
+                && !candidate.already_imported
+                && meta.has_provider_by_kind[provider_kind_index(candidate.provider_type)]
+            {
+                meta.importable_all_count += 1;
+            }
+
+            indices.push(idx);
+        }
+
+        (indices, meta)
+    })
 }
 
 pub(crate) struct ExternalSessionsSettingsPanel {
@@ -120,7 +190,7 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     candidates: Vec<ExternalChatCandidate>,
     candidate_search_index: Vec<CandidateSearchText>,
     candidates_rev: u64,
-    filtered_cache: Option<FilteredSessionsCache>,
+    filtered_cache: IndexedFilterCache<SessionsFilterKey, FilteredSessionsMeta>,
     scanning: bool,
     syncing_remote: bool,
     importing: bool,
@@ -154,13 +224,7 @@ impl ExternalSessionsSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_workspace_id = {
-            let store_ref = store.read(cx);
-            store_ref
-                .active_workspace_id()
-                .cloned()
-                .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()))
-        };
+        let initial_workspace_id = resolve_fallback_workspace_id(store.read(cx));
 
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -177,74 +241,44 @@ impl ExternalSessionsSettingsPanel {
             TextInputEvent::Submit(_) | TextInputEvent::Escape => {}
         });
 
-        let mut last_catalog_revs = {
-            let s = store.read(cx);
-            (s.chats_catalog_revision(), s.settings_revision())
-        };
+        let mut subscriptions = observe_section_revisions(
+            &store,
+            &overlays,
+            SettingsSection::Sessions,
+            |s| (s.chats_catalog_revision(), s.settings_revision()),
+            cx,
+            |this, store, cx| {
+                let store_ref = store.read(cx);
 
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
-            {
-                return;
-            }
+                if this
+                    .target_workspace_id
+                    .as_ref()
+                    .is_none_or(|id| !store_ref.workspaces().iter().any(|ws| &ws.id == id))
+                {
+                    this.target_workspace_id = resolve_fallback_workspace_id(store_ref);
+                }
 
-            let store_ref = store.read(cx);
-            let revs = (
-                store_ref.chats_catalog_revision(),
-                store_ref.settings_revision(),
-            );
-
-            if revs == last_catalog_revs {
-                return;
-            }
-
-            last_catalog_revs = revs;
-
-            if this
-                .target_workspace_id
-                .as_ref()
-                .is_none_or(|id| !store_ref.workspaces().iter().any(|ws| &ws.id == id))
-            {
-                this.target_workspace_id = store_ref
-                    .active_workspace_id()
-                    .cloned()
-                    .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()));
-            }
-
-            this.refresh_tombstone_count_async(cx);
-            cx.notify();
-        });
-
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            if this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
-            {
-                cx.notify();
-            }
-        });
+                this.refresh_tombstone_count_async(cx);
+            },
+        );
 
         let search_for_locale = search_input.clone();
+        let overlays_for_locale = overlays.clone();
 
-        let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
-            if !this
-                .overlays
+        let locale_placeholder_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+            if overlays_for_locale
                 .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Sessions)
+                .is_settings_section_active(SettingsSection::Sessions)
             {
-                return;
+                let placeholder = tr!(cx, "external_sessions.search_placeholder");
+                search_for_locale.update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, cx);
+                });
             }
-
-            let placeholder = tr!(cx, "external_sessions.search_placeholder");
-            search_for_locale.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
-            cx.notify();
         });
+
+        subscriptions.push(search_sub);
+        subscriptions.push(locale_placeholder_sub);
 
         Self {
             store,
@@ -257,7 +291,7 @@ impl ExternalSessionsSettingsPanel {
             candidates: Vec::new(),
             candidate_search_index: Vec::new(),
             candidates_rev: 0,
-            filtered_cache: None,
+            filtered_cache: IndexedFilterCache::default(),
             scanning: false,
             syncing_remote: false,
             importing: false,
@@ -272,7 +306,7 @@ impl ExternalSessionsSettingsPanel {
             tombstone_refresh_gen: 0,
             list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
-            _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -305,8 +339,7 @@ impl ExternalSessionsSettingsPanel {
             let store_ref = self.store.read(cx);
             workspace_id
                 .filter(|id| store_ref.workspaces().iter().any(|ws| &ws.id == id))
-                .or_else(|| store_ref.active_workspace_id().cloned())
-                .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()))
+                .or_else(|| resolve_fallback_workspace_id(store_ref))
         };
 
         if !entering && self.target_workspace_id == resolved_ws {
@@ -342,7 +375,7 @@ impl ExternalSessionsSettingsPanel {
             .collect();
         self.candidates = next;
         self.candidates_rev = self.candidates_rev.wrapping_add(1);
-        self.filtered_cache = None;
+        self.filtered_cache.invalidate();
     }
 
     fn trigger_disk_scan(&mut self, cx: &mut Context<Self>) {
@@ -426,112 +459,54 @@ impl ExternalSessionsSettingsPanel {
         );
     }
 
+    fn filter_key(&self, cx: &App) -> SessionsFilterKey {
+        (
+            self.candidates_rev,
+            self.store.read(cx).providers_revision(),
+            self.source_filter,
+            self.show_all_folders,
+        )
+    }
+
     fn prune_selection_state(&mut self, cx: &mut Context<Self>) {
         let valid_keys: HashSet<CandidateKey> = self.candidates.iter().map(candidate_key).collect();
         self.checked_keys.retain(|key| valid_keys.contains(key));
 
-        self.ensure_filtered_cache(cx);
+        let key = self.filter_key(cx);
 
-        let filtered_indices = &self
-            .filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above")
-            .filtered_indices;
+        let next_selected = {
+            let store = self.store.read(cx);
 
-        if self.selected_key.as_ref().is_none_or(|key| {
-            !filtered_indices
-                .iter()
-                .any(|&idx| &candidate_key(&self.candidates[idx]) == key)
-        }) {
-            self.selected_key = filtered_indices
-                .first()
-                .map(|&idx| candidate_key(&self.candidates[idx]));
+            let (filtered_indices, _) = refresh_filtered_sessions(
+                &mut self.filtered_cache,
+                store,
+                &self.candidates,
+                &self.candidate_search_index,
+                key,
+                &self.query,
+            );
+
+            self.selected_key
+                .as_ref()
+                .is_none_or(|selected| {
+                    !filtered_indices
+                        .iter()
+                        .any(|&idx| &candidate_key(&self.candidates[idx]) == selected)
+                })
+                .then(|| {
+                    filtered_indices
+                        .first()
+                        .map(|&idx| candidate_key(&self.candidates[idx]))
+                })
+        };
+
+        if let Some(next) = next_selected {
+            self.selected_key = next;
         }
 
         if let Some(key) = self.selected_key.clone() {
             self.ensure_preview_loaded(&key, cx);
         }
-    }
-
-    fn ensure_filtered_cache(&mut self, cx: &App) -> &FilteredSessionsCache {
-        let store = self.store.read(cx);
-        let providers_rev = store.providers_revision();
-
-        let valid = self.filtered_cache.as_ref().is_some_and(|cache| {
-            cache.candidates_rev == self.candidates_rev
-                && cache.providers_rev == providers_rev
-                && cache.source_filter == self.source_filter
-                && cache.show_all_folders == self.show_all_folders
-                && cache.query == self.query
-        });
-
-        if !valid {
-            let mut has_provider_by_kind = [false; 5];
-
-            for provider in store.providers() {
-                if provider.enabled {
-                    has_provider_by_kind[provider_kind_index(provider.ty())] = true;
-                }
-            }
-
-            let tokens: Vec<String> = self
-                .query
-                .split_whitespace()
-                .map(str::to_ascii_lowercase)
-                .collect();
-
-            let mut source_counts = [0usize; 5];
-            let mut filtered_indices = Vec::new();
-            let mut importable_all_count = 0usize;
-
-            for (idx, candidate) in self.candidates.iter().enumerate() {
-                if !self.show_all_folders && !candidate.cwd_matches_workspace {
-                    continue;
-                }
-
-                source_counts[0] += 1;
-
-                match candidate.source {
-                    ExternalChatSource::Antigravity => source_counts[1] += 1,
-                    ExternalChatSource::Claude => source_counts[2] += 1,
-                    ExternalChatSource::Codex => source_counts[3] += 1,
-                    ExternalChatSource::Acp => source_counts[4] += 1,
-                }
-
-                if !self.source_filter.matches(candidate) {
-                    continue;
-                }
-                if !tokens.is_empty() && !self.candidate_search_index[idx].matches_all(&tokens) {
-                    continue;
-                }
-
-                if candidate.cwd_matches_workspace
-                    && !candidate.was_deleted
-                    && !candidate.already_imported
-                    && has_provider_by_kind[provider_kind_index(candidate.provider_type)]
-                {
-                    importable_all_count += 1;
-                }
-
-                filtered_indices.push(idx);
-            }
-
-            self.filtered_cache = Some(FilteredSessionsCache {
-                candidates_rev: self.candidates_rev,
-                providers_rev,
-                query: self.query.clone(),
-                source_filter: self.source_filter,
-                show_all_folders: self.show_all_folders,
-                filtered_indices,
-                source_counts,
-                has_provider_by_kind,
-                importable_all_count,
-            });
-        }
-
-        self.filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above")
     }
 
     fn ensure_preview_loaded(&mut self, key: &CandidateKey, cx: &mut Context<Self>) -> bool {
@@ -653,38 +628,45 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn toggle_checked_at(&mut self, filtered_idx: usize, shift: bool, cx: &mut Context<Self>) {
-        self.ensure_filtered_cache(cx);
+        let filter_key = self.filter_key(cx);
 
-        let filtered_indices = &self
-            .filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above")
-            .filtered_indices;
+        {
+            let store = self.store.read(cx);
 
-        let Some(&target_idx) = filtered_indices.get(filtered_idx) else {
-            return;
-        };
+            let (filtered_indices, _) = refresh_filtered_sessions(
+                &mut self.filtered_cache,
+                store,
+                &self.candidates,
+                &self.candidate_search_index,
+                filter_key,
+                &self.query,
+            );
 
-        let key = candidate_key(&self.candidates[target_idx]);
+            let Some(&target_idx) = filtered_indices.get(filtered_idx) else {
+                return;
+            };
 
-        if shift && let Some(anchor) = self.last_checked_anchor {
-            let start = anchor.min(filtered_idx);
-            let end = anchor
-                .max(filtered_idx)
-                .min(filtered_indices.len().saturating_sub(1));
-            let next_checked = !self.checked_keys.contains(&key);
+            let key = candidate_key(&self.candidates[target_idx]);
 
-            for &cand_idx in &filtered_indices[start..=end] {
-                let entry_key = candidate_key(&self.candidates[cand_idx]);
+            if shift && let Some(anchor) = self.last_checked_anchor {
+                let start = anchor.min(filtered_idx);
+                let end = anchor
+                    .max(filtered_idx)
+                    .min(filtered_indices.len().saturating_sub(1));
+                let next_checked = !self.checked_keys.contains(&key);
 
-                if next_checked {
-                    self.checked_keys.insert(entry_key);
-                } else {
-                    self.checked_keys.remove(&entry_key);
+                for &cand_idx in &filtered_indices[start..=end] {
+                    let entry_key = candidate_key(&self.candidates[cand_idx]);
+
+                    if next_checked {
+                        self.checked_keys.insert(entry_key);
+                    } else {
+                        self.checked_keys.remove(&entry_key);
+                    }
                 }
+            } else if !self.checked_keys.remove(&key) {
+                self.checked_keys.insert(key);
             }
-        } else if !self.checked_keys.remove(&key) {
-            self.checked_keys.insert(key);
         }
 
         self.last_checked_anchor = Some(filtered_idx);
@@ -692,29 +674,34 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn toggle_select_all_filtered(&mut self, cx: &mut Context<Self>) {
-        self.ensure_filtered_cache(cx);
+        let filter_key = self.filter_key(cx);
 
-        let filtered_indices = &self
-            .filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above")
-            .filtered_indices;
+        {
+            let store = self.store.read(cx);
 
-        let all_selected = !filtered_indices.is_empty()
-            && filtered_indices.iter().all(|&idx| {
-                self.checked_keys
-                    .contains(&candidate_key(&self.candidates[idx]))
-            });
+            let (filtered_indices, _) = refresh_filtered_sessions(
+                &mut self.filtered_cache,
+                store,
+                &self.candidates,
+                &self.candidate_search_index,
+                filter_key,
+                &self.query,
+            );
 
-        if all_selected {
+            let all_selected = !filtered_indices.is_empty()
+                && filtered_indices.iter().all(|&idx| {
+                    self.checked_keys
+                        .contains(&candidate_key(&self.candidates[idx]))
+                });
+
             for &idx in filtered_indices {
-                self.checked_keys
-                    .remove(&candidate_key(&self.candidates[idx]));
-            }
-        } else {
-            for &idx in filtered_indices {
-                self.checked_keys
-                    .insert(candidate_key(&self.candidates[idx]));
+                let entry_key = candidate_key(&self.candidates[idx]);
+
+                if all_selected {
+                    self.checked_keys.remove(&entry_key);
+                } else {
+                    self.checked_keys.insert(entry_key);
+                }
             }
         }
 
@@ -807,15 +794,9 @@ impl ExternalSessionsSettingsPanel {
                             }
                         }
                         Err(err) => {
-                            this.overlays.update(cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    tr!(cx, "external_sessions.toast_import_failed"),
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
-                            });
-
+                            let title = tr!(cx, "external_sessions.toast_import_failed");
+                            this.overlays
+                                .toast_err(title, Some(SharedString::from(err)), cx);
                             cx.notify();
                         }
                     }
@@ -839,13 +820,17 @@ impl ExternalSessionsSettingsPanel {
                 .cloned()
                 .collect()
         } else {
-            self.ensure_filtered_cache(cx);
+            let filter_key = self.filter_key(cx);
+            let store = self.store.read(cx);
 
-            let filtered_indices = &self
-                .filtered_cache
-                .as_ref()
-                .expect("filtered cache populated above")
-                .filtered_indices;
+            let (filtered_indices, _) = refresh_filtered_sessions(
+                &mut self.filtered_cache,
+                store,
+                &self.candidates,
+                &self.candidate_search_index,
+                filter_key,
+                &self.query,
+            );
 
             filtered_indices
                 .iter()
@@ -925,9 +910,7 @@ impl ExternalSessionsSettingsPanel {
                         )
                     };
 
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(tone, message, None, cx);
-                    });
+                    this.overlays.toast(tone, message, None, cx);
                     this.trigger_disk_scan(cx);
                 });
             },
@@ -941,16 +924,8 @@ impl ExternalSessionsSettingsPanel {
             if let Ok(cleared) = bridge.clear_deleted_tombstones().await {
                 let _ = this.update(cx, |this, cx| {
                     this.tombstone_count = 0;
-
-                    this.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Success,
-                            tr!(cx, "external_sessions.tombstones_cleared", count = cleared),
-                            None,
-                            cx,
-                        );
-                    });
-
+                    let title = tr!(cx, "external_sessions.tombstones_cleared", count = cleared);
+                    this.overlays.toast_ok(title, None, cx);
                     this.trigger_disk_scan(cx);
                 });
             }
@@ -962,28 +937,32 @@ impl ExternalSessionsSettingsPanel {
         &self,
         workspace: Option<&WorkspaceConfig>,
         workspaces: &[WorkspaceConfig],
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let workspace_ids: Vec<_> = workspaces.iter().map(|ws| ws.id.clone()).collect();
         let ws_options: Vec<SelectOption> = workspaces
             .iter()
             .map(|ws| SelectOption::with_description(ws.name.clone(), ws.root_path.clone()))
             .collect();
-        let ws_idx = workspace
-            .and_then(|active| workspaces.iter().position(|ws| ws.id == active.id))
-            .unwrap_or(0);
-        let workspace_ids: Vec<_> = workspaces.iter().map(|ws| ws.id.clone()).collect();
+        let current_ws = workspace
+            .map(|active| active.id.clone())
+            .or_else(|| workspace_ids.first().cloned())
+            .unwrap_or_else(|| WorkspaceId::from(""));
 
-        let ws_select = Select::auto("external-sessions-workspace-select", ws_options, ws_idx)
-            .align(SelectAlign::Left)
-            .compact(true)
-            .priority(SESSIONS_SELECT_PRIORITY)
-            .min_width(px(176.0))
-            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-                if let Some(id) = workspace_ids.get(idx) {
-                    this.activate(Some(id.clone()), false, cx);
-                }
-            }));
+        let ws_select = Select::for_value(
+            "external-sessions-workspace-select",
+            workspace_ids,
+            ws_options,
+            &current_ws,
+            cx.listener(|this, id: &WorkspaceId, _window, cx| {
+                this.activate(Some(id.clone()), false, cx);
+            }),
+        )
+        .align(SelectAlign::Left)
+        .compact(true)
+        .priority(SETTINGS_SELECT_PRIORITY)
+        .min_width(px(176.0));
 
         let all_folders_cb = div()
             .debug_selector(|| "external-sessions-all-folders-toggle".to_string())
@@ -997,17 +976,14 @@ impl ExternalSessionsSettingsPanel {
                     })),
             );
 
-        let mut top_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let mut top_row = h_between()
             .gap(px(10.0))
             .w_full()
+            .px(px(18.0))
+            .pt(px(12.0))
+            .pb(px(10.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                h_stack(10.0)
                     .flex_1()
                     .min_w_0()
                     .child(ws_select)
@@ -1020,10 +996,7 @@ impl ExternalSessionsSettingsPanel {
                     .child(all_folders_cb),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+                h_stack(6.0)
                     .flex_shrink_0()
                     .child(
                         div()
@@ -1071,11 +1044,8 @@ impl ExternalSessionsSettingsPanel {
 
         if self.tombstone_count > 0 {
             top_row = top_row.child(
-                div()
+                h_stack(6.0)
                     .debug_selector(|| "external-sessions-clear-deleted-btn".to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .flex_shrink_0()
                     .child(
                         Button::new(
@@ -1098,65 +1068,27 @@ impl ExternalSessionsSettingsPanel {
             .preferences()
             .monitor_external_session_changes;
 
-        let store_monitor = self.store.clone();
-
         let monitor_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
             .w_full()
-            .pt(px(6.0))
+            .px(px(6.0))
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "settings.monitor_external_session_changes")),
+                PrefsBinder::app(&self.store)
+                    .toggle(
+                        "external-sessions-monitor-toggle",
+                        tr!(cx, "settings.monitor_external_session_changes"),
+                        Some(tr!(cx, "settings.monitor_external_session_changes_desc")),
+                        monitor_external_sessions,
+                        Some("external-sessions-monitor-toggle"),
+                        |p, checked| p.monitor_external_session_changes = Some(checked),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "settings.monitor_external_session_changes_desc")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .debug_selector(|| "external-sessions-monitor-toggle".to_string())
-                    .child(
-                        ToggleSwitch::new(
-                            "external-sessions-monitor-toggle",
-                            monitor_external_sessions,
-                        )
-                        .on_toggle(move |&checked, _window, cx| {
-                            store_monitor.update(cx, |store, cx| {
-                                store.update_prefs(
-                                    |p| p.monitor_external_session_changes = Some(checked),
-                                    cx,
-                                );
-                            });
-                        }),
-                    ),
+                    .compact(),
             );
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        v_flex()
             .w_full()
-            .px(px(18.0))
-            .py(px(12.0))
+            .bg(theme.bg_panel)
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(top_row)
@@ -1164,436 +1096,10 @@ impl ExternalSessionsSettingsPanel {
             .into_any_element()
     }
 
-    fn render_filter_strip(
-        &self,
-        cache: &FilteredSessionsCache,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let [count_all, count_ag, count_claude, count_codex, count_acp] = cache.source_counts;
-
-        let pills: Vec<(SourceFilter, SharedString, usize)> = vec![
-            (
-                SourceFilter::All,
-                tr!(cx, "external_sessions.filter_all"),
-                count_all,
-            ),
-            (
-                SourceFilter::Antigravity,
-                tr!(cx, "external_sessions.filter_antigravity"),
-                count_ag,
-            ),
-            (
-                SourceFilter::Claude,
-                tr!(cx, "external_sessions.filter_claude"),
-                count_claude,
-            ),
-            (
-                SourceFilter::Codex,
-                tr!(cx, "external_sessions.filter_codex"),
-                count_codex,
-            ),
-            (
-                SourceFilter::Acp,
-                tr!(cx, "external_sessions.filter_acp"),
-                count_acp,
-            ),
-        ];
-
-        let mut visible_filters = Vec::with_capacity(pills.len());
-        let mut chip_items = Vec::with_capacity(pills.len());
-
-        for (filter, label, count) in pills {
-            if filter == SourceFilter::Acp && count == 0 && self.source_filter != SourceFilter::Acp
-            {
-                continue;
-            }
-
-            visible_filters.push(filter);
-            chip_items
-                .push(FilterChipItem::new(format!("ext-filter-{filter:?}"), label).count(count));
-        }
-
-        let selected_idx = visible_filters
-            .iter()
-            .position(|&filter| filter == self.source_filter)
-            .unwrap_or(0);
-
-        let pill_row = FilterChipBar::new(chip_items, selected_idx)
-            .gap(4.0)
-            .on_select(cx.listener(move |this, &idx, _window, cx| {
-                if let Some(&filter) = visible_filters.get(idx)
-                    && this.source_filter != filter
-                {
-                    this.source_filter = filter;
-                    this.prune_selection_state(cx);
-                    cx.notify();
-                }
-            }));
-
-        let all_checked = !cache.filtered_indices.is_empty()
-            && cache.filtered_indices.iter().all(|&idx| {
-                self.checked_keys
-                    .contains(&candidate_key(&self.candidates[idx]))
-            });
-
-        let checked_count = self.checked_keys.len();
-        let importable_all_count = cache.importable_all_count;
-
-        let bulk_spec = if checked_count > 0 {
-            Some((
-                "external-sessions-import-selected-btn",
-                "external-sessions-import-selected",
-                tr!(
-                    cx,
-                    "external_sessions.import_selected",
-                    count = checked_count
-                ),
-                true,
-            ))
-        } else if importable_all_count > 0 {
-            Some((
-                "external-sessions-import-all-btn",
-                "external-sessions-import-all",
-                tr!(
-                    cx,
-                    "external_sessions.import_all",
-                    count = importable_all_count
-                ),
-                false,
-            ))
-        } else {
-            None
-        };
-
-        let bulk_button: Option<AnyElement> =
-            bulk_spec.map(|(selector, btn_id, idle_label, selected_only)| {
-                let label = if self.importing {
-                    tr!(cx, "external_sessions.importing")
-                } else {
-                    idle_label
-                };
-
-                let btn = Button::new(btn_id, label)
-                    .size(UiSize::Xs)
-                    .disabled(self.importing)
-                    .debug_selector(move || selector.to_string())
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        this.run_batch_import(selected_only, cx);
-                    }));
-
-                if selected_only {
-                    btn.primary().into_any_element()
-                } else {
-                    btn.secondary().into_any_element()
-                }
-            });
-
-        let mut right = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .flex_shrink_0()
-            .child(
-                Checkbox::new("external-sessions-select-all", all_checked)
-                    .label(tr!(cx, "external_sessions.select_all"))
-                    .disabled(cache.filtered_indices.is_empty())
-                    .on_toggle(cx.listener(|this, _checked, _window, cx| {
-                        this.toggle_select_all_filtered(cx);
-                    })),
-            );
-
-        if let Some(btn) = bulk_button {
-            right = right.child(btn);
-        }
-
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .w_full()
-            .px(px(18.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(pill_row)
-            .child(right)
-            .into_any_element()
-    }
-
-    fn render_candidate_list(
-        &self,
-        cache: &FilteredSessionsCache,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let current_ms = now_ms();
-        let mut list = div().flex().flex_col().gap(px(4.0)).p(px(10.0)).w_full();
-
-        if self.scanning && cache.filtered_indices.is_empty() {
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .py(px(48.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.fg_muted)
-                    .child(Spinner::new().size(px(14.0)))
-                    .child(tr!(cx, "external_sessions.scanning")),
-            );
-        } else if cache.filtered_indices.is_empty() {
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.0))
-                    .py(px(48.0))
-                    .px(px(16.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "external_sessions.empty")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "external_sessions.empty_hint")),
-                    ),
-            );
-        } else {
-            let hover_bg = theme.bg_control;
-
-            for (idx, &cand_idx) in cache.filtered_indices.iter().enumerate() {
-                let candidate = &self.candidates[cand_idx];
-                let key = candidate_key(candidate);
-                let is_selected = self.selected_key.as_ref() == Some(&key);
-                let is_checked = self.checked_keys.contains(&key);
-                let has_provider =
-                    cache.has_provider_by_kind[provider_kind_index(candidate.provider_type)];
-                let logo = resolve_provider_logo(
-                    Some(candidate.provider_type),
-                    Some(candidate.provider_type.as_str()),
-                );
-                let rel_time = format_relative_time(candidate.updated_at_ms, current_ms);
-                let mut badges = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
-
-                if let Some(lifecycle) = candidate.existing_lifecycle {
-                    let (label, tone) = match lifecycle {
-                        ChatLifecycle::Open => {
-                            (tr!(cx, "external_sessions.badge_open"), UiTone::Ok)
-                        }
-                        ChatLifecycle::Closed => {
-                            (tr!(cx, "external_sessions.badge_closed"), UiTone::Neutral)
-                        }
-                        ChatLifecycle::Archived => {
-                            (tr!(cx, "external_sessions.badge_archived"), UiTone::Warn)
-                        }
-                    };
-
-                    badges = badges.child(Badge::new(label).tone(tone));
-                }
-
-                if candidate.has_external_update == Some(true) {
-                    badges = badges.child(
-                        Badge::new(tr!(cx, "external_sessions.badge_updated")).tone(UiTone::Warn),
-                    );
-                }
-
-                if candidate.was_deleted && !candidate.already_imported {
-                    badges = badges.child(
-                        Badge::new(tr!(cx, "external_sessions.badge_deleted")).tone(UiTone::Danger),
-                    );
-                }
-
-                if !has_provider {
-                    badges = badges.child(
-                        Badge::new(tr!(cx, "external_sessions.badge_no_provider"))
-                            .tone(UiTone::Neutral),
-                    );
-                }
-
-                let mut meta_row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(px(11.0))
-                    .text_color(theme.fg_muted)
-                    .child(rel_time);
-
-                if let Some(count) = candidate.message_count {
-                    meta_row = meta_row.child("·").child(tr!(
-                        cx,
-                        "external_sessions.messages_count",
-                        count = count
-                    ));
-                } else if let Some(size_bytes) = candidate.file_size_bytes {
-                    meta_row = meta_row
-                        .child("·")
-                        .child(format_compact_byte_size(size_bytes as f64));
-                }
-
-                if let Some(branch) = candidate.git_branch.as_deref() {
-                    meta_row = meta_row
-                        .child("·")
-                        .child(
-                            Icon::new(IconName::GitBranch)
-                                .size(px(10.5))
-                                .color(theme.fg_muted),
-                        )
-                        .child(branch.to_string());
-                }
-
-                let key_for_select = key.clone();
-
-                let mut info_col = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(candidate.title.clone()),
-                            )
-                            .child(badges),
-                    )
-                    .child(meta_row);
-
-                if !candidate.cwd_matches_workspace
-                    && let Some(cwd) = candidate.cwd.as_deref()
-                {
-                    info_col = info_col.child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(10.5))
-                            .text_color(theme.fg_muted)
-                            .child(cwd.to_string()),
-                    );
-                }
-
-                let row_bg = if is_selected {
-                    theme.accent_soft
-                } else {
-                    theme.bg_panel
-                };
-
-                let border_color = if is_selected {
-                    theme.accent
-                } else {
-                    theme.border_subtle
-                };
-
-                let row = div()
-                    .id(SharedString::from(format!(
-                        "ext-session-row-{}-{}",
-                        candidate.provider_type.as_str(),
-                        candidate.external_chat_id.as_str()
-                    )))
-                    .debug_selector({
-                        let id = candidate.external_chat_id.clone();
-                        move || format!("external-session-row:{}", id.as_str())
-                    })
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(border_color)
-                    .bg(row_bg)
-                    .cursor_pointer()
-                    .hover(move |s| if is_selected { s } else { s.bg(hover_bg) })
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        this.select_candidate(key_for_select.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "ext-session-cb-wrap-{}-{}",
-                                candidate.provider_type.as_str(),
-                                candidate.external_chat_id.as_str()
-                            )))
-                            .pt(px(2.0))
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-                                cx.stop_propagation();
-                                let shift = event.modifiers().shift;
-                                this.toggle_checked_at(idx, shift, cx);
-                            }))
-                            .child(Checkbox::new(
-                                SharedString::from(format!(
-                                    "ext-session-cb-{}-{}",
-                                    candidate.provider_type.as_str(),
-                                    candidate.external_chat_id.as_str()
-                                )),
-                                is_checked,
-                            )),
-                    )
-                    .child(
-                        div().pt(px(2.0)).flex_shrink_0().child(
-                            ProviderIcon::new(logo)
-                                .size(px(15.0))
-                                .color(theme.fg_secondary),
-                        ),
-                    )
-                    .child(info_col);
-                list = list.child(row);
-            }
-        }
-
-        div()
-            .relative()
-            .w(px(330.0))
-            .flex_shrink_0()
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .id("external-sessions-list-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list_scroll)
-                    .child(list),
-            )
-            .child(Scrollbar::vertical(self.list_scroll.clone()))
-            .into_any_element()
-    }
-
     fn render_detail_pane(
         &self,
         workspace: Option<&WorkspaceConfig>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
 
@@ -1607,7 +1113,7 @@ impl ExternalSessionsSettingsPanel {
         let Some(candidate) = selected else {
             return div()
                 .flex_1()
-                .h_full()
+                .w_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1622,10 +1128,7 @@ impl ExternalSessionsSettingsPanel {
         let preview = self.preview_cache.get(&key);
         let is_loading_preview = self.preview_loading_key.as_ref() == Some(&key);
 
-        let mut header = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
+        let mut header = v_stack(4.0)
             .px(px(16.0))
             .py(px(12.0))
             .border_b_1()
@@ -1638,10 +1141,7 @@ impl ExternalSessionsSettingsPanel {
                     .child(candidate.title.clone()),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .flex_wrap()
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
@@ -1676,14 +1176,154 @@ impl ExternalSessionsSettingsPanel {
             }
         }
 
-        let mut body = div().flex().flex_col().gap(px(8.0)).p(px(14.0)).w_full();
+        let matching = self.matching_providers(&candidate, cx);
+        let chosen = self.resolve_target_provider(&candidate, workspace, cx);
+
+        let action_label = if candidate.already_imported {
+            if candidate.has_external_update == Some(true) {
+                tr!(cx, "external_sessions.action_sync_open")
+            } else {
+                match candidate.existing_lifecycle {
+                    Some(ChatLifecycle::Open) | None => tr!(cx, "external_sessions.action_open"),
+                    Some(ChatLifecycle::Closed) => tr!(cx, "external_sessions.action_reopen"),
+                    Some(ChatLifecycle::Archived) => tr!(cx, "external_sessions.action_restore"),
+                }
+            }
+        } else if candidate.was_deleted {
+            tr!(cx, "external_sessions.action_reimport")
+        } else {
+            tr!(cx, "external_sessions.action_import")
+        };
+
+        let action_bar: AnyElement = if matching.is_empty() && !candidate.already_imported {
+            let overlays = self.overlays.clone();
+
+            let fallback_provider_id = self
+                .store
+                .read(cx)
+                .providers()
+                .first()
+                .map(|p| p.id.clone());
+
+            h_between()
+                .gap(px(10.0))
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "external_sessions.no_matching_provider")),
+                )
+                .child(
+                    Button::new(
+                        "external-sessions-open-providers",
+                        tr!(cx, "external_sessions.open_provider_settings"),
+                    )
+                    .size(UiSize::Sm)
+                    .outline()
+                    .on_click(move |_ev, _window, cx| {
+                        if let Some(pid) = fallback_provider_id.clone() {
+                            overlays.update(cx, |overlays, cx| {
+                                overlays.open_provider_settings(pid, cx);
+                            });
+                        }
+                    }),
+                )
+                .into_any_element()
+        } else {
+            let mut left_controls = h_stack(8.0);
+
+            if matching.len() > 1 {
+                let provider_ids: Vec<ProviderId> = matching.iter().map(|p| p.id.clone()).collect();
+                let provider_options: Vec<SelectOption> = matching
+                    .iter()
+                    .map(|p| SelectOption::new(p.name.clone()))
+                    .collect();
+                let current_id = chosen
+                    .as_ref()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| provider_ids[0].clone());
+                let ty = candidate.provider_type;
+
+                left_controls = left_controls
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_secondary)
+                            .child(tr!(cx, "external_sessions.target_provider")),
+                    )
+                    .child(
+                        Select::for_value(
+                            "external-sessions-provider-select",
+                            provider_ids,
+                            provider_options,
+                            &current_id,
+                            cx.listener(move |this, next_id: &ProviderId, _window, cx| {
+                                let slot =
+                                    &mut this.chosen_provider_by_kind[provider_kind_index(ty)];
+
+                                if slot.as_ref() != Some(next_id) {
+                                    *slot = Some(next_id.clone());
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .align(SelectAlign::Left)
+                        .compact(true)
+                        .priority(SETTINGS_SELECT_PRIORITY)
+                        .min_width(px(150.0)),
+                    );
+            } else if let Some(provider) = chosen.as_ref() {
+                left_controls = left_controls.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.fg_muted)
+                        .child(provider.name.clone()),
+                );
+            }
+
+            let candidate_for_action = candidate.clone();
+
+            h_between()
+                .gap(px(10.0))
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .child(left_controls)
+                .child(
+                    div()
+                        .debug_selector(|| "external-sessions-primary-action-btn".to_string())
+                        .child(
+                            Button::new(
+                                "external-sessions-primary-action",
+                                if self.importing {
+                                    tr!(cx, "external_sessions.importing")
+                                } else {
+                                    action_label
+                                },
+                            )
+                            .size(UiSize::Sm)
+                            .primary()
+                            .disabled(self.importing)
+                            .on_click(cx.listener(
+                                move |this, _ev, _window, cx| {
+                                    this.run_primary_action(candidate_for_action.clone(), cx);
+                                },
+                            )),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        let mut body = v_stack(8.0).p(px(14.0)).w_full();
 
         if is_loading_preview {
             body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .py(px(24.0))
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
@@ -1718,23 +1358,22 @@ impl ExternalSessionsSettingsPanel {
             for msg in &preview.messages {
                 let is_user = msg.role == ExternalChatPreviewRole::User;
 
-                let role_label = if is_user {
-                    tr!(cx, "external_sessions.role_user")
+                let (role_label, bubble_bg, role_color) = if is_user {
+                    (
+                        tr!(cx, "external_sessions.role_user"),
+                        theme.accent_soft,
+                        theme.accent,
+                    )
                 } else {
-                    tr!(cx, "external_sessions.role_assistant")
-                };
-
-                let bubble_bg = if is_user {
-                    theme.accent_soft
-                } else {
-                    theme.bg_control
+                    (
+                        tr!(cx, "external_sessions.role_assistant"),
+                        theme.bg_control,
+                        theme.fg_secondary,
+                    )
                 };
 
                 body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                    v_stack(3.0)
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
@@ -1743,11 +1382,7 @@ impl ExternalSessionsSettingsPanel {
                             div()
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_user {
-                                    theme.accent
-                                } else {
-                                    theme.fg_secondary
-                                })
+                                .text_color(role_color)
                                 .child(role_label),
                         )
                         .child(
@@ -1779,189 +1414,383 @@ impl ExternalSessionsSettingsPanel {
             );
         }
 
-        let matching = self.matching_providers(&candidate, cx);
-        let chosen = self.resolve_target_provider(&candidate, workspace, cx);
-
-        let action_label = if candidate.already_imported {
-            if candidate.has_external_update == Some(true) {
-                tr!(cx, "external_sessions.action_sync_open")
-            } else {
-                match candidate.existing_lifecycle {
-                    Some(ChatLifecycle::Open) => tr!(cx, "external_sessions.action_open"),
-                    Some(ChatLifecycle::Closed) => tr!(cx, "external_sessions.action_reopen"),
-                    Some(ChatLifecycle::Archived) => tr!(cx, "external_sessions.action_restore"),
-                    None => tr!(cx, "external_sessions.action_open"),
-                }
-            }
-        } else if candidate.was_deleted {
-            tr!(cx, "external_sessions.action_reimport")
-        } else {
-            tr!(cx, "external_sessions.action_import")
-        };
-
-        let footer: AnyElement = if matching.is_empty() && !candidate.already_imported {
-            let overlays = self.overlays.clone();
-
-            let fallback_provider_id = self
-                .store
-                .read(cx)
-                .providers()
-                .first()
-                .map(|p| p.id.clone());
-
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .px(px(16.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "external_sessions.no_matching_provider")),
-                )
-                .child(
-                    Button::new(
-                        "external-sessions-open-providers",
-                        tr!(cx, "external_sessions.open_provider_settings"),
-                    )
-                    .size(UiSize::Sm)
-                    .outline()
-                    .on_click(move |_ev, _window, cx| {
-                        if let Some(pid) = fallback_provider_id.clone() {
-                            overlays.update(cx, |overlays, cx| {
-                                overlays.open_provider_settings(pid, cx);
-                            });
-                        }
-                    }),
-                )
-                .into_any_element()
-        } else {
-            let mut left_controls = div().flex().items_center().gap(px(8.0));
-
-            if matching.len() > 1 {
-                let provider_options: Vec<SelectOption> = matching
-                    .iter()
-                    .map(|p| SelectOption::new(p.name.clone()))
-                    .collect();
-                let selected_idx = chosen
-                    .as_ref()
-                    .and_then(|c| matching.iter().position(|p| p.id == c.id))
-                    .unwrap_or(0);
-                let matching_clone = matching.clone();
-                let ty = candidate.provider_type;
-
-                left_controls = left_controls
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_secondary)
-                            .child(tr!(cx, "external_sessions.target_provider")),
-                    )
-                    .child(
-                        Select::auto(
-                            "external-sessions-provider-select",
-                            provider_options,
-                            selected_idx,
-                        )
-                        .align(SelectAlign::Left)
-                        .open_upward(true)
-                        .compact(true)
-                        .priority(SESSIONS_SELECT_PRIORITY)
-                        .min_width(px(150.0))
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
-                                if let Some(provider) = matching_clone.get(idx) {
-                                    let slot =
-                                        &mut this.chosen_provider_by_kind[provider_kind_index(ty)];
-                                    if slot.as_ref() != Some(&provider.id) {
-                                        *slot = Some(provider.id.clone());
-                                        cx.notify();
-                                    }
-                                }
-                            },
-                        )),
-                    );
-            } else if let Some(provider) = chosen.as_ref() {
-                left_controls = left_controls.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(provider.name.clone()),
-                );
-            }
-
-            let candidate_for_action = candidate.clone();
-
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .px(px(16.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .child(left_controls)
-                .child(
-                    div()
-                        .debug_selector(|| "external-sessions-primary-action-btn".to_string())
-                        .child(
-                            Button::new(
-                                "external-sessions-primary-action",
-                                if self.importing {
-                                    tr!(cx, "external_sessions.importing")
-                                } else {
-                                    action_label
-                                },
-                            )
-                            .size(UiSize::Sm)
-                            .primary()
-                            .disabled(self.importing)
-                            .on_click(cx.listener(
-                                move |this, _ev, _window, cx| {
-                                    this.run_primary_action(candidate_for_action.clone(), cx);
-                                },
-                            )),
-                        ),
-                )
-                .into_any_element()
-        };
-
-        div()
-            .flex_1()
+        v_flex()
+            .w_full()
             .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
             .child(header)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("external-sessions-preview-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.preview_scroll)
-                            .child(body),
-                    )
-                    .child(Scrollbar::vertical(self.preview_scroll.clone())),
-            )
-            .child(footer)
+            .child(action_bar)
+            .child(body)
             .into_any_element()
     }
 }
 
+fn render_filter_toolbar_sides(
+    source_filter: SourceFilter,
+    candidates: &[ExternalChatCandidate],
+    checked_keys: &HashSet<CandidateKey>,
+    importing: bool,
+    filtered_indices: &[usize],
+    meta: &FilteredSessionsMeta,
+    cx: &Context<ExternalSessionsSettingsPanel>,
+) -> (AnyElement, AnyElement) {
+    let [count_all, count_ag, count_claude, count_codex, count_acp] = meta.source_counts;
+
+    let pills: [(SourceFilter, SharedString, usize); 5] = [
+        (
+            SourceFilter::All,
+            tr!(cx, "external_sessions.filter_all"),
+            count_all,
+        ),
+        (
+            SourceFilter::Antigravity,
+            tr!(cx, "external_sessions.filter_antigravity"),
+            count_ag,
+        ),
+        (
+            SourceFilter::Claude,
+            tr!(cx, "external_sessions.filter_claude"),
+            count_claude,
+        ),
+        (
+            SourceFilter::Codex,
+            tr!(cx, "external_sessions.filter_codex"),
+            count_codex,
+        ),
+        (
+            SourceFilter::Acp,
+            tr!(cx, "external_sessions.filter_acp"),
+            count_acp,
+        ),
+    ];
+
+    let mut visible_filters = Vec::with_capacity(pills.len());
+    let mut chip_items = Vec::with_capacity(pills.len());
+
+    for (filter, label, count) in pills {
+        if filter == SourceFilter::Acp && count == 0 && source_filter != SourceFilter::Acp {
+            continue;
+        }
+
+        visible_filters.push(filter);
+        chip_items.push(FilterChipItem::new(format!("ext-filter-{filter:?}"), label).count(count));
+    }
+
+    let selected_idx = visible_filters
+        .iter()
+        .position(|&filter| filter == source_filter)
+        .unwrap_or(0);
+
+    let pill_row = FilterChipBar::new(chip_items, selected_idx)
+        .gap(4.0)
+        .on_select(cx.listener(move |this, &idx, _window, cx| {
+            if let Some(&filter) = visible_filters.get(idx)
+                && this.source_filter != filter
+            {
+                this.source_filter = filter;
+                this.prune_selection_state(cx);
+                cx.notify();
+            }
+        }));
+
+    let all_checked = !filtered_indices.is_empty()
+        && filtered_indices
+            .iter()
+            .all(|&idx| checked_keys.contains(&candidate_key(&candidates[idx])));
+
+    let checked_count = checked_keys.len();
+
+    let bulk_spec = if checked_count > 0 {
+        Some((
+            "external-sessions-import-selected-btn",
+            "external-sessions-import-selected",
+            tr!(
+                cx,
+                "external_sessions.import_selected",
+                count = checked_count
+            ),
+            true,
+        ))
+    } else if meta.importable_all_count > 0 {
+        Some((
+            "external-sessions-import-all-btn",
+            "external-sessions-import-all",
+            tr!(
+                cx,
+                "external_sessions.import_all",
+                count = meta.importable_all_count
+            ),
+            false,
+        ))
+    } else {
+        None
+    };
+
+    let bulk_button: Option<AnyElement> =
+        bulk_spec.map(|(selector, btn_id, idle_label, selected_only)| {
+            let label = if importing {
+                tr!(cx, "external_sessions.importing")
+            } else {
+                idle_label
+            };
+
+            let btn = Button::new(btn_id, label)
+                .size(UiSize::Xs)
+                .disabled(importing)
+                .debug_selector(move || selector.to_string())
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    this.run_batch_import(selected_only, cx);
+                }));
+
+            if selected_only {
+                btn.primary().into_any_element()
+            } else {
+                btn.secondary().into_any_element()
+            }
+        });
+
+    let mut right = h_stack(10.0).flex_shrink_0().child(
+        Checkbox::new("external-sessions-select-all", all_checked)
+            .label(tr!(cx, "external_sessions.select_all"))
+            .disabled(filtered_indices.is_empty())
+            .on_toggle(cx.listener(|this, _checked, _window, cx| {
+                this.toggle_select_all_filtered(cx);
+            })),
+    );
+
+    if let Some(btn) = bulk_button {
+        right = right.child(btn);
+    }
+
+    (pill_row.into_any_element(), right.into_any_element())
+}
+
+fn render_candidate_list_content(
+    scanning: bool,
+    candidates: &[ExternalChatCandidate],
+    selected_key: Option<&CandidateKey>,
+    checked_keys: &HashSet<CandidateKey>,
+    filtered_indices: &[usize],
+    meta: &FilteredSessionsMeta,
+    cx: &Context<ExternalSessionsSettingsPanel>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let current_ms = now_ms();
+    let mut list = v_stack(4.0).p(px(10.0)).w_full();
+
+    if scanning && filtered_indices.is_empty() {
+        return list
+            .child(
+                h_stack(8.0)
+                    .justify_center()
+                    .py(px(48.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.fg_muted)
+                    .child(Spinner::new().size(px(14.0)))
+                    .child(tr!(cx, "external_sessions.scanning")),
+            )
+            .into_any_element();
+    }
+
+    if filtered_indices.is_empty() {
+        return list
+            .child(
+                v_stack(6.0)
+                    .items_center()
+                    .py(px(48.0))
+                    .px(px(16.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_secondary)
+                            .child(tr!(cx, "external_sessions.empty")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "external_sessions.empty_hint")),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    let hover_bg = theme.bg_control;
+
+    for (idx, &cand_idx) in filtered_indices.iter().enumerate() {
+        let candidate = &candidates[cand_idx];
+        let key = candidate_key(candidate);
+        let is_selected = selected_key == Some(&key);
+        let is_checked = checked_keys.contains(&key);
+        let has_provider = meta.has_provider_by_kind[provider_kind_index(candidate.provider_type)];
+        let logo = resolve_provider_logo(
+            Some(candidate.provider_type),
+            Some(candidate.provider_type.as_str()),
+        );
+        let rel_time = format_relative_time(candidate.updated_at_ms, current_ms);
+        let mut badges = h_stack(4.0).flex_shrink_0();
+
+        if let Some(lifecycle) = candidate.existing_lifecycle {
+            let (label, tone) = match lifecycle {
+                ChatLifecycle::Open => (tr!(cx, "external_sessions.badge_open"), UiTone::Ok),
+                ChatLifecycle::Closed => {
+                    (tr!(cx, "external_sessions.badge_closed"), UiTone::Neutral)
+                }
+                ChatLifecycle::Archived => {
+                    (tr!(cx, "external_sessions.badge_archived"), UiTone::Warn)
+                }
+            };
+
+            badges = badges.child(Badge::new(label).tone(tone));
+        }
+
+        if candidate.has_external_update == Some(true) {
+            badges = badges
+                .child(Badge::new(tr!(cx, "external_sessions.badge_updated")).tone(UiTone::Warn));
+        }
+
+        if candidate.was_deleted && !candidate.already_imported {
+            badges = badges
+                .child(Badge::new(tr!(cx, "external_sessions.badge_deleted")).tone(UiTone::Danger));
+        }
+
+        if !has_provider {
+            badges = badges.child(
+                Badge::new(tr!(cx, "external_sessions.badge_no_provider")).tone(UiTone::Neutral),
+            );
+        }
+
+        let mut meta_row = h_stack(6.0)
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(px(11.0))
+            .text_color(theme.fg_muted)
+            .child(rel_time);
+
+        if let Some(count) = candidate.message_count {
+            meta_row = meta_row.child("·").child(tr!(
+                cx,
+                "external_sessions.messages_count",
+                count = count
+            ));
+        } else if let Some(size_bytes) = candidate.file_size_bytes {
+            meta_row = meta_row
+                .child("·")
+                .child(format_compact_byte_size(size_bytes as f64));
+        }
+
+        if let Some(branch) = candidate.git_branch.as_deref() {
+            meta_row = meta_row
+                .child("·")
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .size(px(10.5))
+                        .color(theme.fg_muted),
+                )
+                .child(branch.to_string());
+        }
+
+        let key_for_select = key.clone();
+
+        let mut info_col = v_stack(3.0)
+            .flex_1()
+            .min_w_0()
+            .child(
+                h_between()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .child(candidate.title.clone()),
+                    )
+                    .child(badges),
+            )
+            .child(meta_row);
+
+        if !candidate.cwd_matches_workspace
+            && let Some(cwd) = candidate.cwd.as_deref()
+        {
+            info_col = info_col.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.fg_muted)
+                    .child(cwd.to_string()),
+            );
+        }
+
+        let (row_bg, border_color) = if is_selected {
+            (theme.accent_soft, theme.accent)
+        } else {
+            (theme.bg_panel, theme.border_subtle)
+        };
+
+        let row_key = format!(
+            "{}-{}",
+            candidate.provider_type.as_str(),
+            candidate.external_chat_id.as_str()
+        );
+
+        let row = div()
+            .id(SharedString::from(format!("ext-session-row-{row_key}")))
+            .debug_selector({
+                let id = candidate.external_chat_id.clone();
+                move || format!("external-session-row:{}", id.as_str())
+            })
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(border_color)
+            .bg(row_bg)
+            .cursor_pointer()
+            .hover(move |s| if is_selected { s } else { s.bg(hover_bg) })
+            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                this.select_candidate(key_for_select.clone(), cx);
+            }))
+            .child(
+                div()
+                    .id(SharedString::from(format!("ext-session-cb-wrap-{row_key}")))
+                    .pt(px(2.0))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_checked_at(idx, event.modifiers().shift, cx);
+                    }))
+                    .child(Checkbox::new(
+                        SharedString::from(format!("ext-session-cb-{row_key}")),
+                        is_checked,
+                    )),
+            )
+            .child(
+                div().pt(px(2.0)).flex_shrink_0().child(
+                    ProviderIcon::new(logo)
+                        .size(px(15.0))
+                        .color(theme.fg_secondary),
+                ),
+            )
+            .child(info_col);
+
+        list = list.child(row);
+    }
+
+    list.into_any_element()
+}
+
 impl Render for ExternalSessionsSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let workspaces = self.store.read(cx).workspaces().to_vec();
         let workspace = self.current_workspace(cx);
 
@@ -1969,49 +1798,73 @@ impl Render for ExternalSessionsSettingsPanel {
             return div()
                 .size_full()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(8.0))
-                .p(px(24.0))
-                .child(
-                    Icon::new(IconName::History)
-                        .size(px(28.0))
-                        .color(theme.fg_muted),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.fg_secondary)
-                        .child(tr!(cx, "external_sessions.no_workspace")),
-                )
+                .child(EmptyState::new(
+                    IconName::History,
+                    tr!(cx, "external_sessions.no_workspace"),
+                ))
                 .into_any_element();
         }
 
-        self.ensure_filtered_cache(cx);
-        let cache = self
-            .filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above");
+        let toolbar = self.render_toolbar(workspace.as_ref(), &workspaces, cx);
+        let detail = self.render_detail_pane(workspace.as_ref(), cx);
+        let key = self.filter_key(cx);
 
-        div()
+        let (filter_left, filter_right, list_content) = {
+            let store = self.store.read(cx);
+
+            let (filtered_indices, meta) = refresh_filtered_sessions(
+                &mut self.filtered_cache,
+                store,
+                &self.candidates,
+                &self.candidate_search_index,
+                key,
+                &self.query,
+            );
+
+            let (filter_left, filter_right) = render_filter_toolbar_sides(
+                self.source_filter,
+                &self.candidates,
+                &self.checked_keys,
+                self.importing,
+                filtered_indices,
+                meta,
+                cx,
+            );
+
+            let list_content = render_candidate_list_content(
+                self.scanning,
+                &self.candidates,
+                self.selected_key.as_ref(),
+                &self.checked_keys,
+                filtered_indices,
+                meta,
+                cx,
+            );
+
+            (filter_left, filter_right, list_content)
+        };
+
+        v_flex()
             .debug_selector(|| "settings-external-sessions-panel".to_string())
-            .flex()
-            .flex_col()
             .size_full()
             .overflow_hidden()
-            .child(self.render_toolbar(workspace.as_ref(), &workspaces, cx))
-            .child(self.render_filter_strip(cache, cx))
-            .child(Divider::horizontal())
+            .child(toolbar)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(self.render_candidate_list(cache, cx))
-                    .child(self.render_detail_pane(workspace.as_ref(), cx)),
+                div().flex_1().min_h_0().w_full().child(
+                    MasterDetailLayout::new(
+                        "external-sessions-master-detail",
+                        self.list_scroll.clone(),
+                        list_content,
+                        self.preview_scroll.clone(),
+                        detail,
+                    )
+                    .toolbar_bar(filter_left, filter_right)
+                    .rail_width(px(330.0))
+                    .rail_scroll_id("external-sessions-list-scroll")
+                    .detail_scroll_id("external-sessions-preview-scroll"),
+                ),
             )
             .into_any_element()
     }

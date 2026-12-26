@@ -20,11 +20,13 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+#[cfg(test)]
+use super::settings_helpers::tokenize_search_query;
 use super::settings_helpers::{
-    WorkspaceHistoryLoader, enum_segmented_control, new_search_input_with_locale,
-    picker_empty_state, picker_modal_dialog, provider_leading_icon, reopen_chat_and_dismiss,
-    reset_and_focus_search_input, resolve_chat_provider_meta, resolve_workspace_name,
-    wrap_selection_index,
+    IndexedFilterCache, WorkspaceHistoryLoader, enum_segmented_control,
+    new_search_input_with_locale, picker_empty_state, picker_modal_dialog, provider_leading_icon,
+    reopen_chat_and_dismiss, reset_and_focus_search_input, resolve_chat_provider_meta,
+    resolve_workspace_name, tokens_match_any, wrap_selection_index,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
@@ -66,6 +68,8 @@ struct IndexedHistoryRow {
     provider_accent: Option<String>,
 }
 
+type HistoryFilterKey = (u64, u64, ResolvedLocale, HistoryFilter);
+
 struct IndexedHistoryCache {
     records_rev: u64,
     providers_rev: u64,
@@ -73,13 +77,59 @@ struct IndexedHistoryCache {
     rows: Vec<IndexedHistoryRow>,
 }
 
-struct FilteredHistoryCache {
-    records_rev: u64,
-    providers_rev: u64,
-    locale: ResolvedLocale,
-    query: String,
+fn filter_history_rows(
+    mode: HistoryDialogMode,
     filter: HistoryFilter,
-    indices: Vec<usize>,
+    indexed_rows: &[IndexedHistoryRow],
+    tokens: &[String],
+    cx: &App,
+) -> Vec<usize> {
+    match mode {
+        HistoryDialogMode::ProjectHistory => indexed_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| filter.matches(row.lifecycle))
+            .filter(|(_, row)| {
+                tokens.is_empty()
+                    || tokens_match_any(&[&row.title_lower, &row.provider_name_lower], tokens)
+            })
+            .map(|(idx, _)| idx)
+            .collect(),
+        HistoryDialogMode::ResumeSession => {
+            if tokens.is_empty() {
+                return (0..indexed_rows.len()).collect();
+            }
+
+            // Precompute the 4 lifecycle status badge strings once per query change.
+            let active_lower =
+                chat_lifecycle_badge_label(ChatLifecycle::Open, true, cx).to_ascii_lowercase();
+            let open_lower =
+                chat_lifecycle_badge_label(ChatLifecycle::Open, false, cx).to_ascii_lowercase();
+            let closed_lower =
+                chat_lifecycle_badge_label(ChatLifecycle::Closed, false, cx).to_ascii_lowercase();
+            let archived_lower =
+                chat_lifecycle_badge_label(ChatLifecycle::Archived, false, cx).to_ascii_lowercase();
+
+            indexed_rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    let status = match (row.lifecycle, row.is_active) {
+                        (_, true) => active_lower.as_str(),
+                        (ChatLifecycle::Open, false) => open_lower.as_str(),
+                        (ChatLifecycle::Closed, false) => closed_lower.as_str(),
+                        (ChatLifecycle::Archived, false) => archived_lower.as_str(),
+                    };
+
+                    tokens_match_any(
+                        &[&row.title_lower, &row.provider_name_lower, status],
+                        tokens,
+                    )
+                })
+                .map(|(idx, _)| idx)
+                .collect()
+        }
+    }
 }
 
 pub(crate) struct WorkspaceHistoryDialog {
@@ -97,7 +147,7 @@ pub(crate) struct WorkspaceHistoryDialog {
     records_rev: u64,
     loader: WorkspaceHistoryLoader,
     indexed_cache: Option<IndexedHistoryCache>,
-    filtered_cache: Option<FilteredHistoryCache>,
+    filtered_cache: IndexedFilterCache<HistoryFilterKey>,
     was_open: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -225,7 +275,7 @@ impl WorkspaceHistoryDialog {
             records_rev: 0,
             loader: WorkspaceHistoryLoader::default(),
             indexed_cache: None,
-            filtered_cache: None,
+            filtered_cache: IndexedFilterCache::default(),
             was_open: false,
             _subscriptions: vec![input_sub, store_sub, overlay_sub, theme_sub, locale_sub],
         }
@@ -260,30 +310,20 @@ impl WorkspaceHistoryDialog {
 
     #[cfg(test)]
     pub(crate) fn visible_record_count(&self, cx: &App) -> usize {
-        let store = self.store.read(cx);
-        let providers_rev = store.providers_revision();
+        let providers_rev = self.store.read(cx).providers_revision();
         let locale = cx.global::<UiLocale>().0;
-
-        if let Some(cache) = &self.filtered_cache
-            && cache.records_rev == self.records_rev
-            && cache.providers_rev == providers_rev
-            && cache.locale == locale
-            && cache.filter == self.filter
-            && cache.query == self.query
-        {
-            return cache.indices.len();
-        }
+        let tokens = tokenize_search_query(&self.query);
 
         if let Some(indexed) = &self.indexed_cache
             && indexed.records_rev == self.records_rev
             && indexed.providers_rev == providers_rev
             && indexed.locale == locale
         {
-            return self.compute_filtered_indices(&indexed.rows, cx).len();
+            return filter_history_rows(self.mode, self.filter, &indexed.rows, &tokens, cx).len();
         }
 
         let rows = self.build_indexed_rows(cx);
-        self.compute_filtered_indices(&rows, cx).len()
+        filter_history_rows(self.mode, self.filter, &rows, &tokens, cx).len()
     }
 
     #[cfg(test)]
@@ -313,7 +353,7 @@ impl WorkspaceHistoryDialog {
             self.records.clear();
             self.records_rev = self.records_rev.wrapping_add(1);
             self.indexed_cache = None;
-            self.filtered_cache = None;
+            self.filtered_cache.invalidate();
             return;
         };
 
@@ -343,7 +383,7 @@ impl WorkspaceHistoryDialog {
                 this.records = records;
                 this.records_rev = this.records_rev.wrapping_add(1);
                 this.indexed_cache = None;
-                this.filtered_cache = None;
+                this.filtered_cache.invalidate();
 
                 if this.selected_index >= this.records.len() {
                     this.selected_index = 0;
@@ -362,14 +402,14 @@ impl WorkspaceHistoryDialog {
             .iter()
             .map(|record| {
                 let display_title = display_chat_title(record.effective_title(), cx);
-                let title_lower = display_title.to_lowercase();
+                let title_lower = display_title.to_ascii_lowercase();
 
                 let (provider_name, provider_logo, provider_accent) = resolve_chat_provider_meta(
                     store_ref,
                     record.provider_id.as_ref(),
                     record.provider_type,
                 );
-                let provider_name_lower = provider_name.to_lowercase();
+                let provider_name_lower = provider_name.to_ascii_lowercase();
 
                 IndexedHistoryRow {
                     lifecycle: record.lifecycle,
@@ -385,9 +425,10 @@ impl WorkspaceHistoryDialog {
             .collect()
     }
 
-    fn ensure_indexed_rows(&mut self, cx: &App) {
+    fn ensure_indexed_rows(&mut self, cx: &App) -> HistoryFilterKey {
         let providers_rev = self.store.read(cx).providers_revision();
         let locale = cx.global::<UiLocale>().0;
+        let key = (self.records_rev, providers_rev, locale, self.filter);
 
         let valid = self.indexed_cache.as_ref().is_some_and(|cache| {
             cache.records_rev == self.records_rev
@@ -396,7 +437,7 @@ impl WorkspaceHistoryDialog {
         });
 
         if valid {
-            return;
+            return key;
         }
 
         let rows = self.build_indexed_rows(cx);
@@ -407,105 +448,32 @@ impl WorkspaceHistoryDialog {
             locale,
             rows,
         });
-    }
 
-    fn compute_filtered_indices(&self, indexed_rows: &[IndexedHistoryRow], cx: &App) -> Vec<usize> {
-        match self.mode {
-            HistoryDialogMode::ProjectHistory => {
-                let needle = self.query.trim().to_lowercase();
+        self.filtered_cache.invalidate();
 
-                indexed_rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| self.filter.matches(row.lifecycle))
-                    .filter(|(_, row)| {
-                        needle.is_empty()
-                            || row.title_lower.contains(&needle)
-                            || row.provider_name_lower.contains(&needle)
-                    })
-                    .map(|(idx, _)| idx)
-                    .collect()
-            }
-            HistoryDialogMode::ResumeSession => {
-                let terms: Vec<String> = self
-                    .query
-                    .split_whitespace()
-                    .map(str::to_lowercase)
-                    .collect();
-
-                if terms.is_empty() {
-                    return (0..indexed_rows.len()).collect();
-                }
-
-                // Precompute the 4 lifecycle status badge strings once per query change.
-                let active_lower =
-                    chat_lifecycle_badge_label(ChatLifecycle::Open, true, cx).to_lowercase();
-                let open_lower =
-                    chat_lifecycle_badge_label(ChatLifecycle::Open, false, cx).to_lowercase();
-                let closed_lower =
-                    chat_lifecycle_badge_label(ChatLifecycle::Closed, false, cx).to_lowercase();
-                let archived_lower =
-                    chat_lifecycle_badge_label(ChatLifecycle::Archived, false, cx).to_lowercase();
-
-                indexed_rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| {
-                        let status = match (row.lifecycle, row.is_active) {
-                            (_, true) => active_lower.as_str(),
-                            (ChatLifecycle::Open, false) => open_lower.as_str(),
-                            (ChatLifecycle::Closed, false) => closed_lower.as_str(),
-                            (ChatLifecycle::Archived, false) => archived_lower.as_str(),
-                        };
-
-                        terms.iter().all(|term| {
-                            row.title_lower.contains(term)
-                                || row.provider_name_lower.contains(term)
-                                || status.contains(term)
-                        })
-                    })
-                    .map(|(idx, _)| idx)
-                    .collect()
-            }
-        }
+        key
     }
 
     fn ensure_filtered_indices(&mut self, cx: &App) -> &[usize] {
-        self.ensure_indexed_rows(cx);
-        let providers_rev = self.store.read(cx).providers_revision();
-        let locale = cx.global::<UiLocale>().0;
+        let key = self.ensure_indexed_rows(cx);
 
-        let valid = self.filtered_cache.as_ref().is_some_and(|cache| {
-            cache.records_rev == self.records_rev
-                && cache.providers_rev == providers_rev
-                && cache.locale == locale
-                && cache.filter == self.filter
-                && cache.query == self.query
-        });
-
-        if !valid {
-            let indexed_rows = &self
-                .indexed_cache
-                .as_ref()
-                .expect("indexed cache populated above")
-                .rows;
-            let indices = self.compute_filtered_indices(indexed_rows, cx);
-
-            self.filtered_cache = Some(FilteredHistoryCache {
-                records_rev: self.records_rev,
-                providers_rev,
-                locale,
-                query: self.query.clone(),
-                filter: self.filter,
-                indices,
-            });
-        }
-
-        &self
-            .filtered_cache
+        let indexed_rows = &self
+            .indexed_cache
             .as_ref()
-            .expect("filtered cache populated above")
-            .indices
+            .expect("indexed cache populated above")
+            .rows;
+
+        let mode = self.mode;
+        let filter = self.filter;
+
+        self.filtered_cache
+            .get_or_compute(key, &self.query, |tokens| {
+                (
+                    filter_history_rows(mode, filter, indexed_rows, tokens, cx),
+                    (),
+                )
+            })
+            .0
     }
 
     pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {
@@ -575,7 +543,7 @@ impl WorkspaceHistoryDialog {
     }
 
     fn render_project_history_row(
-        &self,
+        overlays: &Entity<ShellOverlayState>,
         record: &ChatRecord,
         indexed: &IndexedHistoryRow,
         current_ms: u64,
@@ -609,7 +577,7 @@ impl WorkspaceHistoryDialog {
         let chat_id_row = record.chat_id.clone();
         let chat_id_btn = record.chat_id.clone();
         let chat_id_del = record.chat_id.clone();
-        let overlays_del = self.overlays.clone();
+        let overlays_del = overlays.clone();
         let mut title_row = h_stack(6.0).min_w_0();
 
         if record.parent_chat_id.is_some() {
@@ -720,7 +688,6 @@ impl WorkspaceHistoryDialog {
     }
 
     fn render_resume_session_row(
-        &self,
         index: usize,
         is_selected: bool,
         record: &ChatRecord,
@@ -810,19 +777,25 @@ impl Render for WorkspaceHistoryDialog {
         let workspace_name =
             resolve_workspace_name(self.store.read(cx), self.workspace_id.as_ref());
 
-        self.ensure_filtered_indices(cx);
-
-        let filtered_indices = &self
-            .filtered_cache
-            .as_ref()
-            .expect("filtered cache populated above")
-            .indices;
+        let filter_key = self.ensure_indexed_rows(cx);
 
         let indexed_rows = &self
             .indexed_cache
             .as_ref()
             .expect("indexed cache populated above")
             .rows;
+
+        let mode = self.mode;
+        let filter = self.filter;
+
+        let (filtered_indices, ()) =
+            self.filtered_cache
+                .get_or_compute(filter_key, &self.query, |tokens| {
+                    (
+                        filter_history_rows(mode, filter, indexed_rows, tokens, cx),
+                        (),
+                    )
+                });
 
         let selected_index = self
             .selected_index
@@ -857,10 +830,14 @@ impl Render for WorkspaceHistoryDialog {
                 let indexed = &indexed_rows[record_idx];
 
                 let row = match self.mode {
-                    HistoryDialogMode::ProjectHistory => {
-                        self.render_project_history_row(record, indexed, current_ms, cx)
-                    }
-                    HistoryDialogMode::ResumeSession => self.render_resume_session_row(
+                    HistoryDialogMode::ProjectHistory => Self::render_project_history_row(
+                        &self.overlays,
+                        record,
+                        indexed,
+                        current_ms,
+                        cx,
+                    ),
+                    HistoryDialogMode::ResumeSession => Self::render_resume_session_row(
                         index,
                         index == selected_index,
                         record,

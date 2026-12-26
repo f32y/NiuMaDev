@@ -132,13 +132,6 @@ pub(super) fn contrast_from_preference(pref: ThemeContrastPreference) -> ThemeCo
     }
 }
 
-pub(super) fn contrast_to_preference(contrast: ThemeContrast) -> ThemeContrastPreference {
-    match contrast {
-        ThemeContrast::Default => ThemeContrastPreference::Default,
-        ThemeContrast::Strong => ThemeContrastPreference::Strong,
-    }
-}
-
 /// Parses a POSIX or BCP-47 locale tag into a supported UI locale.
 pub fn parse_locale_tag(raw: &str) -> ResolvedLocale {
     let trimmed = raw.trim().trim_matches(|ch| matches!(ch, '"' | '\'' | ','));

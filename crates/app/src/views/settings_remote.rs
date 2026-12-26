@@ -20,13 +20,15 @@ use nmd_remote_core::protocol::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone,
+    TextInputView, UiSize, UiTone,
 };
 use qrcode::{Color, QrCode};
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{OverlayToastExt, observe_section_theme_and_locale};
+use super::settings_helpers::{
+    OverlayToastExt, observe_settings_section, rounded_text_input, toggle_setting_row,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 
@@ -88,32 +90,20 @@ impl RemoteSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let device_name_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
-        let lan_port_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
+        let device_name_input = rounded_text_input("", "", cx);
+        let lan_port_input = rounded_text_input("", "", cx);
+        let lan_wss_input =
+            rounded_text_input(tr!(cx, "settings.remote_lan_wss_urls_placeholder"), "", cx);
+        let web_app_url_input =
+            rounded_text_input(tr!(cx, "settings.remote_web_app_url_placeholder"), "", cx);
+        let relay_url_input =
+            rounded_text_input(tr!(cx, "settings.remote_relay_url_placeholder"), "", cx);
 
-        let lan_wss_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "settings.remote_lan_wss_urls_placeholder"))
-        });
-
-        let web_app_url_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "settings.remote_web_app_url_placeholder"))
-        });
-
-        let relay_url_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "settings.remote_relay_url_placeholder"))
-        });
-
-        let relay_fallback_url_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(tr!(cx, "settings.remote_relay_fallback_url_placeholder"))
-        });
+        let relay_fallback_url_input = rounded_text_input(
+            tr!(cx, "settings.remote_relay_fallback_url_placeholder"),
+            "",
+            cx,
+        );
 
         let relay_key_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -122,29 +112,13 @@ impl RemoteSettingsPanel {
                 .placeholder(tr!(cx, "settings.remote_relay_key_placeholder"))
         });
 
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(super::settings_dialog::SettingsSection::Remote)
-            {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            this.refresh_status(cx);
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Remote, cx);
+        let subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Remote,
+            cx,
+            |this, _store, cx| this.refresh_status(cx),
+        );
 
         Self {
             store,
@@ -163,7 +137,7 @@ impl RemoteSettingsPanel {
             busy: false,
             inputs_hydrated: false,
             poll_task: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -232,28 +206,24 @@ impl RemoteSettingsPanel {
             && let Some(ref status) = next
         {
             self.inputs_hydrated = true;
-            let name = status.device_name.clone();
             let port = status.lan_port.to_string();
             let lan_wss = status.lan_wss_urls.join(", ");
-            let web_app_url = status.web_app_url.clone().unwrap_or_default();
-            let relay_url = status.relay.url.clone().unwrap_or_default();
-            let relay_fallback_url = status.relay.fallback_url.clone().unwrap_or_default();
-            let has_key = status.relay.has_access_key;
+            let web_app_url = status.web_app_url.as_deref().unwrap_or("");
+            let relay_url = status.relay.url.as_deref().unwrap_or("");
+            let relay_fallback_url = status.relay.fallback_url.as_deref().unwrap_or("");
 
-            self.device_name_input
-                .update(cx, |input, cx| input.set_value(&name, cx));
-            self.lan_port_input
-                .update(cx, |input, cx| input.set_value(&port, cx));
-            self.lan_wss_input
-                .update(cx, |input, cx| input.set_value(&lan_wss, cx));
-            self.web_app_url_input
-                .update(cx, |input, cx| input.set_value(&web_app_url, cx));
-            self.relay_url_input
-                .update(cx, |input, cx| input.set_value(&relay_url, cx));
-            self.relay_fallback_url_input
-                .update(cx, |input, cx| input.set_value(&relay_fallback_url, cx));
+            for (input, value) in [
+                (&self.device_name_input, status.device_name.as_str()),
+                (&self.lan_port_input, port.as_str()),
+                (&self.lan_wss_input, lan_wss.as_str()),
+                (&self.web_app_url_input, web_app_url),
+                (&self.relay_url_input, relay_url),
+                (&self.relay_fallback_url_input, relay_fallback_url),
+            ] {
+                input.update(cx, |input, cx| input.set_value(value, cx));
+            }
 
-            let key_placeholder = if has_key {
+            let key_placeholder = if status.relay.has_access_key {
                 tr!(cx, "settings.remote_relay_key_saved_placeholder")
             } else {
                 tr!(cx, "settings.remote_relay_key_placeholder")
@@ -290,16 +260,7 @@ impl RemoteSettingsPanel {
                         // update_config returns the status after reconciling transports.
                         this.apply_refreshed_status(Some(status), cx);
                     }
-                    Err(err) => {
-                        this.overlays.update(cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                SharedString::from(err),
-                                None,
-                                cx,
-                            );
-                        });
-                    }
+                    Err(err) => this.overlays.toast_err(err, None, cx),
                 }
 
                 this.notify_if_active(cx);
@@ -433,12 +394,15 @@ impl RemoteSettingsPanel {
         set_field: fn(&mut RemoteHostConfigPatch, bool),
         cx: &Context<Self>,
     ) -> SettingRow {
-        SettingRow::new(title).description(description).control(
-            ToggleSwitch::new(id, checked).on_toggle(cx.listener(
-                move |this, &checked, _window, cx| {
-                    this.patch_remote(|p| set_field(p, checked), cx);
-                },
-            )),
+        toggle_setting_row(
+            id,
+            title,
+            Some(description),
+            checked,
+            None,
+            cx.listener(move |this, &checked, _window, cx| {
+                this.patch_remote(|p| set_field(p, checked), cx);
+            }),
         )
     }
 
@@ -469,15 +433,8 @@ impl RemoteSettingsPanel {
 
     fn copy_text(&self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-
-        self.overlays.update(cx, |overlays, cx| {
-            overlays.push_toast(
-                ToastTone::Success,
-                tr!(cx, "settings.remote_copied"),
-                None,
-                cx,
-            );
-        });
+        let title = tr!(cx, "settings.remote_copied");
+        self.overlays.toast_ok(title, None, cx);
     }
 
     #[cfg(test)]
@@ -702,6 +659,17 @@ impl Render for RemoteSettingsPanel {
                 ),
             );
 
+        let relay_error_row = |label: String| {
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(16.0))
+                .py(px(8.0))
+                .text_size(px(12.0))
+                .text_color(theme.danger)
+                .child(label)
+        };
+
         if let Some(err) = status.relay.last_error {
             let label = if status.relay.fallback_url.is_some() {
                 format!("{}: {err}", tr!(cx, "settings.remote_relay_url"))
@@ -709,31 +677,14 @@ impl Render for RemoteSettingsPanel {
                 err
             };
 
-            relay_group = relay_group.row(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(label),
-            );
+            relay_group = relay_group.row(relay_error_row(label));
         }
 
         if let Some(err) = status.relay.fallback_last_error {
-            let label = format!("{}: {err}", tr!(cx, "settings.remote_relay_fallback_url"));
-
-            relay_group = relay_group.row(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(label),
-            );
+            relay_group = relay_group.row(relay_error_row(format!(
+                "{}: {err}",
+                tr!(cx, "settings.remote_relay_fallback_url")
+            )));
         }
 
         // 4. Pairing QR Code group

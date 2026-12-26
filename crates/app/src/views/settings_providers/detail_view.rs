@@ -10,16 +10,15 @@ use nmd_i18n::tr;
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, ConfirmDialog, Disableable, Divider, Icon, IconButton, IconName,
-    PathInputField, ProviderIcon, ProviderLogo, RailItem, RailSectionLabel, SecretInputField,
-    SegmentOption, SegmentedControl, SelectOption, SettingGroup, SettingRow, StatusDot, ToastTone,
-    ToggleSwitch, UiSize, UiTone,
+    ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
+    ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
+    SelectOption, SettingGroup, SettingRow, StatusDot, ToggleSwitch, UiSize, UiTone,
 };
 
 use super::env_editor::EnvEditorTarget;
 use super::helpers::{
-    build_api_protocol_select_options, custom_api_field_labels, driver_display_label,
-    render_verify_banner, section_block,
+    ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
+    driver_display_label, render_verify_banner, section_block, verify_action_button,
 };
 use super::{
     ACP_ICON_OPTIONS, ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
@@ -27,7 +26,9 @@ use super::{
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_logo;
-use crate::views::settings_helpers::{icon_choice_chip, toggle_setting_row, value_select};
+use crate::views::settings_helpers::{
+    OverlayToastExt, icon_choice_chip, toggle_setting_row, value_select,
+};
 
 impl ProvidersSettingsPanel {
     pub(super) fn render_toolbar_sides(&self, cx: &Context<Self>) -> (AnyElement, AnyElement) {
@@ -38,10 +39,11 @@ impl ProvidersSettingsPanel {
         let enabled_count = providers.iter().filter(|p| p.enabled).count();
 
         let checked_label = match store.providers_last_checked_ms(cx) {
-            Some(ts) => {
-                let rel = format_relative_time(ts, now_ms());
-                tr!(cx, "providers_page.checked_ago", time = rel)
-            }
+            Some(ts) => tr!(
+                cx,
+                "providers_page.checked_ago",
+                time = format_relative_time(ts, now_ms())
+            ),
             None => tr!(cx, "providers_page.checked_never"),
         };
 
@@ -128,20 +130,20 @@ impl ProvidersSettingsPanel {
             let is_default = provider.id == default_id;
             let status_snap = store.provider_status(&provider.id, cx);
 
-            let (dot_tone, status_subtitle) = if !provider.enabled {
-                (UiTone::Neutral, tr!(cx, "providers_page.status_disabled"))
-            } else if self.probing_all && status_snap.is_none() {
-                (UiTone::Neutral, tr!(cx, "providers_page.checking"))
-            } else if let Some(snap) = status_snap {
-                match snap.status {
-                    ProviderStatus::Ready => {
-                        let label = snap
-                            .version
+            let (dot_tone, status_subtitle) = match (provider.enabled, status_snap) {
+                (false, _) => (UiTone::Neutral, tr!(cx, "providers_page.status_disabled")),
+                (true, None) if self.probing_all => {
+                    (UiTone::Neutral, tr!(cx, "providers_page.checking"))
+                }
+                (true, None) => (UiTone::Neutral, tr!(cx, "providers_page.status_unknown")),
+                (true, Some(snap)) => match snap.status {
+                    ProviderStatus::Ready => (
+                        UiTone::Ok,
+                        snap.version
                             .as_ref()
                             .map(|ver| SharedString::from(format!("v{ver}")))
-                            .unwrap_or_else(|| tr!(cx, "providers_page.status_ready"));
-                        (UiTone::Ok, label)
-                    }
+                            .unwrap_or_else(|| tr!(cx, "providers_page.status_ready")),
+                    ),
                     ProviderStatus::NotFound => {
                         (UiTone::Danger, tr!(cx, "providers_page.status_not_found"))
                     }
@@ -151,20 +153,16 @@ impl ProvidersSettingsPanel {
                     ProviderStatus::Disabled => {
                         (UiTone::Neutral, tr!(cx, "providers_page.status_disabled"))
                     }
-                }
-            } else {
-                (UiTone::Neutral, tr!(cx, "providers_page.status_unknown"))
+                },
             };
 
             let logo = resolve_provider_logo(Some(provider.ty()), Some(provider.icon.as_str()));
             let provider_id_select = provider.id.clone();
             let provider_id_toggle = provider.id.clone();
+            let row_debug_id = provider.id.clone();
 
             let mut row = RailItem::new(("provider-rail-row", index), provider.name.clone())
-                .debug_selector({
-                    let id = provider.id.clone();
-                    move || format!("provider-rail-row:{}", id.as_str())
-                })
+                .debug_selector(move || format!("provider-rail-row:{}", row_debug_id.as_str()))
                 .selected(selected)
                 .muted(!provider.enabled)
                 .leading(
@@ -255,25 +253,24 @@ impl ProvidersSettingsPanel {
         };
 
         let theme = cx.theme();
-        let store = self.store.read(cx);
-        let is_default = store.default_provider_id() == &draft.base.id;
+        let is_default = self.store.read(cx).default_provider_id() == &draft.base.id;
         let provider_id = draft.base.id.clone();
-        let provider_name = draft.name_input.read(cx).text().trim().to_string();
+        let typed_name = draft.inputs.name.read(cx).text().trim();
 
-        let display_title = if provider_name.is_empty() {
+        let display_title = if typed_name.is_empty() {
             draft.base.name.clone()
         } else {
-            provider_name
+            typed_name.to_string()
         };
 
         let logo = resolve_provider_logo(Some(draft.base.ty()), Some(draft.base.icon.as_str()));
         let driver_label = driver_display_label(draft.base.ty());
-        let mut left_actions = div().flex().items_center().gap(px(6.0));
+        let mut actions = div().flex().items_center().gap(px(6.0));
 
         if !is_default && draft.base.enabled {
             let id_for_default = provider_id.clone();
 
-            left_actions = left_actions.child(
+            actions = actions.child(
                 Button::new(
                     "provider-set-default",
                     tr!(cx, "providers_page.set_default"),
@@ -286,29 +283,21 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        left_actions = left_actions.child(
-            Button::new(
-                "provider-verify-btn",
-                if draft.verifying {
-                    tr!(cx, "providers_page.verifying")
-                } else {
-                    tr!(cx, "providers_page.verify")
-                },
-            )
-            .size(UiSize::Sm)
-            .secondary()
-            .icon(IconName::Play)
-            .disabled(draft.verifying)
-            .on_click(cx.listener(|this, _event, _window, cx| {
+        actions = actions.child(verify_action_button(
+            "provider-verify-btn",
+            draft.verifying,
+            UiSize::Sm,
+            cx,
+            cx.listener(|this, _event, _window, cx| {
                 this.verify_current_draft(cx);
-            })),
-        );
+            }),
+        ));
+
+        let confirm_id = provider_id.clone();
+        let confirm_name = display_title.clone();
 
         if draft.base.is_builtin {
-            let id_reset = provider_id.clone();
-            let name_reset = display_title.clone();
-
-            left_actions = left_actions.child(
+            actions = actions.child(
                 Button::new(
                     "provider-reset-btn",
                     tr!(cx, "providers_page.reset_default"),
@@ -318,24 +307,21 @@ impl ProvidersSettingsPanel {
                 .icon(IconName::RotateCcw)
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.submodal = Some(ProvidersSubmodal::ConfirmReset {
-                        provider_id: id_reset.clone(),
-                        name: name_reset.clone(),
+                        provider_id: confirm_id.clone(),
+                        name: confirm_name.clone(),
                     });
                     cx.notify();
                 })),
             );
         } else {
-            let id_del = provider_id.clone();
-            let name_del = display_title.clone();
-
-            left_actions = left_actions.child(
+            actions = actions.child(
                 IconButton::new("provider-delete-btn", IconName::Trash)
                     .size(UiSize::Sm)
                     .ghost()
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.submodal = Some(ProvidersSubmodal::ConfirmDelete {
-                            provider_id: id_del.clone(),
-                            name: name_del.clone(),
+                            provider_id: confirm_id.clone(),
+                            name: confirm_name.clone(),
                         });
                         cx.notify();
                     })),
@@ -391,20 +377,19 @@ impl ProvidersSettingsPanel {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(title_row)
-            .child(left_actions);
+            .child(actions);
+
         let mut body = div().flex().flex_col().gap(px(18.0)).w_full().child(header);
 
         if let Some(verify_snap) = &draft.verify_result {
             body = body.child(render_verify_banner(verify_snap, cx));
         }
 
-        body = body
-            .child(self.render_identity_and_runtime_section(draft, cx))
+        body.child(self.render_identity_and_runtime_section(draft, cx))
             .child(self.render_prompt_cache_section(draft, cx))
             .child(self.render_models_section(draft, cx))
-            .child(self.render_env_section(EnvEditorTarget::Provider, cx));
-
-        body.into_any_element()
+            .child(self.render_env_section(EnvEditorTarget::Provider, cx))
+            .into_any_element()
     }
 
     pub(super) fn render_identity_and_runtime_section(
@@ -417,7 +402,7 @@ impl ProvidersSettingsPanel {
         let mut group = SettingGroup::new().row(
             SettingRow::new(tr!(cx, "providers_page.display_name"))
                 .stacked()
-                .control(draft.name_input.clone()),
+                .control(draft.inputs.name.clone()),
         );
 
         if matches!(draft.base.options, ProviderOptions::Acp(_)) {
@@ -454,108 +439,26 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        let binary_label = if matches!(draft.base.options, ProviderOptions::Acp(_)) {
-            tr!(cx, "providers_page.command_label")
-        } else {
-            tr!(cx, "providers_page.binary_path")
-        };
-
-        group = group.row(
-            SettingRow::new(binary_label)
-                .stacked()
-                .control(draft.binary_input.clone()),
-        );
-
-        let dir_label = match &draft.base.options {
-            ProviderOptions::Claude(_) => Some(tr!(cx, "providers_page.config_dir_claude")),
-            ProviderOptions::Codex(_) => Some(tr!(cx, "providers_page.config_dir_codex")),
-            ProviderOptions::Dsh(_) => Some(tr!(cx, "providers_page.config_dir_dsh")),
-            ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => None,
-        };
-
-        if let Some(label) = dir_label {
-            let dir_input_for_browse = draft.dir_input.clone();
-            let prompt_label = label.clone();
-
-            group = group.row(
-                SettingRow::new(label).stacked().control(
-                    PathInputField::new(draft.dir_input.clone())
-                        .browse_icon(IconName::FolderOpen)
-                        .browse_action(
-                            "provider-browse-dir",
-                            tr!(cx, "common.browse"),
-                            false,
-                            cx.listener(move |this, _event, window, cx| {
-                                this.browse_directory_for_input(
-                                    dir_input_for_browse.clone(),
-                                    prompt_label.clone(),
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                ),
-            );
-        }
-
-        let (endpoint_label, api_key_label) = custom_api_field_labels(&draft.base.options, cx);
-
-        group = group.row(
-            SettingRow::new(endpoint_label).stacked().control(
-                div()
-                    .debug_selector(|| "provider-api-endpoint".to_string())
-                    .w_full()
-                    .child(draft.api_endpoint_input.clone()),
-            ),
-        );
-
-        let (protocol_values, protocol_options) =
-            build_api_protocol_select_options(&draft.base.options, cx);
-
-        group = group.row(
-            SettingRow::new(tr!(cx, "providers_page.custom_api_protocol")).control(
-                div()
-                    .debug_selector(|| "provider-api-protocol".to_string())
-                    .child(value_select(
-                        "provider-api-protocol-select",
-                        protocol_values,
-                        protocol_options,
-                        &draft.base.options.custom_api_protocol(),
-                        px(184.0),
-                        cx.listener(|this, &chosen: &Option<ProviderApiProtocol>, _window, cx| {
-                            this.set_draft_api_protocol(chosen, cx);
-                        }),
-                    )),
-            ),
-        );
-
-        let api_key_has_typed = !draft.api_key_input.read(cx).text().is_empty();
-        let api_key_redacted = draft.api_key_redacted;
-        let api_key_revealed = draft.api_key_revealed;
-
         let mut api_key_row =
-            SecretInputField::new(draft.api_key_input.clone()).debug_selector("provider-api-key");
+            SecretInputField::new(draft.inputs.api_key.clone()).debug_selector("provider-api-key");
 
-        if api_key_has_typed {
+        if !draft.inputs.api_key.read(cx).text().is_empty() {
             api_key_row = api_key_row.reveal_toggle(
                 "provider-api-key-reveal",
-                api_key_revealed,
+                draft.api_key_revealed,
                 cx.listener(|this, _event, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft {
                         draft.api_key_revealed = !draft.api_key_revealed;
                         let masked = !draft.api_key_revealed;
-                        let input = draft.api_key_input.clone();
-                        input.update(cx, |view, cx| {
-                            view.set_masked(masked, cx);
-                        });
+                        let input = draft.inputs.api_key.clone();
+                        input.update(cx, |view, cx| view.set_masked(masked, cx));
                         cx.notify();
                     }
                 }),
             );
         }
 
-        if api_key_redacted {
+        if draft.api_key_redacted {
             api_key_row = api_key_row.clear_action(
                 "provider-api-key-clear",
                 tr!(cx, "providers_page.clear_api_key"),
@@ -571,23 +474,37 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        group = group.row(
-            SettingRow::new(api_key_label)
-                .stacked()
-                .control(api_key_row),
+        let dir_input = draft.inputs.dir.clone();
+        let panel_for_dir = cx.entity().clone();
+
+        let runtime_fields = build_provider_runtime_fields(
+            ProviderRuntimeFieldsSpec {
+                mode: RuntimeFieldsMode::Detail,
+                options: &draft.base.options,
+                inputs: &draft.inputs,
+                protocol_value: draft.base.options.custom_api_protocol(),
+                api_key_control: api_key_row.into_any_element(),
+                on_browse_dir: Box::new(move |prompt_label, window, cx| {
+                    panel_for_dir.update(cx, |this, cx| {
+                        this.browse_provider_dir(dir_input.clone(), prompt_label, window, cx);
+                    });
+                }),
+                on_select_protocol: Box::new(cx.listener(
+                    |this, &chosen: &Option<ProviderApiProtocol>, _window, cx| {
+                        this.set_draft_api_protocol(chosen, cx);
+                    },
+                )),
+            },
+            cx,
         );
 
-        let args_label = if matches!(draft.base.options, ProviderOptions::Acp(_)) {
-            tr!(cx, "providers_page.acp_args")
-        } else {
-            tr!(cx, "providers_page.extra_args")
-        };
-
-        group = group.row(
-            SettingRow::new(args_label)
-                .stacked()
-                .control(draft.args_input.clone()),
-        );
+        for field in runtime_fields {
+            let mut row = SettingRow::new(field.label);
+            if !field.inline_in_settings {
+                row = row.stacked();
+            }
+            group = group.row(row.control(field.control));
+        }
 
         let mode_opt = default_mode_option_for_provider(&draft.base);
         let has_native_auto = mode_opt
@@ -597,8 +514,8 @@ impl ProvidersSettingsPanel {
         let has_implicit_default = driver_for_kind(draft.base.ty())
             .implicit_default_mode()
             .is_some();
-        let mut perm_options: Vec<SelectOption> = Vec::new();
-        let mut perm_values: Vec<Option<String>> = Vec::new();
+        let mut perm_options = Vec::new();
+        let mut perm_values = Vec::new();
 
         if !has_native_auto && !has_implicit_default {
             perm_options.push(SelectOption::new("Auto"));
@@ -606,10 +523,9 @@ impl ProvidersSettingsPanel {
         }
 
         for choice in &mode_opt.options {
-            let opt = if let Some(desc) = &choice.description {
-                SelectOption::with_description(choice.name.clone(), desc.clone())
-            } else {
-                SelectOption::new(choice.name.clone())
+            let opt = match &choice.description {
+                Some(desc) => SelectOption::with_description(choice.name.clone(), desc.clone()),
+                None => SelectOption::new(choice.name.clone()),
             };
 
             perm_options.push(opt.warn_highlight(choice.is_elevated_permission));
@@ -673,7 +589,6 @@ impl ProvidersSettingsPanel {
                 if let Some(draft) = &mut this.provider_draft {
                     draft.base.options.set_debug_log(checked);
                     draft.bump_preview_rev();
-
                     this.save_discrete_provider_change(cx);
                 }
             }),
@@ -698,13 +613,8 @@ impl ProvidersSettingsPanel {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 copy_preview.to_string(),
                             ));
-
-                            this.push_toast(
-                                ToastTone::Success,
-                                tr!(cx, "providers_page.toast_command_copied"),
-                                None,
-                                cx,
-                            );
+                            let title = tr!(cx, "providers_page.toast_command_copied");
+                            this.overlays.toast_ok(title, None, cx);
                         })),
                 )
                 .control(
@@ -724,7 +634,12 @@ impl ProvidersSettingsPanel {
                 ),
         );
 
-        section_block(tr!(cx, "providers_page.section_identity"), group, theme)
+        section_block(
+            tr!(cx, "providers_page.section_identity"),
+            None,
+            group,
+            theme,
+        )
     }
 
     pub(super) fn render_prompt_cache_section(
@@ -766,7 +681,7 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        section_block(tr!(cx, "providers_page.section_cache"), group, theme)
+        section_block(tr!(cx, "providers_page.section_cache"), None, group, theme)
     }
 
     pub(super) fn render_submodal(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -815,8 +730,7 @@ impl ProvidersSettingsPanel {
                         .destructive(true)
                         .on_cancel(move |_window, cx| {
                             entity_cancel.update(cx, |this, cx| {
-                                this.submodal = None;
-                                cx.notify();
+                                this.dismiss_active_submodal(cx);
                             });
                         })
                         .on_confirm(move |_window, cx| {

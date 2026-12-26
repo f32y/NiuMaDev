@@ -1,9 +1,8 @@
 //! Model configuration and thought-level policy edit modal.
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::provider::ModelOptionDescriptor;
@@ -12,36 +11,20 @@ use nmd_storage::provider::{
     STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalDialog,
-    ModalFooter, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    TextInputEvent, TextInputView, UiSize,
+    ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
+    Select, SelectAlign, SelectOption, TextInputEvent, TextInputView, UiSize,
 };
 
-use super::helpers::{extract_discovered_thought_levels, replace_slug_in_vec};
+use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
 use super::models_section::ResolvedModelRow;
 use super::{PROVIDERS_SUBMODAL_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal};
+use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelThoughtPolicyMode {
     Inherit,
     Custom,
     Disabled,
-}
-
-impl ModelThoughtPolicyMode {
-    const ALL: [Self; 3] = [Self::Inherit, Self::Custom, Self::Disabled];
-
-    fn index(self) -> usize {
-        match self {
-            Self::Inherit => 0,
-            Self::Custom => 1,
-            Self::Disabled => 2,
-        }
-    }
-
-    fn from_index(index: usize) -> Self {
-        Self::ALL.get(index).copied().unwrap_or(Self::Inherit)
-    }
 }
 
 pub(super) struct ModelEditDialog {
@@ -61,26 +44,30 @@ pub(super) struct ModelEditDialog {
     pub(super) _subs: Vec<Subscription>,
 }
 
+impl ModelEditDialog {
+    fn remove_custom_level_at(&mut self, index: usize) {
+        let removed = self.custom_levels.remove(index);
+        if self.default_level.as_deref() == Some(removed.value.as_str()) {
+            self.default_level = None;
+        }
+    }
+}
+
 impl ProvidersSettingsPanel {
     pub(super) fn open_model_edit_modal(
         &mut self,
         row: Option<&ResolvedModelRow>,
         cx: &mut Context<Self>,
     ) {
-        let name_ph = tr!(cx, "providers_page.custom_model_name");
-        let slug_ph = tr!(cx, "providers_page.custom_model_slug");
-        let value_ph = tr!(cx, "providers_page.thought_custom_value_placeholder");
-        let label_ph = tr!(cx, "providers_page.thought_custom_label_placeholder");
-
         let (editing_slug, is_discovered, preserved_options, name_val, slug_val) = match row {
             Some(existing) => (
                 Some(existing.slug.clone()),
                 existing.is_discovered,
                 existing.options.clone(),
-                existing.name.clone(),
-                existing.slug.clone(),
+                existing.name.as_str(),
+                existing.slug.as_str(),
             ),
-            None => (None, false, None, String::new(), String::new()),
+            None => (None, false, None, "", ""),
         };
 
         let discovered_efforts = extract_discovered_thought_levels(preserved_options.as_deref());
@@ -110,67 +97,54 @@ impl ProvidersSettingsPanel {
             None => (ModelThoughtPolicyMode::Inherit, Vec::new(), None),
         };
 
-        let name_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(name_ph)
-                .value(name_val)
-        });
+        let name_input =
+            rounded_text_input(tr!(cx, "providers_page.custom_model_name"), name_val, cx);
+        let slug_input =
+            rounded_text_input(tr!(cx, "providers_page.custom_model_slug"), slug_val, cx);
 
-        let slug_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(slug_ph)
-                .value(slug_val)
-        });
+        let custom_value_input = rounded_text_input(
+            tr!(cx, "providers_page.thought_custom_value_placeholder"),
+            "",
+            cx,
+        );
 
-        let custom_value_input =
-            cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(value_ph));
-        let custom_label_input =
-            cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(label_ph));
+        let custom_label_input = rounded_text_input(
+            tr!(cx, "providers_page.thought_custom_label_placeholder"),
+            "",
+            cx,
+        );
 
-        let sub_name = cx.subscribe(&name_input, |this, _input, event, cx| match event {
-            TextInputEvent::Changed(_) => cx.notify(),
-            TextInputEvent::Submit(_) => this.save_model_edit_modal(cx),
-            TextInputEvent::Escape => {
-                this.submodal = None;
-                cx.notify();
-            }
-        });
+        let mut subs = Vec::with_capacity(4);
 
-        let sub_slug = cx.subscribe(&slug_input, |this, _input, event, cx| match event {
-            TextInputEvent::Changed(_) => cx.notify(),
-            TextInputEvent::Submit(_) => this.save_model_edit_modal(cx),
-            TextInputEvent::Escape => {
-                this.submodal = None;
-                cx.notify();
-            }
-        });
-
-        let sub_custom_val =
-            cx.subscribe(&custom_value_input, |this, _input, event, cx| match event {
-                TextInputEvent::Changed(_) => {
-                    if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal {
-                        dialog.custom_add_error = None;
-                    }
-                    cx.notify();
-                }
-                TextInputEvent::Submit(_) => this.add_model_edit_custom_level(cx),
-                TextInputEvent::Escape => {
-                    this.submodal = None;
-                    cx.notify();
-                }
-            });
-
-        let sub_custom_label =
-            cx.subscribe(&custom_label_input, |this, _input, event, cx| match event {
+        for input in [&name_input, &slug_input] {
+            subs.push(cx.subscribe(input, |this, _input, event, cx| match event {
                 TextInputEvent::Changed(_) => cx.notify(),
-                TextInputEvent::Submit(_) => this.add_model_edit_custom_level(cx),
+                TextInputEvent::Submit(_) => this.save_model_edit_modal(cx),
                 TextInputEvent::Escape => {
-                    this.submodal = None;
-                    cx.notify();
+                    this.dismiss_active_submodal(cx);
                 }
-            });
+            }));
+        }
+
+        for (input, clear_err) in [(&custom_value_input, true), (&custom_label_input, false)] {
+            subs.push(
+                cx.subscribe(input, move |this, _input, event, cx| match event {
+                    TextInputEvent::Changed(_) => {
+                        if clear_err
+                            && let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal
+                        {
+                            dialog.custom_add_error = None;
+                        }
+
+                        cx.notify();
+                    }
+                    TextInputEvent::Submit(_) => this.add_model_edit_custom_level(cx),
+                    TextInputEvent::Escape => {
+                        this.dismiss_active_submodal(cx);
+                    }
+                }),
+            );
+        }
 
         self.submodal = Some(ProvidersSubmodal::EditModel(Box::new(ModelEditDialog {
             editing_slug,
@@ -186,7 +160,7 @@ impl ProvidersSettingsPanel {
             custom_label_input,
             custom_add_error: None,
             scroll_handle: ScrollHandle::new(),
-            _subs: vec![sub_name, sub_slug, sub_custom_val, sub_custom_label],
+            _subs: subs,
         })));
 
         cx.notify();
@@ -221,84 +195,66 @@ impl ProvidersSettingsPanel {
         });
 
         dialog.custom_add_error = None;
-        dialog.custom_value_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
-        dialog.custom_label_input.update(cx, |input, cx| {
-            input.set_value("", cx);
-        });
+        dialog
+            .custom_value_input
+            .update(cx, |i, cx| i.set_value("", cx));
+        dialog
+            .custom_label_input
+            .update(cx, |i, cx| i.set_value("", cx));
         cx.notify();
     }
 
     pub(super) fn save_model_edit_modal(&mut self, cx: &mut Context<Self>) {
-        let extracted = match &self.submodal {
-            Some(ProvidersSubmodal::EditModel(dialog)) => {
-                let slug = dialog.slug_input.read(cx).text().trim().to_string();
-                let name = dialog.name_input.read(cx).text().trim().to_string();
-
-                let spec = match dialog.thought_mode {
-                    ModelThoughtPolicyMode::Inherit => ModelThoughtLevelSpec {
-                        supported: ModelThoughtLevelsPolicy::Inherit,
-                        default_level: dialog
-                            .default_level
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .map(str::to_string),
-                    },
-                    ModelThoughtPolicyMode::Disabled => ModelThoughtLevelSpec {
-                        supported: ModelThoughtLevelsPolicy::Disabled,
-                        default_level: None,
-                    },
-                    ModelThoughtPolicyMode::Custom => {
-                        if dialog.custom_levels.is_empty() {
-                            return;
-                        }
-
-                        let default_level = dialog
-                            .default_level
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|val| {
-                                !val.is_empty()
-                                    && dialog.custom_levels.iter().any(|level| level.value == *val)
-                            })
-                            .map(str::to_string);
-
-                        ModelThoughtLevelSpec {
-                            supported: ModelThoughtLevelsPolicy::Custom {
-                                levels: dialog.custom_levels.clone(),
-                            },
-                            default_level,
-                        }
-                    }
-                };
-
-                Some((
-                    dialog.editing_slug.clone(),
-                    dialog.is_discovered,
-                    dialog.preserved_options.clone(),
-                    slug,
-                    name,
-                    spec,
-                ))
-            }
-            _ => None,
-        };
-
-        let Some((editing_slug, is_discovered, preserved_options, slug, name, thought_spec)) =
-            extracted
-        else {
+        let Some(ProvidersSubmodal::EditModel(dialog)) = &self.submodal else {
             return;
         };
+
+        let slug = dialog.slug_input.read(cx).text().trim().to_string();
+
         if slug.is_empty() {
             return;
         }
 
+        let name = dialog.name_input.read(cx).text().trim().to_string();
+
+        let trimmed_default = dialog
+            .default_level
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+
+        let thought_spec = match dialog.thought_mode {
+            ModelThoughtPolicyMode::Inherit => ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: trimmed_default.map(str::to_string),
+            },
+            ModelThoughtPolicyMode::Disabled => ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: None,
+            },
+            ModelThoughtPolicyMode::Custom => {
+                if dialog.custom_levels.is_empty() {
+                    return;
+                }
+
+                ModelThoughtLevelSpec {
+                    supported: ModelThoughtLevelsPolicy::Custom {
+                        levels: dialog.custom_levels.clone(),
+                    },
+                    default_level: trimmed_default
+                        .filter(|val| dialog.custom_levels.iter().any(|level| level.value == *val))
+                        .map(str::to_string),
+                }
+            }
+        };
+
+        let editing_slug = dialog.editing_slug.clone();
+        let is_discovered = dialog.is_discovered;
+
         let entry = CustomModelEntry {
             slug: slug.clone(),
             name: (!name.is_empty()).then_some(name),
-            options: preserved_options,
+            options: dialog.preserved_options.clone(),
         };
 
         if let Some(draft) = &mut self.provider_draft {
@@ -350,47 +306,54 @@ impl ProvidersSettingsPanel {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let is_editing = dialog.editing_slug.is_some();
         let slug_valid = !dialog.slug_input.read(cx).text().trim().is_empty();
         let custom_levels_valid = dialog.thought_mode != ModelThoughtPolicyMode::Custom
             || !dialog.custom_levels.is_empty();
         let can_save = slug_valid && custom_levels_valid;
-        let entity_close = cx.entity().clone();
 
-        let title = if is_editing {
+        let title = if dialog.editing_slug.is_some() {
             tr!(cx, "providers_page.edit_model_title")
         } else {
             tr!(cx, "providers_page.add_custom_model")
         };
 
-        let policy_control = SegmentedControl::new(
+        let panel_for_policy = cx.entity().clone();
+
+        let policy_control = enum_segmented_control(
             "edit-model-thought-policy",
-            vec![
-                SegmentOption::text(tr!(cx, "providers_page.thought_policy_inherit")),
-                SegmentOption::text(tr!(cx, "providers_page.thought_policy_custom")),
-                SegmentOption::text(tr!(cx, "providers_page.thought_policy_disabled")),
+            &[
+                (
+                    ModelThoughtPolicyMode::Inherit,
+                    tr!(cx, "providers_page.thought_policy_inherit"),
+                ),
+                (
+                    ModelThoughtPolicyMode::Custom,
+                    tr!(cx, "providers_page.thought_policy_custom"),
+                ),
+                (
+                    ModelThoughtPolicyMode::Disabled,
+                    tr!(cx, "providers_page.thought_policy_disabled"),
+                ),
             ],
-            dialog.thought_mode.index(),
-        )
-        .on_select(cx.listener(|this, &idx: &usize, _window, cx| {
-            if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal {
-                let next_mode = ModelThoughtPolicyMode::from_index(idx);
+            dialog.thought_mode,
+            move |next_mode, _window, cx| {
+                panel_for_policy.update(cx, |this, cx| {
+                    if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal {
+                        dialog.thought_mode = next_mode;
+                        dialog.custom_add_error = None;
 
-                if dialog.thought_mode != next_mode {
-                    dialog.thought_mode = next_mode;
-                    dialog.custom_add_error = None;
+                        if next_mode == ModelThoughtPolicyMode::Custom
+                            && dialog.custom_levels.is_empty()
+                            && !dialog.discovered_efforts.is_empty()
+                        {
+                            dialog.custom_levels = dialog.discovered_efforts.clone();
+                        }
 
-                    if next_mode == ModelThoughtPolicyMode::Custom
-                        && dialog.custom_levels.is_empty()
-                        && !dialog.discovered_efforts.is_empty()
-                    {
-                        dialog.custom_levels = dialog.discovered_efforts.clone();
+                        cx.notify();
                     }
-
-                    cx.notify();
-                }
-            }
-        }));
+                });
+            },
+        );
 
         let mut thought_section = div().flex().flex_col().gap(px(8.0)).w_full().child(
             div()
@@ -411,18 +374,12 @@ impl ProvidersSettingsPanel {
         match dialog.thought_mode {
             ModelThoughtPolicyMode::Inherit => {
                 if dialog.discovered_efforts.is_empty() {
-                    thought_section = thought_section.child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_canvas)
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "providers_page.thought_inherit_empty")),
-                    );
+                    thought_section = thought_section.child(note_box(
+                        tr!(cx, "providers_page.thought_inherit_empty"),
+                        true,
+                        false,
+                        theme,
+                    ));
                 } else {
                     let mut chips = div().flex().flex_wrap().gap(px(6.0)).w_full();
 
@@ -445,27 +402,14 @@ impl ProvidersSettingsPanel {
                 }
             }
             ModelThoughtPolicyMode::Disabled => {
-                thought_section = thought_section.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .bg(theme.bg_canvas)
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "providers_page.thought_disabled_hint")),
-                );
+                thought_section = thought_section.child(note_box(
+                    tr!(cx, "providers_page.thought_disabled_hint"),
+                    true,
+                    false,
+                    theme,
+                ));
             }
             ModelThoughtPolicyMode::Custom => {
-                let mut quick_row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .w_full();
-
                 let mut std_chips = div().flex().flex_wrap().gap(px(5.0)).flex_1();
 
                 for std_level in STANDARD_THOUGHT_LEVELS {
@@ -516,15 +460,7 @@ impl ProvidersSettingsPanel {
                                         .iter()
                                         .position(|item| item.value.eq_ignore_ascii_case(&val_str))
                                     {
-                                        let removed = dialog.custom_levels.remove(pos);
-
-                                        if dialog
-                                            .default_level
-                                            .as_deref()
-                                            .is_some_and(|def| def == removed.value)
-                                        {
-                                            dialog.default_level = None;
-                                        }
+                                        dialog.remove_custom_level_at(pos);
                                     } else {
                                         dialog.custom_levels.push(ThoughtLevelOption {
                                             value: val_str.clone(),
@@ -541,7 +477,13 @@ impl ProvidersSettingsPanel {
                     );
                 }
 
-                quick_row = quick_row.child(std_chips);
+                let mut quick_row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .w_full()
+                    .child(std_chips);
 
                 if !dialog.discovered_efforts.is_empty() {
                     quick_row = quick_row.child(
@@ -599,6 +541,7 @@ impl ProvidersSettingsPanel {
                             },
                         )),
                     );
+
                 thought_section = thought_section.child(quick_row).child(add_row);
 
                 if let Some(error_msg) = &dialog.custom_add_error {
@@ -611,18 +554,12 @@ impl ProvidersSettingsPanel {
                 }
 
                 if dialog.custom_levels.is_empty() {
-                    thought_section = thought_section.child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .bg(theme.bg_canvas)
-                            .text_size(px(11.5))
-                            .text_color(theme.danger)
-                            .child(tr!(cx, "providers_page.thought_custom_empty")),
-                    );
+                    thought_section = thought_section.child(note_box(
+                        tr!(cx, "providers_page.thought_custom_empty"),
+                        true,
+                        true,
+                        theme,
+                    ));
                 } else {
                     let total = dialog.custom_levels.len();
 
@@ -637,6 +574,23 @@ impl ProvidersSettingsPanel {
                         .overflow_hidden();
 
                     for (idx, level) in dialog.custom_levels.iter().enumerate() {
+                        let swap_btn =
+                            |id: String, icon: IconName, disabled: bool, other_idx: usize| {
+                                IconButton::new(SharedString::from(id), icon)
+                                    .size(UiSize::Xs)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        if let Some(ProvidersSubmodal::EditModel(dialog)) =
+                                            &mut this.submodal
+                                            && idx < dialog.custom_levels.len()
+                                            && other_idx < dialog.custom_levels.len()
+                                        {
+                                            dialog.custom_levels.swap(idx, other_idx);
+                                            cx.notify();
+                                        }
+                                    }))
+                            };
+
                         let mut row = div()
                             .flex()
                             .items_center()
@@ -644,13 +598,7 @@ impl ProvidersSettingsPanel {
                             .gap(px(8.0))
                             .px(px(10.0))
                             .py(px(6.0))
-                            .w_full();
-
-                        if idx > 0 {
-                            row = row.border_t_1().border_color(theme.border_subtle);
-                        }
-
-                        row = row
+                            .w_full()
                             .child(
                                 div()
                                     .flex()
@@ -683,45 +631,18 @@ impl ProvidersSettingsPanel {
                                     .items_center()
                                     .gap(px(2.0))
                                     .flex_shrink_0()
-                                    .child(
-                                        IconButton::new(
-                                            SharedString::from(format!("effort-up-{idx}")),
-                                            IconName::ChevronUp,
-                                        )
-                                        .size(UiSize::Xs)
-                                        .disabled(idx == 0)
-                                        .on_click(
-                                            cx.listener(move |this, _event, _window, cx| {
-                                                if let Some(ProvidersSubmodal::EditModel(dialog)) =
-                                                    &mut this.submodal
-                                                    && idx > 0
-                                                    && idx < dialog.custom_levels.len()
-                                                {
-                                                    dialog.custom_levels.swap(idx, idx - 1);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        IconButton::new(
-                                            SharedString::from(format!("effort-down-{idx}")),
-                                            IconName::ChevronDown,
-                                        )
-                                        .size(UiSize::Xs)
-                                        .disabled(idx + 1 >= total)
-                                        .on_click(
-                                            cx.listener(move |this, _event, _window, cx| {
-                                                if let Some(ProvidersSubmodal::EditModel(dialog)) =
-                                                    &mut this.submodal
-                                                    && idx + 1 < dialog.custom_levels.len()
-                                                {
-                                                    dialog.custom_levels.swap(idx, idx + 1);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
+                                    .child(swap_btn(
+                                        format!("effort-up-{idx}"),
+                                        IconName::ChevronUp,
+                                        idx == 0,
+                                        idx.saturating_sub(1),
+                                    ))
+                                    .child(swap_btn(
+                                        format!("effort-down-{idx}"),
+                                        IconName::ChevronDown,
+                                        idx + 1 >= total,
+                                        idx + 1,
+                                    ))
                                     .child(
                                         IconButton::new(
                                             SharedString::from(format!("effort-rm-{idx}")),
@@ -734,22 +655,17 @@ impl ProvidersSettingsPanel {
                                                     &mut this.submodal
                                                     && idx < dialog.custom_levels.len()
                                                 {
-                                                    let removed = dialog.custom_levels.remove(idx);
-
-                                                    if dialog
-                                                        .default_level
-                                                        .as_deref()
-                                                        .is_some_and(|def| def == removed.value)
-                                                    {
-                                                        dialog.default_level = None;
-                                                    }
-
+                                                    dialog.remove_custom_level_at(idx);
                                                     cx.notify();
                                                 }
                                             }),
                                         ),
                                     ),
                             );
+
+                        if idx > 0 {
+                            row = row.border_t_1().border_color(theme.border_subtle);
+                        }
 
                         list = list.child(row);
                     }
@@ -788,20 +704,17 @@ impl ProvidersSettingsPanel {
 
             let candidate_levels: Vec<ThoughtLevelOption> = match dialog.thought_mode {
                 ModelThoughtPolicyMode::Custom => dialog.custom_levels.clone(),
-                ModelThoughtPolicyMode::Inherit => {
-                    if !dialog.discovered_efforts.is_empty() {
-                        dialog.discovered_efforts.clone()
-                    } else {
-                        STANDARD_THOUGHT_LEVELS
-                            .iter()
-                            .map(|item| ThoughtLevelOption {
-                                value: item.value.to_string(),
-                                label: Some(item.label.to_string()),
-                                description: None,
-                            })
-                            .collect()
-                    }
+                ModelThoughtPolicyMode::Inherit if !dialog.discovered_efforts.is_empty() => {
+                    dialog.discovered_efforts.clone()
                 }
+                ModelThoughtPolicyMode::Inherit => STANDARD_THOUGHT_LEVELS
+                    .iter()
+                    .map(|item| ThoughtLevelOption {
+                        value: item.value.to_string(),
+                        label: Some(item.label.to_string()),
+                        description: None,
+                    })
+                    .collect(),
                 ModelThoughtPolicyMode::Disabled => Vec::new(),
             };
 
@@ -820,68 +733,32 @@ impl ProvidersSettingsPanel {
                 default_options.push(SelectOption::new(format_thought_level_label(saved_default)));
             }
 
-            let selected_default_idx = dialog
-                .default_level
-                .as_deref()
-                .and_then(|target| {
-                    default_values
-                        .iter()
-                        .position(|val| val.as_deref() == Some(target))
-                })
-                .unwrap_or(0);
-
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .w_full()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "providers_page.model_default_effort_label")),
-                    )
-                    .child(
-                        Select::auto(
-                            "edit-model-default-effort",
-                            default_options,
-                            selected_default_idx,
-                        )
-                        .align(SelectAlign::Left)
-                        .min_width(px(220.0))
-                        .priority(PROVIDERS_SUBMODAL_PRIORITY + 5)
-                        .on_select(cx.listener(
-                            move |this, &idx: &usize, _window, cx| {
-                                if let Some(ProvidersSubmodal::EditModel(dialog)) =
-                                    &mut this.submodal
-                                {
-                                    let next = default_values.get(idx).cloned().flatten();
-                                    if dialog.default_level != next {
-                                        dialog.default_level = next;
-                                        cx.notify();
-                                    }
-                                }
-                            },
-                        )),
-                    ),
-            );
+            body = body.child(FormField::new(
+                tr!(cx, "providers_page.model_default_effort_label"),
+                Select::for_value(
+                    "edit-model-default-effort",
+                    default_values,
+                    default_options,
+                    &dialog.default_level,
+                    cx.listener(|this, next: &Option<String>, _window, cx| {
+                        if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal
+                            && dialog.default_level != *next
+                        {
+                            dialog.default_level = next.clone();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .align(SelectAlign::Left)
+                .min_width(px(220.0))
+                .priority(PROVIDERS_SUBMODAL_PRIORITY + 5),
+            ));
         }
 
-        ModalDialog::new("edit-model-modal")
-            .width(px(540.0))
-            .priority(PROVIDERS_SUBMODAL_PRIORITY)
-            .title(title)
+        self.submodal_dialog("edit-model-modal", px(540.0), title, cx)
             .body(body)
             .footer(ModalFooter::new(
-                Button::new("edit-model-cancel", tr!(cx, "common.cancel"))
-                    .size(UiSize::Md)
-                    .ghost()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.submodal = None;
-                        cx.notify();
-                    })),
+                self.submodal_cancel_button("edit-model-cancel", cx),
                 Button::new("edit-model-save", tr!(cx, "common.save"))
                     .size(UiSize::Md)
                     .primary()
@@ -890,12 +767,6 @@ impl ProvidersSettingsPanel {
                         this.save_model_edit_modal(cx);
                     })),
             ))
-            .on_close(move |_window, cx| {
-                entity_close.update(cx, |this, cx| {
-                    this.submodal = None;
-                    cx.notify();
-                });
-            })
             .into_any_element()
     }
 }

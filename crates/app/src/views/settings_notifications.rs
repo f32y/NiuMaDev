@@ -3,10 +3,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window,
-    div, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use nmd_i18n::tr;
+use nmd_i18n::{tr, translate_in_app};
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::remote::{
     DEFAULT_QUIET_HOURS_END_MINUTE, DEFAULT_QUIET_HOURS_START_MINUTE, MINUTES_PER_DAY,
@@ -23,7 +22,7 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{PrefsBinder, observe_section_theme_and_locale};
+use super::settings_helpers::{PrefsBinder, ValidatedInputSlot, observe_settings_section};
 use crate::app_state::AppState;
 
 pub(super) enum NotificationsPanelEvent {
@@ -78,13 +77,6 @@ impl QuietTimeSlot {
     }
 }
 
-struct QuietTimeSlotState {
-    input: Entity<TextInputView>,
-    blur_sub: Option<Subscription>,
-    last_synced: u16,
-    invalid: bool,
-}
-
 const WEEKDAY_KEYS: [(u8, &str, &str); 7] = [
     (
         0,
@@ -130,8 +122,7 @@ pub(crate) struct NotificationsSettingsPanel {
     local_timezone: String,
     local_timezone_loaded: bool,
     remote_status: Option<RemoteHostStatus>,
-    last_settings_revision: u64,
-    time_slots: [QuietTimeSlotState; 2],
+    time_slots: [ValidatedInputSlot<u16>; 2],
     pending_restore_focus: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -163,36 +154,16 @@ impl NotificationsSettingsPanel {
                     .value(format_time_of_day(initial))
             });
 
-            QuietTimeSlotState {
-                input,
-                blur_sub: None,
-                last_synced: initial,
-                invalid: false,
-            }
+            ValidatedInputSlot::new(input, initial)
         });
 
-        let last_settings_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, |this, store, cx| {
-            if !this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(SettingsSection::Notifications)
-            {
-                return;
-            }
-
-            let settings_rev = store.read(cx).settings_revision();
-
-            if settings_rev == this.last_settings_revision {
-                return;
-            }
-
-            this.last_settings_revision = settings_rev;
-            this.sync_time_inputs_from_store(cx);
-            cx.notify();
-        });
-        let mut subscriptions = vec![store_sub];
+        let mut subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Notifications,
+            cx,
+            |this, _store, cx| this.sync_time_inputs_from_store(cx),
+        );
 
         for slot in QuietTimeSlot::ALL {
             subscriptions.push(cx.subscribe(
@@ -211,12 +182,6 @@ impl NotificationsSettingsPanel {
             ));
         }
 
-        subscriptions.extend(observe_section_theme_and_locale(
-            &overlays,
-            SettingsSection::Notifications,
-            cx,
-        ));
-
         Self {
             store,
             overlays,
@@ -224,7 +189,6 @@ impl NotificationsSettingsPanel {
             local_timezone: String::new(),
             local_timezone_loaded: false,
             remote_status: None,
-            last_settings_revision,
             time_slots,
             pending_restore_focus: false,
             _subscriptions: subscriptions,
@@ -232,7 +196,6 @@ impl NotificationsSettingsPanel {
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.last_settings_revision = self.store.read(cx).settings_revision();
         self.sync_time_inputs_from_store(cx);
         self.refresh_remote_status(cx);
         self.ensure_local_timezone_loaded(cx);
@@ -297,28 +260,22 @@ impl NotificationsSettingsPanel {
         .detach();
     }
 
-    fn sync_time_inputs_from_store(&mut self, cx: &mut Context<Self>) {
-        let quiet_hours = self
-            .store
+    fn quiet_hours(&self, cx: &App) -> MobilePushQuietHours {
+        self.store
             .read(cx)
             .preferences()
-            .notify_mobile_push_quiet_hours;
+            .notify_mobile_push_quiet_hours
+    }
+
+    fn sync_time_inputs_from_store(&mut self, cx: &mut Context<Self>) {
+        let quiet_hours = self.quiet_hours(cx);
 
         for slot in QuietTimeSlot::ALL {
-            let target = slot.read_minute(quiet_hours);
-            let state = &mut self.time_slots[slot.index()];
-
-            if state.last_synced != target {
-                state.last_synced = target;
-                state.invalid = false;
-                let expected = format_time_of_day(target);
-
-                if state.input.read(cx).text().trim() != expected {
-                    state
-                        .input
-                        .update(cx, |input, cx| input.set_value(&expected, cx));
-                }
-            }
+            self.time_slots[slot.index()].sync_from_saved(
+                slot.read_minute(quiet_hours),
+                format_time_of_day,
+                cx,
+            );
         }
     }
 
@@ -328,95 +285,56 @@ impl NotificationsSettingsPanel {
         raw: &str,
         cx: &mut Context<Self>,
     ) {
+        let state = &mut self.time_slots[slot.index()];
+
         if let Some(minute) = parse_time_of_day(raw) {
-            let state = &mut self.time_slots[slot.index()];
-            let cleared_invalid = state.invalid;
-            state.invalid = false;
+            let cleared_invalid = state.clear_invalid();
             state.last_synced = minute;
             self.patch_quiet_hours(slot.patch_minute(minute), cx);
 
             if cleared_invalid {
                 cx.notify();
             }
-        } else {
-            let state = &mut self.time_slots[slot.index()];
-            if !state.invalid {
-                state.invalid = true;
-                cx.notify();
-            }
+        } else if !state.invalid {
+            state.invalid = true;
+            cx.notify();
         }
     }
 
     fn commit_time_input(&mut self, slot: QuietTimeSlot, cx: &mut Context<Self>) {
-        let current = slot.read_minute(
-            self.store
-                .read(cx)
-                .preferences()
-                .notify_mobile_push_quiet_hours,
-        );
-
-        let raw = self.time_slots[slot.index()]
-            .input
-            .read(cx)
-            .text()
-            .to_string();
-        let target = parse_time_of_day(&raw).unwrap_or(current);
+        let current = slot.read_minute(self.quiet_hours(cx));
         let state = &mut self.time_slots[slot.index()];
-        let cleared_invalid = state.invalid;
-        state.invalid = false;
-        state.last_synced = target;
-        let normalized = format_time_of_day(target);
+        let was_invalid = state.invalid;
 
-        if state.input.read(cx).text() != normalized {
-            state
-                .input
-                .update(cx, |input, cx| input.set_value(&normalized, cx));
-        }
+        let target = state
+            .commit(
+                |raw| Some(parse_time_of_day(raw).unwrap_or(current)),
+                format_time_of_day,
+                cx,
+            )
+            .unwrap_or(current);
 
         if target != current {
             self.patch_quiet_hours(slot.patch_minute(target), cx);
-        } else if cleared_invalid {
+        } else if was_invalid {
             cx.notify();
         }
     }
 
     fn revert_time_input(&mut self, slot: QuietTimeSlot, cx: &mut Context<Self>) {
-        let current = slot.read_minute(
-            self.store
-                .read(cx)
-                .preferences()
-                .notify_mobile_push_quiet_hours,
-        );
-
+        let current = slot.read_minute(self.quiet_hours(cx));
         let state = &mut self.time_slots[slot.index()];
-        state.invalid = false;
-        state.last_synced = current;
-        let formatted = format_time_of_day(current);
-
-        if state.input.read(cx).text() != formatted {
-            state
-                .input
-                .update(cx, |input, cx| input.set_value(&formatted, cx));
-        }
+        state.invalid = true;
+        state.sync_from_saved(current, format_time_of_day, cx);
     }
 
     fn step_time_slot(&mut self, slot: QuietTimeSlot, delta_minutes: i32, cx: &mut Context<Self>) {
-        let current = slot.read_minute(
-            self.store
-                .read(cx)
-                .preferences()
-                .notify_mobile_push_quiet_hours,
-        );
+        let current = slot.read_minute(self.quiet_hours(cx));
         let next =
             ((i32::from(current) + delta_minutes).rem_euclid(i32::from(MINUTES_PER_DAY))) as u16;
         let state = &mut self.time_slots[slot.index()];
-        state.invalid = false;
-        state.last_synced = next;
-
-        let formatted = format_time_of_day(next);
-        state
-            .input
-            .update(cx, |input, cx| input.set_value(&formatted, cx));
+        state.invalid = true;
+        state.sync_from_saved(next, format_time_of_day, cx);
         self.patch_quiet_hours(slot.patch_minute(next), cx);
     }
 
@@ -485,16 +403,11 @@ impl NotificationsSettingsPanel {
 impl Render for NotificationsSettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for slot in QuietTimeSlot::ALL {
-            if self.time_slots[slot.index()].blur_sub.is_none() {
-                let input_focus = self.time_slots[slot.index()]
-                    .input
-                    .read(cx)
-                    .focus_handle(cx);
-                self.time_slots[slot.index()].blur_sub =
-                    Some(cx.on_blur(&input_focus, window, move |this, _window, cx| {
-                        this.commit_time_input(slot, cx);
-                    }));
-            }
+            self.time_slots[slot.index()].ensure_blur_subscription(
+                window,
+                cx,
+                move |this, _window, cx| this.commit_time_input(slot, cx),
+            );
         }
 
         if self.pending_restore_focus {
@@ -735,76 +648,46 @@ impl Render for NotificationsSettingsPanel {
                 tr!(cx, "settings.notify_mobile_push_quiet_hours_days_desc")
             };
 
-            let presets = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    Button::new(
-                        "settings-notify-quiet-preset-all",
-                        tr!(
-                            cx,
-                            "settings.notify_mobile_push_quiet_hours_preset_every_day"
-                        ),
-                    )
-                    .size(UiSize::Xs)
-                    .selected(quiet_hours.weekdays == QUIET_HOURS_WEEKDAYS_ALL)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.patch_quiet_hours(
-                            MobilePushQuietHoursPatch {
-                                weekdays: Some(QUIET_HOURS_WEEKDAYS_ALL),
-                                ..MobilePushQuietHoursPatch::default()
-                            },
-                            cx,
-                        );
-                    })),
-                )
-                .child(
-                    Button::new(
-                        "settings-notify-quiet-preset-workdays",
-                        tr!(
-                            cx,
-                            "settings.notify_mobile_push_quiet_hours_preset_workdays"
-                        ),
-                    )
-                    .size(UiSize::Xs)
-                    .selected(quiet_hours.weekdays == QUIET_HOURS_WEEKDAYS_WORKDAYS)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.patch_quiet_hours(
-                            MobilePushQuietHoursPatch {
-                                weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
-                                ..MobilePushQuietHoursPatch::default()
-                            },
-                            cx,
-                        );
-                    })),
-                )
-                .child(
-                    Button::new(
-                        "settings-notify-quiet-preset-weekends",
-                        tr!(
-                            cx,
-                            "settings.notify_mobile_push_quiet_hours_preset_weekends"
-                        ),
-                    )
-                    .size(UiSize::Xs)
-                    .selected(quiet_hours.weekdays == QUIET_HOURS_WEEKDAYS_WEEKENDS)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.patch_quiet_hours(
-                            MobilePushQuietHoursPatch {
-                                weekdays: Some(QUIET_HOURS_WEEKDAYS_WEEKENDS),
-                                ..MobilePushQuietHoursPatch::default()
-                            },
-                            cx,
-                        );
-                    })),
+            let mut presets = div().flex().items_center().gap(px(6.0));
+
+            for (id, label_key, mask) in [
+                (
+                    "settings-notify-quiet-preset-all",
+                    "settings.notify_mobile_push_quiet_hours_preset_every_day",
+                    QUIET_HOURS_WEEKDAYS_ALL,
+                ),
+                (
+                    "settings-notify-quiet-preset-workdays",
+                    "settings.notify_mobile_push_quiet_hours_preset_workdays",
+                    QUIET_HOURS_WEEKDAYS_WORKDAYS,
+                ),
+                (
+                    "settings-notify-quiet-preset-weekends",
+                    "settings.notify_mobile_push_quiet_hours_preset_weekends",
+                    QUIET_HOURS_WEEKDAYS_WEEKENDS,
+                ),
+            ] {
+                presets = presets.child(
+                    Button::new(id, translate_in_app(cx, label_key))
+                        .size(UiSize::Xs)
+                        .selected(quiet_hours.weekdays == mask)
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.patch_quiet_hours(
+                                MobilePushQuietHoursPatch {
+                                    weekdays: Some(mask),
+                                    ..MobilePushQuietHoursPatch::default()
+                                },
+                                cx,
+                            );
+                        })),
                 );
+            }
 
             let mut weekday_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
 
             for (day_idx, btn_id, label_key) in WEEKDAY_KEYS {
                 let active = quiet_hours.has_weekday(day_idx);
-                let label: SharedString = nmd_i18n::translate_in_app(cx, label_key);
+                let label = translate_in_app(cx, label_key);
 
                 weekday_pills = weekday_pills.child(
                     Button::new(btn_id, label)

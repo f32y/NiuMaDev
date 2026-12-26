@@ -1,7 +1,7 @@
 //! Typography and chat width settings section (font pickers, font sizes, antialiasing, width).
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div, px,
 };
@@ -23,7 +23,7 @@ use nmd_ui::{
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{enum_segmented_control, observe_section_theme_and_locale};
+use super::super::settings_helpers::{PrefsBinder, ValidatedInputSlot, observe_settings_section};
 use super::APPEARANCE_SELECT_PRIORITY;
 use crate::app_state::AppState;
 
@@ -149,17 +149,10 @@ impl FontSizeSlot {
     }
 }
 
-struct FontSizeSlotState {
-    input: Entity<TextInputView>,
-    blur_sub: Option<Subscription>,
-    last_synced: f32,
-}
-
 pub(super) struct TypographySection {
     store: Entity<AppState>,
-    overlays: Entity<ShellOverlayState>,
     focus_handle: FocusHandle,
-    font_sizes: [FontSizeSlotState; 2],
+    font_sizes: [ValidatedInputSlot<f32>; 2],
     pending_restore_focus: bool,
     fonts: [FontSlotState; 3],
     _subscriptions: Vec<Subscription>,
@@ -184,7 +177,7 @@ impl TypographySection {
             )
         };
 
-        let font_sizes: [FontSizeSlotState; 2] = FontSizeSlot::ALL.map(|slot| {
+        let font_sizes: [ValidatedInputSlot<f32>; 2] = FontSizeSlot::ALL.map(|slot| {
             let initial = initial_sizes[slot.index()];
             let (_, _, _, default) = slot.bounds();
 
@@ -197,11 +190,7 @@ impl TypographySection {
                     .value(format_font_size(slot, initial))
             });
 
-            FontSizeSlotState {
-                input,
-                blur_sub: None,
-                last_synced: initial,
-            }
+            ValidatedInputSlot::new(input, initial)
         });
 
         let fonts: [FontSlotState; 3] = FontSlot::ALL.map(|slot| {
@@ -233,25 +222,13 @@ impl TypographySection {
             }
         });
 
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this.overlays.read(cx).is_settings_section_active(
-                super::super::settings_dialog::SettingsSection::Appearance,
-            ) {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            this.sync_from_store(&store, cx);
-        });
-        let mut subscriptions = vec![store_sub];
+        let mut subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Appearance,
+            cx,
+            Self::sync_from_store,
+        );
 
         for slot in FontSizeSlot::ALL {
             subscriptions.push(cx.subscribe(
@@ -308,15 +285,8 @@ impl TypographySection {
             ));
         }
 
-        subscriptions.extend(observe_section_theme_and_locale(
-            &overlays,
-            SettingsSection::Appearance,
-            cx,
-        ));
-
         Self {
             store,
-            overlays,
             focus_handle: cx.focus_handle(),
             font_sizes,
             pending_restore_focus: false,
@@ -335,19 +305,11 @@ impl TypographySection {
         };
 
         for slot in FontSizeSlot::ALL {
-            let size = target_sizes[slot.index()];
-            let state = &mut self.font_sizes[slot.index()];
-
-            if (state.last_synced - size).abs() >= f32::EPSILON {
-                state.last_synced = size;
-                let expected = format_font_size(slot, size);
-
-                if state.input.read(cx).text().trim() != expected {
-                    state
-                        .input
-                        .update(cx, |input, cx| input.set_value(&expected, cx));
-                }
-            }
+            self.font_sizes[slot.index()].sync_from_saved(
+                target_sizes[slot.index()],
+                |size| format_font_size(slot, size),
+                cx,
+            );
         }
 
         for (slot, target) in FontSlot::ALL.into_iter().zip(target_fonts) {
@@ -355,8 +317,6 @@ impl TypographySection {
                 .select
                 .update(cx, |picker, cx| picker.set_selected(target, cx));
         }
-
-        cx.notify();
     }
 
     #[cfg(test)]
@@ -396,7 +356,7 @@ impl TypographySection {
         }
     }
 
-    pub(super) fn has_active_submodal(&self, cx: &gpui::App) -> bool {
+    pub(super) fn has_active_submodal(&self, cx: &App) -> bool {
         self.fonts.iter().any(|font| font.select.read(cx).is_open())
     }
 
@@ -414,20 +374,15 @@ impl TypographySection {
     }
 
     fn commit_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
-        let state = &mut self.font_sizes[slot.index()];
-        let raw = state.input.read(cx).text().to_string();
         let current = slot.read_pref(self.store.read(cx));
-        let target = parse_raw_font_size(&raw)
-            .map(|value| slot.clamp(value))
-            .unwrap_or(current);
-        state.last_synced = target;
-        let normalized = format_font_size(slot, target);
 
-        if state.input.read(cx).text() != normalized {
-            state
-                .input
-                .update(cx, |input, cx| input.set_value(&normalized, cx));
-        }
+        let target = self.font_sizes[slot.index()]
+            .commit(
+                |raw| Some(parse_raw_font_size(raw).map_or(current, |value| slot.clamp(value))),
+                |size| format_font_size(slot, size),
+                cx,
+            )
+            .unwrap_or(current);
 
         if (target - current).abs() >= f32::EPSILON {
             self.store
@@ -438,23 +393,14 @@ impl TypographySection {
     fn revert_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
         let current = slot.read_pref(self.store.read(cx));
         let state = &mut self.font_sizes[slot.index()];
-        state.last_synced = current;
-        let text = format_font_size(slot, current);
-
-        if state.input.read(cx).text() != text {
-            state
-                .input
-                .update(cx, |input, cx| input.set_value(&text, cx));
-        }
+        state.invalid = true;
+        state.sync_from_saved(current, |size| format_font_size(slot, size), cx);
     }
 
     fn set_font_size_value(&mut self, slot: FontSizeSlot, target: f32, cx: &mut Context<Self>) {
         let state = &mut self.font_sizes[slot.index()];
-        state.last_synced = target;
-        let normalized = format_font_size(slot, target);
-        state
-            .input
-            .update(cx, |input, cx| input.set_value(&normalized, cx));
+        state.invalid = true;
+        state.sync_from_saved(target, |size| format_font_size(slot, size), cx);
         self.store
             .update(cx, |store, cx| slot.write_pref(store, target, cx));
     }
@@ -511,16 +457,15 @@ impl TypographySection {
 
     fn render_typography_section(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let prefs = self.store.read(cx).preferences();
+        let store_ref = self.store.read(cx);
+        let prefs = store_ref.preferences();
         let font_size = prefs.font_size;
         let transcript_font_size = prefs.transcript_font_size;
         let chat_width = prefs.chat_width;
         let font_antialiasing = prefs.font_antialiasing;
-
-        let store_antialiasing = self.store.clone();
-        let store_width = self.store.clone();
-        let default_ui_font = self.store.read(cx).default_ui_font_family().clone();
-        let default_mono_font = self.store.read(cx).default_mono_font_family().clone();
+        let default_ui_font = store_ref.default_ui_font_family().clone();
+        let default_mono_font = store_ref.default_mono_font_family().clone();
+        let bind = PrefsBinder::app(&self.store);
 
         let font_size_ctrl = self.render_font_size_stepper(FontSizeSlot::Chat, font_size, cx);
         let transcript_font_size_ctrl =
@@ -690,64 +635,58 @@ impl TypographySection {
                 SettingRow::new(tr!(cx, "settings.mono_font_family"))
                     .control(self.fonts[FontSlot::Mono.index()].select.clone()),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.font_antialiasing")).control(
-                    enum_segmented_control(
-                        "settings-font-antialiasing",
-                        &[
-                            (
-                                FontAntialiasing::Subpixel,
-                                tr!(cx, "settings.font_antialiasing_subpixel"),
-                            ),
-                            (
-                                FontAntialiasing::Grayscale,
-                                tr!(cx, "settings.font_antialiasing_grayscale"),
-                            ),
-                            (
-                                FontAntialiasing::Off,
-                                tr!(cx, "settings.font_antialiasing_off"),
-                            ),
-                        ],
-                        font_antialiasing,
-                        move |next, _window, cx| {
-                            store_antialiasing.update(cx, |store, cx| {
-                                store.update_prefs(|p| p.font_antialiasing = Some(next), cx);
-                            });
-                        },
+            .row(bind.segmented(
+                "settings-font-antialiasing",
+                tr!(cx, "settings.font_antialiasing"),
+                None,
+                &[
+                    (
+                        FontAntialiasing::Subpixel,
+                        tr!(cx, "settings.font_antialiasing_subpixel"),
                     ),
-                ),
-            )
+                    (
+                        FontAntialiasing::Grayscale,
+                        tr!(cx, "settings.font_antialiasing_grayscale"),
+                    ),
+                    (
+                        FontAntialiasing::Off,
+                        tr!(cx, "settings.font_antialiasing_off"),
+                    ),
+                ],
+                font_antialiasing,
+                None,
+                false,
+                |p, next| p.font_antialiasing = Some(next),
+            ))
             .row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl))
             .row(
                 SettingRow::new(tr!(cx, "settings.chat_transcript_font_size"))
                     .control(transcript_font_size_ctrl),
             )
             .row(font_family_block)
-            .row(
-                SettingRow::new(tr!(cx, "settings.chat_width")).control(enum_segmented_control(
-                    "settings-chat-width",
-                    &[
-                        (
-                            ChatWidthPreference::Comfortable,
-                            tr!(cx, "settings.chat_width_comfortable"),
-                        ),
-                        (
-                            ChatWidthPreference::Wide,
-                            tr!(cx, "settings.chat_width_wide"),
-                        ),
-                        (
-                            ChatWidthPreference::Full,
-                            tr!(cx, "settings.chat_width_full"),
-                        ),
-                    ],
-                    chat_width,
-                    move |next, _window, cx| {
-                        store_width.update(cx, |store, cx| {
-                            store.update_prefs(|p| p.chat_width = Some(next), cx);
-                        });
-                    },
-                )),
-            )
+            .row(bind.segmented(
+                "settings-chat-width",
+                tr!(cx, "settings.chat_width"),
+                None,
+                &[
+                    (
+                        ChatWidthPreference::Comfortable,
+                        tr!(cx, "settings.chat_width_comfortable"),
+                    ),
+                    (
+                        ChatWidthPreference::Wide,
+                        tr!(cx, "settings.chat_width_wide"),
+                    ),
+                    (
+                        ChatWidthPreference::Full,
+                        tr!(cx, "settings.chat_width_full"),
+                    ),
+                ],
+                chat_width,
+                None,
+                false,
+                |p, next| p.chat_width = Some(next),
+            ))
             .into_any_element()
     }
 }
@@ -764,16 +703,11 @@ pub(super) struct TypographyTestHandles {
 impl Render for TypographySection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for slot in FontSizeSlot::ALL {
-            if self.font_sizes[slot.index()].blur_sub.is_none() {
-                let input_focus = self.font_sizes[slot.index()]
-                    .input
-                    .read(cx)
-                    .focus_handle(cx);
-                self.font_sizes[slot.index()].blur_sub =
-                    Some(cx.on_blur(&input_focus, window, move |this, _window, cx| {
-                        this.commit_font_size_input(slot, cx);
-                    }));
-            }
+            self.font_sizes[slot.index()].ensure_blur_subscription(
+                window,
+                cx,
+                move |this, _window, cx| this.commit_font_size_input(slot, cx),
+            );
         }
 
         if self.pending_restore_focus {

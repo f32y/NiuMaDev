@@ -16,8 +16,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
+use nmd_storage::preferences::ThemeContrastPreference;
 use nmd_storage::records::WorkspaceConfig;
-use nmd_ui::{OverlayMotion, ThemeContrast};
+use nmd_ui::OverlayMotion;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
@@ -954,13 +955,17 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 
     let store = view.read_with(visual_cx, |v, _| v.state().clone());
 
-    // 1. ThemeContrast persists in SQLite preferences and rehydrates into a fresh AppState.
+    // 1. ThemeContrastPreference persists in SQLite preferences and rehydrates into a fresh AppState.
     store.update(visual_cx, |store, cx| {
-        store.set_contrast(ThemeContrast::Strong, cx);
+        store.update_prefs(
+            |p| p.theme_contrast = Some(ThemeContrastPreference::Strong),
+            cx,
+        );
     });
+
     assert_eq!(
-        store.read_with(visual_cx, |s, _| s.contrast()),
-        ThemeContrast::Strong
+        store.read_with(visual_cx, |s, _| s.preferences().theme_contrast),
+        ThemeContrastPreference::Strong
     );
 
     let hydrated = bridge
@@ -972,9 +977,9 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
     });
 
     assert_eq!(
-        rehydrated_store.read_with(visual_cx, |s, _| s.contrast()),
-        ThemeContrast::Strong,
-        "ThemeContrast::Strong must survive store rehydration"
+        rehydrated_store.read_with(visual_cx, |s, _| s.preferences().theme_contrast),
+        ThemeContrastPreference::Strong,
+        "ThemeContrastPreference::Strong must survive store rehydration"
     );
 
     // 2. Creating a chat on a non-active workspace uses that workspace's default provider.

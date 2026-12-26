@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    AnyElement, App, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use nmd_base::id::ProviderId;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
@@ -18,8 +18,13 @@ use nmd_ui::{
     UiTone,
 };
 
-use super::super::settings_helpers::eq_trimmed_ascii_lower;
-use super::helpers::{collect_provider_effort_choices, compact_row_icon_button};
+use super::super::settings_helpers::{
+    eq_trimmed_ascii_lower, tokenize_search_query, tokens_match_any,
+};
+use super::helpers::{
+    collect_provider_effort_choices, compact_row_icon_button, note_box, section_block,
+    toggle_in_vec,
+};
 use super::{PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
 use crate::app_state::ProviderModelNotice;
 
@@ -61,15 +66,12 @@ fn partition_filtered_model_indices(
     fav_indices: &mut Vec<usize>,
     other_indices: &mut Vec<usize>,
 ) {
+    let tokens = tokenize_search_query(query_lower);
     fav_indices.clear();
     other_indices.clear();
 
     for (idx, indexed) in rows.iter().enumerate() {
-        let matches = query_lower.is_empty()
-            || indexed.slug_lower.contains(query_lower)
-            || indexed.name_lower.contains(query_lower);
-
-        if !matches {
+        if !tokens_match_any(&[&indexed.slug_lower, &indexed.name_lower], &tokens) {
             continue;
         }
 
@@ -98,7 +100,6 @@ struct DraggedModelPreview {
 impl Render for DraggedModelPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let show_slug = !self.name.eq_ignore_ascii_case(&self.slug);
 
         let mut pill = div()
             .flex()
@@ -119,7 +120,7 @@ impl Render for DraggedModelPreview {
                     .child(self.name.clone()),
             );
 
-        if show_slug {
+        if !self.name.eq_ignore_ascii_case(&self.slug) {
             pill = pill.child(
                 div()
                     .font_family(theme.mono_font_family.clone())
@@ -189,19 +190,13 @@ impl ProvidersSettingsPanel {
         let mut all_slugs: Vec<String> = self
             .models_cache
             .as_ref()
-            .map(|cache| {
-                cache
-                    .rows
-                    .iter()
-                    .map(|indexed| indexed.row.slug.clone())
-                    .collect()
-            })
+            .map(|cache| cache.rows.iter().map(|i| i.row.slug.clone()).collect())
             .unwrap_or_default();
 
-        let Some(src_idx) = all_slugs.iter().position(|item| item == source_slug) else {
-            return;
-        };
-        let Some(dst_idx) = all_slugs.iter().position(|item| item == target_slug) else {
+        let (Some(src_idx), Some(dst_idx)) = (
+            all_slugs.iter().position(|item| item == source_slug),
+            all_slugs.iter().position(|item| item == target_slug),
+        ) else {
             return;
         };
 
@@ -225,8 +220,8 @@ impl ProvidersSettingsPanel {
         let hidden: HashSet<&str> = settings
             .map(|s| s.hidden_models.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        let mut by_slug: HashMap<String, ResolvedModelRow> = HashMap::new();
-        let mut natural_order: Vec<String> = Vec::new();
+        let mut by_slug = HashMap::new();
+        let mut natural_order = Vec::new();
 
         for item in discovered {
             natural_order.push(item.slug.clone());
@@ -246,17 +241,14 @@ impl ProvidersSettingsPanel {
 
         if let Some(s) = settings {
             for custom in &s.custom_models {
-                let existed_as_discovered = by_slug
-                    .get(&custom.slug)
-                    .is_some_and(|existing| existing.is_discovered);
+                let existing = by_slug.get(&custom.slug);
+                let is_discovered = existing.is_some_and(|e| e.is_discovered);
+                let options = custom
+                    .options
+                    .clone()
+                    .or_else(|| existing.and_then(|e| e.options.clone()));
 
-                let inherited_options = custom.options.clone().or_else(|| {
-                    by_slug
-                        .get(&custom.slug)
-                        .and_then(|existing| existing.options.clone())
-                });
-
-                if !by_slug.contains_key(&custom.slug) {
+                if existing.is_none() {
                     natural_order.push(custom.slug.clone());
                 }
 
@@ -265,10 +257,10 @@ impl ProvidersSettingsPanel {
                     ResolvedModelRow {
                         slug: custom.slug.clone(),
                         name: custom.name.clone().unwrap_or_else(|| custom.slug.clone()),
-                        is_discovered: existed_as_discovered,
+                        is_discovered,
                         is_favorite: favorites.contains(custom.slug.as_str()),
                         is_hidden: hidden.contains(custom.slug.as_str()),
-                        options: inherited_options,
+                        options,
                     },
                 );
             }
@@ -329,29 +321,28 @@ impl ProvidersSettingsPanel {
 
         let all_models = self.resolved_models(cx);
         let settings = draft.base.models.as_ref();
-
-        let default_model_slug = settings.and_then(|s| s.default_model.as_deref());
-        let default_effort = settings.and_then(|s| s.default_thought_level.as_deref());
         let mut model_select_options = Vec::with_capacity(all_models.len() + 1);
         model_select_options.push(SelectOption::new(tr!(cx, "providers_page.model_auto")));
-        let mut model_slugs: Vec<Option<String>> = Vec::with_capacity(all_models.len() + 1);
+        let mut model_slugs = Vec::with_capacity(all_models.len() + 1);
         model_slugs.push(None);
 
         for row in &all_models {
             if !row.is_hidden {
                 model_select_options.push(SelectOption::new(row.name.clone()));
-
                 model_slugs.push(Some(row.slug.clone()));
             }
         }
 
-        let selected_model_index = default_model_slug
-            .and_then(|target| {
-                model_slugs
-                    .iter()
-                    .position(|slug| slug.as_deref() == Some(target))
-            })
-            .unwrap_or(0);
+        let find_selected = |values: &[Option<String>], target: Option<&str>| {
+            target
+                .and_then(|t| values.iter().position(|val| val.as_deref() == Some(t)))
+                .unwrap_or(0)
+        };
+
+        let selected_model_index = find_selected(
+            &model_slugs,
+            settings.and_then(|s| s.default_model.as_deref()),
+        );
 
         let (effort_values, effort_options) = collect_provider_effort_choices(
             &all_models,
@@ -359,25 +350,17 @@ impl ProvidersSettingsPanel {
             tr!(cx, "providers_page.effort_auto"),
         );
 
-        let selected_effort_index = default_effort
-            .and_then(|target| {
-                effort_values
-                    .iter()
-                    .position(|val| val.as_deref() == Some(target))
-            })
-            .unwrap_or(0);
+        let selected_effort_index = find_selected(
+            &effort_values,
+            settings.and_then(|s| s.default_thought_level.as_deref()),
+        );
 
         let rows: Vec<IndexedModelRow> = all_models
             .into_iter()
-            .map(|row| {
-                let slug_lower = row.slug.to_ascii_lowercase();
-                let name_lower = row.name.to_ascii_lowercase();
-
-                IndexedModelRow {
-                    row,
-                    slug_lower,
-                    name_lower,
-                }
+            .map(|row| IndexedModelRow {
+                slug_lower: row.slug.to_ascii_lowercase(),
+                name_lower: row.name.to_ascii_lowercase(),
+                row,
             })
             .collect();
 
@@ -421,6 +404,59 @@ impl ProvidersSettingsPanel {
             return div().into_any_element();
         };
 
+        let labeled_select = |label: SharedString, select: Select| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_primary)
+                        .child(label),
+                )
+                .child(select)
+        };
+
+        let model_select = Select::auto(
+            "provider-default-model",
+            cache.model_select_options.clone(),
+            cache.selected_model_index,
+        )
+        .align(SelectAlign::Left)
+        .min_width(px(200.0))
+        .priority(PROVIDERS_SELECT_PRIORITY)
+        .on_select(cx.listener(|this, &index: &usize, _window, cx| {
+            if let Some(chosen) = this
+                .models_cache
+                .as_ref()
+                .and_then(|cache| cache.model_slugs.get(index))
+                .cloned()
+            {
+                this.select_model_default(&chosen, |s| &mut s.default_model, cx);
+            }
+        }));
+
+        let effort_select = Select::auto(
+            "provider-default-effort",
+            cache.effort_options.clone(),
+            cache.selected_effort_index,
+        )
+        .align(SelectAlign::Right)
+        .min_width(px(164.0))
+        .priority(PROVIDERS_SELECT_PRIORITY)
+        .on_select(cx.listener(|this, &index: &usize, _window, cx| {
+            if let Some(chosen) = this
+                .models_cache
+                .as_ref()
+                .and_then(|cache| cache.effort_values.get(index))
+                .cloned()
+            {
+                this.select_model_default(&chosen, |s| &mut s.default_thought_level, cx);
+            }
+        }));
+
         let defaults_row = div()
             .debug_selector(|| "provider-model-defaults-row".to_string())
             .flex()
@@ -434,85 +470,13 @@ impl ProvidersSettingsPanel {
             .border_color(theme.border_subtle)
             .bg(theme.bg_panel)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
+                labeled_select(tr!(cx, "providers_page.default_model"), model_select)
                     .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "providers_page.default_model")),
-                    )
-                    .child(
-                        Select::auto(
-                            "provider-default-model",
-                            cache.model_select_options.clone(),
-                            cache.selected_model_index,
-                        )
-                        .align(SelectAlign::Left)
-                        .min_width(px(200.0))
-                        .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_select(cx.listener(
-                            |this, &index: &usize, _window, cx| {
-                                if let Some(chosen) = this
-                                    .models_cache
-                                    .as_ref()
-                                    .and_then(|cache| cache.model_slugs.get(index))
-                                    .cloned()
-                                {
-                                    this.select_model_default(
-                                        &chosen,
-                                        |settings| &mut settings.default_model,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )),
-                    ),
+                    .min_w_0(),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "providers_page.default_effort")),
-                    )
-                    .child(
-                        Select::auto(
-                            "provider-default-effort",
-                            cache.effort_options.clone(),
-                            cache.selected_effort_index,
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(164.0))
-                        .priority(PROVIDERS_SELECT_PRIORITY)
-                        .on_select(cx.listener(
-                            |this, &index: &usize, _window, cx| {
-                                if let Some(chosen) = this
-                                    .models_cache
-                                    .as_ref()
-                                    .and_then(|cache| cache.effort_values.get(index))
-                                    .cloned()
-                                {
-                                    this.select_model_default(
-                                        &chosen,
-                                        |settings| &mut settings.default_thought_level,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )),
-                    ),
+                labeled_select(tr!(cx, "providers_page.default_effort"), effort_select)
+                    .flex_shrink_0(),
             );
 
         let mut content = div().flex().flex_col().gap(px(8.0)).w_full();
@@ -522,40 +486,31 @@ impl ProvidersSettingsPanel {
             .read(cx)
             .provider_model_notice(&draft.base.id, cx)
         {
-            match notice {
-                ProviderModelNotice::FallbackWarning(warning_detail) => {
-                    content = content.child(
-                        div()
-                            .debug_selector(|| "provider-models-fallback-warning".to_string())
-                            .w_full()
-                            .child(
-                                Banner::new(
-                                    UiTone::Warn,
-                                    tr!(
-                                        cx,
-                                        "providers_page.models_endpoint_fallback_desc",
-                                        detail = warning_detail
-                                    ),
-                                )
-                                .title(tr!(cx, "providers_page.models_endpoint_fallback_title")),
-                            ),
-                    );
-                }
-                ProviderModelNotice::FetchError(error_detail) => {
-                    content = content.child(
-                        div()
-                            .debug_selector(|| "provider-models-fetch-error".to_string())
-                            .w_full()
-                            .child(
-                                Banner::new(
-                                    UiTone::Danger,
-                                    SharedString::from(error_detail.clone()),
-                                )
-                                .title(tr!(cx, "providers_page.models_fetch_error_title")),
-                            ),
-                    );
-                }
-            }
+            let (selector, tone, title, detail) = match notice {
+                ProviderModelNotice::FallbackWarning(warning_detail) => (
+                    "provider-models-fallback-warning",
+                    UiTone::Warn,
+                    tr!(cx, "providers_page.models_endpoint_fallback_title"),
+                    tr!(
+                        cx,
+                        "providers_page.models_endpoint_fallback_desc",
+                        detail = warning_detail
+                    ),
+                ),
+                ProviderModelNotice::FetchError(error_detail) => (
+                    "provider-models-fetch-error",
+                    UiTone::Danger,
+                    tr!(cx, "providers_page.models_fetch_error_title"),
+                    SharedString::from(error_detail.clone()),
+                ),
+            };
+
+            content = content.child(
+                div()
+                    .debug_selector(move || selector.to_string())
+                    .w_full()
+                    .child(Banner::new(tone, detail).title(title)),
+            );
         }
 
         content = content.child(defaults_row);
@@ -565,19 +520,12 @@ impl ProvidersSettingsPanel {
         }
 
         if cache.rows.is_empty() {
-            content = content.child(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(14.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_canvas)
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "providers_page.models_empty")),
-            );
+            content = content.child(note_box(
+                tr!(cx, "providers_page.models_empty"),
+                false,
+                false,
+                theme,
+            ));
         } else {
             if !cache.fav_indices.is_empty() {
                 content = content.child(self.render_model_group(
@@ -598,23 +546,10 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        let mut header_bar = div()
+        let header_actions = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .w_full()
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(tr!(cx, "providers_page.section_models")),
-            );
-
-        let mut right_actions = div().flex().items_center().gap(px(6.0));
-
-        right_actions = right_actions
+            .gap(px(6.0))
             .child(
                 Button::new(
                     "provider-refresh-models",
@@ -643,18 +578,15 @@ impl ProvidersSettingsPanel {
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.open_model_edit_modal(None, cx);
                 })),
-            );
+            )
+            .into_any_element();
 
-        header_bar = header_bar.child(right_actions);
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w_full()
-            .child(header_bar)
-            .child(content)
-            .into_any_element()
+        section_block(
+            tr!(cx, "providers_page.section_models"),
+            Some(header_actions),
+            content,
+            theme,
+        )
     }
 
     pub(super) fn render_model_group(
@@ -680,18 +612,23 @@ impl ProvidersSettingsPanel {
         let drop_bg = theme.accent_soft;
         let drop_border = theme.accent;
 
+        let mini_pill = |bg: Hsla, fg: Hsla, label: SharedString| {
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(0.5))
+                .rounded(px(4.0))
+                .bg(bg)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(label)
+        };
+
         for (index, &row_idx) in indices.iter().enumerate() {
             let row = &all_rows[row_idx].row;
-            let slug_fav = row.slug.clone();
-            let slug_hide = row.slug.clone();
-            let slug_edit = row.slug.clone();
-            let slug_delete = row.slug.clone();
-            let slug_drag = row.slug.clone();
-            let slug_can_drop = row.slug.clone();
-            let slug_drag_over = row.slug.clone();
-            let slug_on_drop = row.slug.clone();
+            let slug = SharedString::from(row.slug.clone());
             let row_is_favorite = row.is_favorite;
-            let show_slug_tag = !row.name.eq_ignore_ascii_case(&row.slug);
 
             let mut name_and_id = div()
                 .flex()
@@ -714,7 +651,7 @@ impl ProvidersSettingsPanel {
                         .child(row.name.clone()),
                 );
 
-            if show_slug_tag {
+            if !row.name.eq_ignore_ascii_case(&row.slug) {
                 name_and_id = name_and_id.child(
                     div()
                         .min_w_0()
@@ -724,22 +661,9 @@ impl ProvidersSettingsPanel {
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(10.5))
                         .text_color(theme.fg_muted)
-                        .child(row.slug.clone()),
+                        .child(slug.clone()),
                 );
             }
-
-            let mini_pill = |bg: gpui::Hsla, fg: gpui::Hsla, label: SharedString| {
-                div()
-                    .flex_shrink_0()
-                    .px(px(5.0))
-                    .py(px(0.5))
-                    .rounded(px(4.0))
-                    .bg(bg)
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(label)
-            };
 
             if !row.is_discovered {
                 let (bg, fg) = if row.is_hidden {
@@ -804,6 +728,8 @@ impl ProvidersSettingsPanel {
                 }
             }
 
+            let slug_fav = slug.clone();
+
             let mut left = div()
                 .flex()
                 .items_center()
@@ -817,21 +743,13 @@ impl ProvidersSettingsPanel {
                             cx.stop_propagation();
                         })
                         .child(compact_row_icon_button(
-                            SharedString::from(format!("model-star-{}", row.slug)),
+                            SharedString::from(format!("model-star-{slug}")),
                             IconName::Star,
                             row.is_favorite && !row.is_hidden,
                             theme,
                             cx.listener(move |this, _event, _window, cx| {
                                 this.mutate_model_settings(cx, |settings| {
-                                    if let Some(pos) = settings
-                                        .favorite_models
-                                        .iter()
-                                        .position(|item| item == &slug_fav)
-                                    {
-                                        settings.favorite_models.remove(pos);
-                                    } else {
-                                        settings.favorite_models.push(slug_fav.clone());
-                                    }
+                                    toggle_in_vec(&mut settings.favorite_models, slug_fav.as_ref());
                                 });
                             }),
                         )),
@@ -842,6 +760,8 @@ impl ProvidersSettingsPanel {
                 left = left.opacity(0.48);
             }
 
+            let slug_edit = slug.clone();
+
             let mut actions = div()
                 .flex()
                 .items_center()
@@ -851,7 +771,7 @@ impl ProvidersSettingsPanel {
                     cx.stop_propagation();
                 })
                 .child(compact_row_icon_button(
-                    SharedString::from(format!("model-edit-{}", row.slug)),
+                    SharedString::from(format!("model-edit-{slug}")),
                     IconName::Pencil,
                     false,
                     theme,
@@ -859,7 +779,7 @@ impl ProvidersSettingsPanel {
                         let target = this
                             .resolved_models(cx)
                             .into_iter()
-                            .find(|item| item.slug == slug_edit);
+                            .find(|item| item.slug == slug_edit.as_ref());
 
                         if let Some(model_row) = target {
                             this.open_model_edit_modal(Some(&model_row), cx);
@@ -868,22 +788,23 @@ impl ProvidersSettingsPanel {
                 ));
 
             if !row.is_discovered {
+                let slug_delete = slug.clone();
+
                 actions = actions.child(compact_row_icon_button(
-                    SharedString::from(format!("model-delete-{}", row.slug)),
+                    SharedString::from(format!("model-delete-{slug}")),
                     IconName::Trash,
                     false,
                     theme,
                     cx.listener(move |this, _event, _window, cx| {
                         this.mutate_model_settings(cx, |settings| {
-                            settings
-                                .custom_models
-                                .retain(|item| item.slug != slug_delete);
-                            settings.favorite_models.retain(|item| item != &slug_delete);
-                            settings.hidden_models.retain(|item| item != &slug_delete);
-                            settings.model_order.retain(|item| item != &slug_delete);
-                            settings.model_thought_specs.remove(&slug_delete);
+                            let target = slug_delete.as_ref();
+                            settings.custom_models.retain(|item| item.slug != target);
+                            settings.favorite_models.retain(|item| item != target);
+                            settings.hidden_models.retain(|item| item != target);
+                            settings.model_order.retain(|item| item != target);
+                            settings.model_thought_specs.remove(target);
 
-                            if settings.default_model.as_deref() == Some(slug_delete.as_str()) {
+                            if settings.default_model.as_deref() == Some(target) {
                                 settings.default_model = None;
                             }
                         });
@@ -891,8 +812,10 @@ impl ProvidersSettingsPanel {
                 ));
             }
 
+            let slug_hide = slug.clone();
+
             actions = actions.child(compact_row_icon_button(
-                SharedString::from(format!("model-hide-{}", row.slug)),
+                SharedString::from(format!("model-hide-{slug}")),
                 if row.is_hidden {
                     IconName::Eye
                 } else {
@@ -902,31 +825,26 @@ impl ProvidersSettingsPanel {
                 theme,
                 cx.listener(move |this, _event, _window, cx| {
                     this.mutate_model_settings(cx, |settings| {
-                        if let Some(pos) = settings
-                            .hidden_models
-                            .iter()
-                            .position(|item| item == &slug_hide)
-                        {
-                            settings.hidden_models.remove(pos);
-                        } else {
-                            settings.hidden_models.push(slug_hide.clone());
-                        }
+                        toggle_in_vec(&mut settings.hidden_models, slug_hide.as_ref());
                     });
                 }),
             ));
 
             let drag_payload = DraggedModelItem {
-                slug: slug_drag,
+                slug: row.slug.clone(),
                 name: row.name.clone(),
                 is_favorite: row_is_favorite,
                 group_index: index,
             };
 
-            let row_debug_slug = row.slug.clone();
+            let slug_debug = slug.clone();
+            let slug_can_drop = slug.clone();
+            let slug_drag_over = slug.clone();
+            let slug_on_drop = slug.clone();
 
             let mut item_row = div()
-                .id(SharedString::from(format!("model-row-{}", row.slug)))
-                .debug_selector(move || format!("provider-model-row:{row_debug_slug}"))
+                .id(SharedString::from(format!("model-row-{slug}")))
+                .debug_selector(move || format!("provider-model-row:{slug_debug}"))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -946,11 +864,14 @@ impl ProvidersSettingsPanel {
                     value
                         .downcast_ref::<DraggedModelItem>()
                         .is_some_and(|item| {
-                            item.slug != slug_can_drop && item.is_favorite == row_is_favorite
+                            item.slug != slug_can_drop.as_ref()
+                                && item.is_favorite == row_is_favorite
                         })
                 })
                 .drag_over::<DraggedModelItem>(move |style, dragged, _window, _cx| {
-                    if dragged.slug == slug_drag_over || dragged.is_favorite != row_is_favorite {
+                    if dragged.slug == slug_drag_over.as_ref()
+                        || dragged.is_favorite != row_is_favorite
+                    {
                         return style;
                     }
 
@@ -964,8 +885,10 @@ impl ProvidersSettingsPanel {
                 })
                 .on_drop(
                     cx.listener(move |this, dragged: &DraggedModelItem, _window, cx| {
-                        if dragged.slug != slug_on_drop && dragged.is_favorite == row_is_favorite {
-                            this.reorder_model_to_target(&dragged.slug, &slug_on_drop, cx);
+                        if dragged.slug != slug_on_drop.as_ref()
+                            && dragged.is_favorite == row_is_favorite
+                        {
+                            this.reorder_model_to_target(&dragged.slug, slug_on_drop.as_ref(), cx);
                         }
                     }),
                 )

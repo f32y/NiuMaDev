@@ -2,6 +2,8 @@
 //! live executable/endpoint verification, auto-discovery, and JSON config import.
 
 use std::collections::HashMap;
+use std::fmt::Display;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,21 +25,27 @@ use nmd_storage::mcp::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FilterChipBar, FilterChipItem, Icon, IconButton,
-    IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
-    Spinner, TextAreaView, TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone,
-    tooltip_text,
+    IconName, SelectOption, SettingGroup, SettingRow, Spinner, TextAreaView, TextInputEvent,
+    TextInputView, ToggleSwitch, UiSize, UiTone, h_between, h_stack, tooltip_text, v_stack,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, PrefsBinder, enum_segmented_control, inline_drawer_footer,
-    observe_settings_section, spawn_section_watch,
+    IndexedFilterCache, OverlayToastExt, PrefsBinder, enum_segmented_control, inline_drawer_footer,
+    observe_settings_section, rounded_text_input, spawn_section_watch, toggle_setting_row,
+    value_select,
 };
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
 
-const MCP_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
+type McpFilterKey = (u64, McpScopeFilter);
+
+#[derive(Default)]
+struct FilteredMcpMeta {
+    global_count: usize,
+    workspace_counts: Vec<usize>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum McpScopeFilter {
@@ -56,6 +64,7 @@ pub(crate) struct McpSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     scope_filter: McpScopeFilter,
+    filtered_cache: IndexedFilterCache<McpFilterKey, FilteredMcpMeta>,
     verify_states: HashMap<McpServerId, McpVerifyState>,
     editor_open: bool,
     editing_id: Option<McpServerId>,
@@ -92,26 +101,11 @@ impl McpSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor_name_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder("filesystem")
-        });
-
-        let editor_command_input =
-            cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder("npx"));
-
-        let editor_args_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder("-y @modelcontextprotocol/server-filesystem /path")
-        });
-
-        let editor_url_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder("http://localhost:3000/mcp")
-        });
+        let editor_name_input = rounded_text_input("filesystem", "", cx);
+        let editor_command_input = rounded_text_input("npx", "", cx);
+        let editor_args_input =
+            rounded_text_input("-y @modelcontextprotocol/server-filesystem /path", "", cx);
+        let editor_url_input = rounded_text_input("http://localhost:3000/mcp", "", cx);
 
         let editor_kv_input = cx.new(|cx| {
             TextAreaView::new(cx)
@@ -201,6 +195,7 @@ impl McpSettingsPanel {
             store,
             overlays,
             scope_filter: McpScopeFilter::All,
+            filtered_cache: IndexedFilterCache::default(),
             verify_states: HashMap::new(),
             editor_open: false,
             editing_id: None,
@@ -447,26 +442,23 @@ impl McpSettingsPanel {
                     share_via_http: self.editor_share_via_http,
                 }
             }
-            McpServerTransport::Http => {
+            McpServerTransport::Http | McpServerTransport::Sse => {
                 let url = self.editor_url_input.read(cx).text().trim().to_string();
                 let headers = parse_kv_lines(self.editor_kv_input.read(cx).text(), true);
                 let launch = build_managed_launch(cx);
 
-                McpTransportConfig::Http {
-                    url,
-                    headers,
-                    launch,
-                }
-            }
-            McpServerTransport::Sse => {
-                let url = self.editor_url_input.read(cx).text().trim().to_string();
-                let headers = parse_kv_lines(self.editor_kv_input.read(cx).text(), true);
-                let launch = build_managed_launch(cx);
-
-                McpTransportConfig::Sse {
-                    url,
-                    headers,
-                    launch,
+                if self.editor_transport == McpServerTransport::Http {
+                    McpTransportConfig::Http {
+                        url,
+                        headers,
+                        launch,
+                    }
+                } else {
+                    McpTransportConfig::Sse {
+                        url,
+                        headers,
+                        launch,
+                    }
                 }
             }
         };
@@ -561,49 +553,35 @@ impl McpSettingsPanel {
 
         if restart {
             let fut = runtime.restart_shared_mcp_server(server, cwd, cx);
-
-            cx.spawn(async move |this, cx| {
-                let res = fut.await;
-
-                let _ = this.update(cx, |this, cx| match res {
-                    Ok(_) => {
-                        let title = tr!(cx, "mcp.started_toast", name = name.as_str());
-                        this.overlays.toast_ok(title, None, cx);
-                    }
-                    Err(err) => {
-                        let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
-                        this.overlays.toast_err(
-                            title,
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .detach();
+            self.spawn_shared_server_action(name, fut, cx);
         } else {
             let fut = runtime.start_shared_mcp_server(server, cwd, cx);
-
-            cx.spawn(async move |this, cx| {
-                let res = fut.await;
-
-                let _ = this.update(cx, |this, cx| match res {
-                    Ok(_) => {
-                        let title = tr!(cx, "mcp.started_toast", name = name.as_str());
-                        this.overlays.toast_ok(title, None, cx);
-                    }
-                    Err(err) => {
-                        let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
-                        this.overlays.toast_err(
-                            title,
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .detach();
+            self.spawn_shared_server_action(name, fut, cx);
         }
+    }
+
+    fn spawn_shared_server_action<E: Display + 'static>(
+        &mut self,
+        name: String,
+        fut: impl Future<Output = Result<SharedMcpStatus, E>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    let title = tr!(cx, "mcp.started_toast", name = name.as_str());
+                    this.overlays.toast_ok(title, None, cx);
+                }
+                Err(err) => {
+                    let title = tr!(cx, "mcp.start_failed_toast", name = name.as_str());
+                    this.overlays
+                        .toast_err(title, Some(SharedString::from(err.to_string())), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn stop_shared_server(
@@ -766,36 +744,33 @@ impl McpSettingsPanel {
                 )),
             );
 
-        if self.editor_scope == McpServerScope::Workspace {
+        if self.editor_scope == McpServerScope::Workspace && !workspaces.is_empty() {
             let ws_ids: Vec<WorkspaceId> = workspaces.iter().map(|ws| ws.id.clone()).collect();
             let ws_options: Vec<SelectOption> = workspaces
                 .iter()
                 .map(|ws| SelectOption::new(ws.name.clone()))
                 .collect();
-
-            let selected_ws = self
+            let current_ws = self
                 .editor_workspace_id
-                .as_ref()
-                .and_then(|id| ws_ids.iter().position(|candidate| candidate == id))
-                .unwrap_or(0);
+                .clone()
+                .unwrap_or_else(|| ws_ids[0].clone());
 
-            if !ws_options.is_empty() {
-                group = group.row(
-                    SettingRow::new(tr!(cx, "mcp.field_workspace")).control(
-                        Select::auto("mcp-editor-workspace-select", ws_options, selected_ws)
-                            .align(SelectAlign::Right)
-                            .min_width(px(180.0))
-                            .priority(MCP_SELECT_PRIORITY)
-                            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-                                let next = ws_ids.get(idx).cloned();
-                                if this.editor_workspace_id != next {
-                                    this.editor_workspace_id = next;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-                );
-            }
+            group = group.row(SettingRow::new(tr!(cx, "mcp.field_workspace")).control(
+                value_select(
+                    "mcp-editor-workspace-select",
+                    ws_ids,
+                    ws_options,
+                    &current_ws,
+                    px(180.0),
+                    cx.listener(|this, next: &WorkspaceId, _window, cx| {
+                        let next = Some(next.clone());
+                        if this.editor_workspace_id != next {
+                            this.editor_workspace_id = next;
+                            cx.notify();
+                        }
+                    }),
+                ),
+            ));
         }
 
         group = group.row(SettingRow::new(tr!(cx, "mcp.field_transport")).control(
@@ -835,24 +810,19 @@ impl McpSettingsPanel {
                             .stacked()
                             .control(self.editor_kv_input.clone()),
                     )
-                    .row(
-                        SettingRow::new(tr!(cx, "mcp.field_share_via_http"))
-                            .description(tr!(cx, "mcp.field_share_via_http_desc"))
-                            .control(
-                                ToggleSwitch::new(
-                                    "mcp-editor-share-http",
-                                    self.editor_share_via_http,
-                                )
-                                .on_toggle(cx.listener(
-                                    |this, &checked: &bool, _window, cx| {
-                                        if this.editor_share_via_http != checked {
-                                            this.editor_share_via_http = checked;
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
-                    );
+                    .row(toggle_setting_row(
+                        "mcp-editor-share-http",
+                        tr!(cx, "mcp.field_share_via_http"),
+                        Some(tr!(cx, "mcp.field_share_via_http_desc")),
+                        self.editor_share_via_http,
+                        None,
+                        cx.listener(|this, &checked: &bool, _window, cx| {
+                            if this.editor_share_via_http != checked {
+                                this.editor_share_via_http = checked;
+                                cx.notify();
+                            }
+                        }),
+                    ));
             }
             McpServerTransport::Http | McpServerTransport::Sse => {
                 group = group
@@ -867,24 +837,19 @@ impl McpSettingsPanel {
                             .stacked()
                             .control(self.editor_kv_input.clone()),
                     )
-                    .row(
-                        SettingRow::new(tr!(cx, "mcp.field_managed_launch"))
-                            .description(tr!(cx, "mcp.field_managed_launch_desc"))
-                            .control(
-                                ToggleSwitch::new(
-                                    "mcp-editor-managed-launch",
-                                    self.editor_managed_launch,
-                                )
-                                .on_toggle(cx.listener(
-                                    |this, &checked: &bool, _window, cx| {
-                                        if this.editor_managed_launch != checked {
-                                            this.editor_managed_launch = checked;
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
-                    );
+                    .row(toggle_setting_row(
+                        "mcp-editor-managed-launch",
+                        tr!(cx, "mcp.field_managed_launch"),
+                        Some(tr!(cx, "mcp.field_managed_launch_desc")),
+                        self.editor_managed_launch,
+                        None,
+                        cx.listener(|this, &checked: &bool, _window, cx| {
+                            if this.editor_managed_launch != checked {
+                                this.editor_managed_launch = checked;
+                                cx.notify();
+                            }
+                        }),
+                    ));
 
                 if self.editor_managed_launch {
                     group = group
@@ -940,12 +905,8 @@ impl McpSettingsPanel {
             scope_options.push(SelectOption::new(ws.name.clone()));
         }
 
-        let selected_scope = scope_ids
-            .iter()
-            .position(|candidate| candidate == &self.import_workspace_id)
-            .unwrap_or(0);
         let entity_strategy = cx.entity().downgrade();
-        let mut discovered_col = div().flex().flex_col().gap(px(6.0));
+        let mut discovered_col = v_stack(6.0);
 
         if self.discovered.is_empty() {
             discovered_col = discovered_col.child(
@@ -961,10 +922,7 @@ impl McpSettingsPanel {
                 let count = item.servers.len();
 
                 discovered_col = discovered_col.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(10.0))
                         .px(px(10.0))
                         .py(px(8.0))
@@ -973,16 +931,10 @@ impl McpSettingsPanel {
                         .border_color(theme.border_subtle)
                         .bg(theme.bg_frame)
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
+                            v_stack(2.0)
                                 .min_w_0()
-                                .gap(px(2.0))
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
+                                    h_stack(6.0)
                                         .child(
                                             div()
                                                 .text_size(px(12.5))
@@ -1070,24 +1022,21 @@ impl McpSettingsPanel {
             .row(
                 SettingRow::new(tr!(cx, "mcp.paste_json"))
                     .stacked()
-                    .header_action(
-                        Select::auto("mcp-import-scope-select", scope_options, selected_scope)
-                            .align(SelectAlign::Right)
-                            .min_width(px(150.0))
-                            .priority(MCP_SELECT_PRIORITY)
-                            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-                                let next = scope_ids.get(idx).cloned().flatten();
-                                if this.import_workspace_id != next {
-                                    this.import_workspace_id = next;
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                    .header_action(value_select(
+                        "mcp-import-scope-select",
+                        scope_ids,
+                        scope_options,
+                        &self.import_workspace_id,
+                        px(150.0),
+                        cx.listener(|this, next: &Option<WorkspaceId>, _window, cx| {
+                            if &this.import_workspace_id != next {
+                                this.import_workspace_id.clone_from(next);
+                                cx.notify();
+                            }
+                        }),
+                    ))
                     .control(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
+                        v_stack(6.0)
                             .child(self.import_json_input.clone())
                             .child(json_footer),
                     ),
@@ -1095,14 +1044,32 @@ impl McpSettingsPanel {
             .into_any_element()
     }
 
+    fn spawn_approval_mutation<E: 'static>(
+        &mut self,
+        fut: impl Future<Output = Result<bool, E>> + 'static,
+        toast_title: impl FnOnce(&App) -> SharedString + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if matches!(fut.await, Ok(true)) {
+                let _ = this.update(cx, |this, cx| {
+                    let title = toast_title(cx);
+                    this.overlays.toast_info(title, None, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn render_always_allowed_section(
         &self,
         approvals: &[McpServerApproval],
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut heading_row = div().flex().items_center().gap(px(6.0)).child(
+        let mut heading_row = h_stack(6.0).child(
             div()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1115,27 +1082,14 @@ impl McpSettingsPanel {
                 heading_row.child(Badge::new(approvals.len().to_string()).tone(UiTone::Ok));
         }
 
-        let mut section_header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(px(8.0))
-            .child(
+        let mut section_header = h_between().flex_wrap().gap(px(8.0)).child(
+            v_stack(2.0).min_w_0().flex_1().child(heading_row).child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .min_w_0()
-                    .flex_1()
-                    .child(heading_row)
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "mcp.approvals_desc")),
-                    ),
-            );
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "mcp.approvals_desc")),
+            ),
+        );
 
         if !approvals.is_empty() {
             section_header = section_header.child(
@@ -1150,24 +1104,17 @@ impl McpSettingsPanel {
                         .ghost()
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                let clear_fut = this
+                                let fut = this
                                     .store
                                     .read(cx)
                                     .runtime()
                                     .clear_all_mcp_server_approvals(cx);
 
-                                cx.spawn(async move |this, cx| {
-                                    let res = clear_fut.await;
-
-                                    if matches!(res, Ok(true)) {
-                                        let _ = this.update(cx, |this, cx| {
-                                            let title = tr!(cx, "mcp.approvals_cleared_toast");
-                                            this.overlays.toast_info(title, None, cx);
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .detach();
+                                this.spawn_approval_mutation(
+                                    fut,
+                                    |cx| tr!(cx, "mcp.approvals_cleared_toast"),
+                                    cx,
+                                );
                             },
                         )),
                     ),
@@ -1191,18 +1138,12 @@ impl McpSettingsPanel {
                 let dbg_server = entry.server_name.clone();
 
                 group = group.row(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    h_between()
                         .gap(px(12.0))
                         .px(px(16.0))
                         .py(px(10.0))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
+                            h_stack(8.0)
                                 .min_w_0()
                                 .flex_1()
                                 .child(Icon::new(IconName::Shield).size(px(14.0)).color(theme.ok))
@@ -1229,7 +1170,7 @@ impl McpSettingsPanel {
                                     .secondary()
                                     .on_click(cx.listener(
                                         move |this, _event, _window, cx| {
-                                            let revoke_fut = this
+                                            let fut = this
                                                 .store
                                                 .read(cx)
                                                 .runtime()
@@ -1237,22 +1178,17 @@ impl McpSettingsPanel {
 
                                             let server_name = server_name.clone();
 
-                                            cx.spawn(async move |this, cx| {
-                                                let res = revoke_fut.await;
-
-                                                if matches!(res, Ok(true)) {
-                                                    let _ = this.update(cx, |this, cx| {
-                                                        let title = tr!(
-                                                            cx,
-                                                            "mcp.approval_revoked_toast",
-                                                            name = server_name.as_str()
-                                                        );
-                                                        this.overlays.toast_info(title, None, cx);
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .detach();
+                                            this.spawn_approval_mutation(
+                                                fut,
+                                                move |cx| {
+                                                    tr!(
+                                                        cx,
+                                                        "mcp.approval_revoked_toast",
+                                                        name = server_name.as_str()
+                                                    )
+                                                },
+                                                cx,
+                                            );
                                         },
                                     )),
                                 ),
@@ -1261,11 +1197,8 @@ impl McpSettingsPanel {
             }
         }
 
-        div()
+        v_stack(8.0)
             .debug_selector(|| "mcp-approvals-section".to_string())
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
             .pt(px(6.0))
             .child(section_header)
             .child(group)
@@ -1277,38 +1210,93 @@ impl Render for McpSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (servers, workspaces, idle_shutdown) = {
+        let (servers, workspaces, idle_shutdown, settings_rev) = {
             let store = self.store.read(cx);
+
             (
                 store.mcp_servers().to_vec(),
                 store.workspaces().to_vec(),
                 store.preferences().mcp_shared_idle_shutdown,
+                store.settings_revision(),
             )
         };
 
         let always_allowed = Arc::clone(&self.always_allowed);
         let shared_statuses = Arc::clone(&self.shared_statuses);
-        let global_count = servers
+        let editor_card = self.editor_open.then(|| self.render_editor_card(cx));
+        let import_card = self.import_open.then(|| self.render_import_card(cx));
+        let approvals_section = self.render_always_allowed_section(&always_allowed, cx);
+
+        let idle_options: Vec<SelectOption> = McpSharedIdleShutdown::ALL
             .iter()
-            .filter(|s| s.scope == McpServerScope::Global)
-            .count();
+            .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
+            .collect();
+
+        let bind = PrefsBinder::app(&self.store);
+
+        let idle_group = SettingGroup::new().row(bind.select(
+            "mcp-idle-shutdown-select",
+            tr!(cx, "mcp.idle_shutdown_label"),
+            Some(tr!(cx, "mcp.idle_shutdown_desc")),
+            McpSharedIdleShutdown::ALL.to_vec(),
+            idle_options,
+            &idle_shutdown,
+            px(150.0),
+            |p, policy| p.mcp_shared_idle_shutdown = Some(policy),
+        ));
+
+        let filter_key = (settings_rev, self.scope_filter.clone());
+        let active_filter = &self.scope_filter;
+
+        let (filtered_indices, meta) =
+            self.filtered_cache
+                .get_or_compute(filter_key, "", |_tokens| {
+                    let mut meta = FilteredMcpMeta {
+                        global_count: 0,
+                        workspace_counts: vec![0; workspaces.len()],
+                    };
+                    let mut indices = Vec::with_capacity(servers.len());
+
+                    for (idx, server) in servers.iter().enumerate() {
+                        match server.scope {
+                            McpServerScope::Global => meta.global_count += 1,
+                            McpServerScope::Workspace => {
+                                if let Some(ws_id) = &server.workspace_id
+                                    && let Some(pos) =
+                                        workspaces.iter().position(|ws| &ws.id == ws_id)
+                                {
+                                    meta.workspace_counts[pos] += 1;
+                                }
+                            }
+                        }
+
+                        let matches_scope = match active_filter {
+                            McpScopeFilter::All => true,
+                            McpScopeFilter::Global => server.scope == McpServerScope::Global,
+                            McpScopeFilter::Workspace(ws_id) => {
+                                server.scope == McpServerScope::Workspace
+                                    && server.workspace_id.as_ref() == Some(ws_id)
+                            }
+                        };
+
+                        if matches_scope {
+                            indices.push(idx);
+                        }
+                    }
+
+                    (indices, meta)
+                });
 
         let mut filters = vec![McpScopeFilter::All, McpScopeFilter::Global];
 
         let mut chip_items = vec![
             FilterChipItem::new("mcp-filter-all", tr!(cx, "mcp.filter_all")).count(servers.len()),
             FilterChipItem::new("mcp-filter-global", tr!(cx, "mcp.scope_global"))
-                .count(global_count),
+                .count(meta.global_count),
         ];
 
         for (ws_idx, ws) in workspaces.iter().enumerate() {
-            let ws_count = servers
-                .iter()
-                .filter(|s| {
-                    s.scope == McpServerScope::Workspace && s.workspace_id.as_ref() == Some(&ws.id)
-                })
-                .count();
-
+            let ws_count = meta.workspace_counts.get(ws_idx).copied().unwrap_or(0);
             filters.push(McpScopeFilter::Workspace(ws.id.clone()));
             chip_items.push(
                 FilterChipItem::new(format!("mcp-filter-ws-{ws_idx}"), ws.name.clone())
@@ -1332,18 +1320,12 @@ impl Render for McpSettingsPanel {
             }),
         );
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
+        let header = h_between()
             .flex_wrap()
             .gap(px(10.0))
             .child(scope_pills)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                h_stack(8.0)
                     .child(
                         Button::new("mcp-open-import", tr!(cx, "mcp.import_button"))
                             .size(UiSize::Sm)
@@ -1373,58 +1355,20 @@ impl Render for McpSettingsPanel {
                     ),
             );
 
-        let idle_options: Vec<SelectOption> = McpSharedIdleShutdown::ALL
-            .iter()
-            .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
-            .collect();
+        let mut col = v_stack(14.0).child(header).child(idle_group);
 
-        let bind = PrefsBinder::app(&self.store);
-
-        let idle_group = SettingGroup::new().row(bind.select(
-            "mcp-idle-shutdown-select",
-            tr!(cx, "mcp.idle_shutdown_label"),
-            Some(tr!(cx, "mcp.idle_shutdown_desc")),
-            McpSharedIdleShutdown::ALL.to_vec(),
-            idle_options,
-            &idle_shutdown,
-            px(150.0),
-            |p, policy| p.mcp_shared_idle_shutdown = Some(policy),
-        ));
-
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(header)
-            .child(idle_group);
-
-        if self.editor_open {
-            col = col.child(self.render_editor_card(cx));
+        if let Some(card) = editor_card {
+            col = col.child(card);
         }
-        if self.import_open {
-            col = col.child(self.render_import_card(cx));
+        if let Some(card) = import_card {
+            col = col.child(card);
         }
 
-        let filtered: Vec<McpServerConfig> = servers
-            .into_iter()
-            .filter(|server| match &self.scope_filter {
-                McpScopeFilter::All => true,
-                McpScopeFilter::Global => server.scope == McpServerScope::Global,
-                McpScopeFilter::Workspace(ws_id) => {
-                    server.scope == McpServerScope::Workspace
-                        && server.workspace_id.as_ref() == Some(ws_id)
-                }
-            })
-            .collect();
-
-        if filtered.is_empty() {
+        if filtered_indices.is_empty() {
             col = col.child(
-                div()
+                v_stack(6.0)
                     .py(px(28.0))
-                    .flex()
-                    .flex_col()
                     .items_center()
-                    .gap(px(6.0))
                     .text_size(px(13.0))
                     .text_color(theme.fg_muted)
                     .child(
@@ -1435,12 +1379,13 @@ impl Render for McpSettingsPanel {
                     .child(tr!(cx, "mcp.empty")),
             );
 
-            return col.child(self.render_always_allowed_section(&always_allowed, cx));
+            return col.child(approvals_section);
         }
 
         let mut list_group = SettingGroup::new();
 
-        for (idx, server) in filtered.into_iter().enumerate() {
+        for (idx, &server_idx) in filtered_indices.iter().enumerate() {
+            let server = &servers[server_idx];
             let server_id = server.id.clone();
 
             let (is_verifying, verify_outcome) = match self.verify_states.get(&server_id) {
@@ -1477,11 +1422,7 @@ impl Render for McpSettingsPanel {
                     share_via_http,
                     ..
                 } => {
-                    let cmd_summary = if args.is_empty() {
-                        command.clone()
-                    } else {
-                        format!("{command} {}", args.join(" "))
-                    };
+                    let cmd_summary = format_command_summary(command, args);
 
                     if *share_via_http
                         && let Some(url) = runtime_status.and_then(|st| st.endpoint_url.as_deref())
@@ -1498,13 +1439,10 @@ impl Render for McpSettingsPanel {
                         .unwrap_or(url.as_str());
 
                     if let Some(l) = launch {
-                        let launch_cmd = if l.args.is_empty() {
-                            l.command.clone()
-                        } else {
-                            format!("{} {}", l.command, l.args.join(" "))
-                        };
-
-                        format!("{display_url} · {launch_cmd}")
+                        format!(
+                            "{display_url} · {}",
+                            format_command_summary(&l.command, &l.args)
+                        )
                     } else {
                         display_url.to_string()
                     }
@@ -1517,11 +1455,8 @@ impl Render for McpSettingsPanel {
                 })
             });
 
-            let mut title_row = div()
-                .flex()
-                .items_center()
+            let mut title_row = h_stack(6.0)
                 .flex_wrap()
-                .gap(px(6.0))
                 .child(
                     div()
                         .text_size(px(13.5))
@@ -1600,41 +1535,26 @@ impl Render for McpSettingsPanel {
                 title_row = title_row.child(badge);
             }
 
-            let mut left = div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .flex_1()
-                .gap(px(3.0))
-                .child(title_row)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_muted)
-                        .truncate()
-                        .child(summary),
-                );
+            let mut left = v_stack(3.0).min_w_0().flex_1().child(title_row).child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .truncate()
+                    .child(summary),
+            );
 
-            if let Some(st) = runtime_status
-                && st.state == SharedMcpState::Failed
-                && let Some(ref detail) = st.detail
-            {
+            let error_detail = runtime_status
+                .filter(|st| st.state == SharedMcpState::Failed)
+                .and_then(|st| st.detail.as_deref())
+                .or_else(|| verify_outcome.filter(|o| !o.ok).map(|o| o.detail.as_str()));
+
+            if let Some(detail) = error_detail {
                 left = left.child(
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.danger)
                         .truncate()
-                        .child(detail.clone()),
-                );
-            } else if let Some(outcome) = verify_outcome
-                && !outcome.ok
-            {
-                left = left.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.danger)
-                        .truncate()
-                        .child(outcome.detail.clone()),
+                        .child(detail.to_string()),
                 );
             }
 
@@ -1648,7 +1568,7 @@ impl Render for McpSettingsPanel {
             let id_for_delete = server_id;
             let name_for_delete = server.name.clone();
             let store_toggle = self.store.clone();
-            let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+            let mut right = h_stack(6.0).flex_shrink_0();
 
             if is_managed_or_shared {
                 match runtime_status.map(|st| st.state) {
@@ -1747,10 +1667,7 @@ impl Render for McpSettingsPanel {
                 );
 
             list_group = list_group.row(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_between()
                     .gap(px(12.0))
                     .px(px(16.0))
                     .py(px(12.0))
@@ -1759,8 +1676,15 @@ impl Render for McpSettingsPanel {
             );
         }
 
-        col.child(list_group)
-            .child(self.render_always_allowed_section(&always_allowed, cx))
+        col.child(list_group).child(approvals_section)
+    }
+}
+
+fn format_command_summary(command: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        command.to_string()
+    } else {
+        format!("{command} {}", args.join(" "))
     }
 }
 
