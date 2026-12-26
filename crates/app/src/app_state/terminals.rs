@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use gpui::{AppContext, Context};
+use gpui::{App, AppContext, Context};
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, normalize_terminal_custom_title,
@@ -140,6 +140,7 @@ impl AppState {
             true,
             UnreadClear::None,
             Some(PersistLayout::WithSidebar),
+            cx,
         );
 
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -169,6 +170,7 @@ impl AppState {
             true,
             UnreadClear::None,
             Some(PersistLayout::Selection),
+            cx,
         );
 
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -280,6 +282,7 @@ impl AppState {
             false,
             UnreadClear::None,
             Some(PersistLayout::Selection),
+            cx,
         );
 
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);
@@ -290,14 +293,18 @@ impl AppState {
         terminal_id: &TerminalId,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.remove_terminal_from_shell(terminal_id)?;
+        self.remove_terminal_from_shell(terminal_id, cx)?;
         self.persist_active_selection(PersistLayout::WithTabOrder);
         self.notify_changed(StateChange::TERMINALS, cx);
 
         Ok(())
     }
 
-    pub(super) fn remove_terminal_from_shell(&mut self, terminal_id: &TerminalId) -> Result<()> {
+    pub(super) fn remove_terminal_from_shell(
+        &mut self,
+        terminal_id: &TerminalId,
+        cx: &App,
+    ) -> Result<()> {
         let workspace_id = self
             .terminal_by_id(terminal_id)
             .map(|t| t.workspace_id.clone());
@@ -310,7 +317,7 @@ impl AppState {
         }
 
         if self.sel.terminal_id.as_ref() == Some(terminal_id) {
-            self.select_replacement_tab_after_close(workspace_id.as_ref());
+            self.select_replacement_tab_after_close(workspace_id.as_ref(), cx);
         }
 
         Ok(())
@@ -461,6 +468,7 @@ impl AppState {
             true,
             UnreadClear::None,
             Some(PersistLayout::WithSidebar),
+            cx,
         );
 
         self.notify_changed(StateChange::TERMINALS.union(StateChange::FEED), cx);

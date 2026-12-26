@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{Context, Task};
+use gpui::{App, Context, Task};
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
@@ -126,6 +126,7 @@ impl AppState {
         push_nav: bool,
         unread_clear: UnreadClear,
         persist: Option<PersistLayout>,
+        cx: &App,
     ) {
         self.sel.surface = ActiveSurface::Workspace;
 
@@ -146,11 +147,14 @@ impl AppState {
                         if let Some(chat) = self.chat_mut(&chat_id) {
                             chat.activity.has_unread = false;
                         }
+
                         #[cfg(not(test))]
-                        dismiss_os_notification(&chat_id);
+                        dismiss_os_notification(&chat_id, cx);
+                        #[cfg(test)]
+                        let _ = cx;
                     }
                     UnreadClear::IfForeground => {
-                        self.clear_foreground_chat_unread();
+                        self.clear_foreground_chat_unread(cx);
                     }
                     UnreadClear::None => {}
                 }
@@ -218,7 +222,11 @@ impl AppState {
         self.sel.bg_views.remove(chat_id);
     }
 
-    pub(super) fn apply_workspace_selection(&mut self, workspace_id: &WorkspaceId) -> bool {
+    pub(super) fn apply_workspace_selection(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &App,
+    ) -> bool {
         if !self.workspaces.iter().any(|ws| &ws.id == workspace_id) {
             return false;
         }
@@ -235,7 +243,7 @@ impl AppState {
             && self.sel.chat_id == target_chat_id
             && self.sel.terminal_id == target_term_id
         {
-            return target_chat_id.is_some() && self.clear_foreground_chat_unread();
+            return target_chat_id.is_some() && self.clear_foreground_chat_unread(cx);
         }
 
         let target = match (target_chat_id, target_term_id) {
@@ -249,13 +257,14 @@ impl AppState {
             true,
             UnreadClear::IfForeground,
             Some(PersistLayout::Selection),
+            cx,
         );
 
         true
     }
 
     pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
-        let changed = self.apply_workspace_selection(workspace_id);
+        let changed = self.apply_workspace_selection(workspace_id, cx);
         self.notify_if(changed, StateChange::FEED, cx);
     }
 
@@ -278,6 +287,7 @@ impl AppState {
             true,
             UnreadClear::Always,
             Some(PersistLayout::Selection),
+            cx,
         );
 
         self.notify_changed(StateChange::FEED, cx);
@@ -297,6 +307,7 @@ impl AppState {
             true,
             UnreadClear::None,
             Some(PersistLayout::WithSidebar),
+            cx,
         );
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
@@ -603,6 +614,7 @@ impl AppState {
             false,
             UnreadClear::Always,
             Some(layout),
+            cx,
         );
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
@@ -660,6 +672,7 @@ impl AppState {
                 false,
                 UnreadClear::None,
                 None,
+                cx,
             );
         }
 
@@ -768,7 +781,7 @@ impl AppState {
         }
 
         for term_id in &target_term_ids {
-            self.remove_terminal_from_shell(term_id)?;
+            self.remove_terminal_from_shell(term_id, cx)?;
         }
 
         self.persist_active_selection(PersistLayout::WithTabOrder);
@@ -998,6 +1011,7 @@ impl AppState {
             false,
             UnreadClear::Always,
             Some(PersistLayout::WithTabOrder),
+            cx,
         );
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
@@ -1044,6 +1058,7 @@ impl AppState {
             false,
             UnreadClear::None,
             Some(PersistLayout::WithSidebar),
+            cx,
         );
 
         self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
@@ -1201,6 +1216,7 @@ impl AppState {
                 true,
                 UnreadClear::None,
                 None,
+                cx,
             );
         }
 
@@ -1260,7 +1276,7 @@ impl AppState {
         }
 
         if self.sel.chat_id.as_ref() == Some(chat_id) {
-            self.select_replacement_tab_after_close(ws_id.as_ref());
+            self.select_replacement_tab_after_close(ws_id.as_ref(), cx);
         }
     }
 
@@ -1312,6 +1328,7 @@ impl AppState {
     pub(super) fn select_replacement_tab_after_close(
         &mut self,
         preferred_workspace: Option<&WorkspaceId>,
+        cx: &App,
     ) {
         let replacement = preferred_workspace
             .and_then(|ws_id| {
@@ -1335,12 +1352,14 @@ impl AppState {
                 false,
                 UnreadClear::IfForeground,
                 None,
+                cx,
             ),
             Some((ws_id, WorkspaceTabRef::Terminal(term_id))) => self.activate_selection(
                 ActiveTarget::Terminal(ws_id, term_id),
                 false,
                 UnreadClear::None,
                 None,
+                cx,
             ),
             None => {
                 self.sel.chat_id = None;
@@ -1507,7 +1526,7 @@ impl AppState {
     /// Clears the unread indicator on `chat_id`.
     pub fn mark_chat_read(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         #[cfg(not(test))]
-        dismiss_os_notification(chat_id);
+        dismiss_os_notification(chat_id, cx);
 
         if let Some(chat) = self.chat_mut(chat_id)
             && chat.activity.has_unread

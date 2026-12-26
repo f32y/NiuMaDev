@@ -248,6 +248,7 @@ impl AppState {
                 true,
                 UnreadClear::None,
                 Some(PersistLayout::Selection),
+                cx,
             );
 
             if open_bot_panel && let Some(bot_id) = bot_id {

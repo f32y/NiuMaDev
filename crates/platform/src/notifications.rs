@@ -2,18 +2,18 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+#[cfg(windows)]
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-#[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
-use crate::unix::notifications as unix_notifications;
 #[cfg(windows)]
 use crate::windows::notifications as windows_notifications;
 
 const MAX_WINDOWS_TAG_LEN: usize = 64;
 
+#[cfg(windows)]
 const DEFAULT_NOTIFICATION_IDENTITY: NotificationIdentity = NotificationIdentity {
     app_id: "Application",
     shortcut_file_name: "Application.lnk",
@@ -28,8 +28,10 @@ pub struct NotificationIdentity {
     pub shortcut_file_name: &'static str,
 }
 
+#[cfg(windows)]
 static NOTIFICATION_IDENTITY: OnceLock<NotificationIdentity> = OnceLock::new();
 
+#[cfg(windows)]
 pub(crate) fn active_notification_identity() -> NotificationIdentity {
     NOTIFICATION_IDENTITY
         .get()
@@ -95,9 +97,14 @@ pub fn emit_notification_activation(activation_id: Option<String>) {
 
 /// Registers the process notification identity before any GUI window is created.
 pub fn init_os_notifications(identity: NotificationIdentity) {
-    let _ = NOTIFICATION_IDENTITY.set(identity);
     #[cfg(windows)]
-    windows_notifications::init_process_aumid();
+    {
+        let _ = NOTIFICATION_IDENTITY.set(identity);
+        windows_notifications::init_process_aumid();
+    }
+
+    #[cfg(not(windows))]
+    let _ = identity;
 }
 
 /// Synchronizes persistent OS notification metadata (such as the Windows Start Menu shortcut).
@@ -110,14 +117,12 @@ pub fn ensure_os_notification_identity() {
 
 /// Submits a native OS notification for delivery.
 ///
-/// On Windows this enqueues onto the dedicated COM MTA worker; on desktop Unix it delivers
-/// synchronously on the calling thread (callers should invoke from a background executor).
+/// On Windows this enqueues onto the dedicated COM MTA worker. macOS and Linux use GPUI's
+/// platform notification APIs directly from the app crate.
 pub fn deliver_os_notification(notification: OsNotification) {
     #[cfg(windows)]
     windows_notifications::submit_show(notification);
-    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
-    unix_notifications::deliver_notification(&notification);
-    #[cfg(not(any(windows, all(unix, not(any(target_os = "ios", target_os = "android"))))))]
+    #[cfg(not(windows))]
     let _ = notification;
 }
 

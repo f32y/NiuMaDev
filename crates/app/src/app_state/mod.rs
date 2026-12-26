@@ -961,7 +961,7 @@ impl AppState {
         self.stores.set_window_visible(visible, cx);
 
         if visible {
-            if self.clear_foreground_chat_unread() {
+            if self.clear_foreground_chat_unread(cx) {
                 self.revs.bump(StateChange::FEED);
             }
             cx.notify();
@@ -976,7 +976,7 @@ impl AppState {
             return;
         }
 
-        let unread_cleared = self.clear_foreground_chat_unread();
+        let unread_cleared = self.clear_foreground_chat_unread(cx);
         self.notify_if(unread_cleared, StateChange::FEED, cx);
 
         if self.host.runtime_ready && self.runtime.data_dir().is_some() {
@@ -990,7 +990,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn clear_foreground_chat_unread(&mut self) -> bool {
+    pub(super) fn clear_foreground_chat_unread(&mut self, cx: &App) -> bool {
         if !self.host.visible
             || !self.host.active
             || self.sel.surface != ActiveSurface::Workspace
@@ -1004,7 +1004,9 @@ impl AppState {
         };
 
         #[cfg(not(test))]
-        dismiss_os_notification(&active_id);
+        dismiss_os_notification(&active_id, cx);
+        #[cfg(test)]
+        let _ = cx;
 
         let Some(chat) = self.chat_mut(&active_id) else {
             return false;
@@ -1238,7 +1240,7 @@ impl AppState {
         self.sel.surface = surface;
 
         if surface == ActiveSurface::Workspace {
-            self.clear_foreground_chat_unread();
+            self.clear_foreground_chat_unread(cx);
         }
 
         self.sel.nav.push(self.current_nav_target());
@@ -1327,7 +1329,7 @@ impl AppState {
             }
 
             let existing = self.workspaces[idx].clone();
-            let selection_changed = self.apply_workspace_selection(&existing.id);
+            let selection_changed = self.apply_workspace_selection(&existing.id, cx);
 
             if promoted {
                 self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
@@ -1399,6 +1401,7 @@ impl AppState {
             true,
             UnreadClear::None,
             Some(PersistLayout::Selection),
+            cx,
         );
 
         self.notify_changed(
@@ -1770,7 +1773,7 @@ impl AppState {
 
         if let Some(chat_id) = &self.sel.chat_id {
             self.sel.last_evicted_chat = self.sel.bg_views.touch(chat_id.clone());
-            self.clear_foreground_chat_unread();
+            self.clear_foreground_chat_unread(cx);
         }
 
         self.persist_active_selection(PersistLayout::Selection);

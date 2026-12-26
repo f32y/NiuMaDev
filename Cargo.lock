@@ -5076,7 +5076,6 @@ dependencies = [
  "libc",
  "mach2 0.8.1",
  "nmd_base",
- "notify-rust",
  "parking_lot 0.13.0",
  "security-framework",
  "tempfile",

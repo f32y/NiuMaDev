@@ -30,9 +30,6 @@ mach2.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework.workspace = true
 
-[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
-notify-rust.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-registry.workspace = true
