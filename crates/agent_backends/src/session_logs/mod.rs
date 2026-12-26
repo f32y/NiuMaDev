@@ -8,7 +8,10 @@ pub mod codex;
 use nmd_agent_core::agent_client::{
     InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
 };
-use nmd_agent_core::normalize_common::truncate_chars;
+use nmd_agent_core::json_serde as js;
+use nmd_agent_core::normalize_common::{
+    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title, truncate_chars,
+};
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
@@ -18,6 +21,8 @@ use nmd_protocol::chat::{
 use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
+use serde::Deserialize;
+use serde_json::Value;
 
 const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
 
@@ -116,6 +121,107 @@ pub enum LogRecord {
     },
 }
 
+impl LogRecord {
+    pub(crate) fn user_text(text: String, timestamp_ms: Option<u64>) -> Self {
+        Self::UserMessage {
+            channel: LogChannel::Primary,
+            text,
+            images: Vec::new(),
+            timestamp_ms,
+        }
+    }
+
+    pub(crate) fn assistant_text(text: String, timestamp_ms: Option<u64>) -> Self {
+        Self::AssistantMessage {
+            channel: LogChannel::Primary,
+            text,
+            images: Vec::new(),
+            async_questions: None,
+            timestamp_ms,
+        }
+    }
+
+    pub(crate) fn thought(text: String, timestamp_ms: Option<u64>) -> Self {
+        Self::Thought {
+            channel: LogChannel::Primary,
+            text,
+            timestamp_ms,
+        }
+    }
+
+    pub(crate) fn inferred_tool_call(
+        call_id: String,
+        name: String,
+        args: Option<&Value>,
+        timestamp_ms: Option<u64>,
+    ) -> Self {
+        let (tool_type, title) = infer_tool_kind_and_title(&name, args);
+
+        Self::ToolCall {
+            channel: LogChannel::Primary,
+            call_id,
+            title,
+            tool_type,
+            locations: extract_tool_locations(args),
+            input_text: extract_tool_input_text(&name, args),
+            name,
+            timestamp_ms,
+        }
+    }
+}
+
+/// Shared declarative token usage DTO used by Claude and Antigravity session log decoders.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct TokenUsageDto {
+    #[serde(
+        alias = "totalTokens",
+        alias = "token_count",
+        alias = "tokenCount",
+        deserialize_with = "js::lenient_opt_u64"
+    )]
+    total_tokens: Option<u64>,
+    #[serde(
+        alias = "inputTokens",
+        alias = "prompt_tokens",
+        deserialize_with = "js::lenient_u64"
+    )]
+    input_tokens: u64,
+    #[serde(deserialize_with = "js::lenient_u64")]
+    cache_creation_input_tokens: u64,
+    #[serde(
+        alias = "cache_read_tokens",
+        alias = "cacheReadTokens",
+        deserialize_with = "js::lenient_u64"
+    )]
+    cache_read_input_tokens: u64,
+    #[serde(
+        alias = "outputTokens",
+        alias = "completion_tokens",
+        deserialize_with = "js::lenient_u64"
+    )]
+    output_tokens: u64,
+}
+
+impl TokenUsageDto {
+    pub(crate) fn resolve(&self, prefer_total: bool) -> Option<u64> {
+        let total = self.total_tokens.filter(|&val| val > 0);
+
+        let sum = self
+            .input_tokens
+            .saturating_add(self.cache_creation_input_tokens)
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.output_tokens);
+        let summed = (sum > 0).then_some(sum);
+
+        if prefer_total {
+            total.or(summed)
+        } else {
+            summed.or(total)
+        }
+    }
+}
+
 /// Shared session metadata accumulator used by both [`SummarySink`] and [`PreviewSink`].
 #[derive(Default)]
 pub struct SessionMetaAcc {
@@ -143,26 +249,26 @@ impl SessionMetaAcc {
             self.excluded = true;
             return false;
         }
-        if self.external_id.is_none() {
-            self.external_id.clone_from(&meta.external_id);
+
+        for (slot, src) in [
+            (&mut self.external_id, &meta.external_id),
+            (&mut self.cwd, &meta.cwd),
+            (&mut self.git_branch, &meta.git_branch),
+            (&mut self.meta_title, &meta.meta_title),
+        ] {
+            if slot.is_none() && src.is_some() {
+                slot.clone_from(src);
+            }
         }
-        if self.cwd.is_none() {
-            self.cwd.clone_from(&meta.cwd);
-        }
-        if self.git_branch.is_none() {
-            self.git_branch.clone_from(&meta.git_branch);
-        }
-        if let Some(model) = &meta.model {
-            self.model = Some(model.clone());
-        }
-        if let Some(title) = &meta.custom_title {
-            self.custom_title = Some(title.clone());
-        }
-        if let Some(title) = &meta.ai_title {
-            self.ai_title = Some(title.clone());
-        }
-        if self.meta_title.is_none() {
-            self.meta_title.clone_from(&meta.meta_title);
+
+        for (slot, src) in [
+            (&mut self.model, &meta.model),
+            (&mut self.custom_title, &meta.custom_title),
+            (&mut self.ai_title, &meta.ai_title),
+        ] {
+            if src.is_some() {
+                slot.clone_from(src);
+            }
         }
 
         true
@@ -175,16 +281,17 @@ impl SessionMetaAcc {
     }
 
     pub fn first_user_title(&self) -> Option<String> {
-        self.first_user_text
-            .as_deref()
-            .map(|text| collapse_whitespace_truncated(text, 120))
-            .filter(|text| !text.is_empty())
+        self.first_user_truncated(120)
     }
 
     pub fn preview_snippet(&self) -> Option<String> {
+        self.first_user_truncated(180)
+    }
+
+    fn first_user_truncated(&self, max_chars: usize) -> Option<String> {
         self.first_user_text
             .as_deref()
-            .map(|text| collapse_whitespace_truncated(text, 180))
+            .map(|text| collapse_whitespace_truncated(text, max_chars))
             .filter(|text| !text.is_empty())
     }
 }
@@ -210,17 +317,11 @@ impl SummarySink {
                     }
                 }
                 LogRecord::UserMessage { channel, text, .. } if !text.is_empty() => {
-                    self.saw_any_message = true;
                     self.meta.observe_user_text(text);
-                    if count_messages {
-                        self.bump_count(*channel);
-                    }
+                    self.record_message(*channel, count_messages);
                 }
                 LogRecord::AssistantMessage { channel, text, .. } if !text.is_empty() => {
-                    self.saw_any_message = true;
-                    if count_messages {
-                        self.bump_count(*channel);
-                    }
+                    self.record_message(*channel, count_messages);
                 }
                 _ => {}
             }
@@ -237,10 +338,14 @@ impl SummarySink {
         }
     }
 
-    fn bump_count(&mut self, channel: LogChannel) {
-        match channel {
-            LogChannel::Primary => self.primary_messages += 1,
-            LogChannel::Legacy => self.legacy_messages += 1,
+    fn record_message(&mut self, channel: LogChannel, count_messages: bool) {
+        self.saw_any_message = true;
+
+        if count_messages {
+            match channel {
+                LogChannel::Primary => self.primary_messages += 1,
+                LogChannel::Legacy => self.legacy_messages += 1,
+            }
         }
     }
 }
@@ -522,36 +627,26 @@ impl SubagentHistorySink {
             .or(self.last_send_message)
             .map(|text| truncate_chars(text.trim(), max_preview_chars));
 
-        let summary_patch = if let Some(mut delta) = base_descriptor {
-            delta.subagent_id = subagent_id.clone();
-            delta.has_transcript = Some(true);
-
-            if delta.model.is_none() {
-                delta.model = self.observed_model;
-            }
-            if let Some(tokens) = self.latest_tokens {
-                delta.tokens = Some(delta.tokens.map_or(tokens, |prev| prev.max(tokens)));
-            }
-            if delta.last_message.is_none() {
-                delta.last_message = last_msg;
-            }
-
-            Some(delta)
-        } else if self.observed_model.is_some()
-            || self.latest_tokens.is_some()
-            || last_msg.is_some()
-        {
-            Some(SubagentDelta {
-                subagent_id: subagent_id.clone(),
-                model: self.observed_model,
-                tokens: self.latest_tokens,
-                last_message: last_msg,
-                has_transcript: Some(true),
-                ..SubagentDelta::default()
+        let summary_patch = base_descriptor
+            .or_else(|| {
+                (self.observed_model.is_some()
+                    || self.latest_tokens.is_some()
+                    || last_msg.is_some())
+                .then(SubagentDelta::default)
             })
-        } else {
-            None
-        };
+            .map(|mut delta| {
+                delta.subagent_id = subagent_id.clone();
+                delta.has_transcript = Some(true);
+                delta.model = delta.model.or(self.observed_model);
+
+                if let Some(tokens) = self.latest_tokens {
+                    delta.tokens = Some(delta.tokens.map_or(tokens, |prev| prev.max(tokens)));
+                }
+
+                delta.last_message = delta.last_message.or(last_msg);
+
+                delta
+            });
 
         let is_terminal = summary_patch
             .as_ref()

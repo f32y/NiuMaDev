@@ -104,7 +104,7 @@ fn provider_env_has_non_empty_var(provider: &ProviderConfig, env_name: &str) -> 
 }
 
 /// Resolves the custom API base URL configured for a provider from its dedicated Custom API
-/// endpoint field, provider environment overrides, or Antigravity `--cloud_code_endpoint` args.
+/// endpoint field, provider environment overrides, or driver-specific CLI options.
 pub fn resolve_custom_endpoint_base_url(
     provider: &ProviderConfig,
     env_overrides: &BTreeMap<String, String>,
@@ -114,51 +114,71 @@ pub fn resolve_custom_endpoint_base_url(
     if !custom_endpoint.is_empty() {
         return Some(custom_endpoint.to_string());
     }
-    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
-        && let Some(val) = get_env_value(env_overrides, endpoint_env_name)
+
+    let driver = driver_for_kind(provider.ty());
+
+    for env_name in driver
+        .custom_api_env_names(&provider.options)
+        .0
+        .into_iter()
+        .chain(driver.extra_custom_endpoint_env_names().iter().copied())
+    {
+        if let Some(val) = get_env_value(env_overrides, env_name)
             .map(str::trim)
             .filter(|val| !val.is_empty())
-    {
-        return Some(val.to_string());
-    }
-    if provider.ty() == ProviderType::Dsh
-        && let Some(val) = get_env_value(env_overrides, "DEEPSEEK_BASE_URL")
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-    {
-        return Some(val.to_string());
-    }
-    if let ProviderOptions::Antigravity(opts) = &provider.options
-        && let Some(arg_endpoint) = antigravity_endpoint_from_args(&opts.extra_args)
-    {
-        return Some(arg_endpoint.to_string());
+        {
+            return Some(val.to_string());
+        }
     }
 
-    None
+    driver
+        .custom_endpoint_from_options(&provider.options)
+        .map(str::to_string)
 }
 
 /// Returns whether a provider configures a custom API endpoint (via its dedicated Custom API
-/// endpoint field, an enabled provider-level endpoint environment variable such as
-/// `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`, or Antigravity's `--cloud_code_endpoint` flag).
+/// endpoint field, an enabled provider-level endpoint environment variable, or driver CLI options).
 pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
     if !provider.options.custom_api_endpoint().is_empty() {
         return true;
     }
-    if let Some(endpoint_env_name) = provider_custom_api_env_names(&provider.options).0
-        && provider_env_has_non_empty_var(provider, endpoint_env_name)
+
+    let driver = driver_for_kind(provider.ty());
+
+    for env_name in driver
+        .custom_api_env_names(&provider.options)
+        .0
+        .into_iter()
+        .chain(driver.extra_custom_endpoint_env_names().iter().copied())
     {
-        return true;
-    }
-    if provider.ty() == ProviderType::Dsh
-        && provider_env_has_non_empty_var(provider, "DEEPSEEK_BASE_URL")
-    {
-        return true;
+        if provider_env_has_non_empty_var(provider, env_name) {
+            return true;
+        }
     }
 
-    matches!(
-        &provider.options,
-        ProviderOptions::Antigravity(opts) if antigravity_args_have_endpoint(&opts.extra_args)
-    )
+    driver
+        .custom_endpoint_from_options(&provider.options)
+        .is_some()
+}
+
+fn apply_resolved_env_entries(
+    entries: &[ResolvedEnvVar],
+    overrides: &mut BTreeMap<String, String>,
+    unset_set: &mut BTreeSet<String>,
+) {
+    for entry in entries {
+        if entry.unreadable_secret || entry.name.trim().is_empty() {
+            continue;
+        }
+
+        if entry.unset {
+            remove_env_key(overrides, &entry.name);
+            insert_unset_key(unset_set, entry.name.clone());
+        } else {
+            remove_unset_key(unset_set, &entry.name);
+            set_env_key(overrides, entry.name.clone(), entry.value.clone());
+        }
+    }
 }
 
 fn remove_unset_key(unset_set: &mut BTreeSet<String>, key: &str) {
@@ -189,33 +209,8 @@ pub fn resolve_effective_provider_env(
     let mut overrides = BTreeMap::new();
     let mut unset_set = BTreeSet::new();
 
-    for entry in global_env {
-        if entry.unreadable_secret || entry.name.trim().is_empty() {
-            continue;
-        }
-
-        if entry.unset {
-            remove_env_key(&mut overrides, &entry.name);
-            insert_unset_key(&mut unset_set, entry.name.clone());
-        } else {
-            remove_unset_key(&mut unset_set, &entry.name);
-            set_env_key(&mut overrides, entry.name.clone(), entry.value.clone());
-        }
-    }
-
-    for entry in &provider_secrets.env_vars {
-        if entry.unreadable_secret || entry.name.trim().is_empty() {
-            continue;
-        }
-
-        if entry.unset {
-            remove_env_key(&mut overrides, &entry.name);
-            insert_unset_key(&mut unset_set, entry.name.clone());
-        } else {
-            remove_unset_key(&mut unset_set, &entry.name);
-            set_env_key(&mut overrides, entry.name.clone(), entry.value.clone());
-        }
-    }
+    apply_resolved_env_entries(global_env, &mut overrides, &mut unset_set);
+    apply_resolved_env_entries(&provider_secrets.env_vars, &mut overrides, &mut unset_set);
 
     let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(&provider.options);
     let custom_api = provider.options.custom_api();

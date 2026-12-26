@@ -14,6 +14,7 @@ pub mod error;
 pub mod host_events;
 pub mod interaction_bridge;
 pub mod json_rpc;
+pub mod json_serde;
 pub mod jsonl;
 pub mod managed_process;
 pub mod mcp_approvals;

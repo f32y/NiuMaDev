@@ -7,6 +7,7 @@ pub use nmd_agent_core::normalize_common::{
 use std::collections::BTreeMap;
 
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_agent_core::json_serde::{lenient_opt_bool, lossy_vec, parse_map_ref, parse_value_ref};
 use nmd_agent_core::normalize_common::{
     ParsedMcpElicitation, build_question_field, encode_mcp_elicitation_question_response,
     encode_mcp_elicitation_url_response, parse_labeled_question_options,
@@ -20,6 +21,7 @@ use nmd_protocol::chat::{
     PermissionPrompt, QuestionField, QuestionPrompt, QuestionPromptDeliveryMode,
     QuestionPromptSource, ToolCallType, UrlPrompt,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -46,6 +48,51 @@ pub enum CodexApprovalType {
     Permissions { requested_permissions: Value },
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexApprovalParamsDto {
+    item_id: Option<String>,
+    call_id: Option<String>,
+    command: Option<String>,
+    reason: Option<String>,
+    grant_root: Option<String>,
+    permissions: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexUserInputRequestDto {
+    item_id: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    is_blocking: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexUserInputQuestionDto {
+    id: Option<String>,
+    question: Option<String>,
+    header: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    is_other: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexUserContentBlockDto {
+    #[serde(rename = "type")]
+    block_type: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexUserMessageItemDto {
+    text: Option<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    content: Vec<CodexUserContentBlockDto>,
+}
+
 pub fn normalize_codex_server_request(
     method: &str,
     params: &Value,
@@ -56,23 +103,22 @@ pub fn normalize_codex_server_request(
 
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            let dto = parse_map_ref::<CodexApprovalParamsDto>(obj).unwrap_or_default();
             let is_cmd = method == "item/commandExecution/requestApproval";
 
-            let item_id = obj
-                .get("itemId")
-                .or_else(|| obj.get("callId"))
-                .and_then(Value::as_str)
-                .unwrap_or(if is_cmd {
-                    "cmd-approval"
+            let item_id = dto.item_id.or(dto.call_id).unwrap_or_else(|| {
+                if is_cmd {
+                    "cmd-approval".to_string()
                 } else {
-                    "file-approval"
-                });
+                    "file-approval".to_string()
+                }
+            });
 
             let (title, tool_type, raw_input_preview) = if is_cmd {
-                let command = obj
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("reason").and_then(Value::as_str))
+                let command = dto
+                    .command
+                    .as_deref()
+                    .or(dto.reason.as_deref())
                     .unwrap_or("Execute shell command");
 
                 (
@@ -81,17 +127,12 @@ pub fn normalize_codex_server_request(
                     Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
                 )
             } else {
-                let reason = obj
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Apply file edits");
+                let reason = dto.reason.as_deref().unwrap_or("Apply file edits");
 
                 (
                     truncate_chars(reason, 80),
                     ToolCallType::Edit,
-                    obj.get("grantRoot")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    dto.grant_root,
                 )
             };
 
@@ -128,18 +169,14 @@ pub fn normalize_codex_server_request(
             }
         }
         "item/permissions/requestApproval" => {
-            let item_id = obj
-                .get("itemId")
-                .and_then(Value::as_str)
-                .unwrap_or("perm-approval");
-            let reason = obj
-                .get("reason")
-                .and_then(Value::as_str)
+            let dto = parse_map_ref::<CodexApprovalParamsDto>(obj).unwrap_or_default();
+            let item_id = dto.item_id.unwrap_or_else(|| "perm-approval".to_string());
+            let reason = dto
+                .reason
+                .as_deref()
                 .unwrap_or("Grant additional sandbox permissions");
-            let requested_permissions = obj
-                .get("permissions")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new()));
+            let requested_permissions =
+                dto.permissions.unwrap_or_else(|| Value::Object(Map::new()));
 
             let prompt = PermissionPrompt {
                 permission_request_id: Uuid::new_v4().to_string(),
@@ -250,39 +287,30 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
         return CodexNormalizedServerRequest::Unsupported;
     };
 
+    let req = parse_map_ref::<CodexUserInputRequestDto>(obj).unwrap_or_default();
     let mut fields = Vec::new();
     let mut question_ids = Vec::new();
 
     for (idx, raw) in raw_questions.iter().enumerate() {
-        let Some(q) = raw.as_object() else {
+        let Some(q) = parse_value_ref::<CodexUserInputQuestionDto>(raw) else {
             continue;
         };
 
-        let id = q
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|val| !val.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("q_{idx}"));
-
-        let prompt = q
-            .get("question")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-
-        let header = q.get("header").and_then(Value::as_str).map(str::to_string);
-        let (options, _) = parse_labeled_question_options(q.get("options"), true, false);
+        let id =
+            q.id.filter(|val| !val.trim().is_empty())
+                .unwrap_or_else(|| format!("q_{idx}"));
+        let prompt = q.question.unwrap_or_else(|| id.clone());
+        let (options, _) = parse_labeled_question_options(raw.get("options"), true, false);
 
         question_ids.push(id.clone());
 
         fields.push(build_question_field(
             id,
-            header,
+            q.header,
             prompt,
             options,
             false,
-            q.get("isOther").and_then(Value::as_bool).unwrap_or(true),
+            q.is_other.unwrap_or(true),
         ));
     }
 
@@ -290,12 +318,7 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
         return CodexNormalizedServerRequest::Unsupported;
     }
 
-    let is_blocking = obj
-        .get("isBlocking")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-
-    let delivery_mode = if is_blocking {
+    let delivery_mode = if req.is_blocking.unwrap_or(true) {
         QuestionPromptDeliveryMode::Blocking
     } else {
         QuestionPromptDeliveryMode::Optional
@@ -306,10 +329,7 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
         source: QuestionPromptSource::ElicitationForm,
         delivery_mode,
         source_message_id: None,
-        tool_call_id: obj
-            .get("itemId")
-            .and_then(Value::as_str)
-            .map(ToolCallId::from),
+        tool_call_id: req.item_id.map(ToolCallId::from),
         message: None,
         questions: fields,
         subagent_id: None,
@@ -352,28 +372,23 @@ pub fn parse_codex_async_question_message(
 /// Extracts answered `questionItemId`s from a Codex `userMessage` item's `content` array when it
 /// contains a `<send_user_message_question_reply>` block.
 pub fn extract_codex_user_message_answered_ids(item: &Map<String, Value>) -> Vec<String> {
+    let dto = parse_map_ref::<CodexUserMessageItemDto>(item).unwrap_or_default();
     let mut ids = Vec::new();
 
-    if let Some(text) = item.get("text").and_then(Value::as_str)
+    if let Some(text) = dto.text.as_deref()
         && let Some(replies) = parse_async_question_reply_message(text)
     {
         ids.extend(replies.into_iter().map(|entry| entry.question_item_id));
     }
 
-    if let Some(content) = item.get("content").and_then(Value::as_array) {
-        for block in content {
-            let Some(obj) = block.as_object() else {
-                continue;
-            };
-
-            let block_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-
-            if matches!(block_type, "text" | "input_text" | "inputText")
-                && let Some(text) = obj.get("text").and_then(Value::as_str)
-                && let Some(replies) = parse_async_question_reply_message(text)
-            {
-                ids.extend(replies.into_iter().map(|entry| entry.question_item_id));
-            }
+    for block in dto.content {
+        if matches!(
+            block.block_type.as_deref(),
+            Some("text" | "input_text" | "inputText")
+        ) && let Some(text) = block.text.as_deref()
+            && let Some(replies) = parse_async_question_reply_message(text)
+        {
+            ids.extend(replies.into_iter().map(|entry| entry.question_item_id));
         }
     }
 

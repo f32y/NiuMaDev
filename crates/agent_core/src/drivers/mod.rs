@@ -27,7 +27,9 @@ use crate::normalize_common::{
     DSH_PLAN_MODE_ID, build_dsh_web_cli_args, ensure_npx_yes_arg, options_from_presets,
     parse_dsh_command_line,
 };
-use crate::provider_env::{antigravity_args_have_endpoint, set_env_key};
+use crate::provider_env::{
+    antigravity_args_have_endpoint, antigravity_endpoint_from_args, set_env_key,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentTrustPreset {
@@ -264,6 +266,21 @@ pub trait ProviderDriver: Sync {
     ) -> (Option<&'static str>, Option<&'static str>) {
         let meta = self.metadata();
         (meta.custom_api_endpoint_env, meta.custom_api_key_env)
+    }
+
+    /// Additional provider-specific environment variable names recognized as custom endpoints.
+    fn extra_custom_endpoint_env_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Extracts a custom API endpoint encoded inside driver-specific CLI options (e.g. extra args).
+    fn custom_endpoint_from_options<'a>(&self, _options: &'a ProviderOptions) -> Option<&'a str> {
+        None
+    }
+
+    /// Whether a non-zero exit or timeout from `--version` still counts as Ready when the binary exists.
+    fn tolerates_version_probe_failure(&self) -> bool {
+        false
     }
 
     fn custom_api_endpoint_placeholder(&self, _options: &ProviderOptions) -> &'static str {
@@ -559,6 +576,13 @@ impl ProviderDriver for AntigravityDriver {
 
     fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
         ProviderApiProtocol::CloudCode
+    }
+
+    fn custom_endpoint_from_options<'a>(&self, options: &'a ProviderOptions) -> Option<&'a str> {
+        match options {
+            ProviderOptions::Antigravity(opts) => antigravity_endpoint_from_args(&opts.extra_args),
+            _ => None,
+        }
     }
 
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
@@ -857,6 +881,10 @@ impl ProviderDriver for DshDriver {
         ProviderOptions::Dsh(DshProviderOptions::default())
     }
 
+    fn extra_custom_endpoint_env_names(&self) -> &'static [&'static str] {
+        &["DEEPSEEK_BASE_URL"]
+    }
+
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
         let (raw, extra_args) = match options {
             ProviderOptions::Dsh(opts) => {
@@ -940,6 +968,10 @@ impl ProviderDriver for AcpDriver {
             preset: Some("custom".to_string()),
             ..AcpProviderOptions::default()
         })
+    }
+
+    fn tolerates_version_probe_failure(&self) -> bool {
+        true
     }
 
     fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {

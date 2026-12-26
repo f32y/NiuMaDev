@@ -1,7 +1,9 @@
 //! Codex subscription quota normalization (`account/rateLimits/read` and `account/rateLimits/updated`).
 
-use nmd_agent_core::time::parse_timestamp_ms;
-use nmd_agent_core::utils::extract_str_any;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, lenient_opt_f64, lenient_opt_u32, lenient_timestamp_ms,
+    non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
@@ -9,6 +11,8 @@ use nmd_protocol::quota::{
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
     clamp_quota_percent, sort_quota_windows,
 };
+use serde::Deserialize;
+use serde::de::Deserializer;
 use serde_json::{Map, Value};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
@@ -34,40 +38,202 @@ fn label_for_kind(ty: QuotaWindowType) -> &'static str {
     }
 }
 
-fn parse_credit_balance(value: Option<&Value>) -> Option<f64> {
-    let val = value?;
-
-    if let Some(num) = val.as_f64() {
-        return num.is_finite().then_some(num);
-    }
-
-    if let Some(raw) = val.as_str() {
-        let cleaned = raw.trim().replace(',', "");
-        if cleaned.is_empty() {
-            return None;
-        }
-        return cleaned.parse::<f64>().ok().filter(|v| v.is_finite());
-    }
-
-    None
+fn present_credits<'de, D>(deserializer: D) -> Result<Option<Option<RawCodexCredits>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(default_on_error(deserializer)?))
 }
 
-fn normalize_codex_credits(credits: Option<&Map<String, Value>>) -> Option<QuotaExtraUsage> {
-    let obj = credits?;
-    let balance = parse_credit_balance(obj.get("balance"));
-    let has_credits = obj.get("hasCredits").and_then(Value::as_bool) == Some(true);
-    let unlimited = obj.get("unlimited").and_then(Value::as_bool) == Some(true);
-    let enabled = has_credits || unlimited;
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexCredits {
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    balance: Option<f64>,
+    #[serde(deserialize_with = "lenient_bool")]
+    has_credits: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    unlimited: bool,
+}
 
-    if !enabled && balance.is_none() {
-        return None;
+impl RawCodexCredits {
+    fn into_extra_usage(self) -> Option<QuotaExtraUsage> {
+        let enabled = self.has_credits || self.unlimited;
+
+        if !enabled && self.balance.is_none() {
+            return None;
+        }
+
+        Some(QuotaExtraUsage::Credits {
+            enabled,
+            balance: self.balance,
+            unlimited: self.unlimited,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexWindow {
+    #[serde(alias = "used_percent", deserialize_with = "lenient_opt_f64")]
+    used_percent: Option<f64>,
+    #[serde(alias = "window_duration_mins", deserialize_with = "lenient_opt_u32")]
+    window_duration_mins: Option<u32>,
+    #[serde(alias = "resets_at", deserialize_with = "lenient_timestamp_ms")]
+    resets_at: Option<u64>,
+}
+
+impl RawCodexWindow {
+    fn into_quota_window(self, id: &str, fallback_mins: u32) -> Option<QuotaWindow> {
+        let used_percent = self.used_percent?;
+        let window_duration_mins = self
+            .window_duration_mins
+            .filter(|&v| v > 0)
+            .unwrap_or(fallback_mins);
+        let ty = kind_for_duration(window_duration_mins);
+
+        Some(QuotaWindow {
+            id: id.to_string(),
+            window_type: ty,
+            label: label_for_kind(ty).to_string(),
+            group: None,
+            group_description: None,
+            used_percent: clamp_quota_percent(used_percent),
+            resets_at_ms: self.resets_at.filter(|&ms| ms > 0),
+            window_duration_mins: Some(window_duration_mins),
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexIndividualLimit {
+    #[serde(alias = "remaining_percent", deserialize_with = "lenient_opt_f64")]
+    remaining_percent: Option<f64>,
+    #[serde(alias = "resets_at", deserialize_with = "lenient_timestamp_ms")]
+    resets_at: Option<u64>,
+}
+
+impl RawCodexIndividualLimit {
+    fn into_quota_window(self) -> Option<QuotaWindow> {
+        let remaining_pct = self.remaining_percent?;
+
+        Some(QuotaWindow {
+            id: "individual".to_string(),
+            window_type: QuotaWindowType::Monthly,
+            label: "Monthly credit limit".to_string(),
+            group: None,
+            group_description: None,
+            used_percent: clamp_quota_percent(100.0 - remaining_pct),
+            resets_at_ms: self.resets_at.filter(|&ms| ms > 0),
+            window_duration_mins: None,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexRateLimitSnapshot {
+    #[serde(alias = "limit_id", deserialize_with = "non_empty_trimmed")]
+    limit_id: Option<String>,
+    #[serde(alias = "plan_type", deserialize_with = "non_empty_trimmed")]
+    plan_type: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    primary: Option<RawCodexWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    secondary: Option<RawCodexWindow>,
+    #[serde(alias = "individual_limit", deserialize_with = "default_on_error")]
+    individual_limit: Option<RawCodexIndividualLimit>,
+    #[serde(deserialize_with = "present_credits")]
+    credits: Option<Option<RawCodexCredits>>,
+}
+
+impl RawCodexRateLimitSnapshot {
+    fn is_non_codex_limit(&self) -> bool {
+        self.limit_id.as_deref().is_some_and(|id| id != "codex")
     }
 
-    Some(QuotaExtraUsage::Credits {
-        enabled,
-        balance,
-        unlimited,
-    })
+    fn into_windows(self, fallback_plan_type: Option<&str>) -> Vec<QuotaWindow> {
+        if self.is_non_codex_limit() {
+            return Vec::new();
+        }
+
+        let effective_plan = self
+            .plan_type
+            .as_deref()
+            .or(fallback_plan_type)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+
+        let primary_fallback = if effective_plan == "free" || effective_plan == "go" {
+            MONTH_WINDOW_MINS
+        } else {
+            SESSION_WINDOW_MINS
+        };
+
+        let mut windows = Vec::new();
+
+        if let Some(window) = self
+            .primary
+            .and_then(|raw| raw.into_quota_window("primary", primary_fallback))
+        {
+            windows.push(window);
+        }
+
+        if let Some(window) = self
+            .secondary
+            .and_then(|raw| raw.into_quota_window("secondary", WEEK_WINDOW_MINS))
+        {
+            windows.push(window);
+        }
+
+        if let Some(window) = self
+            .individual_limit
+            .and_then(RawCodexIndividualLimit::into_quota_window)
+        {
+            windows.push(window);
+        }
+
+        sort_quota_windows(&mut windows);
+
+        windows
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawCodexByLimitId {
+    #[serde(deserialize_with = "default_on_error")]
+    codex: Option<RawCodexRateLimitSnapshot>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexRateLimitsResponse {
+    #[serde(deserialize_with = "default_on_error")]
+    rate_limits_by_limit_id: Option<RawCodexByLimitId>,
+    #[serde(deserialize_with = "default_on_error")]
+    rate_limits: Option<RawCodexRateLimitSnapshot>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexAccount {
+    #[serde(rename = "type", deserialize_with = "non_empty_trimmed")]
+    account_type: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    email: Option<String>,
+    #[serde(alias = "plan_type", deserialize_with = "non_empty_trimmed")]
+    plan_type: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCodexAccountResponse {
+    #[serde(deserialize_with = "default_on_error")]
+    account: Option<RawCodexAccount>,
+    #[serde(deserialize_with = "lenient_bool")]
+    requires_openai_auth: bool,
 }
 
 /// Converts a Codex rate-limit snapshot JSON object into normalized quota windows.
@@ -78,108 +244,9 @@ pub fn codex_rate_limit_snapshot_to_windows(
     snapshot: &Map<String, Value>,
     fallback_plan_type: Option<&str>,
 ) -> Vec<QuotaWindow> {
-    if let Some(limit_id) = extract_str_any(snapshot, &["limitId", "limit_id"])
-        && limit_id != "codex"
-    {
-        return Vec::new();
-    }
-
-    let effective_plan = extract_str_any(snapshot, &["planType", "plan_type"])
-        .or_else(|| fallback_plan_type.map(str::to_string))
+    parse_map_ref::<RawCodexRateLimitSnapshot>(snapshot)
+        .map(|raw| raw.into_windows(fallback_plan_type))
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    let is_monthly_plan = effective_plan == "free" || effective_plan == "go";
-
-    let positions = [
-        (
-            "primary",
-            snapshot.get("primary").and_then(Value::as_object),
-            if is_monthly_plan {
-                MONTH_WINDOW_MINS
-            } else {
-                SESSION_WINDOW_MINS
-            },
-        ),
-        (
-            "secondary",
-            snapshot.get("secondary").and_then(Value::as_object),
-            WEEK_WINDOW_MINS,
-        ),
-    ];
-
-    let mut windows = Vec::new();
-
-    for (id, raw_window, fallback_mins) in positions {
-        let Some(raw) = raw_window else {
-            continue;
-        };
-        let Some(used_percent) = raw
-            .get("usedPercent")
-            .or_else(|| raw.get("used_percent"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-        else {
-            continue;
-        };
-
-        let window_duration_mins = raw
-            .get("windowDurationMins")
-            .or_else(|| raw.get("window_duration_mins"))
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(fallback_mins);
-        let ty = kind_for_duration(window_duration_mins);
-
-        let resets_at_ms = raw
-            .get("resetsAt")
-            .or_else(|| raw.get("resets_at"))
-            .and_then(parse_timestamp_ms)
-            .filter(|&ms| ms > 0);
-
-        windows.push(QuotaWindow {
-            id: id.to_string(),
-            window_type: ty,
-            label: label_for_kind(ty).to_string(),
-            group: None,
-            group_description: None,
-            used_percent: clamp_quota_percent(used_percent),
-            resets_at_ms,
-            window_duration_mins: Some(window_duration_mins),
-        });
-    }
-
-    if let Some(individual) = snapshot
-        .get("individualLimit")
-        .or_else(|| snapshot.get("individual_limit"))
-        .and_then(Value::as_object)
-        && let Some(remaining_pct) = individual
-            .get("remainingPercent")
-            .or_else(|| individual.get("remaining_percent"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-    {
-        let resets_at_ms = individual
-            .get("resetsAt")
-            .or_else(|| individual.get("resets_at"))
-            .and_then(parse_timestamp_ms)
-            .filter(|&ms| ms > 0);
-
-        windows.push(QuotaWindow {
-            id: "individual".to_string(),
-            window_type: QuotaWindowType::Monthly,
-            label: "Monthly credit limit".to_string(),
-            group: None,
-            group_description: None,
-            used_percent: clamp_quota_percent(100.0 - remaining_pct),
-            resets_at_ms,
-            window_duration_mins: None,
-        });
-    }
-
-    sort_quota_windows(&mut windows);
-
-    windows
 }
 
 pub fn normalize_codex_rate_limits(
@@ -189,19 +256,20 @@ pub fn normalize_codex_rate_limits(
     checked_at_ms: u64,
     source: ProviderQuotaSource,
 ) -> ProviderQuotaSnapshot {
-    let account_resp = account.and_then(Value::as_object);
-    let account_obj = account_resp
-        .and_then(|resp| resp.get("account"))
-        .and_then(Value::as_object);
-    let email = account_obj.and_then(|obj| extract_str_any(obj, &["email"]));
-    let account_plan_type =
-        account_obj.and_then(|obj| extract_str_any(obj, &["planType", "plan_type"]));
+    let account_resp = account.and_then(parse_value_ref::<RawCodexAccountResponse>);
+    let requires_auth = account_resp
+        .as_ref()
+        .is_some_and(|resp| resp.requires_openai_auth);
+    let account_info = account_resp.and_then(|resp| resp.account);
+    let has_account = account_info.is_some();
+    let is_api_key = account_info
+        .as_ref()
+        .and_then(|acc| acc.account_type.as_deref())
+        == Some("apiKey");
+    let email = account_info.as_ref().and_then(|acc| acc.email.clone());
+    let account_plan_type = account_info.and_then(|acc| acc.plan_type);
 
-    if account_obj
-        .and_then(|obj| extract_str_any(obj, &["type"]))
-        .as_deref()
-        == Some("apiKey")
-    {
+    if is_api_key {
         return ProviderQuotaSnapshot::unavailable(
             provider_id,
             ProviderType::Codex,
@@ -213,12 +281,7 @@ pub fn normalize_codex_rate_limits(
         );
     }
 
-    let requires_auth = account_resp
-        .and_then(|resp| resp.get("requiresOpenaiAuth"))
-        .and_then(Value::as_bool)
-        == Some(true);
-
-    if account_obj.is_none() && requires_auth {
+    if !has_account && requires_auth {
         return ProviderQuotaSnapshot::unavailable(
             provider_id,
             ProviderType::Codex,
@@ -230,23 +293,16 @@ pub fn normalize_codex_rate_limits(
         );
     }
 
-    let resp_obj = response.and_then(Value::as_object);
+    let main_snapshot = response
+        .and_then(parse_value_ref::<RawCodexRateLimitsResponse>)
+        .and_then(|resp| {
+            resp.rate_limits_by_limit_id
+                .and_then(|by_id| by_id.codex)
+                .or(resp.rate_limits)
+        });
 
-    let main_snapshot = resp_obj
-        .and_then(|obj| {
-            obj.get("rateLimitsByLimitId")
-                .and_then(Value::as_object)
-                .and_then(|by_id| by_id.get("codex"))
-                .or_else(|| obj.get("rateLimits"))
-        })
-        .and_then(Value::as_object);
-
-    let plan_type = main_snapshot
-        .and_then(|snap| extract_str_any(snap, &["planType", "plan_type"]))
-        .or(account_plan_type);
-
-    let Some(main) = main_snapshot else {
-        let reason = if account_obj.is_none() {
+    let Some(mut main) = main_snapshot else {
+        let reason = if !has_account {
             ProviderQuotaUnavailableReason::NotSignedIn
         } else {
             ProviderQuotaUnavailableReason::ProbeFailed
@@ -256,15 +312,22 @@ pub fn normalize_codex_rate_limits(
             provider_id,
             ProviderType::Codex,
             Some(source),
-            plan_type,
+            account_plan_type,
             email,
             checked_at_ms,
             reason,
         );
     };
 
-    let windows = codex_rate_limit_snapshot_to_windows(main, plan_type.as_deref());
-    let extra_usage = normalize_codex_credits(main.get("credits").and_then(Value::as_object));
+    let plan_type = main.plan_type.clone().or(account_plan_type);
+
+    let extra_usage = main
+        .credits
+        .take()
+        .flatten()
+        .and_then(RawCodexCredits::into_extra_usage);
+
+    let windows = main.into_windows(plan_type.as_deref());
     let has_data = !windows.is_empty()
         || extra_usage
             .as_ref()
@@ -298,49 +361,47 @@ pub struct NormalizedCodexLiveUpdate {
     pub ignored: bool,
 }
 
+impl NormalizedCodexLiveUpdate {
+    fn ignored() -> Self {
+        Self {
+            windows: Vec::new(),
+            extra_usage: None,
+            plan_type: None,
+            ignored: true,
+        }
+    }
+}
+
 pub fn normalize_codex_rate_limit_update(raw: &Value) -> NormalizedCodexLiveUpdate {
-    let Some(obj) = raw.as_object() else {
-        return NormalizedCodexLiveUpdate {
-            windows: Vec::new(),
-            extra_usage: None,
-            plan_type: None,
-            ignored: true,
-        };
+    let Some(mut snap) = parse_value_ref::<RawCodexRateLimitSnapshot>(raw) else {
+        return NormalizedCodexLiveUpdate::ignored();
     };
-    if let Some(limit_id) = extract_str_any(obj, &["limitId", "limit_id"])
-        && limit_id != "codex"
-    {
-        return NormalizedCodexLiveUpdate {
-            windows: Vec::new(),
-            extra_usage: None,
-            plan_type: None,
-            ignored: true,
-        };
+
+    if snap.is_non_codex_limit() {
+        return NormalizedCodexLiveUpdate::ignored();
     }
 
-    let extra_usage = obj
-        .get("credits")
-        .map(|credits| normalize_codex_credits(credits.as_object()));
+    let plan_type = snap.plan_type.clone();
+    let extra_usage = snap
+        .credits
+        .take()
+        .map(|credits| credits.and_then(RawCodexCredits::into_extra_usage));
 
     NormalizedCodexLiveUpdate {
-        windows: codex_rate_limit_snapshot_to_windows(obj, None),
+        windows: snap.into_windows(None),
         extra_usage,
-        plan_type: extract_str_any(obj, &["planType", "plan_type"]),
+        plan_type,
         ignored: false,
     }
 }
 
 pub fn extract_codex_account_meta(account: Option<&Value>) -> (Option<String>, Option<String>) {
     let Some(acc) = account
-        .and_then(Value::as_object)
-        .and_then(|resp| resp.get("account"))
-        .and_then(Value::as_object)
+        .and_then(parse_value_ref::<RawCodexAccountResponse>)
+        .and_then(|resp| resp.account)
     else {
         return (None, None);
     };
 
-    (
-        extract_str_any(acc, &["planType", "plan_type"]),
-        extract_str_any(acc, &["email"]),
-    )
+    (acc.plan_type, acc.email)
 }

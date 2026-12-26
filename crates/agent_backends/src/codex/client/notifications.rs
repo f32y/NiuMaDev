@@ -11,28 +11,95 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
 use nmd_agent_core::json_rpc::{JsonRpcId, JsonRpcResponder};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{SubagentId, ToolCallId};
 use nmd_protocol::chat::{SubagentStatus, ToolCallStatus, ToolCallType};
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::{CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYTES};
 use crate::codex::normalize::{
-    CodexNormalizedServerRequest, build_codex_approval_response, build_codex_mcp_question_response,
-    build_codex_mcp_url_response, build_codex_user_input_response, extract_codex_context_usage,
-    extract_codex_parent_thread_id, extract_codex_subagent_total_tokens,
-    extract_codex_turn_usage_metrics, extract_codex_user_message_answered_ids,
-    extract_reasoning_item_text, is_codex_auth_error, is_codex_subagent_item_type,
-    normalize_codex_collab_subagent_deltas, normalize_codex_item_completed_event,
-    normalize_codex_item_started_event, normalize_codex_plan_steps, normalize_codex_server_request,
-    parse_codex_async_question_message,
+    CodexErrorFieldDto, CodexNormalizedServerRequest, CodexThreadMetadataDto,
+    build_codex_approval_response, build_codex_mcp_question_response, build_codex_mcp_url_response,
+    build_codex_user_input_response, extract_codex_context_usage, extract_codex_parent_thread_id,
+    extract_codex_subagent_total_tokens, extract_codex_turn_usage_metrics,
+    extract_codex_user_message_answered_ids, extract_reasoning_item_text, is_codex_auth_error,
+    is_codex_subagent_item_type, normalize_codex_collab_subagent_deltas,
+    normalize_codex_item_completed_event, normalize_codex_item_started_event,
+    normalize_codex_plan_steps, normalize_codex_server_request, parse_codex_async_question_message,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
 use crate::codex::title::CodexTitleGenerator;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexTurnStatusDto {
+    status: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    error: Option<CodexErrorFieldDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexErrorNotificationDto {
+    #[serde(deserialize_with = "lenient_bool")]
+    will_retry: bool,
+    #[serde(deserialize_with = "default_on_error")]
+    error: Option<CodexErrorFieldDto>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+}
+
+impl CodexErrorNotificationDto {
+    fn error_message(self) -> Option<String> {
+        self.error
+            .and_then(CodexErrorFieldDto::into_message)
+            .or(self.message)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexTurnRefDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexTurnIdParamsDto {
+    #[serde(alias = "turn_id", deserialize_with = "non_empty_trimmed")]
+    turn_id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    turn: Option<CodexTurnRefDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexCompactionMessageDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    summary: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexThreadNameUpdatedDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    thread_name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+}
 
 pub(super) fn spawn_message_pump(
     server: Arc<CodexSharedServer>,
@@ -558,24 +625,13 @@ pub(super) fn handle_notification(
             }
         }
         "error" => {
-            let will_retry = params
-                .get("willRetry")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let dto = parse_value_ref::<CodexErrorNotificationDto>(params).unwrap_or_default();
 
-            if !will_retry {
-                let message = params
-                    .get("error")
-                    .and_then(|err| {
-                        err.get("message")
-                            .and_then(Value::as_str)
-                            .or_else(|| err.as_str())
-                    })
-                    .or_else(|| params.get("message").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .unwrap_or("Codex turn failed");
-                settle_turn_with_error(state, message);
+            if !dto.will_retry {
+                let message = dto
+                    .error_message()
+                    .unwrap_or_else(|| "Codex turn failed".to_string());
+                settle_turn_with_error(state, &message);
             }
         }
         "turn/plan/updated" => {
@@ -594,10 +650,9 @@ pub(super) fn handle_notification(
             }
         }
         "thread/name/updated" => {
-            if let Some(name) = params
-                .get("threadName")
-                .or_else(|| params.get("name"))
-                .and_then(Value::as_str)
+            if let Some(name) = parse_value_ref::<CodexThreadNameUpdatedDto>(params)
+                .and_then(|dto| dto.thread_name.or(dto.name))
+                .as_deref()
                 .map(normalize_chat_title)
                 .filter(|val| !val.is_empty())
             {
@@ -617,24 +672,13 @@ pub(super) fn handle_notification(
 }
 
 pub(super) fn extract_codex_compaction_turn_id(params: &Value) -> Option<String> {
-    params
-        .get("turnId")
-        .or_else(|| params.get("turn_id"))
-        .or_else(|| params.get("turn").and_then(|turn| turn.get("id")))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    let dto: CodexTurnIdParamsDto = parse_value_ref(params)?;
+    dto.turn_id.or_else(|| dto.turn.and_then(|turn| turn.id))
 }
 
 pub(super) fn extract_codex_compaction_message(obj: &Map<String, Value>) -> Option<String> {
-    obj.get("message")
-        .or_else(|| obj.get("summary"))
-        .or_else(|| obj.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    let dto: CodexCompactionMessageDto = parse_map_ref(obj)?;
+    dto.message.or(dto.summary).or(dto.text)
 }
 
 pub(super) fn emit_codex_compaction_once(
@@ -761,43 +805,18 @@ pub(super) fn handle_child_thread_notification(
 
     match method {
         "thread/started" => {
-            let thread_obj = params.get("thread").and_then(Value::as_object);
-
-            let label = thread_obj
-                .and_then(|obj| obj.get("name").or_else(|| obj.get("agentNickname")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let agent_type = thread_obj
-                .and_then(|obj| obj.get("agentRole"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let model = thread_obj
-                .and_then(|obj| obj.get("model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let effort = thread_obj
-                .and_then(|obj| obj.get("reasoningEffort"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
+            let meta = params
+                .get("thread")
+                .and_then(parse_value_ref::<CodexThreadMetadataDto>)
+                .unwrap_or_default();
 
             let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
                 subagent_id,
                 parent_subagent_id,
-                label,
-                agent_type,
-                model,
-                effort,
+                label: meta.name.or(meta.agent_nickname),
+                agent_type: meta.agent_role,
+                model: meta.model,
+                effort: meta.reasoning_effort,
                 status: Some(SubagentStatus::Running),
                 started_at_ms: Some(now_ms()),
                 can_stop: Some(true),
@@ -806,18 +825,15 @@ pub(super) fn handle_child_thread_notification(
             }));
         }
         "turn/started" => {
-            if let Some(turn_id) = params
-                .get("turn")
-                .and_then(|val| val.get("id"))
-                .and_then(Value::as_str)
-                .or_else(|| params.get("turnId").and_then(Value::as_str))
+            if let Some(turn_id) = parse_value_ref::<CodexTurnIdParamsDto>(params)
+                .and_then(|dto| dto.turn.and_then(|turn| turn.id).or(dto.turn_id))
             {
                 let mut guard = state.lock();
                 let child = guard
                     .child_threads
                     .entry(child_tid.to_string())
                     .or_default();
-                child.active_turn_id = Some(turn_id.to_string());
+                child.active_turn_id = Some(turn_id);
                 child.streamed_agent_items.clear();
                 child.streamed_reasoning_items.clear();
             }
@@ -837,25 +853,20 @@ pub(super) fn handle_child_thread_notification(
                 child.active_turn_id = None;
             }
 
-            let turn_obj = params.get("turn").and_then(Value::as_object);
-            let raw_status = turn_obj
-                .and_then(|obj| obj.get("status"))
-                .and_then(Value::as_str)
+            let turn = params
+                .get("turn")
+                .and_then(parse_value_ref::<CodexTurnStatusDto>);
+            let raw_status = turn
+                .as_ref()
+                .and_then(|dto| dto.status.as_deref())
                 .unwrap_or("completed");
 
             let (status, error) = match raw_status {
                 "interrupted" => (SubagentStatus::Stopped, None),
                 "failed" => {
-                    let message = turn_obj
-                        .and_then(|obj| obj.get("error"))
-                        .and_then(|err| {
-                            err.get("message")
-                                .and_then(Value::as_str)
-                                .or_else(|| err.as_str())
-                        })
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                        .map(str::to_string)
+                    let message = turn
+                        .and_then(|dto| dto.error)
+                        .and_then(CodexErrorFieldDto::into_message)
                         .or_else(|| Some("Codex subagent failed".to_string()));
 
                     (SubagentStatus::Failed, message)
@@ -889,43 +900,28 @@ pub(super) fn handle_child_thread_notification(
             }
         }
         "thread/name/updated" => {
-            if let Some(name) = params
-                .get("name")
-                .or_else(|| params.get("threadName"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
+            if let Some(name) = parse_value_ref::<CodexThreadNameUpdatedDto>(params)
+                .and_then(|dto| dto.name.or(dto.thread_name))
             {
                 let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
                     subagent_id,
                     parent_subagent_id,
-                    label: Some(name.to_string()),
+                    label: Some(name),
                     ..SubagentDelta::default()
                 }));
             }
         }
         "error" => {
-            let will_retry = params
-                .get("willRetry")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let dto = parse_value_ref::<CodexErrorNotificationDto>(params).unwrap_or_default();
 
-            if !will_retry {
+            if !dto.will_retry {
                 if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
                     child.active_turn_id = None;
                 }
 
-                let message = params
-                    .get("error")
-                    .and_then(|err| {
-                        err.get("message")
-                            .and_then(Value::as_str)
-                            .or_else(|| err.as_str())
-                    })
-                    .or_else(|| params.get("message").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .unwrap_or("Codex subagent failed");
+                let message = dto
+                    .error_message()
+                    .unwrap_or_else(|| "Codex subagent failed".to_string());
 
                 let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
                     subagent_id,
@@ -933,7 +929,7 @@ pub(super) fn handle_child_thread_notification(
                     status: Some(SubagentStatus::Failed),
                     settled_at_ms: Some(now_ms()),
                     current_operation: FieldPatch::Clear,
-                    error: Some(message.to_string()),
+                    error: Some(message),
                     can_stop: Some(false),
                     ..SubagentDelta::default()
                 }));
@@ -1065,9 +1061,10 @@ pub(super) fn settle_turn_from_status(
     state: &Arc<Mutex<CodexClientState>>,
     turn_obj: &Map<String, Value>,
 ) {
-    let status = turn_obj
-        .get("status")
-        .and_then(Value::as_str)
+    let turn = parse_map_ref::<CodexTurnStatusDto>(turn_obj);
+    let status = turn
+        .as_ref()
+        .and_then(|dto| dto.status.as_deref())
         .unwrap_or("completed");
 
     let (finished, usage) = {
@@ -1075,10 +1072,10 @@ pub(super) fn settle_turn_from_status(
         (guard.active_turn.take(), guard.last_turn_usage)
     };
 
-    let Some(mut turn) = finished else {
+    let Some(mut active) = finished else {
         return;
     };
-    let Some(done_tx) = turn.done_tx.take() else {
+    let Some(done_tx) = active.done_tx.take() else {
         return;
     };
 
@@ -1092,16 +1089,12 @@ pub(super) fn settle_turn_from_status(
             usage,
         }),
         "failed" => {
-            let message = turn_obj
-                .get("error")
-                .and_then(|err| {
-                    err.get("message")
-                        .and_then(Value::as_str)
-                        .or_else(|| err.as_str())
-                })
-                .unwrap_or("Codex turn failed");
+            let message = turn
+                .and_then(|dto| dto.error)
+                .and_then(CodexErrorFieldDto::into_message)
+                .unwrap_or_else(|| "Codex turn failed".to_string());
 
-            if is_codex_auth_error(message) {
+            if is_codex_auth_error(&message) {
                 Err(ChatError::auth_required(message))
             } else {
                 Err(ChatError::internal(message))

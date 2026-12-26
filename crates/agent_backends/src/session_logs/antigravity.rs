@@ -4,17 +4,18 @@
 use std::collections::{HashMap, VecDeque};
 
 use nmd_agent_core::agent_client::InlineImageSource;
+use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
-use nmd_agent_core::normalize_common::{
-    extract_tool_input_text, extract_tool_locations, extract_xml_tag, infer_tool_kind_and_title,
-    truncate_chars,
-};
-use nmd_agent_core::time::parse_timestamp_ms;
-use nmd_agent_core::utils::extract_str_any;
+use nmd_agent_core::normalize_common::{extract_xml_tag, truncate_chars};
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_protocol::chat::ToolCallStatus;
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, PlannerTailState};
+use super::{
+    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, PlannerTailState,
+    TokenUsageDto,
+};
 
 const MAX_SUBAGENT_TOOL_OUTPUT_CHARS: usize = 8_000;
 
@@ -31,6 +32,91 @@ pub struct AgDecodeState {
     pending_fifo_tools: VecDeque<(String, String)>,
     tool_names_by_id: HashMap<String, String>,
     synthetic_tool_seq: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgRecordHeaderDto {
+    #[serde(
+        alias = "createdAt",
+        alias = "created_at",
+        deserialize_with = "js::lenient_timestamp_ms"
+    )]
+    timestamp: Option<u64>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    model: Option<String>,
+    #[serde(
+        rename = "type",
+        alias = "stepType",
+        deserialize_with = "js::non_empty_trimmed"
+    )]
+    record_type: Option<String>,
+    #[serde(
+        alias = "role",
+        alias = "author",
+        deserialize_with = "js::non_empty_trimmed"
+    )]
+    source: Option<String>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    status: Option<String>,
+    #[serde(alias = "toolCallId", deserialize_with = "js::non_empty_trimmed")]
+    tool_call_id: Option<String>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(alias = "isError", deserialize_with = "js::lenient_bool")]
+    is_error: bool,
+}
+
+impl AgRecordHeaderDto {
+    fn resolve_model(&self, record: &Value, ignore_inherit: bool) -> Option<String> {
+        let model = self.model.clone().or_else(|| {
+            record
+                .get("metadata")
+                .and_then(Value::as_object)
+                .and_then(|obj| extract_str_any(obj, &["model"]))
+        })?;
+
+        (!(ignore_inherit && model.eq_ignore_ascii_case("inherit"))).then_some(model)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgPartDto {
+    #[serde(deserialize_with = "js::lenient_bool")]
+    thought: bool,
+    #[serde(deserialize_with = "js::default_on_error")]
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgToolItemDto {
+    #[serde(deserialize_with = "js::default_on_error")]
+    id: Option<String>,
+    #[serde(rename = "toolCallId", deserialize_with = "js::default_on_error")]
+    tool_call_id: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    name: Option<String>,
+    #[serde(rename = "isError", deserialize_with = "js::lenient_bool")]
+    is_error: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgMediaItemDto {
+    #[serde(deserialize_with = "js::default_on_error")]
+    data: Option<String>,
+    #[serde(
+        rename = "mimeType",
+        alias = "mediaType",
+        deserialize_with = "js::default_on_error"
+    )]
+    mime_type: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    uri: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    path: Option<String>,
 }
 
 /// Fast byte pre-filter skipping non-summary Antigravity JSONL lines before JSON parsing.
@@ -63,59 +149,21 @@ pub fn ag_line_may_match_summary(line: &[u8], need_model: bool) -> bool {
 
 /// Extracts timestamp milliseconds from an Antigravity transcript JSONL record.
 pub fn extract_ag_timestamp_ms(record: &Value) -> Option<u64> {
-    record
-        .get("timestamp")
-        .or_else(|| record.get("createdAt"))
-        .or_else(|| record.get("created_at"))
-        .and_then(parse_timestamp_ms)
+    js::parse_value_ref::<AgRecordHeaderDto>(record).and_then(|dto| dto.timestamp)
 }
 
 /// Extracts a model slug from an Antigravity record, optionally filtering `"inherit"`.
 pub fn extract_ag_model(record: &Value, ignore_inherit: bool) -> Option<String> {
-    let trimmed = record
-        .get("model")
-        .or_else(|| record.get("metadata").and_then(|m| m.get("model")))
-        .and_then(Value::as_str)?
-        .trim();
-
-    (!trimmed.is_empty() && !(ignore_inherit && trimmed.eq_ignore_ascii_case("inherit")))
-        .then(|| trimmed.to_string())
+    js::parse_value_ref::<AgRecordHeaderDto>(record)?.resolve_model(record, ignore_inherit)
 }
 
 /// Extracts total token usage reported on an Antigravity transcript record.
 pub fn extract_ag_tokens(record: &Value) -> Option<u64> {
-    if let Some(usage) = record.get("usage").and_then(Value::as_object) {
-        if let Some(total) = usage
-            .get("total_tokens")
-            .or_else(|| usage.get("totalTokens"))
-            .and_then(Value::as_u64)
-            .filter(|&val| val > 0)
-        {
-            return Some(total);
-        }
-
-        let sum = first_u64(usage, &["input_tokens", "prompt_tokens"])
-            .saturating_add(first_u64(usage, &["output_tokens", "completion_tokens"]));
-
-        if sum > 0 {
-            return Some(sum);
-        }
-    }
-
-    if let Some(obj) = record.as_object() {
-        let top_sum = first_u64(obj, &["input_tokens", "inputTokens"])
-            .saturating_add(first_u64(obj, &["cache_read_tokens", "cacheReadTokens"]))
-            .saturating_add(first_u64(obj, &["output_tokens", "outputTokens"]));
-        if top_sum > 0 {
-            return Some(top_sum);
-        }
-    }
-
     record
-        .get("token_count")
-        .or_else(|| record.get("tokenCount"))
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
+        .get("usage")
+        .and_then(js::parse_value_ref::<TokenUsageDto>)
+        .and_then(|usage| usage.resolve(true))
+        .or_else(|| js::parse_value_ref::<TokenUsageDto>(record).and_then(|dto| dto.resolve(false)))
 }
 
 /// Decodes a single Antigravity transcript JSONL record into normalized `LogRecord` entries.
@@ -126,7 +174,11 @@ pub fn decode_antigravity_record(
     state: &mut AgDecodeState,
     out: &mut Vec<LogRecord>,
 ) {
-    let timestamp_ms = extract_ag_timestamp_ms(record);
+    let Some(header) = js::parse_value_ref::<AgRecordHeaderDto>(record) else {
+        return;
+    };
+
+    let timestamp_ms = header.timestamp;
 
     if let Some(ts) = timestamp_ms {
         out.push(LogRecord::Timestamp(ts));
@@ -135,37 +187,15 @@ pub fn decode_antigravity_record(
     let is_subagent = mode == AgLogMode::Subagent;
 
     let mut meta = LogMetaPatch {
-        model: extract_ag_model(record, is_subagent),
+        model: header.resolve_model(record, is_subagent),
         tokens: is_subagent.then(|| extract_ag_tokens(record)).flatten(),
         ..LogMetaPatch::default()
     };
 
-    let record_type = record
-        .get("type")
-        .or_else(|| record.get("stepType"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    let role = record
-        .get("source")
-        .or_else(|| record.get("role"))
-        .or_else(|| record.get("author"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
     if is_subagent {
-        decode_subagent_body(
-            record,
-            record_type,
-            role,
-            detail,
-            timestamp_ms,
-            state,
-            &mut meta,
-            out,
-        );
+        decode_subagent_body(record, &header, detail, timestamp_ms, state, &mut meta, out);
     } else {
-        decode_main_body(record, record_type, role, detail, timestamp_ms, out);
+        decode_main_body(record, &header, detail, timestamp_ms, out);
     }
 
     if meta.model.is_some()
@@ -179,12 +209,13 @@ pub fn decode_antigravity_record(
 
 fn decode_main_body(
     record: &Value,
-    step_type: &str,
-    role: &str,
+    header: &AgRecordHeaderDto,
     detail: DecodeDetail,
     timestamp_ms: Option<u64>,
     out: &mut Vec<LogRecord>,
 ) {
+    let step_type = header.record_type.as_deref().unwrap_or_default();
+    let role = header.source.as_deref().unwrap_or_default();
     let is_user = matches!(role, "USER_EXPLICIT" | "USER" | "user");
     let is_model = matches!(role, "MODEL" | "ASSISTANT" | "model" | "assistant");
 
@@ -210,26 +241,16 @@ fn decode_main_body(
 
     if detail == DecodeDetail::Full {
         if is_model && let Some(thought) = extract_thought(record, true) {
-            out.push(LogRecord::Thought {
-                channel: LogChannel::Primary,
-                text: thought,
-                timestamp_ms,
-            });
+            out.push(LogRecord::thought(thought, timestamp_ms));
         }
 
-        for (id, name, args) in collect_tool_calls(record, true) {
-            let (tool_type, title) = infer_tool_kind_and_title(&name, args.as_ref());
-
-            out.push(LogRecord::ToolCall {
-                channel: LogChannel::Primary,
-                call_id: id,
-                title,
-                tool_type,
-                locations: extract_tool_locations(args.as_ref()),
-                input_text: extract_tool_input_text(&name, args.as_ref()),
+        for (call_id, name, args) in collect_tool_calls(record, true) {
+            out.push(LogRecord::inferred_tool_call(
+                call_id,
                 name,
+                args.as_ref(),
                 timestamp_ms,
-            });
+            ));
         }
 
         for (call_id, output, is_error) in collect_tool_results(record) {
@@ -254,28 +275,22 @@ fn decode_main_body(
         let trimmed = text.trim();
 
         if !trimmed.is_empty() {
-            out.push(LogRecord::AssistantMessage {
-                channel: LogChannel::Primary,
-                text: trimmed.to_string(),
-                images: Vec::new(),
-                async_questions: None,
-                timestamp_ms,
-            });
+            out.push(LogRecord::assistant_text(trimmed.to_string(), timestamp_ms));
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn decode_subagent_body(
     record: &Value,
-    record_type: &str,
-    source: &str,
+    header: &AgRecordHeaderDto,
     detail: DecodeDetail,
     timestamp_ms: Option<u64>,
     state: &mut AgDecodeState,
     meta: &mut LogMetaPatch,
     out: &mut Vec<LogRecord>,
 ) {
+    let record_type = header.record_type.as_deref().unwrap_or_default();
+    let source = header.source.as_deref().unwrap_or_default();
     let is_tool_result = matches!(record_type, "GENERIC" | "TOOL_RESULT")
         || matches!(source, "GENERIC" | "TOOL" | "tool");
     let is_user_or_system = matches!(record_type, "USER_INPUT" | "SYSTEM_MESSAGE")
@@ -292,42 +307,25 @@ fn decode_subagent_body(
             return;
         }
 
-        let explicit_id = record
-            .get("tool_call_id")
-            .or_else(|| record.get("toolCallId"))
-            .or_else(|| record.get("id"))
-            .and_then(Value::as_str)
-            .filter(|id| state.tool_names_by_id.contains_key(*id))
-            .map(str::to_string);
-
-        let paired = if let Some(id) = explicit_id {
-            let name = state
-                .tool_names_by_id
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| "tool".to_string());
-
-            state.pending_fifo_tools.retain(|(pid, _)| pid != &id);
-
-            Some((id, name))
-        } else {
-            state.pending_fifo_tools.pop_front()
-        };
+        let paired = header
+            .tool_call_id
+            .as_deref()
+            .or(header.id.as_deref())
+            .and_then(|id| {
+                let name = state.tool_names_by_id.get(id)?.clone();
+                state.pending_fifo_tools.retain(|(pid, _)| pid != id);
+                Some((id.to_string(), name))
+            })
+            .or_else(|| state.pending_fifo_tools.pop_front());
 
         if let Some((call_id, name)) = paired {
             let output_text = extract_ag_generic_output(record)
                 .map(|val| truncate_chars(&val, MAX_SUBAGENT_TOOL_OUTPUT_CHARS));
 
-            let is_error = record
-                .get("is_error")
-                .or_else(|| record.get("isError"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-
             out.push(LogRecord::ToolResult(Box::new(LogToolResult {
                 call_id,
                 name: Some(name),
-                status: Some(if is_error {
+                status: Some(if header.is_error {
                     ToolCallStatus::Failed
                 } else {
                     ToolCallStatus::Completed
@@ -339,22 +337,13 @@ fn decode_subagent_body(
         }
     } else if is_user_or_system {
         if let Some(text) = extract_user_text(record, true) {
-            out.push(LogRecord::UserMessage {
-                channel: LogChannel::Primary,
-                text,
-                images: Vec::new(),
-                timestamp_ms,
-            });
+            out.push(LogRecord::user_text(text, timestamp_ms));
         }
     } else if is_model_turn {
         if detail == DecodeDetail::Full
             && let Some(thought) = extract_thought(record, false)
         {
-            out.push(LogRecord::Thought {
-                channel: LogChannel::Primary,
-                text: thought,
-                timestamp_ms,
-            });
+            out.push(LogRecord::thought(thought, timestamp_ms));
         }
 
         let calls = collect_tool_calls(record, false);
@@ -380,42 +369,28 @@ fn decode_subagent_body(
                     format!("ag-sub-tool-{}", state.synthetic_tool_seq)
                 };
 
-                let (tool_type, title) = infer_tool_kind_and_title(&name, args_ref);
                 state.tool_names_by_id.insert(call_id.clone(), name.clone());
                 state
                     .pending_fifo_tools
                     .push_back((call_id.clone(), name.clone()));
 
-                out.push(LogRecord::ToolCall {
-                    channel: LogChannel::Primary,
+                out.push(LogRecord::inferred_tool_call(
                     call_id,
-                    title,
-                    tool_type,
-                    locations: extract_tool_locations(args_ref),
-                    input_text: extract_tool_input_text(&name, args_ref),
                     name,
+                    args_ref,
                     timestamp_ms,
-                });
+                ));
             }
         }
 
         if let Some(text) = record
-            .get("content")
-            .or_else(|| record.get("text"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
+            .as_object()
+            .and_then(|obj| extract_str_any(obj, &["content", "text"]))
         {
-            out.push(LogRecord::AssistantMessage {
-                channel: LogChannel::Primary,
-                text: text.to_string(),
-                images: Vec::new(),
-                async_questions: None,
-                timestamp_ms,
-            });
+            out.push(LogRecord::assistant_text(text, timestamp_ms));
         }
 
-        let rec_status = record.get("status").and_then(Value::as_str).unwrap_or("");
+        let rec_status = header.status.as_deref().unwrap_or("");
 
         meta.planner_tail = Some(
             if matches!(rec_status, "RUNNING" | "IN_PROGRESS" | "PENDING") {
@@ -429,20 +404,12 @@ fn decode_subagent_body(
     }
 }
 
-fn first_u64(obj: &Map<String, Value>, keys: &[&str]) -> u64 {
-    keys.iter()
-        .find_map(|key| obj.get(*key).and_then(Value::as_u64))
-        .unwrap_or(0)
-}
-
 fn extract_user_text(record: &Value, include_system_message: bool) -> Option<String> {
     let raw = if include_system_message {
         record
-            .get("content")
-            .or_else(|| record.get("text"))
-            .and_then(Value::as_str)
+            .as_object()
+            .and_then(|obj| extract_str_any(obj, &["content", "text"]))
             .unwrap_or_default()
-            .to_string()
     } else {
         collect_ag_text_fields(record)
     };
@@ -480,28 +447,24 @@ fn extract_user_text(record: &Value, include_system_message: bool) -> Option<Str
 
 fn extract_thought(record: &Value, include_parts: bool) -> Option<String> {
     if let Some(thought) = record
-        .get("thinking")
-        .or_else(|| record.get("thought"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
+        .as_object()
+        .and_then(|obj| extract_str_any(obj, &["thinking", "thought"]))
     {
-        return Some(thought.to_string());
+        return Some(thought);
     }
-
     if !include_parts {
         return None;
     }
 
-    let parts = record_parts(record)?;
-
-    let out: Vec<String> = parts
+    let out: Vec<String> = record_parts(record)?
         .iter()
-        .filter(|part| part.get("thought").and_then(Value::as_bool) == Some(true))
-        .filter_map(|part| part.get("text").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
+        .filter_map(js::parse_value_ref::<AgPartDto>)
+        .filter(|part| part.thought)
+        .filter_map(|part| {
+            let text = part.text?;
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
         .collect();
 
     (!out.is_empty()).then(|| out.join("\n\n"))
@@ -510,39 +473,29 @@ fn extract_thought(record: &Value, include_parts: bool) -> Option<String> {
 fn collect_tool_calls(record: &Value, include_parts: bool) -> Vec<(String, String, Option<Value>)> {
     let mut calls = Vec::new();
 
+    let mut push_call = |val: &Value| {
+        if let Some(dto) = js::parse_value_ref::<AgToolItemDto>(val)
+            && let Some(name) = dto.name
+        {
+            calls.push((
+                dto.id.unwrap_or_default(),
+                name,
+                val.get("args").or_else(|| val.get("arguments")).cloned(),
+            ));
+        }
+    };
+
     if let Some(arr) = record
         .get("tool_calls")
         .or_else(|| record.get("toolCalls"))
         .and_then(Value::as_array)
     {
-        for call in arr {
-            if let Some(name) = call.get("name").and_then(Value::as_str) {
-                calls.push((
-                    call.get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    name.to_string(),
-                    call.get("args").or_else(|| call.get("arguments")).cloned(),
-                ));
-            }
-        }
+        arr.iter().for_each(&mut push_call);
     }
 
     if include_parts && let Some(parts) = record_parts(record) {
-        for part in parts {
-            if let Some(fc) = part.get("functionCall")
-                && let Some(name) = fc.get("name").and_then(Value::as_str)
-            {
-                calls.push((
-                    fc.get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    name.to_string(),
-                    fc.get("args").cloned(),
-                ));
-            }
+        for fc in parts.iter().filter_map(|p| p.get("functionCall")) {
+            push_call(fc);
         }
     }
 
@@ -554,24 +507,21 @@ fn collect_tool_results(record: &Value) -> Vec<(String, String, bool)> {
 
     if let Some(arr) = record.get("toolResults").and_then(Value::as_array) {
         for entry in arr {
-            let call_id = entry
-                .get("id")
-                .or_else(|| entry.get("toolCallId"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let Some(dto) = js::parse_value_ref::<AgToolItemDto>(entry) else {
+                continue;
+            };
+
+            let call_id = dto.id.or(dto.tool_call_id).unwrap_or_default();
 
             if !call_id.is_empty() {
                 results.push((
-                    call_id.to_string(),
+                    call_id,
                     entry
                         .get("output")
                         .or_else(|| entry.get("response"))
                         .map(value_to_preview_string)
                         .unwrap_or_default(),
-                    entry
-                        .get("isError")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    dto.is_error,
                 ));
             }
         }
@@ -580,13 +530,12 @@ fn collect_tool_results(record: &Value) -> Vec<(String, String, bool)> {
     if let Some(parts) = record_parts(record) {
         for part in parts {
             if let Some(fr) = part.get("functionResponse")
-                && let Some(call_id) = fr
-                    .get("id")
-                    .and_then(Value::as_str)
+                && let Some(call_id) = js::parse_value_ref::<AgToolItemDto>(fr)
+                    .and_then(|dto| dto.id)
                     .filter(|s| !s.is_empty())
             {
                 results.push((
-                    call_id.to_string(),
+                    call_id,
                     fr.get("response")
                         .map(value_to_preview_string)
                         .unwrap_or_default(),
@@ -609,10 +558,7 @@ fn record_parts(record: &Value) -> Option<&Vec<Value>> {
 fn value_to_preview_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Object(map) => map
-            .get("output")
-            .or_else(|| map.get("error"))
-            .and_then(Value::as_str)
+        Value::Object(map) => extract_str_ref_any(map, &["output", "error"])
             .map(str::to_string)
             .unwrap_or_else(|| value.to_string()),
         other => other.to_string(),
@@ -620,12 +566,10 @@ fn value_to_preview_string(value: &Value) -> String {
 }
 
 fn collect_ag_text_fields(record: &Value) -> String {
-    if let Some(text) = record
-        .get("text")
-        .or_else(|| record.get("response"))
-        .or_else(|| record.get("message"))
-        .or_else(|| record.get("content"))
-        .and_then(Value::as_str)
+    if let Some(obj) = record.as_object()
+        && let Some(text) = ["text", "response", "message", "content"]
+            .into_iter()
+            .find_map(|key| obj.get(key).and_then(Value::as_str))
     {
         return text.to_string();
     }
@@ -634,10 +578,11 @@ fn collect_ag_text_fields(record: &Value) -> String {
         return String::new();
     };
 
-    let out: Vec<&str> = parts
+    let out: Vec<String> = parts
         .iter()
-        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
-        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .filter_map(js::parse_value_ref::<AgPartDto>)
+        .filter(|part| !part.thought)
+        .filter_map(|part| part.text)
         .filter(|text| !text.trim().is_empty())
         .collect();
 
@@ -645,34 +590,26 @@ fn collect_ag_text_fields(record: &Value) -> String {
 }
 
 fn extract_ag_media_images(record: &Value) -> Vec<InlineImageSource> {
-    let mut images = Vec::new();
+    let Some(media_arr) = record.get("media").and_then(Value::as_array) else {
+        return Vec::new();
+    };
 
-    if let Some(media_arr) = record.get("media").and_then(Value::as_array) {
-        for entry in media_arr {
-            if let Some(data) = entry.get("data").and_then(Value::as_str) {
-                let mime = entry
-                    .get("mimeType")
-                    .or_else(|| entry.get("mediaType"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-
-                images.push(InlineImageSource::Base64 {
-                    media_type: mime,
-                    base64_data: data.to_string(),
-                });
-            } else if let Some(uri) = entry
-                .get("uri")
-                .or_else(|| entry.get("path"))
-                .and_then(Value::as_str)
-            {
-                images.push(InlineImageSource::LocalFile {
-                    path: uri.to_string(),
-                });
+    media_arr
+        .iter()
+        .filter_map(js::parse_value_ref::<AgMediaItemDto>)
+        .filter_map(|dto| {
+            if let Some(base64_data) = dto.data {
+                Some(InlineImageSource::Base64 {
+                    media_type: dto.mime_type,
+                    base64_data,
+                })
+            } else {
+                dto.uri
+                    .or(dto.path)
+                    .map(|path| InlineImageSource::LocalFile { path })
             }
-        }
-    }
-
-    images
+        })
+        .collect()
 }
 
 fn normalize_ag_tool_args(args: &Value) -> Value {
@@ -701,13 +638,8 @@ fn normalize_ag_tool_args(args: &Value) -> Value {
 
 fn extract_ag_generic_output(record: &Value) -> Option<String> {
     record
-        .get("content")
-        .or_else(|| record.get("output"))
-        .or_else(|| record.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+        .as_object()
+        .and_then(|obj| extract_str_any(obj, &["content", "output", "text"]))
         .or_else(|| {
             record
                 .get("output")

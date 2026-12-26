@@ -3,6 +3,10 @@
 use std::collections::HashSet;
 
 use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, lenient_opt_u32, lossy_vec, non_empty_trimmed, parse_map_ref,
+    parse_value_ref,
+};
 use nmd_agent_core::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
@@ -11,6 +15,7 @@ use nmd_agent_core::normalize_common::{
 };
 use nmd_base::format::collapse_whitespace;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::MAX_TOOL_OUTPUT_CHARS;
@@ -35,6 +40,66 @@ pub struct DshToolResultPatch {
     pub exit_code: Option<i32>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshToolArgsDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    file_path: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    path: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    workdir: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    cd: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_u32")]
+    offset: Option<u32>,
+    description: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    command: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pattern: Option<String>,
+}
+
+impl DshToolArgsDto {
+    fn first_path(&self) -> Option<&str> {
+        self.file_path
+            .as_deref()
+            .or(self.path.as_deref())
+            .or(self.workdir.as_deref())
+            .or(self.cd.as_deref())
+            .or(self.cwd.as_deref())
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshToolResultSourceDto {
+    call_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshToolResultBlockDto {
+    #[serde(rename = "type")]
+    block_type: Option<String>,
+    tool_call_id: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    is_error: bool,
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshToolResultMessageDto {
+    tool_call_id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    source: Option<DshToolResultSourceDto>,
+    #[serde(deserialize_with = "lossy_vec")]
+    content: Vec<DshToolResultBlockDto>,
+}
+
 pub fn normalize_dsh_tool_call(
     call_id: &str,
     name: &str,
@@ -43,30 +108,20 @@ pub fn normalize_dsh_tool_call(
     let args = serde_json::from_str::<Value>(raw_arguments)
         .ok()
         .and_then(|val| val.as_object().cloned());
+    let args_dto = args.as_ref().and_then(parse_map_ref::<DshToolArgsDto>);
     let lower = name.to_ascii_lowercase();
     let tool_kind = classify_dsh_tool_kind(&lower);
     let mut locations = Vec::new();
     let mut seen = HashSet::new();
 
-    let raw_path = args.as_ref().and_then(|obj| {
-        ["file_path", "path", "workdir", "cd", "cwd"]
-            .iter()
-            .find_map(|key| {
-                obj.get(*key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-            })
-    });
+    let raw_path = args_dto.as_ref().and_then(DshToolArgsDto::first_path);
 
     if let Some(path) = raw_path
         && seen.insert(path.to_string())
     {
-        let line = args
+        let line = args_dto
             .as_ref()
-            .and_then(|obj| obj.get("offset"))
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok())
+            .and_then(|dto| dto.offset)
             .filter(|&val| val >= 1);
 
         locations.push(ToolLocation {
@@ -90,42 +145,25 @@ pub fn normalize_dsh_tool_call(
 }
 
 pub fn extract_dsh_tool_result_call_id(data: &Value) -> Option<String> {
-    let message = data.get("message")?.as_object()?;
+    let message: DshToolResultMessageDto = parse_value_ref(data.get("message")?)?;
 
-    if let Some(id) = message
-        .get("toolCallId")
-        .and_then(Value::as_str)
-        .filter(|val| !val.trim().is_empty())
-    {
-        return Some(id.to_string());
+    if let Some(id) = message.tool_call_id.filter(|val| !val.trim().is_empty()) {
+        return Some(id);
     }
     if let Some(id) = message
-        .get("source")
-        .and_then(Value::as_object)
-        .and_then(|src| src.get("callId"))
-        .and_then(Value::as_str)
+        .source
+        .and_then(|src| src.call_id)
         .filter(|val| !val.trim().is_empty())
     {
-        return Some(id.to_string());
+        return Some(id);
     }
 
-    message
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|blocks| {
-            blocks.iter().find_map(|block| {
-                let obj = block.as_object()?;
-
-                if obj.get("type").and_then(Value::as_str) == Some("tool-result") {
-                    obj.get("toolCallId")
-                        .and_then(Value::as_str)
-                        .filter(|val| !val.trim().is_empty())
-                        .map(str::to_string)
-                } else {
-                    None
-                }
-            })
-        })
+    message.content.into_iter().find_map(|block| {
+        (block.block_type.as_deref() == Some("tool-result"))
+            .then_some(block.tool_call_id)
+            .flatten()
+            .filter(|val| !val.trim().is_empty())
+    })
 }
 
 pub fn extract_dsh_tool_result_patch(
@@ -151,42 +189,44 @@ pub fn extract_dsh_tool_result_patch(
         .and_then(|m| m.get("content"))
         .and_then(Value::as_array)
     {
-        for block in blocks {
-            let Some(obj) = block.as_object() else {
+        for raw_block in blocks {
+            let Some(block) = parse_value_ref::<DshToolResultBlockDto>(raw_block) else {
                 continue;
             };
 
-            match obj.get("type").and_then(Value::as_str) {
+            match block.block_type.as_deref() {
                 Some("tool-result") => {
                     if tool_call_id.is_empty()
-                        && let Some(id) = obj.get("toolCallId").and_then(Value::as_str)
+                        && let Some(id) = block.tool_call_id
                     {
-                        tool_call_id = id.to_string();
+                        tool_call_id = id;
                     }
 
-                    if obj.get("isError").and_then(Value::as_bool) == Some(true) {
+                    if block.is_error {
                         is_error = true;
                     }
 
-                    if let Some(inner) = obj.get("content").and_then(Value::as_array) {
+                    if let Some(inner) = raw_block.get("content").and_then(Value::as_array) {
                         for child in inner {
                             if let Some(image) = extract_inline_image_from_block(Some(child)) {
                                 images.push(image);
-                            } else if child.get("type").and_then(Value::as_str) == Some("text")
-                                && let Some(text) = child.get("text").and_then(Value::as_str)
+                            } else if let Some(child_dto) =
+                                parse_value_ref::<DshToolResultBlockDto>(child)
+                                && child_dto.block_type.as_deref() == Some("text")
+                                && let Some(text) = child_dto.text
                             {
-                                text_parts.push(text.to_string());
+                                text_parts.push(text);
                             }
                         }
                     }
                 }
                 Some("text") => {
-                    if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                        text_parts.push(text.to_string());
+                    if let Some(text) = block.text {
+                        text_parts.push(text);
                     }
                 }
                 _ => {
-                    if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                    if let Some(image) = extract_inline_image_from_block(Some(raw_block)) {
                         images.push(image);
                     }
                 }
@@ -283,23 +323,20 @@ pub(super) fn format_dsh_tool_title(
     args: Option<&Map<String, Value>>,
     raw_path: Option<&str>,
 ) -> String {
+    let args_dto = args.and_then(parse_map_ref::<DshToolArgsDto>);
+
     if matches!(lower, "bash" | "pwsh" | "shell")
-        && let Some(obj) = args
+        && let Some(dto) = args_dto.as_ref()
     {
-        if let Some(desc) = obj
-            .get("description")
-            .and_then(Value::as_str)
+        if let Some(desc) = dto
+            .description
+            .as_deref()
             .map(collapse_whitespace)
             .filter(|v| !v.is_empty())
         {
             return desc;
         }
-        if let Some(cmd) = obj
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
+        if let Some(cmd) = dto.command.as_deref() {
             return truncate_single_line(cmd, 100);
         }
     }
@@ -313,11 +350,7 @@ pub(super) fn format_dsh_tool_title(
         return format!("{name} {path}");
     }
     if matches!(lower, "grep" | "glob")
-        && let Some(pattern) = args
-            .and_then(|o| o.get("pattern"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
+        && let Some(pattern) = args_dto.as_ref().and_then(|dto| dto.pattern.as_deref())
     {
         return format!("{name} {pattern}");
     }

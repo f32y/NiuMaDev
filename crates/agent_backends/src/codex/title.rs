@@ -3,11 +3,18 @@ use std::time::Duration;
 
 use nmd_agent_core::agent_client::{ClientEvent, provisional_title_from_prompt};
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::codex::normalize::extract_codex_thread_id;
 use crate::codex::pool::CodexSharedServer;
+
+#[derive(Deserialize)]
+struct GeneratedTitleDto {
+    title: String,
+}
 
 pub const CODEX_GENERATED_TITLE_CHARS: usize = 36;
 const CODEX_TITLE_PROMPT_CHARS: usize = 2_000;
@@ -196,7 +203,7 @@ impl CodexTitleGenerator {
         };
 
         if !cancelled && let Some(start_resp) = start_outcome {
-            if let Some(ephemeral_tid) = extract_thread_id(&start_resp) {
+            if let Some(ephemeral_tid) = extract_codex_thread_id(&start_resp) {
                 let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<(String, Value)>();
                 title_thread_id = Some(ephemeral_tid.clone());
 
@@ -437,17 +444,6 @@ impl CodexTitleGenerator {
     }
 }
 
-fn extract_thread_id(response: &Value) -> Option<String> {
-    response
-        .get("thread")
-        .and_then(|thread| thread.get("id"))
-        .and_then(Value::as_str)
-        .or_else(|| response.get("threadId").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
-}
-
 /// Builds `thread/start` parameters for an ephemeral, read-only Codex title generation thread
 /// with tools, hooks, and subagent features disabled.
 pub fn build_codex_title_thread_start_params(cwd: &str, model: Option<&str>) -> Value {
@@ -547,11 +543,10 @@ pub fn parse_codex_generated_title(message: &str) -> Option<String> {
         .and_then(|rest| rest.strip_suffix("```"))
         .map(str::trim)
         .unwrap_or(trimmed);
-    let value: Value = serde_json::from_str(json_body).ok()?;
+    let parsed: GeneratedTitleDto = serde_json::from_str(json_body).ok()?;
 
-    let normalized = value
-        .get("title")
-        .and_then(Value::as_str)?
+    let normalized = parsed
+        .title
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

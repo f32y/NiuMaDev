@@ -8,6 +8,9 @@ use nmd_agent_core::agent_client::{
     emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::json_serde::{
+    lenient_bool, lenient_opt_u64, lossy_vec, non_empty_trimmed, parse_value_ref,
+};
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_protocol::chat::{
@@ -15,6 +18,7 @@ use nmd_protocol::chat::{
     TokenUsageBreakdown, ToolCallStatus,
 };
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -32,6 +36,85 @@ use crate::claude::normalize::{
     replace_claude_commands, update_claude_breakdown_output,
 };
 use crate::claude::subagent_tracker::{ChildStreamState, ParentRoute, TaskSystemDecision};
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeTitleFrameDto {
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    title: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeSystemInitDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    session_id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    model: Option<String>,
+    #[serde(rename = "permissionMode", deserialize_with = "non_empty_trimmed")]
+    permission_mode: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    effort: Option<String>,
+    #[serde(rename = "apiKeySource")]
+    api_key_source: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeTaskSystemEventDto {
+    task_id: Option<String>,
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    summary: Option<String>,
+    output_file: Option<String>,
+    tool_use_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeContentBlockDto {
+    #[serde(rename = "type")]
+    block_type: Option<String>,
+    text: Option<String>,
+    thinking: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeResultMessageDto {
+    subtype: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    is_error: bool,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    ttft_ms: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    ttft_stream_ms: Option<u64>,
+    #[serde(deserialize_with = "lossy_vec")]
+    errors: Vec<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    result: Option<String>,
+}
+
+impl ClaudeResultMessageDto {
+    fn error_text(&self) -> Option<String> {
+        let joined: Vec<&str> = self
+            .errors
+            .iter()
+            .map(String::as_str)
+            .filter(|val| !val.trim().is_empty())
+            .collect();
+
+        if !joined.is_empty() {
+            return Some(joined.join("; "));
+        }
+
+        self.result.clone()
+    }
+}
 
 pub(super) fn handle_incoming_message(
     core: &Arc<Mutex<ClaudeClientCore>>,
@@ -66,25 +149,19 @@ pub(super) fn handle_incoming_message(
                 }
             }
         }
-        "custom-title" => {
-            if let Some(title) = message
-                .get("customTitle")
-                .or_else(|| message.get("title"))
-                .and_then(Value::as_str)
-                .map(normalize_chat_title)
-                .filter(|val| !val.is_empty())
-            {
-                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
-                    title: Some(title),
-                    updated_at_ms: None,
-                });
-            }
-        }
-        "ai-title" => {
-            if let Some(title) = message
-                .get("aiTitle")
-                .or_else(|| message.get("title"))
-                .and_then(Value::as_str)
+        "custom-title" | "ai-title" => {
+            let Some(dto) = parse_value_ref::<ClaudeTitleFrameDto>(&message) else {
+                return;
+            };
+
+            let raw_title = if msg_type == "custom-title" {
+                dto.custom_title.or(dto.title)
+            } else {
+                dto.ai_title.or(dto.title)
+            };
+
+            if let Some(title) = raw_title
+                .as_deref()
                 .map(normalize_chat_title)
                 .filter(|val| !val.is_empty())
             {
@@ -107,6 +184,7 @@ pub(super) fn handle_system_message(
 
     match subtype {
         "init" => {
+            let dto = parse_value_ref::<ClaudeSystemInitDto>(message).unwrap_or_default();
             let mut config_changed = false;
             let slash_commands = parse_commands_list(message.get("slash_commands"));
             let skills =
@@ -117,42 +195,30 @@ pub(super) fn handle_system_message(
                 let mut guard = core.lock();
                 let prev_model = guard.config.current_model.clone();
 
-                if let Some(sid) = message
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .filter(|val| !val.trim().is_empty())
-                {
-                    guard.session_id = sid.to_string();
+                if let Some(ref sid) = dto.session_id {
+                    guard.session_id = sid.clone();
                 }
 
-                if let Some(model) = message
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .filter(|val| !val.trim().is_empty())
-                    && guard.config.current_model.as_deref() != Some(model)
+                if let Some(ref model) = dto.model
+                    && guard.config.current_model.as_deref() != Some(model.as_str())
                 {
-                    guard.config.current_model = Some(model.to_string());
+                    guard.config.current_model = Some(model.clone());
                     config_changed = true;
                 }
 
-                if let Some(mode) = message
-                    .get("permissionMode")
-                    .and_then(Value::as_str)
-                    .filter(|val| !val.trim().is_empty())
-                    && guard.config.permission_mode != mode
+                if let Some(ref mode) = dto.permission_mode
+                    && guard.config.permission_mode != *mode
                 {
-                    guard.config.permission_mode = mode.to_string();
+                    guard.config.permission_mode = mode.clone();
                     config_changed = true;
                 }
 
                 if !guard.effort_selected
-                    && let Some(effort) = message
-                        .get("effort")
-                        .and_then(Value::as_str)
-                        .filter(|val| is_valid_effort_level(val))
-                    && guard.config.current_effort.as_deref() != Some(effort)
+                    && let Some(ref effort) = dto.effort
+                    && is_valid_effort_level(effort)
+                    && guard.config.current_effort.as_deref() != Some(effort.as_str())
                 {
-                    guard.config.current_effort = Some(effort.to_string());
+                    guard.config.current_effort = Some(effort.clone());
                     config_changed = true;
                 }
 
@@ -173,17 +239,12 @@ pub(super) fn handle_system_message(
                 )
             };
 
-            let init_model = message.get("model").and_then(Value::as_str);
-            let api_key_source = message.get("apiKeySource").and_then(Value::as_str);
-            let permission_mode = message.get("permissionMode").and_then(Value::as_str);
-            let effort = message.get("effort").and_then(Value::as_str);
-
             tracing::debug!(
                 session_id = sid_for_log.as_str(),
-                init_model = ?init_model,
-                api_key_source = ?api_key_source,
-                permission_mode = ?permission_mode,
-                effort = ?effort,
+                init_model = ?dto.model.as_deref(),
+                api_key_source = ?dto.api_key_source.as_deref(),
+                permission_mode = ?dto.permission_mode.as_deref(),
+                effort = ?dto.effort.as_deref(),
                 prev_current_model = ?prev_model,
                 config_changed,
                 "received Claude system/init frame"
@@ -202,16 +263,14 @@ pub(super) fn handle_system_message(
             spawn_refresh_context_composition(core, events_tx);
         }
         "status" => {
-            if let Some(mode) = message
-                .get("permissionMode")
-                .and_then(Value::as_str)
-                .filter(|val| !val.trim().is_empty())
+            if let Some(mode) =
+                parse_value_ref::<ClaudeSystemInitDto>(message).and_then(|dto| dto.permission_mode)
             {
                 let changed = {
                     let mut guard = core.lock();
 
                     if guard.config.permission_mode != mode {
-                        guard.config.permission_mode = mode.to_string();
+                        guard.config.permission_mode = mode.clone();
                         true
                     } else {
                         false
@@ -220,7 +279,7 @@ pub(super) fn handle_system_message(
 
                 if changed {
                     let _ = events_tx.send(ClientEvent::ModeChanged {
-                        mode_id: map_claude_mode_to_ui(mode),
+                        mode_id: map_claude_mode_to_ui(&mode),
                     });
                 }
             }
@@ -330,17 +389,16 @@ pub(super) fn handle_task_system_event(
         TaskSystemDecision::BackgroundTask => {}
     }
 
-    let Some(task_id) = message
-        .get("task_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(dto) = parse_value_ref::<ClaudeTaskSystemEventDto>(message) else {
+        return;
+    };
+    let Some(task_id) = dto.task_id.filter(|id| !id.is_empty()) else {
         return;
     };
 
-    let raw_status = message
-        .get("status")
-        .and_then(Value::as_str)
+    let raw_status = dto
+        .status
+        .as_deref()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
@@ -358,13 +416,15 @@ pub(super) fn handle_task_system_event(
         _ => BackgroundTaskStatus::Running,
     };
 
-    let label = message
-        .get("description")
-        .or_else(|| message.get("summary"))
-        .and_then(Value::as_str)
-        .filter(|val| !val.trim().is_empty())
-        .unwrap_or("Background task")
-        .to_string();
+    let label = dto
+        .description
+        .or_else(|| {
+            dto.summary
+                .as_deref()
+                .filter(|val| !val.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "Background task".to_string());
 
     let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
@@ -380,22 +440,10 @@ pub(super) fn handle_task_system_event(
                 | BackgroundTaskStatus::Stopped
         )
         .then_some(now),
-        progress: message
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        summary: message
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        output_file: message
-            .get("output_file")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        parent_tool_call_id: message
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .map(ToolCallId::from),
+        progress: dto.summary.clone(),
+        summary: dto.summary,
+        output_file: dto.output_file,
+        parent_tool_call_id: dto.tool_use_id.map(ToolCallId::from),
         can_stop: Some(status == BackgroundTaskStatus::Running),
         has_output: Some(message.get("output_file").is_some()),
         ..BackgroundTask::default()
@@ -508,32 +556,31 @@ pub(super) fn handle_stream_event(
             }
         }
         "content_block_start" => {
-            let Some(block) = event.get("content_block").and_then(Value::as_object) else {
+            let Some(block) = event
+                .get("content_block")
+                .and_then(parse_value_ref::<ClaudeContentBlockDto>)
+            else {
                 return;
             };
 
-            match block.get("type").and_then(Value::as_str) {
+            match block.block_type.as_deref() {
                 Some("text") => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str)
-                        && !text.is_empty()
-                    {
+                    if let Some(text) = block.text.filter(|val| !val.is_empty()) {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_text();
                         emit_transcript_event(
                             events_tx,
                             target,
-                            TranscriptEvent::AssistantTextDelta(text.to_string()),
+                            TranscriptEvent::AssistantTextDelta(text),
                         );
                     }
                 }
                 Some("thinking") => {
-                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
-                        && !thinking.is_empty()
-                    {
+                    if let Some(thinking) = block.thinking.filter(|val| !val.is_empty()) {
                         stream_for_target_mut(&mut core.lock(), target).record_streamed_thinking();
                         emit_transcript_event(
                             events_tx,
                             target,
-                            TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                            TranscriptEvent::ThoughtTextDelta(thinking),
                         );
                     }
                 }
@@ -548,11 +595,11 @@ pub(super) fn handle_stream_event(
                     }
                 }
                 Some("tool_use") => {
-                    let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
+                    let Some(tool_id) = block.id else {
                         return;
                     };
 
-                    let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let tool_name = block.name.as_deref().unwrap_or("tool");
 
                     let parent_subagent = match target {
                         TranscriptTarget::Main => None,
@@ -565,23 +612,23 @@ pub(super) fn handle_stream_event(
                         if let TranscriptTarget::Subagent { subagent_id, .. } = target {
                             guard
                                 .subagents
-                                .record_child_tool_owner(tool_id, subagent_id);
+                                .record_child_tool_owner(&tool_id, subagent_id);
                         }
 
                         stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
-                            .insert(tool_id.to_string(), tool_name.to_string());
+                            .insert(tool_id.clone(), tool_name.to_string());
 
                         if is_claude_subagent_tool_name(tool_name) {
                             guard
                                 .subagents
-                                .on_subagent_tool_use_started(tool_id, parent_subagent);
+                                .on_subagent_tool_use_started(&tool_id, parent_subagent);
                             return;
                         }
 
                         stream_for_target_mut(&mut guard, target)
                             .announced_tool_ids
-                            .insert(tool_id.to_string());
+                            .insert(tool_id.clone());
                     }
 
                     emit_transcript_event(
@@ -801,38 +848,36 @@ pub(super) fn handle_assistant_message(
         return;
     };
 
-    for block in content {
-        let Some(obj) = block.as_object() else {
+    for raw_block in content {
+        let Some(block) = parse_value_ref::<ClaudeContentBlockDto>(raw_block) else {
             continue;
         };
 
-        match obj.get("type").and_then(Value::as_str) {
+        match block.block_type.as_deref() {
             Some("thinking") => {
                 if streamed_thinking_count == 0
-                    && let Some(thinking) = obj.get("thinking").and_then(Value::as_str)
-                    && !thinking.is_empty()
+                    && let Some(thinking) = block.thinking.filter(|val| !val.is_empty())
                 {
                     emit_transcript_event(
                         events_tx,
                         target,
-                        TranscriptEvent::ThoughtTextDelta(thinking.to_string()),
+                        TranscriptEvent::ThoughtTextDelta(thinking),
                     );
                 }
             }
             Some("text") => {
                 if streamed_text_count == 0
-                    && let Some(text) = obj.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
+                    && let Some(text) = block.text.filter(|val| !val.is_empty())
                 {
                     emit_transcript_event(
                         events_tx,
                         target,
-                        TranscriptEvent::AssistantTextDelta(text.to_string()),
+                        TranscriptEvent::AssistantTextDelta(text),
                     );
                 }
             }
             Some("image") => {
-                if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                if let Some(image) = extract_inline_image_from_block(Some(raw_block)) {
                     emit_transcript_event(
                         events_tx,
                         target,
@@ -841,12 +886,12 @@ pub(super) fn handle_assistant_message(
                 }
             }
             Some("tool_use") => {
-                let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
+                let Some(tool_id) = block.id else {
                     continue;
                 };
 
-                let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("tool");
-                let input = obj.get("input");
+                let tool_name = block.name.as_deref().unwrap_or("tool");
+                let input = raw_block.get("input");
 
                 let parent_subagent = match target {
                     TranscriptTarget::Main => None,
@@ -858,10 +903,10 @@ pub(super) fn handle_assistant_message(
                         let mut guard = core.lock();
                         stream_for_target_mut(&mut guard, target)
                             .tool_names_by_id
-                            .insert(tool_id.to_string(), tool_name.to_string());
+                            .insert(tool_id.clone(), tool_name.to_string());
 
                         guard.subagents.on_subagent_tool_use_complete(
-                            tool_id,
+                            &tool_id,
                             input,
                             parent_subagent,
                             now_ms(),
@@ -890,15 +935,15 @@ pub(super) fn handle_assistant_message(
                     if let TranscriptTarget::Subagent { subagent_id, .. } = target {
                         guard
                             .subagents
-                            .record_child_tool_owner(tool_id, subagent_id);
+                            .record_child_tool_owner(&tool_id, subagent_id);
                     }
 
                     let stream = stream_for_target_mut(&mut guard, target);
                     stream
                         .tool_names_by_id
-                        .insert(tool_id.to_string(), tool_name.to_string());
+                        .insert(tool_id.clone(), tool_name.to_string());
 
-                    !stream.announced_tool_ids.insert(tool_id.to_string())
+                    !stream.announced_tool_ids.insert(tool_id.clone())
                 };
 
                 let event = if already_announced {
@@ -1044,14 +1089,9 @@ pub(super) fn handle_result_message(
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     message: &Value,
 ) {
-    let subtype = message
-        .get("subtype")
-        .and_then(Value::as_str)
-        .unwrap_or("success");
-    let is_error = message
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let dto = parse_value_ref::<ClaudeResultMessageDto>(message).unwrap_or_default();
+    let subtype = dto.subtype.as_deref().unwrap_or("success");
+    let is_error = dto.is_error;
 
     let (
         usage,
@@ -1117,24 +1157,15 @@ pub(super) fn handle_result_message(
 
     spawn_refresh_context_composition(core, events_tx);
 
-    let api_ttft_ms = (subtype == "success").then(|| {
-        message
-            .get("ttft_ms")
-            .or_else(|| message.get("ttft_stream_ms"))
-            .and_then(|raw| {
-                raw.as_u64().or_else(|| {
-                    raw.as_f64()
-                        .filter(|val| val.is_finite() && *val >= 0.0)
-                        .map(|val| val.round() as u64)
-                })
-            })
-    });
+    let api_ttft_ms = (subtype == "success")
+        .then(|| dto.ttft_ms.or(dto.ttft_stream_ms))
+        .flatten();
 
     if let Some(sample) = extract_claude_turn_usage_metrics(
         TurnUsageMetricsScope::Turn,
         None,
         message.get("usage"),
-        api_ttft_ms.flatten(),
+        api_ttft_ms,
     ) {
         let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
@@ -1155,7 +1186,9 @@ pub(super) fn handle_result_message(
 
     if is_error || subtype.starts_with("error") {
         let had_auth_error = auth_error.is_some();
-        let error_text = extract_result_error_text(message)
+
+        let error_text = dto
+            .error_text()
             .or(auth_error)
             .or(assistant_error)
             .unwrap_or_else(|| format!("Claude turn failed ({subtype})"));
@@ -1200,44 +1233,19 @@ pub(super) fn extract_assistant_text_blocks(message: &Value) -> Option<String> {
         .and_then(|inner| inner.get("content"))
         .and_then(Value::as_array)?;
 
-    let parts: Vec<&str> = blocks
+    let parts: Vec<String> = blocks
         .iter()
+        .filter_map(parse_value_ref::<ClaudeContentBlockDto>)
         .filter_map(|block| {
-            let obj = block.as_object()?;
-
-            if obj.get("type").and_then(Value::as_str) != Some("text") {
-                return None;
-            }
-
-            obj.get("text")
-                .and_then(Value::as_str)
-                .map(str::trim)
+            (block.block_type.as_deref() == Some("text"))
+                .then_some(block.text)
+                .flatten()
+                .map(|text| text.trim().to_string())
                 .filter(|val| !val.is_empty())
         })
         .collect();
 
     (!parts.is_empty()).then(|| parts.join("\n"))
-}
-
-pub(super) fn extract_result_error_text(message: &Value) -> Option<String> {
-    if let Some(errors) = message.get("errors").and_then(Value::as_array) {
-        let joined: Vec<&str> = errors
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|val| !val.trim().is_empty())
-            .collect();
-
-        if !joined.is_empty() {
-            return Some(joined.join("; "));
-        }
-    }
-
-    message
-        .get("result")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]

@@ -3,108 +3,189 @@
 use nmd_agent_core::agent_client::{
     LoadedSubagentHistory, SubagentDelta, TranscriptEvent, extract_inline_images_from_value,
 };
+use nmd_agent_core::json_serde::{
+    default_on_error, lossy_vec, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    MAX_RAW_INPUT_PREVIEW_CHARS, normalize_codex_item_completed_event,
-    normalize_codex_item_started_event,
+    CodexErrorFieldDto, CodexTokenUsagePayloadDto, MAX_RAW_INPUT_PREVIEW_CHARS,
+    normalize_codex_item_completed_event, normalize_codex_item_started_event,
 };
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CodexThreadMetadataDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) agent_nickname: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) agent_role: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) model: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) reasoning_effort: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexThreadRefDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexThreadIdParamsDto {
+    #[serde(rename = "threadId", deserialize_with = "non_empty_trimmed")]
+    thread_id: Option<String>,
+    #[serde(rename = "thread_id", deserialize_with = "non_empty_trimmed")]
+    thread_id_snake: Option<String>,
+    #[serde(rename = "conversationId", deserialize_with = "non_empty_trimmed")]
+    conversation_id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    thread: Option<CodexThreadRefDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexThreadSpawnDto {
+    #[serde(alias = "parentThreadId", deserialize_with = "non_empty_trimmed")]
+    parent_thread_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexSubAgentSourceDto {
+    #[serde(alias = "threadSpawn", deserialize_with = "default_on_error")]
+    thread_spawn: Option<CodexThreadSpawnDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexThreadSourceDto {
+    #[serde(alias = "sub_agent", deserialize_with = "default_on_error")]
+    sub_agent: Option<CodexSubAgentSourceDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexParentThreadDto {
+    #[serde(alias = "parent_thread_id", deserialize_with = "non_empty_trimmed")]
+    parent_thread_id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    source: Option<CodexThreadSourceDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexParentParamsDto {
+    #[serde(alias = "parent_thread_id", deserialize_with = "non_empty_trimmed")]
+    parent_thread_id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    thread: Option<CodexParentThreadDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexCollabAgentStateDto {
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent_nickname: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    nickname: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent_role: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    role: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    model: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    reasoning_effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    error: Option<CodexErrorFieldDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexCollabItemDto {
+    #[serde(rename = "type")]
+    item_type: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    tool: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent_thread_id: Option<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    receiver_thread_ids: Vec<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent_nickname: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent_role: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    model: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    reasoning_effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    prompt: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexReasoningItemDto {
+    #[serde(deserialize_with = "lossy_vec")]
+    summary: Vec<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    content: Vec<String>,
+}
+
 pub fn extract_codex_thread_id(params: &Value) -> Option<String> {
-    let obj = params.as_object()?;
-
-    for key in ["threadId", "thread_id", "conversationId"] {
-        if let Some(id) = obj
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(id.to_string());
-        }
-    }
-
-    obj.get("thread")
-        .and_then(Value::as_object)
-        .and_then(|thread| thread.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    let dto: CodexThreadIdParamsDto = parse_value_ref(params)?;
+    dto.thread_id
+        .or(dto.thread_id_snake)
+        .or(dto.conversation_id)
+        .or_else(|| dto.thread.and_then(|thread| thread.id))
 }
 
 pub fn extract_codex_parent_thread_id(params: &Value) -> Option<String> {
-    let obj = params.as_object()?;
+    let dto: CodexParentParamsDto = parse_value_ref(params)?;
 
-    for key in ["parentThreadId", "parent_thread_id"] {
-        if let Some(id) = obj
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(id.to_string());
-        }
-    }
-
-    let thread = obj.get("thread").and_then(Value::as_object)?;
-
-    for key in ["parentThreadId", "parent_thread_id"] {
-        if let Some(id) = thread
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(id.to_string());
-        }
-    }
-
-    let source = thread.get("source").and_then(Value::as_object)?;
-    let sub_agent = source
-        .get("subAgent")
-        .or_else(|| source.get("sub_agent"))
-        .and_then(Value::as_object)?;
-    let spawn = sub_agent
-        .get("thread_spawn")
-        .or_else(|| sub_agent.get("threadSpawn"))
-        .and_then(Value::as_object)?;
-
-    for key in ["parent_thread_id", "parentThreadId"] {
-        if let Some(id) = spawn
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(id.to_string());
-        }
-    }
-
-    None
+    dto.parent_thread_id.or_else(|| {
+        let thread = dto.thread?;
+        thread
+            .parent_thread_id
+            .or_else(|| thread.source?.sub_agent?.thread_spawn?.parent_thread_id)
+    })
 }
 
 pub fn extract_codex_subagent_total_tokens(token_usage: &Value) -> Option<u64> {
-    let obj = token_usage.as_object()?;
+    let dto: CodexTokenUsagePayloadDto = parse_value_ref(token_usage)?;
 
-    for section in ["total", "last"] {
-        if let Some(total) = obj
-            .get(section)
-            .and_then(Value::as_object)
-            .and_then(|entry| entry.get("totalTokens"))
-            .and_then(Value::as_u64)
-            .filter(|&val| val > 0)
-        {
-            return Some(total);
-        }
-    }
-
-    None
+    dto.total
+        .and_then(|entry| entry.total_tokens)
+        .filter(|&val| val > 0)
+        .or_else(|| {
+            dto.last
+                .and_then(|entry| entry.total_tokens)
+                .filter(|&val| val > 0)
+        })
 }
 
 pub fn is_codex_subagent_item_type(item_type: &str) -> bool {
@@ -120,31 +201,26 @@ pub fn normalize_codex_collab_subagent_deltas(
     phase_completed: bool,
     parent_subagent_id: Option<SubagentId>,
 ) -> Vec<SubagentDelta> {
-    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+    let Some(dto) = parse_map_ref::<CodexCollabItemDto>(item) else {
+        return Vec::new();
+    };
+
+    let item_type = dto.item_type.as_deref().unwrap_or("");
 
     if !is_codex_subagent_item_type(item_type) {
         return Vec::new();
     }
 
-    let tool_name = item
-        .get("tool")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-
+    let tool_name = dto.tool.as_deref().unwrap_or("");
     let agents_states = item.get("agentsStates").and_then(Value::as_object);
     let mut receiver_ids: Vec<String> = Vec::new();
 
-    if let Some(single) = item.get("agentThreadId").and_then(Value::as_str) {
+    if let Some(ref single) = dto.agent_thread_id {
         push_unique_non_empty(&mut receiver_ids, single);
     }
 
-    if let Some(receivers) = item.get("receiverThreadIds").and_then(Value::as_array) {
-        for entry in receivers {
-            if let Some(id) = entry.as_str() {
-                push_unique_non_empty(&mut receiver_ids, id);
-            }
-        }
+    for id in &dto.receiver_thread_ids {
+        push_unique_non_empty(&mut receiver_ids, id);
     }
 
     if let Some(states) = agents_states {
@@ -155,7 +231,7 @@ pub fn normalize_codex_collab_subagent_deltas(
 
     if receiver_ids.is_empty()
         && item_type == "subAgentActivity"
-        && let Some(fallback) = item.get("id").and_then(Value::as_str)
+        && let Some(ref fallback) = dto.id
     {
         push_unique_non_empty(&mut receiver_ids, fallback);
     }
@@ -164,46 +240,8 @@ pub fn normalize_codex_collab_subagent_deltas(
         return Vec::new();
     }
 
-    let item_nickname = item
-        .get("agentNickname")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let item_role = item
-        .get("agentRole")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let item_model = item
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let item_effort = item
-        .get("reasoningEffort")
-        .or_else(|| item.get("effort"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let prompt = item
-        .get("prompt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let item_status = item
-        .get("status")
-        .and_then(Value::as_str)
-        .and_then(map_codex_subagent_status);
+    let item_effort = dto.reasoning_effort.or(dto.effort);
+    let item_status = dto.status.as_deref().and_then(map_codex_subagent_status);
     let is_reopen = matches!(tool_name, "sendInput" | "resumeAgent");
     let is_close = tool_name == "closeAgent";
     let is_spawn = tool_name == "spawnAgent";
@@ -212,13 +250,11 @@ pub fn normalize_codex_collab_subagent_deltas(
     receiver_ids
         .into_iter()
         .map(|tid| {
-            let state_obj = agents_states
+            let state = agents_states
                 .and_then(|map| map.get(&tid))
-                .and_then(Value::as_object);
-            let state_status = state_obj
-                .and_then(|obj| obj.get("status"))
-                .and_then(Value::as_str)
-                .and_then(map_codex_subagent_status);
+                .and_then(parse_value_ref::<CodexCollabAgentStateDto>)
+                .unwrap_or_default();
+            let state_status = state.status.as_deref().and_then(map_codex_subagent_status);
 
             let status = if is_close && phase_completed {
                 Some(SubagentStatus::Stopped)
@@ -237,60 +273,24 @@ pub fn normalize_codex_collab_subagent_deltas(
             };
 
             let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
+            let state_message = state
+                .message
+                .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
+            let state_error = state
+                .error
+                .and_then(CodexErrorFieldDto::into_message)
+                .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
 
-            let state_nickname = state_obj
-                .and_then(|obj| {
-                    obj.get("agentNickname")
-                        .or_else(|| obj.get("nickname"))
-                        .or_else(|| obj.get("name"))
-                })
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
+            let agent_type = state
+                .agent_role
+                .or(state.role)
+                .or_else(|| dto.agent_role.clone());
 
-            let state_role = state_obj
-                .and_then(|obj| obj.get("agentRole").or_else(|| obj.get("role")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let state_model = state_obj
-                .and_then(|obj| obj.get("model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let state_effort = state_obj
-                .and_then(|obj| obj.get("reasoningEffort").or_else(|| obj.get("effort")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let state_message = state_obj
-                .and_then(|obj| obj.get("message"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(|val| truncate_chars(val, MAX_RAW_INPUT_PREVIEW_CHARS));
-
-            let state_error = state_obj
-                .and_then(|obj| obj.get("error"))
-                .and_then(|err| {
-                    err.get("message")
-                        .and_then(Value::as_str)
-                        .or_else(|| err.as_str())
-                })
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(|val| truncate_chars(val, MAX_RAW_INPUT_PREVIEW_CHARS));
-
-            let agent_type = state_role.or_else(|| item_role.clone());
-            let label = state_nickname
-                .or_else(|| item_nickname.clone())
+            let label = state
+                .agent_nickname
+                .or(state.nickname)
+                .or(state.name)
+                .or_else(|| dto.agent_nickname.clone())
                 .or_else(|| agent_type.clone());
 
             let error = if status == Some(SubagentStatus::Failed) {
@@ -319,8 +319,11 @@ pub fn normalize_codex_collab_subagent_deltas(
                 turn: None,
                 label,
                 agent_type,
-                model: state_model.or_else(|| item_model.clone()),
-                effort: state_effort.or_else(|| item_effort.clone()),
+                model: state.model.or_else(|| dto.model.clone()),
+                effort: state
+                    .reasoning_effort
+                    .or(state.effort)
+                    .or_else(|| item_effort.clone()),
                 status,
                 started_at_ms: (!phase_completed || is_spawn).then_some(now),
                 settled_at_ms: is_terminal.then_some(now),
@@ -332,7 +335,9 @@ pub fn normalize_codex_collab_subagent_deltas(
                 is_background: None,
                 can_stop,
                 has_transcript: Some(true),
-                initial_prompt: (is_spawn && !is_reopen).then(|| prompt.clone()).flatten(),
+                initial_prompt: (is_spawn && !is_reopen)
+                    .then(|| dto.prompt.clone())
+                    .flatten(),
                 reopen: is_reopen,
             }
         })
@@ -404,27 +409,10 @@ pub fn normalize_codex_thread_read_history(
         }
     }
 
-    let label = thread
-        .get("name")
-        .or_else(|| thread.get("agentNickname"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let model = thread
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
-
-    let effort = thread
-        .get("reasoningEffort")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string);
+    let meta = parse_map_ref::<CodexThreadMetadataDto>(thread).unwrap_or_default();
+    let label = meta.name.or(meta.agent_nickname);
+    let model = meta.model;
+    let effort = meta.reasoning_effort;
 
     if events.is_empty() && label.is_none() && model.is_none() {
         return None;
@@ -488,17 +476,19 @@ fn extract_codex_user_message_text(item: &Map<String, Value>) -> String {
 }
 
 pub fn extract_reasoning_item_text(item: &Map<String, Value>) -> String {
-    for key in ["summary", "content"] {
-        if let Some(entries) = item.get(key).and_then(Value::as_array) {
-            let parts: Vec<&str> = entries
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|val| !val.is_empty())
-                .collect();
+    let Some(dto) = parse_map_ref::<CodexReasoningItemDto>(item) else {
+        return String::new();
+    };
 
-            if !parts.is_empty() {
-                return parts.join("\n\n");
-            }
+    for entries in [dto.summary, dto.content] {
+        let parts: Vec<&str> = entries
+            .iter()
+            .map(String::as_str)
+            .filter(|val| !val.is_empty())
+            .collect();
+
+        if !parts.is_empty() {
+            return parts.join("\n\n");
         }
     }
 

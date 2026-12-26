@@ -19,15 +19,19 @@ use nmd_agent_core::agent_client::{
     TurnUsageMetricsScope, extract_inline_images_from_value,
 };
 use nmd_agent_core::diff_builder::build_precomputed_unified_diff;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_u64, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
 use nmd_agent_core::normalize_common::{
-    contains_any_ascii_ci, json_u64, normalize_plan_steps, truncate_chars, truncate_single_line,
+    contains_any_ascii_ci, normalize_plan_steps, truncate_chars, truncate_single_line,
 };
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     ContextUsage, ContextUsageScope, PlanStep, ScopedTokenUsage, TokenUsageBreakdown,
     ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
@@ -73,30 +77,123 @@ pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {
     normalize_plan_steps(raw, &["step", "content"], false)
 }
 
-fn parse_codex_token_usage_breakdown(entry: &Value) -> Option<TokenUsageBreakdown> {
-    let obj = entry.as_object()?;
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum CodexErrorFieldDto {
+    Object {
+        #[serde(default, deserialize_with = "non_empty_trimmed")]
+        message: Option<String>,
+    },
+    Text(String),
+}
 
-    Some(TokenUsageBreakdown {
-        total_tokens: json_u64(obj.get("totalTokens"))?,
-        input_tokens: json_u64(obj.get("inputTokens")),
-        cache_read_input_tokens: json_u64(obj.get("cachedInputTokens")),
-        cache_write_input_tokens: json_u64(obj.get("cacheWriteInputTokens")),
-        output_tokens: json_u64(obj.get("outputTokens")),
-        reasoning_output_tokens: json_u64(obj.get("reasoningOutputTokens")),
-    })
+impl CodexErrorFieldDto {
+    pub(crate) fn into_message(self) -> Option<String> {
+        match self {
+            Self::Object { message } => message,
+            Self::Text(text) => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct CodexTokenUsageEntryDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    pub(super) total_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cached_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_write_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    output_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    reasoning_output_tokens: Option<u64>,
+}
+
+impl CodexTokenUsageEntryDto {
+    fn to_breakdown(&self) -> Option<TokenUsageBreakdown> {
+        Some(TokenUsageBreakdown {
+            total_tokens: self.total_tokens?,
+            input_tokens: self.input_tokens,
+            cache_read_input_tokens: self.cached_input_tokens,
+            cache_write_input_tokens: self.cache_write_input_tokens,
+            output_tokens: self.output_tokens,
+            reasoning_output_tokens: self.reasoning_output_tokens,
+        })
+    }
+
+    fn effective_output_tokens(&self) -> Option<u64> {
+        match (self.output_tokens, self.reasoning_output_tokens) {
+            (Some(val), _) if val > 0 => Some(val),
+            (_, Some(reasoning)) if reasoning > 0 => Some(reasoning),
+            (raw, _) => raw,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct CodexTokenUsagePayloadDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    model_context_window: Option<u64>,
+    #[serde(deserialize_with = "default_on_error")]
+    pub(super) last: Option<CodexTokenUsageEntryDto>,
+    #[serde(deserialize_with = "default_on_error")]
+    pub(super) total: Option<CodexTokenUsageEntryDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexItemDto {
+    id: Option<String>,
+    #[serde(rename = "type")]
+    item_type: Option<String>,
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    command: Option<String>,
+    server: Option<String>,
+    tool: Option<String>,
+    query: Option<String>,
+    path: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    aggregated_output: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexFileChangeKindDto {
+    #[serde(rename = "type")]
+    kind_type: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CodexFileChangeDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    path: Option<String>,
+    diff: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    kind: Option<CodexFileChangeKindDto>,
 }
 
 pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> {
-    let obj = token_usage.as_object()?;
-
-    let window = obj
-        .get("modelContextWindow")
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
-        .unwrap_or(0);
-
-    let last = obj.get("last").and_then(parse_codex_token_usage_breakdown);
-    let total = obj.get("total").and_then(parse_codex_token_usage_breakdown);
+    let dto: CodexTokenUsagePayloadDto = parse_value_ref(token_usage)?;
+    let window = dto.model_context_window.unwrap_or(0);
+    let last = dto
+        .last
+        .as_ref()
+        .and_then(CodexTokenUsageEntryDto::to_breakdown);
+    let total = dto
+        .total
+        .as_ref()
+        .and_then(CodexTokenUsageEntryDto::to_breakdown);
 
     let (current, cumulative) = match (last, total) {
         (Some(current), total) => (
@@ -123,47 +220,28 @@ pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> 
 }
 
 pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsageMetricsSample> {
-    let obj = token_usage.as_object()?;
-    let last = obj.get("last").and_then(Value::as_object);
-    let total = obj.get("total").and_then(Value::as_object);
-
-    let last_input = last.and_then(|entry| json_u64(entry.get("inputTokens")));
-    let last_cached_read = last.and_then(|entry| json_u64(entry.get("cachedInputTokens")));
-    let last_cache_write = last.and_then(|entry| json_u64(entry.get("cacheWriteInputTokens")));
-    let raw_last_output = last.and_then(|entry| json_u64(entry.get("outputTokens")));
-
-    let last_reasoning_output = last.and_then(|entry| json_u64(entry.get("reasoningOutputTokens")));
-
-    let last_output = match (raw_last_output, last_reasoning_output) {
-        (Some(val), _) if val > 0 => Some(val),
-        (_, Some(reasoning)) if reasoning > 0 => Some(reasoning),
-        (raw, _) => raw,
-    };
-
-    let total_output = total.and_then(|entry| json_u64(entry.get("outputTokens")));
-    let total_reasoning_output =
-        total.and_then(|entry| json_u64(entry.get("reasoningOutputTokens")));
-
-    let cumulative_output_tokens = match (total_output, total_reasoning_output) {
-        (Some(val), _) if val > 0 => Some(val),
-        (_, Some(reasoning)) if reasoning > 0 => Some(reasoning),
-        (raw, _) => raw,
-    };
+    let dto: CodexTokenUsagePayloadDto = parse_value_ref(token_usage)?;
+    let last = dto.last.unwrap_or_default();
+    let total = dto.total.unwrap_or_default();
+    let last_output = last.effective_output_tokens();
+    let cumulative_output_tokens = total.effective_output_tokens();
 
     // OpenAI/Codex `inputTokens` includes cached input tokens; guard defensively in case a
     // compatible endpoint reports them separately.
-    let total_input_tokens =
-        if last_input.is_some() || last_cached_read.is_some() || last_cache_write.is_some() {
-            Some(
-                last_input.unwrap_or(0).max(
-                    last_cached_read
-                        .unwrap_or(0)
-                        .saturating_add(last_cache_write.unwrap_or(0)),
-                ),
-            )
-        } else {
-            None
-        };
+    let total_input_tokens = if last.input_tokens.is_some()
+        || last.cached_input_tokens.is_some()
+        || last.cache_write_input_tokens.is_some()
+    {
+        Some(
+            last.input_tokens.unwrap_or(0).max(
+                last.cached_input_tokens
+                    .unwrap_or(0)
+                    .saturating_add(last.cache_write_input_tokens.unwrap_or(0)),
+            ),
+        )
+    } else {
+        None
+    };
 
     if total_input_tokens.is_none() && last_output.is_none() && cumulative_output_tokens.is_none() {
         return None;
@@ -173,24 +251,24 @@ pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsage
         scope: TurnUsageMetricsScope::Step,
         call_id: None,
         total_input_tokens,
-        cached_read_tokens: last_cached_read,
-        cache_write_tokens: last_cache_write,
+        cached_read_tokens: last.cached_input_tokens,
+        cache_write_tokens: last.cache_write_input_tokens,
         output_tokens: last_output,
         decode_ms: None,
         cumulative_output_tokens,
-        thought_tokens: last_reasoning_output,
+        thought_tokens: last.reasoning_output_tokens,
         api_ttft_ms: None,
     })
 }
 
 pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<TranscriptEvent> {
-    let item_id = item.get("id").and_then(Value::as_str)?;
-    let item_type = item.get("type").and_then(Value::as_str)?;
+    let dto: CodexItemDto = parse_map_ref(item)?;
+    let item_id = dto.id?;
+    let item_type = dto.item_type?;
 
-    match item_type {
+    match item_type.as_str() {
         "commandExecution" => {
-            let raw_command = item.get("command").and_then(Value::as_str).map(str::trim);
-            let command = raw_command.filter(|val| !val.is_empty());
+            let command = dto.command.as_deref();
             let title = format!(
                 "Run {}",
                 truncate_single_line(command.unwrap_or("shell command"), 80)
@@ -201,7 +279,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 name: "commandExecution".to_string(),
                 title,
                 tool_kind: ToolCallType::Execute,
-                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
             })
@@ -218,14 +296,14 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 name: "fileChange".to_string(),
                 title,
                 tool_kind: ToolCallType::Edit,
-                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                status: map_codex_item_status(dto.status.as_deref()),
                 locations,
                 input_text: None,
             })
         }
         "mcpToolCall" => {
-            let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
-            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            let server = dto.server.as_deref().unwrap_or("mcp");
+            let tool = dto.tool.as_deref().unwrap_or("tool");
             let qualified = format!("{server}__{tool}");
             let formatted = format_mcp_tool_display(server, Some(tool), item.get("arguments"));
 
@@ -240,13 +318,13 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 name: qualified,
                 title,
                 tool_kind: ToolCallType::Other,
-                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: formatted.input_text,
             })
         }
         "webSearch" => {
-            let query = item.get("query").and_then(Value::as_str).unwrap_or("");
+            let query = dto.query.as_deref().unwrap_or("");
 
             let title = if query.is_empty() {
                 "Web search".to_string()
@@ -265,7 +343,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
             })
         }
         "imageView" => {
-            let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+            let path = dto.path.as_deref().unwrap_or("");
 
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
@@ -292,20 +370,15 @@ pub fn normalize_codex_item_completed_event(
     item: &Map<String, Value>,
     buffered_command_output: Option<String>,
 ) -> Option<TranscriptEvent> {
-    let item_id = item.get("id").and_then(Value::as_str)?;
-    let item_type = item.get("type").and_then(Value::as_str)?;
+    let dto: CodexItemDto = parse_map_ref(item)?;
+    let item_id = dto.id?;
+    let item_type = dto.item_type?;
 
-    match item_type {
+    match item_type.as_str() {
         "commandExecution" => {
-            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
-            let exit_code = item
-                .get("exitCode")
-                .and_then(Value::as_i64)
-                .and_then(|val| i32::try_from(val).ok());
-
-            let output = item
-                .get("aggregatedOutput")
-                .and_then(Value::as_str)
+            let output = dto
+                .aggregated_output
+                .as_deref()
                 .filter(|val| !val.is_empty())
                 .map(|val| truncate_chars(val, MAX_TOOL_OUTPUT_CHARS))
                 .or(buffered_command_output);
@@ -315,39 +388,32 @@ pub fn normalize_codex_item_completed_event(
                 name: Some("commandExecution".to_string()),
                 title: None,
                 tool_type: Some(ToolCallType::Execute),
-                status: Some(status),
+                status: Some(map_codex_item_status(dto.status.as_deref())),
                 locations: Vec::new(),
                 diffs: Vec::new(),
                 images: Vec::new(),
                 input_text: None,
                 output_text: output,
-                exit_code,
+                exit_code: dto.exit_code,
             }))
         }
-        "fileChange" => {
-            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
-            let diffs = extract_file_change_diffs(item.get("changes"));
-            let locations = extract_file_change_locations(item.get("changes"));
-
-            Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                tool_call_id: ToolCallId::from(item_id),
-                name: Some("fileChange".to_string()),
-                title: None,
-                tool_type: Some(ToolCallType::Edit),
-                status: Some(status),
-                locations,
-                diffs,
-                images: Vec::new(),
-                input_text: None,
-                output_text: None,
-                exit_code: None,
-            }))
-        }
+        "fileChange" => Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+            tool_call_id: ToolCallId::from(item_id),
+            name: Some("fileChange".to_string()),
+            title: None,
+            tool_type: Some(ToolCallType::Edit),
+            status: Some(map_codex_item_status(dto.status.as_deref())),
+            locations: extract_file_change_locations(item.get("changes")),
+            diffs: extract_file_change_diffs(item.get("changes")),
+            images: Vec::new(),
+            input_text: None,
+            output_text: None,
+            exit_code: None,
+        })),
         "mcpToolCall" => {
-            let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
-            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            let server = dto.server.as_deref().unwrap_or("mcp");
+            let tool = dto.tool.as_deref().unwrap_or("tool");
             let qualified = format!("{server}__{tool}");
-            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
             let formatted = format_mcp_tool_display(server, Some(tool), item.get("arguments"));
             let output_text = extract_mcp_tool_result_text(item.get("result"), item.get("error"));
 
@@ -362,7 +428,7 @@ pub fn normalize_codex_item_completed_event(
                 name: Some(qualified),
                 title: (!formatted.title.is_empty()).then_some(formatted.title),
                 tool_type: Some(ToolCallType::Other),
-                status: Some(status),
+                status: Some(map_codex_item_status(dto.status.as_deref())),
                 locations: Vec::new(),
                 diffs: Vec::new(),
                 images,
@@ -373,7 +439,7 @@ pub fn normalize_codex_item_completed_event(
         }
         "webSearch" => Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
             tool_call_id: ToolCallId::from(item_id),
-            name: Some(item_type.to_string()),
+            name: Some(item_type),
             title: None,
             tool_type: None,
             status: Some(ToolCallStatus::Completed),
@@ -385,9 +451,9 @@ pub fn normalize_codex_item_completed_event(
             exit_code: None,
         })),
         "imageView" => {
-            let path = item
-                .get("path")
-                .and_then(Value::as_str)
+            let path = dto
+                .path
+                .as_deref()
                 .map(str::trim)
                 .filter(|val| !val.is_empty());
 
@@ -410,7 +476,7 @@ pub fn normalize_codex_item_completed_event(
 
             Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
-                name: Some(item_type.to_string()),
+                name: Some(item_type),
                 title: None,
                 tool_type: Some(ToolCallType::Read),
                 status: Some(ToolCallStatus::Completed),
@@ -442,10 +508,10 @@ fn extract_file_change_locations(changes: Option<&Value>) -> Vec<ToolLocation> {
 
     entries
         .iter()
-        .filter_map(|entry| {
-            let path = entry.get("path")?.as_str()?.trim();
-            (!path.is_empty()).then(|| ToolLocation {
-                path: path.to_string(),
+        .filter_map(parse_value_ref::<CodexFileChangeDto>)
+        .filter_map(|change| {
+            Some(ToolLocation {
+                path: change.path?,
                 line: None,
             })
         })
@@ -457,67 +523,40 @@ fn extract_file_change_diffs(changes: Option<&Value>) -> Vec<ToolDiff> {
         return Vec::new();
     };
 
-    let mut diffs = Vec::new();
+    entries
+        .iter()
+        .filter_map(parse_value_ref::<CodexFileChangeDto>)
+        .filter_map(|change| {
+            let path = change.path?;
+            let raw_diff = change.diff.as_deref().unwrap_or("");
 
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(path) = obj
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            continue;
-        };
+            let change_kind = match change.kind.and_then(|k| k.kind_type).as_deref() {
+                Some("add") => ToolDiffChangeType::Added,
+                Some("delete") => ToolDiffChangeType::Deleted,
+                _ => ToolDiffChangeType::Edited,
+            };
 
-        let raw_diff = obj.get("diff").and_then(Value::as_str).unwrap_or("");
-
-        let kind_str = obj
-            .get("kind")
-            .and_then(|k| k.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or("update");
-
-        let change_kind = match kind_str {
-            "add" => ToolDiffChangeType::Added,
-            "delete" => ToolDiffChangeType::Deleted,
-            _ => ToolDiffChangeType::Edited,
-        };
-
-        diffs.push(build_precomputed_unified_diff(
-            path.to_string(),
-            raw_diff,
-            change_kind,
-        ));
-    }
-
-    diffs
+            Some(build_precomputed_unified_diff(path, raw_diff, change_kind))
+        })
+        .collect()
 }
 
 fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -> Option<String> {
     if let Some(err_msg) = error
-        .and_then(Value::as_object)
-        .and_then(|obj| obj.get("message"))
-        .and_then(Value::as_str)
-        .filter(|val| !val.trim().is_empty())
+        .and_then(parse_value_ref::<CodexErrorFieldDto>)
+        .and_then(CodexErrorFieldDto::into_message)
     {
-        return Some(truncate_chars(err_msg, MAX_TOOL_OUTPUT_CHARS));
+        return Some(truncate_chars(&err_msg, MAX_TOOL_OUTPUT_CHARS));
     }
 
     let result_obj = result.and_then(Value::as_object)?;
 
     if let Some(entries) = result_obj.get("content").and_then(Value::as_array) {
-        let mut parts = Vec::new();
-
-        for entry in entries {
-            if let Some(text) = entry.get("text").and_then(Value::as_str)
-                && !text.is_empty()
-            {
-                parts.push(text.to_string());
-            }
-        }
+        let parts: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| entry.get("text").and_then(Value::as_str))
+            .filter(|text| !text.is_empty())
+            .collect();
 
         if !parts.is_empty() {
             return Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS));

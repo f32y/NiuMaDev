@@ -17,7 +17,7 @@ use super::{
     apply_driver_dir_env, apply_resolved_env, parse_shell_args, remove_env_key,
     resolve_effective_provider_env, resolve_provider_command, set_env_key,
 };
-use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND};
+use crate::drivers::{ACP_PRESETS, DSH_DEFAULT_COMMAND, driver_for_kind};
 use crate::normalize_common::{
     ensure_npx_yes_arg, extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
@@ -275,14 +275,14 @@ async fn verify_provider_draft_with_base_env(
         };
     };
 
-    let is_generic_acp = matches!(provider.ty(), ProviderType::Acp);
+    let tolerate_probe_failure = driver_for_kind(provider.ty()).tolerates_version_probe_failure();
 
     probe_resolved_cli_version(
         &provider.id,
         resolved_path,
         probe_prefix_args,
         &full_env,
-        is_generic_acp,
+        tolerate_probe_failure,
         checked_at_ms,
     )
     .await

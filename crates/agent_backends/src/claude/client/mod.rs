@@ -3,6 +3,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub use self::connector::ConnectedClaudeStreams;
 pub use self::connector::{ClaudeLaunchConfig, ClaudeStreamConnector};
+pub use self::control::send_ephemeral_control_request;
 
 mod connector;
 mod control;

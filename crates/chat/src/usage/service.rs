@@ -21,7 +21,8 @@ use super::ccusage::{
     probe_ccusage_token_usage,
 };
 use crate::probe_actor::{
-    ActiveProbeSlot, next_error_backoff, next_probe_token, request_watch_actor, within_ttl,
+    BackoffTracker, ProbeSlot, ProbeTokenGen, WatchActorHandle, WatchActorRunner,
+    publish_if_changed, resolve_ok_replies, watch_actor_channel, within_ttl,
 };
 
 pub const TOKEN_USAGE_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;
@@ -126,15 +127,12 @@ enum TokenUsageActorMsg {
 /// Cloneable, lock-free handle to the single-owner token usage actor.
 #[derive(Clone)]
 pub struct TokenUsageService {
-    cmd_tx: mpsc::UnboundedSender<TokenUsageActorMsg>,
-    watch_rx: watch::Receiver<TokenUsageSnapshot>,
+    actor: WatchActorHandle<TokenUsageActorMsg, TokenUsageSnapshot>,
 }
 
 /// Consumed once to spawn the single-owner Tokio actor backing [`TokenUsageService`].
 pub struct TokenUsageActorRunner {
-    cmd_tx: mpsc::UnboundedSender<TokenUsageActorMsg>,
-    cmd_rx: mpsc::UnboundedReceiver<TokenUsageActorMsg>,
-    watch_tx: watch::Sender<TokenUsageSnapshot>,
+    runner: WatchActorRunner<TokenUsageActorMsg, TokenUsageSnapshot>,
 }
 
 impl TokenUsageService {
@@ -149,31 +147,19 @@ impl TokenUsageService {
             resolve_local_timezone(),
             since,
         );
+        let (actor, runner) = watch_actor_channel(initial);
 
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (watch_tx, watch_rx) = watch::channel(initial);
-
-        (
-            Self {
-                cmd_tx: cmd_tx.clone(),
-                watch_rx,
-            },
-            TokenUsageActorRunner {
-                cmd_tx,
-                cmd_rx,
-                watch_tx,
-            },
-        )
+        (Self { actor }, TokenUsageActorRunner { runner })
     }
 
     /// Lock-free read of the current in-memory token usage snapshot.
     pub fn get_snapshot(&self) -> TokenUsageSnapshot {
-        self.watch_rx.borrow().clone()
+        self.actor.snapshot()
     }
 
     /// Subscribes to live token usage snapshot transitions.
     pub fn subscribe(&self) -> watch::Receiver<TokenUsageSnapshot> {
-        self.watch_rx.clone()
+        self.actor.subscribe()
     }
 
     /// Refreshes token usage according to `options`, deduplicating or upgrading any in-flight probe.
@@ -181,15 +167,14 @@ impl TokenUsageService {
         &self,
         options: RefreshTokenUsageOptions,
     ) -> Result<TokenUsageSnapshot, ChatError> {
-        request_watch_actor(&self.cmd_tx, &self.watch_rx, |reply| {
-            TokenUsageActorMsg::Refresh { options, reply }
-        })
-        .await
+        self.actor
+            .request(|reply| TokenUsageActorMsg::Refresh { options, reply })
+            .await
     }
 
     /// Aborts any active probe and shuts down the backing actor.
     pub fn shutdown(&self) {
-        let _ = self.cmd_tx.send(TokenUsageActorMsg::Shutdown);
+        self.actor.send(TokenUsageActorMsg::Shutdown);
     }
 }
 
@@ -200,19 +185,19 @@ impl TokenUsageActorRunner {
         backend: Arc<dyn TokenUsageProbeBackend>,
         config: TokenUsageServiceConfig,
     ) {
-        let initial = self.watch_tx.borrow().clone();
+        let initial = self.runner.snapshot();
 
         let mut actor = TokenUsageActor {
-            cmd_tx: self.cmd_tx,
-            cmd_rx: self.cmd_rx,
-            watch_tx: self.watch_tx,
+            cmd_tx: self.runner.cmd_tx,
+            cmd_rx: self.runner.cmd_rx,
+            watch_tx: self.runner.watch_tx,
             backend,
             config,
             snapshot: initial,
-            active_probe: None,
+            active_probe: ProbeSlot::default(),
             pending_replies: Vec::new(),
-            failure_streak: 0,
-            next_token: 1,
+            backoff: BackoffTracker::default(),
+            tokens: ProbeTokenGen::default(),
         };
         actor.run().await;
     }
@@ -225,10 +210,10 @@ struct TokenUsageActor {
     backend: Arc<dyn TokenUsageProbeBackend>,
     config: TokenUsageServiceConfig,
     snapshot: TokenUsageSnapshot,
-    active_probe: Option<ActiveProbeSlot<ProbeScope>>,
+    active_probe: ProbeSlot<ProbeScope>,
     pending_replies: Vec<oneshot::Sender<Result<TokenUsageSnapshot, ChatError>>>,
-    failure_streak: usize,
-    next_token: u64,
+    backoff: BackoffTracker,
+    tokens: ProbeTokenGen,
 }
 
 impl TokenUsageActor {
@@ -247,14 +232,14 @@ impl TokenUsageActor {
                     self.handle_probe_completed(token, scope, result, finished_at_ms);
                 }
                 TokenUsageActorMsg::Shutdown => {
-                    self.abort_active_probe();
-                    self.resolve_pending_replies();
+                    self.active_probe.abort();
+                    resolve_ok_replies(self.pending_replies.drain(..), &self.snapshot);
                     break;
                 }
             }
         }
 
-        self.abort_active_probe();
+        self.active_probe.abort();
     }
 
     fn handle_refresh(
@@ -273,14 +258,14 @@ impl TokenUsageActor {
             include_sessions: options.include_sessions,
         };
 
-        if let Some(active) = self.active_probe.as_ref() {
-            if !options.force && active.meta.covers(requested_scope) {
+        if let Some(active_scope) = self.active_probe.meta() {
+            if !options.force && active_scope.covers(requested_scope) {
                 self.pending_replies.push(reply);
                 return;
             }
 
             // Caller needs a broader scope (e.g. sessions on opening Token Statistics) or forced refresh.
-            self.abort_active_probe();
+            self.active_probe.abort();
         }
 
         let current_ms = self.backend.now_ms();
@@ -327,17 +312,17 @@ impl TokenUsageActor {
             }
         }
 
-        let token = next_probe_token(&mut self.next_token);
+        let token = self.tokens.next();
 
-        let fetching = TokenUsageSnapshot {
+        self.snapshot = TokenUsageSnapshot {
             status: TokenUsageStatus::Fetching,
             unavailable_reason: None,
             error: None,
             retry_at_ms: None,
             ..self.snapshot.clone()
         };
-        self.snapshot = fetching;
-        self.emit_now();
+
+        publish_if_changed(&self.watch_tx, &self.snapshot);
 
         self.pending_replies.push(reply);
         let backend = Arc::clone(&self.backend);
@@ -364,7 +349,7 @@ impl TokenUsageActor {
             });
         });
 
-        self.active_probe = Some(ActiveProbeSlot::new(token, requested_scope, handle));
+        self.active_probe.start(token, requested_scope, handle);
     }
 
     fn handle_probe_completed(
@@ -374,16 +359,10 @@ impl TokenUsageActor {
         result: Result<Box<TokenUsageSnapshot>, ChatError>,
         finished_at_ms: u64,
     ) {
-        let is_current = self
-            .active_probe
-            .as_ref()
-            .is_some_and(|active| active.token == token);
-
-        if !is_current {
+        if !self.active_probe.complete(token) {
             return;
         }
 
-        self.active_probe = None;
         let previous = &self.snapshot;
 
         match result {
@@ -399,66 +378,37 @@ impl TokenUsageActor {
                     probed.sessions_loaded = true;
                 }
 
-                self.failure_streak = 0;
+                self.backoff.reset();
                 self.snapshot = probed;
             }
             Err(error) => {
                 let message = error.user_message();
                 tracing::debug!(error = %message, "ccusage token usage probe failed");
-                let retain_previous = previous.has_display_data();
-                let (next_streak, retry_at_ms) =
-                    next_error_backoff(ERROR_BACKOFF_STEPS_MS, self.failure_streak, finished_at_ms);
-
-                let timezone = if retain_previous {
-                    previous.timezone.clone()
-                } else {
-                    self.backend.timezone()
-                };
-
-                let range_days = if retain_previous {
-                    previous.range_days
-                } else {
-                    scope.range_days
-                };
-
-                let since_date = if retain_previous {
-                    previous.since_date.clone()
-                } else {
-                    format_iso_date(compute_since_date(
-                        scope.range_days,
-                        local_date_from_ms(finished_at_ms),
-                    ))
-                };
-
-                self.failure_streak = next_streak;
+                let retained = previous.has_display_data().then_some(previous);
+                let retry_at_ms = self
+                    .backoff
+                    .record_failure(ERROR_BACKOFF_STEPS_MS, finished_at_ms);
 
                 self.snapshot = TokenUsageSnapshot {
                     status: TokenUsageStatus::Error,
-                    range_days,
-                    timezone,
-                    since_date,
-                    daily: if retain_previous {
-                        previous.daily.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    totals: if retain_previous {
-                        previous.totals
-                    } else {
-                        TokenUsageTotals::default()
-                    },
-                    sessions: if retain_previous {
-                        previous.sessions.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    sessions_loaded: retain_previous && previous.sessions_loaded,
+                    range_days: retained.map_or(scope.range_days, |p| p.range_days),
+                    timezone: retained
+                        .map_or_else(|| self.backend.timezone(), |p| p.timezone.clone()),
+                    since_date: retained.map_or_else(
+                        || {
+                            format_iso_date(compute_since_date(
+                                scope.range_days,
+                                local_date_from_ms(finished_at_ms),
+                            ))
+                        },
+                        |p| p.since_date.clone(),
+                    ),
+                    daily: retained.map_or_else(Vec::new, |p| p.daily.clone()),
+                    totals: retained.map_or_else(TokenUsageTotals::default, |p| p.totals),
+                    sessions: retained.map_or_else(Vec::new, |p| p.sessions.clone()),
+                    sessions_loaded: retained.is_some_and(|p| p.sessions_loaded),
                     checked_at_ms: finished_at_ms,
-                    updated_at_ms: if retain_previous {
-                        previous.updated_at_ms
-                    } else {
-                        None
-                    },
+                    updated_at_ms: retained.and_then(|p| p.updated_at_ms),
                     unavailable_reason: None,
                     error: Some(message),
                     retry_at_ms: Some(retry_at_ms),
@@ -466,24 +416,7 @@ impl TokenUsageActor {
             }
         }
 
-        self.emit_now();
-        self.resolve_pending_replies();
-    }
-
-    fn abort_active_probe(&mut self) {
-        if let Some(active) = self.active_probe.take() {
-            active.abort();
-        }
-    }
-
-    fn resolve_pending_replies(&mut self) {
-        let snapshot = self.snapshot.clone();
-        for reply in self.pending_replies.drain(..) {
-            let _ = reply.send(Ok(snapshot.clone()));
-        }
-    }
-
-    fn emit_now(&self) {
-        let _ = self.watch_tx.send(self.snapshot.clone());
+        publish_if_changed(&self.watch_tx, &self.snapshot);
+        resolve_ok_replies(self.pending_replies.drain(..), &self.snapshot);
     }
 }

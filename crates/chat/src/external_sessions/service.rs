@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -7,6 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use gpui_tokio::spawn_blocking;
+use nmd_agent_backends::session_logs::{
+    DecodeDetail, LogRecord, PreviewSink, SessionMetaAcc, SummarySink,
+};
 use nmd_agent_core::agent_client::ListedExternalChat;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::time::now_ms;
@@ -24,6 +28,7 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord, WorkspaceConfig,
 };
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::antigravity::{
@@ -38,17 +43,201 @@ use super::codex::{
     collect_codex_files, hydrate_codex_file, load_codex_session_index, parse_codex_summary,
     preview_codex_file,
 };
-use super::jsonl::{FileWatermark, read_file_watermark};
+use super::images::ExternalImageImporter;
+use super::jsonl::{
+    FileWatermark, JsonlScanPass, ScanControl, for_each_jsonl_line, for_each_jsonl_value,
+    parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded,
+};
 use super::paths::{
     ExternalScanRootsOverride, ParsedExternalSummary, is_path_in_workspace,
     resolve_antigravity_scan_roots, resolve_claude_scan_roots, resolve_codex_scan_roots,
     single_line_truncate,
 };
+use super::replay::DualChannelHydrator;
 use super::sync::inspect_chat_external_sync;
 
 pub const DEFAULT_MAX_FILES_PER_SOURCE: usize = 200;
 pub const DEFAULT_PREVIEW_MAX_MESSAGES: usize = 40;
 pub const MAX_PREVIEW_MESSAGES: usize = 200;
+
+const HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
+
+/// Source codec hooks shared by the bounded summary scan, preview, and full hydration drivers.
+pub(super) trait ExternalSessionSource {
+    type State: Default;
+
+    const SOURCE: ExternalChatSource;
+
+    fn read_path<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        Cow::Borrowed(path)
+    }
+
+    fn prefilter_line(
+        &self,
+        line: &[u8],
+        meta: &SessionMetaAcc,
+        pass: Option<JsonlScanPass>,
+    ) -> bool;
+
+    fn decode(
+        &self,
+        record: &Value,
+        detail: DecodeDetail,
+        state: &mut Self::State,
+        out: &mut Vec<LogRecord>,
+    );
+}
+
+/// Sorts discovered session files by modification time descending and caps the list.
+pub(super) fn sort_and_truncate_files(
+    mut files: Vec<(PathBuf, FileWatermark)>,
+    max_files: usize,
+) -> Vec<(PathBuf, FileWatermark)> {
+    files.sort_by_key(|(_, watermark)| Reverse(watermark.mtime_ms));
+    files.truncate(max_files);
+    files
+}
+
+/// Runs the shared bounded JSONL summary scan for any [`ExternalSessionSource`].
+pub(super) fn scan_external_summary<S: ExternalSessionSource>(
+    source: &S,
+    path: &Path,
+    watermark: FileWatermark,
+    resolve: impl FnOnce(&SummarySink) -> Option<(ExternalChatId, String, Option<String>)>,
+) -> Option<ParsedExternalSummary> {
+    let (provider_type, head_needs_cwd, head_needs_id) = match S::SOURCE {
+        ExternalChatSource::Claude => (ProviderType::Claude, true, false),
+        ExternalChatSource::Codex => (ProviderType::Codex, true, true),
+        ExternalChatSource::Antigravity => (ProviderType::Antigravity, false, false),
+        ExternalChatSource::Acp => (ProviderType::Acp, false, false),
+    };
+
+    let read_path = source.read_path(path);
+
+    let read_size = if read_path.as_ref() == path {
+        watermark.size_bytes
+    } else {
+        read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes)
+    };
+
+    let mut state = S::State::default();
+    let mut sink = SummarySink::default();
+    let mut records = Vec::new();
+
+    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| {
+        if source.prefilter_line(line, &sink.meta, Some(pass))
+            && let Some(record) = parse_jsonl_bytes(line)
+        {
+            records.clear();
+            source.decode(&record, DecodeDetail::SummaryOnly, &mut state, &mut records);
+
+            if !sink.apply(&records, pass == JsonlScanPass::Full) {
+                return if pass == JsonlScanPass::Tail {
+                    ScanControl::StopPass
+                } else {
+                    ScanControl::Abort
+                };
+            }
+        }
+
+        if pass == JsonlScanPass::Head
+            && sink.meta.first_user_text.is_some()
+            && sink.meta.created_at_ms.is_some()
+            && (!head_needs_cwd || sink.meta.cwd.is_some())
+            && (!head_needs_id || sink.meta.external_id.is_some())
+            && (sink.meta.model.is_some() || bytes_read >= HEAD_MODEL_BUDGET_BYTES)
+        {
+            ScanControl::StopPass
+        } else {
+            ScanControl::Continue
+        }
+    });
+
+    let (external_chat_id, title, cwd) = resolve(&sink)?;
+    let preview_snippet = sink.meta.preview_snippet();
+    let message_count = sink.message_count();
+    let fallback_ts = watermark.mtime_ms;
+
+    Some(ParsedExternalSummary {
+        source: S::SOURCE,
+        provider_type,
+        external_chat_id,
+        file_path: path.to_string_lossy().to_string(),
+        watermark,
+        cwd,
+        title,
+        preview_snippet,
+        model: sink.meta.model,
+        git_branch: sink.meta.git_branch,
+        message_count,
+        created_at_ms: sink.meta.created_at_ms.unwrap_or(fallback_ts),
+        updated_at_ms: sink.meta.updated_at_ms.unwrap_or(fallback_ts),
+        skipped: sink.meta.excluded || !sink.saw_any_message,
+    })
+}
+
+/// Runs the shared bounded preview scan for any [`ExternalSessionSource`].
+pub(super) fn preview_external_file<S: ExternalSessionSource>(
+    source: &S,
+    path: &Path,
+    external_chat_id: &ExternalChatId,
+    max_messages: usize,
+    finish: impl FnOnce(&mut PreviewSink) -> (String, Option<String>),
+) -> Option<ExternalChatPreview> {
+    let read_path = source.read_path(path);
+    let mut state = S::State::default();
+    let mut sink = PreviewSink::new(max_messages);
+    let mut records = Vec::new();
+
+    for_each_jsonl_line(&read_path, None, |line, _| {
+        if !source.prefilter_line(line, &sink.meta, None) {
+            return true;
+        }
+        let Some(record) = parse_jsonl_bytes(line) else {
+            return true;
+        };
+
+        records.clear();
+        source.decode(&record, DecodeDetail::SummaryOnly, &mut state, &mut records);
+
+        sink.apply(&records)
+    })
+    .ok()?;
+
+    let (title, cwd) = finish(&mut sink);
+    Some(
+        sink.into_collector()
+            .into_preview(S::SOURCE, external_chat_id, title, cwd),
+    )
+}
+
+/// Runs the shared full transcript hydration pass for any [`ExternalSessionSource`].
+pub(super) fn hydrate_external_file<S: ExternalSessionSource>(
+    source: &S,
+    path: &Path,
+    blobs: &BlobStore,
+) -> Vec<TranscriptItem> {
+    let prefix = match S::SOURCE {
+        ExternalChatSource::Claude => "claude",
+        ExternalChatSource::Codex => "codex",
+        ExternalChatSource::Antigravity => "ag",
+        ExternalChatSource::Acp => "acp",
+    };
+
+    let mut state = S::State::default();
+    let mut hydrator = DualChannelHydrator::new(prefix);
+    let mut image_importer = ExternalImageImporter::new(blobs);
+    let mut records = Vec::new();
+
+    let _ = for_each_jsonl_value(path, |record| {
+        records.clear();
+        source.decode(&record, DecodeDetail::Full, &mut state, &mut records);
+        hydrator.apply_records(records.drain(..), &mut image_importer);
+        true
+    });
+
+    hydrator.into_items()
+}
 
 /// Remote session discovered via an agent driver's `list_chats` RPC.
 #[derive(Clone, Debug)]
@@ -199,50 +388,50 @@ pub fn run_parallel_external_disk_scan(
 
     // Stage 1: discover all three sources and load their metadata indices in parallel.
     let discovered_roots: Vec<DiscoveredSourceRoot> = thread::scope(|scope| {
-        let claude_handle = scope.spawn(|| {
+        let claude = scope.spawn(|| {
             resolve_claude_scan_roots(providers, roots_override)
                 .into_iter()
-                .map(|root| DiscoveredSourceRoot {
-                    provider_ids: root.provider_ids,
-                    files: collect_claude_files(&root.path, max_files_per_source),
+                .map(|r| DiscoveredSourceRoot {
+                    provider_ids: r.provider_ids,
+                    files: collect_claude_files(&r.path, max_files_per_source),
                     data: SourceRootData::Claude,
                 })
                 .collect::<Vec<_>>()
         });
 
-        let codex_handle = scope.spawn(|| {
+        let codex = scope.spawn(|| {
             resolve_codex_scan_roots(providers, roots_override)
                 .into_iter()
-                .map(|root| DiscoveredSourceRoot {
-                    provider_ids: root.provider_ids,
-                    files: collect_codex_files(&root.path, max_files_per_source),
+                .map(|r| DiscoveredSourceRoot {
+                    provider_ids: r.provider_ids,
+                    files: collect_codex_files(&r.path, max_files_per_source),
                     data: SourceRootData::Codex {
-                        index_titles: load_codex_session_index(&root.path),
+                        index_titles: load_codex_session_index(&r.path),
                     },
                 })
                 .collect::<Vec<_>>()
         });
 
-        let ag_handle = scope.spawn(|| {
+        let ag = scope.spawn(|| {
             resolve_antigravity_scan_roots(providers, roots_override)
                 .into_iter()
-                .map(|root| {
-                    let cwd_index = AntigravityCwdIndex::load(&root.path);
-                    let files = collect_antigravity_files(&root.path, max_files_per_source);
-                    let covered_ids: HashSet<String> = files
+                .map(|r| {
+                    let cwd_index = AntigravityCwdIndex::load(&r.path);
+                    let files = collect_antigravity_files(&r.path, max_files_per_source);
+                    let covered: HashSet<String> = files
                         .iter()
-                        .filter_map(|(path, _)| extract_antigravity_conv_id(path))
+                        .filter_map(|(p, _)| extract_antigravity_conv_id(p))
                         .collect();
 
                     let db_only_summaries = collect_antigravity_db_only_summaries(
-                        &root.path,
+                        &r.path,
                         &cwd_index,
-                        &covered_ids,
+                        &covered,
                         max_files_per_source,
                     );
 
                     DiscoveredSourceRoot {
-                        provider_ids: root.provider_ids,
+                        provider_ids: r.provider_ids,
                         files,
                         data: SourceRootData::Antigravity {
                             cwd_index,
@@ -253,11 +442,10 @@ pub fn run_parallel_external_disk_scan(
                 .collect::<Vec<_>>()
         });
 
-        let mut roots = claude_handle.join().unwrap_or_default();
-        roots.extend(codex_handle.join().unwrap_or_default());
-        roots.extend(ag_handle.join().unwrap_or_default());
-
-        roots
+        [claude, codex, ag]
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     });
 
     let mut parsed_entries: Vec<(ParsedExternalSummary, Vec<ProviderId>)> = Vec::new();
@@ -317,26 +505,23 @@ pub fn run_parallel_external_disk_scan(
                 vec![jobs_ref.iter().filter_map(run_job).collect()]
             } else {
                 thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(worker_count);
+                    let handles: Vec<_> = (0..worker_count)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                let mut local = Vec::new();
 
-                    for _ in 0..worker_count {
-                        handles.push(scope.spawn(|| {
-                            let mut local = Vec::new();
-
-                            loop {
-                                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-
-                                if idx >= jobs_ref.len() {
-                                    break;
+                                while let Some(job) =
+                                    jobs_ref.get(next_idx.fetch_add(1, Ordering::Relaxed))
+                                {
+                                    if let Some(parsed) = run_job(job) {
+                                        local.push(parsed);
+                                    }
                                 }
-                                if let Some(parsed) = run_job(&jobs_ref[idx]) {
-                                    local.push(parsed);
-                                }
-                            }
 
-                            local
-                        }));
-                    }
+                                local
+                            })
+                        })
+                        .collect();
 
                     handles
                         .into_iter()
@@ -555,13 +740,11 @@ pub fn preview_external_chat_file(
         ExternalChatSource::Claude => preview_claude_file(file_path, external_chat_id, limit),
         ExternalChatSource::Codex => preview_codex_file(file_path, external_chat_id, limit),
         ExternalChatSource::Antigravity => {
-            let root = file_path
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::parent);
-            let cwd_index = root.map(AntigravityCwdIndex::load).unwrap_or_default();
+            let cwd_index = file_path
+                .ancestors()
+                .nth(5)
+                .map(AntigravityCwdIndex::load)
+                .unwrap_or_default();
             preview_antigravity_file(file_path, external_chat_id, &cwd_index, limit)
         }
         ExternalChatSource::Acp => None,
@@ -607,10 +790,9 @@ pub fn prepare_external_chat_import(
         Vec::new()
     };
 
-    let disk_watermark = read_file_watermark(path);
     PreparedExternalChatImport {
         items,
-        disk_watermark,
+        disk_watermark: read_file_watermark(path),
     }
 }
 
@@ -669,9 +851,10 @@ pub fn commit_prepared_external_chat(
             }
         }
 
-        let next_lifecycle = match prev_lifecycle {
-            ChatLifecycle::Open => ChatLifecycle::Open,
-            ChatLifecycle::Closed | ChatLifecycle::Archived => ChatLifecycle::Closed,
+        let next_lifecycle = if prev_lifecycle == ChatLifecycle::Open {
+            ChatLifecycle::Open
+        } else {
+            ChatLifecycle::Closed
         };
 
         existing.lifecycle = next_lifecycle;
@@ -691,9 +874,8 @@ pub fn commit_prepared_external_chat(
         existing.last_activity_at_ms = Some(
             existing
                 .last_activity_at_ms
-                .map_or(existing.updated_at_ms, |prev| {
-                    prev.max(candidate.updated_at_ms)
-                }),
+                .unwrap_or(existing.updated_at_ms)
+                .max(candidate.updated_at_ms),
         );
 
         tx.update_chat(
@@ -710,15 +892,18 @@ pub fn commit_prepared_external_chat(
             },
         )?;
 
-        let outcome = ExternalChatImportOutcome {
-            chat_id: existing.chat_id.clone(),
-            already_existed: true,
-            restored_from_lifecycle: (prev_lifecycle == ChatLifecycle::Archived)
-                .then_some(prev_lifecycle),
-            imported_item_count,
-        };
+        let chat_id = existing.chat_id.clone();
 
-        return Ok((existing, outcome));
+        return Ok((
+            existing,
+            ExternalChatImportOutcome {
+                chat_id,
+                already_existed: true,
+                restored_from_lifecycle: (prev_lifecycle == ChatLifecycle::Archived)
+                    .then_some(prev_lifecycle),
+                imported_item_count,
+            },
+        ));
     }
 
     let items = prepared.items;
@@ -732,45 +917,38 @@ pub fn commit_prepared_external_chat(
 
     let disk_watermark = prepared.disk_watermark;
 
-    let title = {
-        let trimmed = single_line_truncate(&candidate.title, 120);
+    let title = Some(single_line_truncate(&candidate.title, 120))
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            items.iter().find_map(|item| match item {
+                TranscriptItem::UserMessage(user) if !user.text.trim().is_empty() => {
+                    Some(single_line_truncate(&user.text, 120))
+                }
+                _ => None,
+            })
+        })
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Imported Session".to_string());
 
-        if !trimmed.is_empty() {
-            trimmed
-        } else {
+    let created_at_ms = (candidate.created_at_ms > 0)
+        .then_some(candidate.created_at_ms)
+        .or_else(|| {
             items
-                .iter()
-                .find_map(|item| match item {
-                    TranscriptItem::UserMessage(user) if !user.text.trim().is_empty() => {
-                        Some(single_line_truncate(&user.text, 120))
-                    }
-                    _ => None,
-                })
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "Imported Session".to_string())
-        }
-    };
+                .first()
+                .map(TranscriptItem::created_at_ms)
+                .filter(|&ts| ts > 0)
+        })
+        .unwrap_or(import_now);
 
-    let first_item_ts = items
-        .first()
-        .map(TranscriptItem::created_at_ms)
-        .filter(|&ts| ts > 0);
-    let last_item_ts = items
-        .last()
-        .map(TranscriptItem::created_at_ms)
-        .filter(|&ts| ts > 0);
-
-    let created_at_ms = if candidate.created_at_ms > 0 {
-        candidate.created_at_ms
-    } else {
-        first_item_ts.unwrap_or(import_now)
-    };
-
-    let updated_at_ms = if candidate.updated_at_ms > 0 {
-        candidate.updated_at_ms
-    } else {
-        last_item_ts.unwrap_or(created_at_ms)
-    };
+    let updated_at_ms = (candidate.updated_at_ms > 0)
+        .then_some(candidate.updated_at_ms)
+        .or_else(|| {
+            items
+                .last()
+                .map(TranscriptItem::created_at_ms)
+                .filter(|&ts| ts > 0)
+        })
+        .unwrap_or(created_at_ms);
 
     let backend_meta = ChatBackendMeta {
         external_import: Some(ExternalImportMeta {
@@ -822,14 +1000,15 @@ pub fn commit_prepared_external_chat(
         tx.replace_transcript(&chat_id, &items)?;
     }
 
-    let outcome = ExternalChatImportOutcome {
-        chat_id,
-        already_existed: false,
-        restored_from_lifecycle: None,
-        imported_item_count: items.len(),
-    };
-
-    Ok((record, outcome))
+    Ok((
+        record,
+        ExternalChatImportOutcome {
+            chat_id,
+            already_existed: false,
+            restored_from_lifecycle: None,
+            imported_item_count: items.len(),
+        },
+    ))
 }
 
 /// Performs lazy SQLite import into history (`ChatLifecycle::Closed`) without spawning any
@@ -873,15 +1052,13 @@ pub async fn import_external_chat(
         PreparedExternalChatImport::default()
     };
 
-    let result = db
+    Ok(db
         .write(move |db| {
             db.transaction(|tx| {
                 commit_prepared_external_chat(tx, &workspace, &provider, &candidate, prepared)
             })
         })
-        .await?;
-
-    Ok(result)
+        .await?)
 }
 
 fn build_existing_chat_index(
@@ -889,10 +1066,7 @@ fn build_existing_chat_index(
 ) -> HashMap<(ProviderType, ExternalChatId), ChatRecord> {
     let chats = db
         .list_chats(&ChatListFilter {
-            workspace_id: None,
             include_archived: true,
-            chat_type: None,
-            parent_chat_id: None,
             ..ChatListFilter::default()
         })
         .unwrap_or_default();
@@ -920,11 +1094,7 @@ fn build_existing_chat_index(
 }
 
 fn chat_record_priority(record: &ChatRecord) -> (u8, u8, u64) {
-    let kind_rank = if record.chat_type == ChatType::Main {
-        1
-    } else {
-        0
-    };
+    let kind_rank = u8::from(record.chat_type == ChatType::Main);
 
     let lifecycle_rank = match record.lifecycle {
         ChatLifecycle::Open => 2,
@@ -1004,15 +1174,9 @@ fn merge_candidate_in_place(prev: &mut ExternalChatCandidate, next: ExternalChat
         prev.title = next.title;
     }
 
-    if prev.cwd.is_none() && next.cwd.is_some() {
-        prev.cwd = next.cwd;
-    }
-
+    prev.cwd = prev.cwd.take().or(next.cwd);
     prev.cwd_matches_workspace |= next.cwd_matches_workspace;
-
-    if next.updated_at_ms > prev.updated_at_ms {
-        prev.updated_at_ms = next.updated_at_ms;
-    }
+    prev.updated_at_ms = prev.updated_at_ms.max(next.updated_at_ms);
 
     if prev.file_path.is_none() && next.file_path.is_some() {
         prev.file_path = next.file_path;
@@ -1021,12 +1185,8 @@ fn merge_candidate_in_place(prev: &mut ExternalChatCandidate, next: ExternalChat
         prev.preview_snippet = next.preview_snippet;
     }
 
-    if prev.model.is_none() {
-        prev.model = next.model;
-    }
-    if prev.git_branch.is_none() {
-        prev.git_branch = next.git_branch;
-    }
+    prev.model = prev.model.take().or(next.model);
+    prev.git_branch = prev.git_branch.take().or(next.git_branch);
 }
 
 fn sort_candidates(candidates: &mut [ExternalChatCandidate]) {

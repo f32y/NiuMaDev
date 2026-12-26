@@ -1,12 +1,16 @@
 //! DSH waterfall approval and user-question request parsing and outcome builders.
 
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::normalize_common::{
     build_question_field, parse_labeled_question_options, standard_permission_options,
 };
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{PermissionPrompt, QuestionPrompt, QuestionPromptSource};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -28,6 +32,46 @@ pub enum DshNormalizedWaterfall {
     Unsupported,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshApprovalRequestDto {
+    tool_name: Option<String>,
+    call_id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshQuestionIntentDisplayDto {
+    question: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshQuestionIntentDto {
+    kind: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    display: Option<DshQuestionIntentDisplayDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshUserQuestionItemDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    intent: Option<DshQuestionIntentDto>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    question: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    detail: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    header: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    multi_select: bool,
+}
+
 pub fn normalize_dsh_waterfall_request(
     event: &str,
     event_id: &str,
@@ -40,16 +84,11 @@ pub fn normalize_dsh_waterfall_request(
 
     match event {
         "approval/request" => {
-            let tool_name = obj
-                .get("toolName")
-                .and_then(Value::as_str)
-                .unwrap_or("tool");
-
-            let tool_call_id = obj
-                .get("callId")
-                .and_then(Value::as_str)
+            let dto = parse_map_ref::<DshApprovalRequestDto>(obj).unwrap_or_default();
+            let tool_name = dto.tool_name.as_deref().unwrap_or("tool");
+            let tool_call_id = dto
+                .call_id
                 .filter(|val| !val.trim().is_empty())
-                .map(str::to_string)
                 .unwrap_or_else(|| format!("approval-{event_id}"));
 
             let tool_kind = cached_tool_call
@@ -62,13 +101,7 @@ pub fn normalize_dsh_waterfall_request(
             let reason = obj
                 .get("displayReason")
                 .and_then(resolve_localized_text)
-                .or_else(|| {
-                    obj.get("reason")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .map(str::to_string)
-                });
+                .or(dto.reason);
 
             let title = match reason {
                 Some(r) => format!("{base_title} - {r}"),
@@ -215,83 +248,58 @@ pub(super) fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshN
     let mut top_message = None;
 
     for raw in raw_questions {
-        let Some(item) = raw.as_object() else {
+        let Some(item) = parse_value_ref::<DshUserQuestionItemDto>(raw) else {
             continue;
         };
-        let Some(id) = item
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        else {
+        let Some(id) = item.id else {
             continue;
         };
 
-        let intent = item.get("intent").and_then(Value::as_object);
-        let intent_kind = intent.and_then(|i| i.get("kind")).and_then(Value::as_str);
+        let intent_kind = item.intent.as_ref().and_then(|i| i.kind.as_deref());
         let is_approval = intent_kind == Some("approval");
 
         let base_prompt = if is_approval {
-            intent
-                .and_then(|i| i.get("display"))
-                .and_then(|d| d.get("question"))
+            item.intent
+                .as_ref()
+                .and_then(|i| i.display.as_ref())
+                .and_then(|d| d.question.as_ref())
                 .and_then(resolve_localized_text)
         } else {
             None
         }
-        .or_else(|| {
-            item.get("question")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-        });
+        .or(item.question);
 
         let Some(base_prompt) = base_prompt else {
             continue;
         };
 
-        let detail = item
-            .get("detail")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty());
-
         if intent_kind == Some("plan-review")
-            && let Some(d) = detail
+            && let Some(detail) = item.detail
             && top_message.is_none()
         {
-            top_message = Some(d.to_string());
+            top_message = Some(detail);
         }
 
-        let header = item
-            .get("header")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .or_else(|| match intent_kind {
-                Some("plan-review") => Some("Plan Review".to_string()),
-                Some("approval") => Some("Approval".to_string()),
-                _ => None,
-            });
+        let header = item.header.or_else(|| match intent_kind {
+            Some("plan-review") => Some("Plan Review".to_string()),
+            Some("approval") => Some("Approval".to_string()),
+            _ => None,
+        });
 
         let (question_options, spec_options) =
-            parse_labeled_question_options(item.get("options"), false, true);
+            parse_labeled_question_options(raw.get("options"), false, true);
 
-        let multi_select = !is_approval
-            && item.get("multiSelect").and_then(Value::as_bool) == Some(true)
-            && !question_options.is_empty();
+        let multi_select = !is_approval && item.multi_select && !question_options.is_empty();
         let allow_other = !is_approval || question_options.is_empty();
 
         specs.push(DshQuestionSpec {
-            id: id.to_string(),
+            id: id.clone(),
             options: spec_options,
             multi_select,
         });
 
         fields.push(build_question_field(
-            id.to_string(),
+            id,
             header,
             base_prompt,
             question_options,

@@ -5,17 +5,19 @@ use std::collections::HashMap;
 use std::mem;
 
 use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
+use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
 use nmd_agent_core::normalize_common::{
     classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
     format_claude_tool_title,
 };
-use nmd_agent_core::time::parse_timestamp_ms;
+use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::collapse_whitespace_truncated;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, ToolCallStatus};
+use serde::Deserialize;
 use serde_json::Value;
 
-use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult};
+use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto};
 use crate::claude::normalize::{extract_claude_tool_output, is_claude_subagent_tool_name};
 
 /// Selects between main external session transcripts and sidechain subagent transcripts.
@@ -29,6 +31,50 @@ pub enum ClaudeLogMode {
 #[derive(Default)]
 pub struct ClaudeDecodeState {
     tool_names_by_id: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeRecordDto {
+    #[serde(deserialize_with = "js::lenient_bool")]
+    is_meta: bool,
+    #[serde(deserialize_with = "js::lenient_bool")]
+    is_sidechain: bool,
+    #[serde(deserialize_with = "js::lenient_timestamp_ms")]
+    timestamp: Option<u64>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    git_branch: Option<String>,
+    #[serde(rename = "type", deserialize_with = "js::non_empty_trimmed")]
+    record_type: Option<String>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    subtype: Option<String>,
+    #[serde(
+        alias = "customTitle",
+        alias = "aiTitle",
+        deserialize_with = "js::non_empty_trimmed"
+    )]
+    title: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeBlockDto {
+    #[serde(rename = "type", deserialize_with = "js::non_empty_trimmed")]
+    block_type: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    text: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    thinking: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    id: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    name: Option<String>,
+    #[serde(deserialize_with = "js::default_on_error")]
+    tool_use_id: Option<String>,
+    #[serde(deserialize_with = "js::lenient_bool")]
+    is_error: bool,
 }
 
 /// Fast byte pre-filter skipping non-summary Claude JSONL lines before JSON parsing.
@@ -82,43 +128,37 @@ pub fn decode_claude_record(
     state: &mut ClaudeDecodeState,
     out: &mut Vec<LogRecord>,
 ) {
-    if record.get("isMeta").and_then(Value::as_bool) == Some(true)
-        || (mode == ClaudeLogMode::MainSession
-            && record.get("isSidechain").and_then(Value::as_bool) == Some(true))
-    {
+    let Some(header) = js::parse_value_ref::<ClaudeRecordDto>(record) else {
+        return;
+    };
+    if header.is_meta || (mode == ClaudeLogMode::MainSession && header.is_sidechain) {
         return;
     }
 
-    let timestamp_ms = record.get("timestamp").and_then(parse_timestamp_ms);
+    let timestamp_ms = header.timestamp;
 
     if let Some(ts) = timestamp_ms {
         out.push(LogRecord::Timestamp(ts));
     }
 
     let mut meta = LogMetaPatch {
-        cwd: non_empty_trimmed(record.get("cwd")),
-        git_branch: non_empty_trimmed(record.get("gitBranch")),
+        cwd: header.cwd,
+        git_branch: header.git_branch,
         ..LogMetaPatch::default()
     };
 
-    match record
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-    {
-        "custom-title" => meta.custom_title = extract_clean_title(record, "customTitle"),
-        "ai-title" => meta.ai_title = extract_clean_title(record, "aiTitle"),
+    match header.record_type.as_deref().unwrap_or_default() {
+        "custom-title" => meta.custom_title = clean_title(header.title),
+        "ai-title" => meta.ai_title = clean_title(header.title),
         "user" => {
             emit_meta_if_present(&mut meta, out);
             decode_claude_user(record, mode, detail, timestamp_ms, state, out);
         }
         "assistant" => {
             if let Some(inner) = record.get("message").and_then(Value::as_object) {
-                if let Some(raw_model) = inner.get("model").and_then(Value::as_str) {
+                if let Some(raw_model) = extract_str_ref_any(inner, &["model"]) {
                     meta.model = match mode {
-                        ClaudeLogMode::MainSession => {
-                            non_empty_trimmed(Some(&Value::String(raw_model.to_string())))
-                        }
+                        ClaudeLogMode::MainSession => Some(raw_model.to_string()),
                         ClaudeLogMode::Subagent => normalize_claude_model_name(raw_model),
                     };
                 }
@@ -134,11 +174,12 @@ pub fn decode_claude_record(
         "system"
             if detail == DecodeDetail::Full
                 && mode == ClaudeLogMode::MainSession
-                && record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") =>
+                && header.subtype.as_deref() == Some("compact_boundary") =>
         {
-            let message =
-                non_empty_trimmed(record.get("content").or_else(|| record.get("message")))
-                    .unwrap_or_else(|| "Conversation compacted".to_string());
+            let message = record
+                .as_object()
+                .and_then(|obj| extract_str_any(obj, &["content", "message"]))
+                .unwrap_or_else(|| "Conversation compacted".to_string());
 
             out.push(LogRecord::Notice {
                 level: NoticeLevel::Info,
@@ -155,9 +196,13 @@ pub fn decode_claude_record(
 
 /// Extracts a custom or AI title record from a tail scan line.
 pub fn extract_claude_title_from_record(record: &Value) -> (Option<String>, Option<String>) {
-    match record.get("type").and_then(Value::as_str) {
-        Some("custom-title") => (extract_clean_title(record, "customTitle"), None),
-        Some("ai-title") => (None, extract_clean_title(record, "aiTitle")),
+    let Some(dto) = js::parse_value_ref::<ClaudeRecordDto>(record) else {
+        return (None, None);
+    };
+
+    match dto.record_type.as_deref() {
+        Some("custom-title") => (clean_title(dto.title), None),
+        Some("ai-title") => (None, clean_title(dto.title)),
         _ => (None, None),
     }
 }
@@ -173,37 +218,7 @@ pub fn normalize_claude_model_name(raw: &str) -> Option<String> {
 
 /// Sums total tokens from a Claude message `usage` object.
 pub fn extract_usage_total_tokens(usage: Option<&Value>) -> Option<u64> {
-    let obj = usage?.as_object()?;
-
-    if let Some(total) = obj
-        .get("total_tokens")
-        .or_else(|| obj.get("totalTokens"))
-        .and_then(Value::as_u64)
-        .filter(|&val| val > 0)
-    {
-        return Some(total);
-    }
-
-    let sum = [
-        "input_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "output_tokens",
-    ]
-    .into_iter()
-    .fold(0u64, |acc, key| {
-        acc.saturating_add(obj.get(key).and_then(Value::as_u64).unwrap_or(0))
-    });
-
-    (sum > 0).then_some(sum)
-}
-
-fn non_empty_trimmed(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    js::parse_value_ref::<TokenUsageDto>(usage?)?.resolve(true)
 }
 
 fn emit_meta_if_present(meta: &mut LogMetaPatch, out: &mut Vec<LogRecord>) {
@@ -218,12 +233,8 @@ fn emit_meta_if_present(meta: &mut LogMetaPatch, out: &mut Vec<LogRecord>) {
     }
 }
 
-fn extract_clean_title(record: &Value, primary_key: &str) -> Option<String> {
-    let raw = record
-        .get(primary_key)
-        .or_else(|| record.get("title"))
-        .and_then(Value::as_str)?;
-    let clean = collapse_whitespace_truncated(raw, 120);
+fn clean_title(raw: Option<String>) -> Option<String> {
+    let clean = collapse_whitespace_truncated(&raw?, 120);
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -248,12 +259,7 @@ fn decode_claude_user(
         let cleaned = clean_text(raw);
 
         if !cleaned.is_empty() {
-            out.push(LogRecord::UserMessage {
-                channel: LogChannel::Primary,
-                text: cleaned,
-                images: Vec::new(),
-                timestamp_ms,
-            });
+            out.push(LogRecord::user_text(cleaned, timestamp_ms));
         }
 
         return;
@@ -263,20 +269,37 @@ fn decode_claude_user(
         return;
     };
 
-    let tool_use_result = record
-        .get("toolUseResult")
-        .or_else(|| record.get("tool_use_result"));
+    let tool_use_result = (detail == DecodeDetail::Full && mode == ClaudeLogMode::Subagent)
+        .then(|| {
+            record
+                .get("toolUseResult")
+                .or_else(|| record.get("tool_use_result"))
+        })
+        .flatten();
+
     let mut text_parts = Vec::new();
     let mut images = Vec::new();
 
     for block in blocks {
-        match block.get("type").and_then(Value::as_str) {
+        let Some(dto) = js::parse_value_ref::<ClaudeBlockDto>(block) else {
+            continue;
+        };
+
+        match dto.block_type.as_deref() {
             Some("tool_result") if detail == DecodeDetail::Full => {
-                decode_claude_tool_result(block, tool_use_result, mode, timestamp_ms, state, out);
+                decode_claude_tool_result(
+                    &dto,
+                    block,
+                    tool_use_result,
+                    mode,
+                    timestamp_ms,
+                    state,
+                    out,
+                );
             }
             Some("text") => {
-                if let Some(raw) = block.get("text").and_then(Value::as_str) {
-                    let cleaned = clean_text(raw);
+                if let Some(raw) = dto.text {
+                    let cleaned = clean_text(&raw);
                     if !cleaned.is_empty() {
                         text_parts.push(cleaned);
                     }
@@ -308,6 +331,7 @@ fn decode_claude_user(
 }
 
 fn decode_claude_tool_result(
+    dto: &ClaudeBlockDto,
     block: &Value,
     tool_use_result: Option<&Value>,
     mode: ClaudeLogMode,
@@ -315,16 +339,11 @@ fn decode_claude_tool_result(
     state: &mut ClaudeDecodeState,
     out: &mut Vec<LogRecord>,
 ) {
-    let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
+    let Some(call_id) = dto.tool_use_id.as_deref() else {
         return;
     };
 
-    let is_error = block
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let status = Some(if is_error {
+    let status = Some(if dto.is_error {
         ToolCallStatus::Failed
     } else {
         ToolCallStatus::Completed
@@ -367,12 +386,16 @@ fn decode_claude_tool_result(
             }
         } else if let Some(parts) = content.as_array() {
             for part in parts {
-                match part.get("type").and_then(Value::as_str) {
+                let Some(part_dto) = js::parse_value_ref::<ClaudeBlockDto>(part) else {
+                    continue;
+                };
+
+                match part_dto.block_type.as_deref() {
                     Some("text") => {
-                        if let Some(raw) = part.get("text").and_then(Value::as_str)
+                        if let Some(raw) = part_dto.text
                             && !raw.trim().is_empty()
                         {
-                            text_parts.push(raw.to_string());
+                            text_parts.push(raw);
                         }
                     }
                     Some("image") => {
@@ -412,13 +435,7 @@ fn decode_claude_assistant(
         let trimmed = raw.trim();
 
         if !trimmed.is_empty() {
-            out.push(LogRecord::AssistantMessage {
-                channel: LogChannel::Primary,
-                text: trimmed.to_string(),
-                images: Vec::new(),
-                async_questions: None,
-                timestamp_ms,
-            });
+            out.push(LogRecord::assistant_text(trimmed.to_string(), timestamp_ms));
         }
 
         return;
@@ -452,22 +469,22 @@ fn decode_claude_assistant(
     };
 
     for block in blocks {
-        match block.get("type").and_then(Value::as_str) {
+        let Some(dto) = js::parse_value_ref::<ClaudeBlockDto>(block) else {
+            continue;
+        };
+
+        match dto.block_type.as_deref() {
             Some("thinking") if full => {
                 if is_main {
                     flush(out, &mut text_parts, &mut images);
                 }
 
-                if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
-                    let text = if is_main { thinking.trim() } else { thinking };
-
-                    if !text.is_empty() {
-                        out.push(LogRecord::Thought {
-                            channel: LogChannel::Primary,
-                            text: text.to_string(),
-                            timestamp_ms,
-                        });
-                    }
+                if let Some(text) = dto
+                    .thinking
+                    .map(|t| if is_main { t.trim().to_string() } else { t })
+                    .filter(|t| !t.is_empty())
+                {
+                    out.push(LogRecord::thought(text, timestamp_ms));
                 }
             }
             Some("tool_use") if full => {
@@ -475,43 +492,35 @@ fn decode_claude_assistant(
                     flush(out, &mut text_parts, &mut images);
                 }
 
-                let call_id = block.get("id").and_then(Value::as_str).unwrap_or_default();
-                let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let call_id = dto.id.unwrap_or_default();
+                let name = dto.name.unwrap_or_else(|| "tool".to_string());
 
-                if !is_main && (call_id.is_empty() || is_claude_subagent_tool_name(name)) {
+                if !is_main && (call_id.is_empty() || is_claude_subagent_tool_name(&name)) {
                     continue;
                 }
 
                 let input = block.get("input");
 
                 if !is_main {
-                    state
-                        .tool_names_by_id
-                        .insert(call_id.to_string(), name.to_string());
+                    state.tool_names_by_id.insert(call_id.clone(), name.clone());
                 }
 
                 out.push(LogRecord::ToolCall {
                     channel: LogChannel::Primary,
-                    call_id: call_id.to_string(),
-                    name: name.to_string(),
-                    title: format_claude_tool_title(name, input),
-                    tool_type: classify_claude_tool_kind(name),
+                    call_id,
+                    title: format_claude_tool_title(&name, input),
+                    tool_type: classify_claude_tool_kind(&name),
                     locations: extract_claude_tool_locations(input),
-                    input_text: extract_claude_tool_input_text(name, input),
+                    input_text: extract_claude_tool_input_text(&name, input),
+                    name,
                     timestamp_ms,
                 });
             }
             Some("text") => {
-                if let Some(raw) = block.get("text").and_then(Value::as_str) {
+                if let Some(raw) = dto.text {
                     if !is_main {
                         if !raw.is_empty() {
-                            out.push(LogRecord::AssistantMessage {
-                                channel: LogChannel::Primary,
-                                text: raw.to_string(),
-                                images: Vec::new(),
-                                async_questions: None,
-                                timestamp_ms,
-                            });
+                            out.push(LogRecord::assistant_text(raw, timestamp_ms));
                         }
                     } else if !raw.trim().is_empty() {
                         text_parts.push(raw.trim().to_string());

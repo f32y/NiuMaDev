@@ -4,18 +4,19 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::provider::DiscoveredProviderModel;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
 use super::parsing::{
-    build_cloud_code_models_url, build_versioned_models_urls, extract_model_description,
-    extract_model_is_default, extract_model_name, extract_strict_thought_options,
-    is_non_chat_openai_model, push_unique_model,
+    RawModelEntry, build_cloud_code_models_url, build_versioned_models_urls, push_unique_model,
 };
 use super::{EndpointAuth, EndpointModelFetchError, read_capped_json_body};
 
@@ -449,68 +450,107 @@ fn extract_http_error_summary(raw: &str) -> Option<String> {
         .then(|| truncate_chars_ascii_ellipsis(first_line, MAX_HTTP_ERROR_SNIPPET_CHARS))
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ModelCollection {
+    List(Vec<Value>),
+    Map(Map<String, Value>),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawModelsPage {
+    #[serde(deserialize_with = "default_on_error")]
+    data: Option<Vec<Value>>,
+    #[serde(deserialize_with = "default_on_error")]
+    models: Option<ModelCollection>,
+    #[serde(deserialize_with = "lenient_bool")]
+    has_more: bool,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    last_id: Option<String>,
+    #[serde(rename = "nextPageToken", deserialize_with = "non_empty_trimmed")]
+    next_page_token: Option<String>,
+}
+
+type ModelEntryParser = fn(&Map<String, Value>, Option<&str>) -> Option<DiscoveredProviderModel>;
+
+fn trim_non_empty(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+fn collect_models_slice(
+    entries: &[Value],
+    parse_entry: ModelEntryParser,
+) -> Vec<DiscoveredProviderModel> {
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+
+    for entry in entries {
+        if let Some(obj) = entry.as_object()
+            && let Some(model) = parse_entry(obj, None)
+        {
+            push_unique_model(&mut models, &mut seen, model);
+        }
+    }
+
+    models
+}
+
+fn collect_models(
+    collection: ModelCollection,
+    parse_entry: ModelEntryParser,
+) -> Vec<DiscoveredProviderModel> {
+    match collection {
+        ModelCollection::List(entries) => collect_models_slice(&entries, parse_entry),
+        ModelCollection::Map(map) => {
+            let mut models = Vec::new();
+            let mut seen = HashSet::new();
+
+            for (key, entry) in &map {
+                if let Some(obj) = entry.as_object()
+                    && let Some(model) = parse_entry(obj, Some(key))
+                {
+                    push_unique_model(&mut models, &mut seen, model);
+                }
+            }
+
+            models
+        }
+    }
+}
+
 /// Parses an OpenAI-compatible `/models` response (`{ data: [...] }`, bare array `[...]`,
 /// or `{ models: [...] | { ... } }`), filtering out obvious non-chat models and extracting
 /// only strict endpoint-provided thought-level metadata.
 pub(crate) fn parse_openai_models_response(
     payload: &Value,
 ) -> Option<Vec<DiscoveredProviderModel>> {
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(entries) = payload
-        .get("data")
-        .and_then(Value::as_array)
-        .or_else(|| payload.as_array())
-        .or_else(|| payload.get("models").and_then(Value::as_array))
-    {
-        for entry in entries {
-            if let Some(model) = parse_openai_model_entry(entry, None) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-
-        return Some(models);
-    }
-    if let Some(map) = payload.get("models").and_then(Value::as_object) {
-        for (map_key, entry) in map {
-            if let Some(model) = parse_openai_model_entry(entry, Some(map_key)) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-
-        return Some(models);
+    if let Some(entries) = payload.as_array() {
+        return Some(collect_models_slice(entries, parse_openai_model_entry));
     }
 
-    None
+    let page = parse_value_ref::<RawModelsPage>(payload)?;
+    let collection = page.data.map(ModelCollection::List).or(page.models)?;
+    Some(collect_models(collection, parse_openai_model_entry))
 }
 
 fn parse_openai_model_entry(
-    entry: &Value,
+    obj: &Map<String, Value>,
     map_key: Option<&str>,
 ) -> Option<DiscoveredProviderModel> {
-    let obj = entry.as_object()?;
-    let slug = map_key
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .or_else(|| extract_str_ref_any(obj, &["model", "id"]))?;
+    let raw = parse_map_ref::<RawModelEntry>(obj)?;
+    let slug = trim_non_empty(map_key)
+        .or_else(|| raw.model.clone())
+        .or_else(|| raw.id.clone())?;
 
-    if is_non_chat_openai_model(slug, obj) {
+    if raw.is_non_chat_openai(&slug) {
         return None;
     }
 
-    let name = extract_model_name(obj, slug);
-    let description = extract_model_description(obj);
-    let is_default = extract_model_is_default(obj);
-    let options = extract_strict_thought_options(obj);
-
-    Some(DiscoveredProviderModel {
-        slug: slug.to_string(),
-        name,
-        description,
-        is_default,
-        options,
-    })
+    let name = raw.display_name_or_name(&slug);
+    Some(raw.into_discovered(slug, name, obj))
 }
 
 /// Parses one page of an Anthropic `/v1/models` response (`{ data: [...], has_more, last_id }`)
@@ -518,184 +558,86 @@ fn parse_openai_model_entry(
 pub(crate) fn parse_anthropic_models_page(
     payload: &Value,
 ) -> Option<(Vec<DiscoveredProviderModel>, Option<String>)> {
-    let obj = payload.as_object()?;
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(entries) = obj
-        .get("data")
-        .and_then(Value::as_array)
-        .or_else(|| obj.get("models").and_then(Value::as_array))
-    {
-        for entry in entries {
-            if let Some(model) = parse_anthropic_model_entry(entry, None) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-    } else {
-        let map = obj.get("models").and_then(Value::as_object)?;
-
-        for (map_key, entry) in map {
-            if let Some(model) = parse_anthropic_model_entry(entry, Some(map_key)) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-    }
-
-    let has_more = obj
-        .get("has_more")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let next_cursor = if has_more {
-        extract_str_any(obj, &["last_id"])
-    } else {
-        None
-    };
-
+    let page = parse_value_ref::<RawModelsPage>(payload)?;
+    let collection = page.data.map(ModelCollection::List).or(page.models)?;
+    let models = collect_models(collection, parse_anthropic_model_entry);
+    let next_cursor = page.has_more.then_some(page.last_id).flatten();
     Some((models, next_cursor))
 }
 
 fn parse_anthropic_model_entry(
-    entry: &Value,
+    obj: &Map<String, Value>,
     map_key: Option<&str>,
 ) -> Option<DiscoveredProviderModel> {
-    let obj = entry.as_object()?;
-    let slug = map_key
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .or_else(|| extract_str_ref_any(obj, &["id", "value"]))?;
-    let name = extract_model_name(obj, slug);
-    let description = extract_model_description(obj);
-    let is_default = extract_model_is_default(obj);
-    let options = extract_strict_thought_options(obj);
-
-    Some(DiscoveredProviderModel {
-        slug: slug.to_string(),
-        name,
-        description,
-        is_default,
-        options,
-    })
+    let raw = parse_map_ref::<RawModelEntry>(obj)?;
+    let slug = trim_non_empty(map_key)
+        .or_else(|| raw.id.clone())
+        .or_else(|| raw.value.clone())?;
+    let name = raw.display_name_or_name(&slug);
+    Some(raw.into_discovered(slug, name, obj))
 }
 
 /// Parses one page of a Gemini `/v1beta/models` response (`{ models: [...], nextPageToken }`).
 pub(crate) fn parse_gemini_models_page(
     payload: &Value,
 ) -> Option<(Vec<DiscoveredProviderModel>, Option<String>)> {
-    let obj = payload.as_object()?;
-    let entries = obj.get("models").and_then(Value::as_array)?;
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
+    let page = parse_value_ref::<RawModelsPage>(payload)?;
+    let Some(ModelCollection::List(entries)) = page.models else {
+        return None;
+    };
+    let models = collect_models_slice(&entries, parse_gemini_model_entry);
+    Some((models, page.next_page_token))
+}
 
-    for entry in entries {
-        let Some(m_obj) = entry.as_object() else {
-            continue;
-        };
-        if let Some(methods) = m_obj
-            .get("supportedGenerationMethods")
-            .and_then(Value::as_array)
-            && !methods.is_empty()
-            && !methods.iter().any(|method| {
-                method
-                    .as_str()
-                    .is_some_and(|val| val.eq_ignore_ascii_case("generateContent"))
-            })
-        {
-            continue;
-        }
-        let Some(raw_name) = extract_str_ref_any(m_obj, &["name", "id"]) else {
-            continue;
-        };
+fn parse_gemini_model_entry(
+    obj: &Map<String, Value>,
+    _map_key: Option<&str>,
+) -> Option<DiscoveredProviderModel> {
+    let raw = parse_map_ref::<RawModelEntry>(obj)?;
 
-        let slug = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
-
-        if slug.is_empty() {
-            continue;
-        }
-
-        let name = extract_str_ref_any(m_obj, &["displayName", "display_name"])
-            .unwrap_or(slug)
-            .to_string();
-        let description = extract_model_description(m_obj);
-        let is_default = extract_model_is_default(m_obj);
-        let options = extract_strict_thought_options(m_obj);
-
-        push_unique_model(
-            &mut models,
-            &mut seen,
-            DiscoveredProviderModel {
-                slug: slug.to_string(),
-                name,
-                description,
-                is_default,
-                options,
-            },
-        );
+    if !raw.supports_gemini_generate_content() {
+        return None;
     }
 
-    let next_token = extract_str_any(obj, &["nextPageToken"]);
-    Some((models, next_token))
+    let raw_name = raw.name.as_deref().or(raw.id.as_deref())?;
+
+    let slug = raw_name
+        .strip_prefix("models/")
+        .unwrap_or(raw_name)
+        .trim()
+        .to_string();
+
+    if slug.is_empty() {
+        return None;
+    }
+
+    let name = raw.display_name.clone().unwrap_or_else(|| slug.clone());
+    Some(raw.into_discovered(slug, name, obj))
 }
 
 /// Parses an Antigravity Cloud Code `v1internal:fetchAvailableModels` response.
 pub(crate) fn parse_cloud_code_models_response(
     payload: &Value,
 ) -> Option<Vec<DiscoveredProviderModel>> {
-    let obj = payload.as_object()?;
-    let mut models = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(map) = obj.get("models").and_then(Value::as_object) {
-        for (key, entry) in map {
-            let Some(m_obj) = entry.as_object() else {
-                continue;
-            };
-            if let Some(model) = parse_cloud_code_entry(m_obj, Some(key)) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-
-        return Some(models);
-    }
-    if let Some(entries) = obj.get("models").and_then(Value::as_array) {
-        for entry in entries {
-            let Some(m_obj) = entry.as_object() else {
-                continue;
-            };
-            if let Some(model) = parse_cloud_code_entry(m_obj, None) {
-                push_unique_model(&mut models, &mut seen, model);
-            }
-        }
-
-        return Some(models);
-    }
-
-    None
+    let page = parse_value_ref::<RawModelsPage>(payload)?;
+    let collection = page.models?;
+    Some(collect_models(collection, parse_cloud_code_entry))
 }
 
 fn parse_cloud_code_entry(
     obj: &Map<String, Value>,
     map_key: Option<&str>,
 ) -> Option<DiscoveredProviderModel> {
-    if obj.get("isInternal").and_then(Value::as_bool) == Some(true) {
+    let raw = parse_map_ref::<RawModelEntry>(obj)?;
+
+    if raw.is_internal {
         return None;
     }
 
-    let slug = map_key
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .or_else(|| extract_str_ref_any(obj, &["model", "id", "name"]))?;
-    let name = extract_model_name(obj, slug);
-    let description = extract_model_description(obj);
-    let is_default = extract_model_is_default(obj);
-    let options = extract_strict_thought_options(obj);
-
-    Some(DiscoveredProviderModel {
-        slug: slug.to_string(),
-        name,
-        description,
-        is_default,
-        options,
-    })
+    let slug = trim_non_empty(map_key)
+        .or_else(|| raw.model.clone())
+        .or_else(|| raw.id.clone())
+        .or_else(|| raw.name.clone())?;
+    let name = raw.display_name_or_name(&slug);
+    Some(raw.into_discovered(slug, name, obj))
 }

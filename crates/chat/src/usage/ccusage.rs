@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_f64, lenient_u64, lossy_vec, non_empty_trimmed, parse_map_ref,
+    unique_non_empty_strings,
+};
 use nmd_agent_core::utils::{
-    BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
-    run_bounded_command,
+    BoundedCommandError, BoundedCommandSpec, parse_embedded_json_object, run_bounded_command,
 };
 use nmd_platform::login_env::{LoginShellEnv, set_env_key};
 use nmd_protocol::token_usage::{
@@ -17,6 +20,8 @@ use nmd_protocol::token_usage::{
     TokenUsageModelBreakdown, TokenUsageSessionEntry, TokenUsageSnapshot, TokenUsageStatus,
     TokenUsageTotals, TokenUsageUnavailableReason, clamp_token_usage_range_days,
 };
+use serde::Deserialize;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::{Map, Value};
 
 pub const CCUSAGE_PACKAGE_SPEC: &str = "ccusage@latest";
@@ -116,33 +121,6 @@ pub fn apply_ccusage_env(env: &mut BTreeMap<String, String>) {
     }
 }
 
-fn finite_non_negative_u64(value: Option<&Value>) -> u64 {
-    let Some(val) = value else {
-        return 0;
-    };
-    if let Some(u) = val.as_u64() {
-        return u;
-    }
-    if let Some(i) = val.as_i64() {
-        return u64::try_from(i).unwrap_or(0);
-    }
-    if let Some(f) = val.as_f64()
-        && f.is_finite()
-        && f > 0.0
-    {
-        return f.round() as u64;
-    }
-
-    0
-}
-
-fn finite_non_negative_f64(value: Option<&Value>) -> f64 {
-    let Some(f) = value.and_then(Value::as_f64) else {
-        return 0.0;
-    };
-    if f.is_finite() && f > 0.0 { f } else { 0.0 }
-}
-
 fn is_iso_day(raw: &str) -> bool {
     let bytes = raw.as_bytes();
 
@@ -154,69 +132,294 @@ fn is_iso_day(raw: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-fn string_list(value: Option<&Value>) -> Vec<String> {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return Vec::new();
+fn opt_lossy_vec<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+
+    let Some(items) = value.as_array() else {
+        return Ok(None);
     };
 
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-
-    for item in items {
-        if let Some(token) = item
-            .as_str()
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string)
-            && seen.insert(token.clone())
-        {
-            out.push(token);
-        }
-    }
-
-    out
+    Ok(Some(
+        items
+            .iter()
+            .filter_map(|item| T::deserialize(item).ok())
+            .collect(),
+    ))
 }
 
-struct TokenCounts {
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTokenCounts {
+    #[serde(deserialize_with = "lenient_u64")]
     input_tokens: u64,
+    #[serde(deserialize_with = "lenient_u64")]
     output_tokens: u64,
+    #[serde(deserialize_with = "lenient_u64")]
     cache_creation_tokens: u64,
+    #[serde(deserialize_with = "lenient_u64")]
     cache_read_tokens: u64,
+    #[serde(deserialize_with = "lenient_u64")]
     total_tokens: u64,
-    cost: f64,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    cost: Option<f64>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    total_cost: Option<f64>,
 }
 
-impl TokenCounts {
-    fn from_record(record: &Map<String, Value>, cost_keys: (&str, &str)) -> Self {
-        let input_tokens = finite_non_negative_u64(record.get("inputTokens"));
-        let output_tokens = finite_non_negative_u64(record.get("outputTokens"));
-        let cache_creation_tokens = finite_non_negative_u64(record.get("cacheCreationTokens"));
-        let cache_read_tokens = finite_non_negative_u64(record.get("cacheReadTokens"));
-        let summed = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_creation_tokens)
-            .saturating_add(cache_read_tokens);
-        let total_tokens = finite_non_negative_u64(record.get("totalTokens")).max(summed);
-        let cost =
-            finite_non_negative_f64(record.get(cost_keys.0).or_else(|| record.get(cost_keys.1)));
+impl RawTokenCounts {
+    fn effective_total_tokens(&self) -> u64 {
+        let summed = self
+            .input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_creation_tokens)
+            .saturating_add(self.cache_read_tokens);
+        self.total_tokens.max(summed)
+    }
 
-        Self {
-            input_tokens,
-            output_tokens,
-            cache_creation_tokens,
-            cache_read_tokens,
-            total_tokens,
-            cost,
+    fn cost_prefer_cost(&self) -> f64 {
+        self.cost
+            .or(self.total_cost)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    fn cost_prefer_total(&self) -> f64 {
+        self.total_cost
+            .or(self.cost)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    fn into_agent_breakdown(
+        self,
+        agent: String,
+        models_used: Vec<String>,
+        model_breakdowns: Vec<TokenUsageModelBreakdown>,
+    ) -> TokenUsageAgentBreakdown {
+        TokenUsageAgentBreakdown {
+            agent,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            total_tokens: self.effective_total_tokens(),
+            total_cost: self.cost_prefer_total(),
+            models_used,
+            model_breakdowns,
         }
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawEntryMetadata {
+    #[serde(deserialize_with = "unique_non_empty_strings")]
+    agents: Vec<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    last_activity: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawModelBreakdown {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    model_name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    model: Option<String>,
+    #[serde(flatten)]
+    counts: RawTokenCounts,
+}
+
+impl RawModelBreakdown {
+    fn into_normalized(self) -> Option<TokenUsageModelBreakdown> {
+        let model_name = self.model_name.or(self.model)?;
+
+        Some(TokenUsageModelBreakdown {
+            model_name,
+            input_tokens: self.counts.input_tokens,
+            output_tokens: self.counts.output_tokens,
+            cache_creation_tokens: self.counts.cache_creation_tokens,
+            cache_read_tokens: self.counts.cache_read_tokens,
+            total_tokens: self.counts.effective_total_tokens(),
+            cost: self.counts.cost_prefer_cost(),
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawAgentBreakdown {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent: Option<String>,
+    #[serde(deserialize_with = "unique_non_empty_strings")]
+    models_used: Vec<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    model_breakdowns: Vec<RawModelBreakdown>,
+    #[serde(flatten)]
+    counts: RawTokenCounts,
+}
+
+impl RawAgentBreakdown {
+    fn into_normalized(self) -> Option<TokenUsageAgentBreakdown> {
+        let agent = self.agent.filter(|val| val != "all")?;
+        let model_breakdowns = normalize_model_breakdowns(self.model_breakdowns);
+        let models_used = resolve_models_used(self.models_used, &model_breakdowns);
+        Some(
+            self.counts
+                .into_agent_breakdown(agent, models_used, model_breakdowns),
+        )
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawDayEntry {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    period: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    date: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent: Option<String>,
+    #[serde(deserialize_with = "unique_non_empty_strings")]
+    models_used: Vec<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    model_breakdowns: Vec<RawModelBreakdown>,
+    #[serde(deserialize_with = "default_on_error")]
+    metadata: RawEntryMetadata,
+    #[serde(deserialize_with = "lossy_vec")]
+    agents: Vec<RawAgentBreakdown>,
+    #[serde(flatten)]
+    counts: RawTokenCounts,
+}
+
+impl RawDayEntry {
+    fn into_normalized(self) -> Option<TokenUsageDayEntry> {
+        let date = self.period.or(self.date).filter(|val| is_iso_day(val))?;
+        let total_tokens = self.counts.effective_total_tokens();
+        let total_cost = self.counts.cost_prefer_total();
+        let model_breakdowns = normalize_model_breakdowns(self.model_breakdowns);
+        let models_used = resolve_models_used(self.models_used, &model_breakdowns);
+
+        let mut agents: Vec<TokenUsageAgentBreakdown> = self
+            .agents
+            .into_iter()
+            .filter_map(RawAgentBreakdown::into_normalized)
+            .collect();
+
+        if agents.is_empty() && total_tokens > 0 {
+            let fallback_agents = if !self.metadata.agents.is_empty() {
+                self.metadata.agents
+            } else if let Some(agent) = self.agent.filter(|a| a != "all") {
+                vec![agent]
+            } else {
+                Vec::new()
+            };
+
+            // Fallback when `--by-agent` was omitted and only one agent contributed to this day.
+            if fallback_agents.len() == 1 {
+                agents.push(self.counts.into_agent_breakdown(
+                    fallback_agents.into_iter().next().unwrap_or_default(),
+                    models_used.clone(),
+                    model_breakdowns.clone(),
+                ));
+            }
+        }
+
+        Some(TokenUsageDayEntry {
+            date,
+            input_tokens: self.counts.input_tokens,
+            output_tokens: self.counts.output_tokens,
+            cache_creation_tokens: self.counts.cache_creation_tokens,
+            cache_read_tokens: self.counts.cache_read_tokens,
+            total_tokens,
+            total_cost,
+            agents,
+            models_used,
+            model_breakdowns,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawSessionEntry {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    period: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    session_id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    agent: Option<String>,
+    #[serde(deserialize_with = "unique_non_empty_strings")]
+    models_used: Vec<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    model_breakdowns: Vec<RawModelBreakdown>,
+    #[serde(deserialize_with = "default_on_error")]
+    metadata: RawEntryMetadata,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    last_activity: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    last_activity_at: Option<String>,
+    #[serde(flatten)]
+    counts: RawTokenCounts,
+}
+
+impl RawSessionEntry {
+    fn into_normalized(self) -> Option<TokenUsageSessionEntry> {
+        let session_id = self.period.or(self.session_id).or(self.id)?;
+
+        let agent = self
+            .agent
+            .filter(|a| a != "all")
+            .or_else(|| self.metadata.agents.into_iter().next())
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let model_breakdowns = normalize_model_breakdowns(self.model_breakdowns);
+        let models_used = resolve_models_used(self.models_used, &model_breakdowns);
+
+        let last_activity_at = self
+            .metadata
+            .last_activity
+            .or(self.last_activity)
+            .or(self.last_activity_at);
+
+        Some(TokenUsageSessionEntry {
+            session_id,
+            agent,
+            last_activity_at,
+            input_tokens: self.counts.input_tokens,
+            output_tokens: self.counts.output_tokens,
+            cache_creation_tokens: self.counts.cache_creation_tokens,
+            cache_read_tokens: self.counts.cache_read_tokens,
+            total_tokens: self.counts.effective_total_tokens(),
+            total_cost: self.counts.cost_prefer_total(),
+            models_used,
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawCcusagePayload {
+    #[serde(deserialize_with = "opt_lossy_vec")]
+    daily: Option<Vec<RawDayEntry>>,
+    #[serde(deserialize_with = "default_on_error")]
+    totals: Option<RawTokenCounts>,
+    #[serde(deserialize_with = "opt_lossy_vec")]
+    session: Option<Vec<RawSessionEntry>>,
+    #[serde(deserialize_with = "opt_lossy_vec")]
+    sessions: Option<Vec<RawSessionEntry>>,
 }
 
 fn resolve_models_used(
-    record: &Map<String, Value>,
+    raw_models: Vec<String>,
     model_breakdowns: &[TokenUsageModelBreakdown],
 ) -> Vec<String> {
-    let raw_models = string_list(record.get("modelsUsed"));
-
     if raw_models.is_empty() {
         model_breakdowns
             .iter()
@@ -227,186 +430,10 @@ fn resolve_models_used(
     }
 }
 
-fn normalize_model_breakdowns(raw: Option<&Value>) -> Vec<TokenUsageModelBreakdown> {
-    let Some(items) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-
-    for entry in items {
-        let Some(record) = entry.as_object() else {
-            continue;
-        };
-        let Some(model_name) = extract_str_any(record, &["modelName", "model"]) else {
-            continue;
-        };
-
-        let counts = TokenCounts::from_record(record, ("cost", "totalCost"));
-
-        out.push(TokenUsageModelBreakdown {
-            model_name,
-            input_tokens: counts.input_tokens,
-            output_tokens: counts.output_tokens,
-            cache_creation_tokens: counts.cache_creation_tokens,
-            cache_read_tokens: counts.cache_read_tokens,
-            total_tokens: counts.total_tokens,
-            cost: counts.cost,
-        });
-    }
-
-    out
-}
-
-struct FallbackDayAgent<'a> {
-    metadata_agents: &'a [String],
-    counts: &'a TokenCounts,
-    models_used: &'a [String],
-    model_breakdowns: &'a [TokenUsageModelBreakdown],
-}
-
-fn normalize_agent_breakdowns(
-    raw_agents: Option<&Value>,
-    fallback: &FallbackDayAgent<'_>,
-) -> Vec<TokenUsageAgentBreakdown> {
-    if let Some(items) = raw_agents.and_then(Value::as_array) {
-        let mut out = Vec::new();
-
-        for item in items {
-            let Some(record) = item.as_object() else {
-                continue;
-            };
-            let Some(agent) = extract_str_any(record, &["agent"]) else {
-                continue;
-            };
-            if agent == "all" {
-                continue;
-            }
-
-            let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
-            let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-            let effective_models = resolve_models_used(record, &model_breakdowns);
-
-            out.push(TokenUsageAgentBreakdown {
-                agent,
-                input_tokens: counts.input_tokens,
-                output_tokens: counts.output_tokens,
-                cache_creation_tokens: counts.cache_creation_tokens,
-                cache_read_tokens: counts.cache_read_tokens,
-                total_tokens: counts.total_tokens,
-                total_cost: counts.cost,
-                models_used: effective_models,
-                model_breakdowns,
-            });
-        }
-
-        if !out.is_empty() {
-            return out;
-        }
-    }
-
-    // Fallback when `--by-agent` was omitted and only one agent contributed to this day.
-    if fallback.metadata_agents.len() == 1 && fallback.counts.total_tokens > 0 {
-        return vec![TokenUsageAgentBreakdown {
-            agent: fallback.metadata_agents[0].clone(),
-            input_tokens: fallback.counts.input_tokens,
-            output_tokens: fallback.counts.output_tokens,
-            cache_creation_tokens: fallback.counts.cache_creation_tokens,
-            cache_read_tokens: fallback.counts.cache_read_tokens,
-            total_tokens: fallback.counts.total_tokens,
-            total_cost: fallback.counts.cost,
-            models_used: fallback.models_used.to_vec(),
-            model_breakdowns: fallback.model_breakdowns.to_vec(),
-        }];
-    }
-
-    Vec::new()
-}
-
-fn normalize_day_entry(raw: &Value) -> Option<TokenUsageDayEntry> {
-    let record = raw.as_object()?;
-    let raw_date = extract_str_any(record, &["period", "date"])?;
-
-    if !is_iso_day(&raw_date) {
-        return None;
-    }
-
-    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
-    let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-    let models_used = resolve_models_used(record, &model_breakdowns);
-
-    let metadata = record.get("metadata").and_then(Value::as_object);
-    let metadata_agents = string_list(metadata.and_then(|m| m.get("agents")));
-    let explicit_agent = extract_str_any(record, &["agent"]);
-
-    let fallback_agents = if !metadata_agents.is_empty() {
-        metadata_agents
-    } else if let Some(agent) = explicit_agent.filter(|a| a != "all") {
-        vec![agent]
-    } else {
-        Vec::new()
-    };
-
-    let agents = normalize_agent_breakdowns(
-        record.get("agents"),
-        &FallbackDayAgent {
-            metadata_agents: &fallback_agents,
-            counts: &counts,
-            models_used: &models_used,
-            model_breakdowns: &model_breakdowns,
-        },
-    );
-
-    Some(TokenUsageDayEntry {
-        date: raw_date,
-        input_tokens: counts.input_tokens,
-        output_tokens: counts.output_tokens,
-        cache_creation_tokens: counts.cache_creation_tokens,
-        cache_read_tokens: counts.cache_read_tokens,
-        total_tokens: counts.total_tokens,
-        total_cost: counts.cost,
-        agents,
-        models_used,
-        model_breakdowns,
-    })
-}
-
-fn normalize_session_entry(raw: &Value) -> Option<TokenUsageSessionEntry> {
-    let record = raw.as_object()?;
-    let session_id = extract_str_any(record, &["period", "sessionId", "id"])?;
-
-    let metadata = record.get("metadata").and_then(Value::as_object);
-    let metadata_agents = string_list(metadata.and_then(|m| m.get("agents")));
-    let raw_agent = extract_str_any(record, &["agent"]);
-
-    let agent = match raw_agent {
-        Some(a) if a != "all" => a,
-        _ => metadata_agents
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_string()),
-    };
-
-    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
-    let model_breakdowns = normalize_model_breakdowns(record.get("modelBreakdowns"));
-    let models_used = resolve_models_used(record, &model_breakdowns);
-
-    let last_activity_at = metadata
-        .and_then(|m| extract_str_any(m, &["lastActivity"]))
-        .or_else(|| extract_str_any(record, &["lastActivity", "lastActivityAt"]));
-
-    Some(TokenUsageSessionEntry {
-        session_id,
-        agent,
-        last_activity_at,
-        input_tokens: counts.input_tokens,
-        output_tokens: counts.output_tokens,
-        cache_creation_tokens: counts.cache_creation_tokens,
-        cache_read_tokens: counts.cache_read_tokens,
-        total_tokens: counts.total_tokens,
-        total_cost: counts.cost,
-        models_used,
-    })
+fn normalize_model_breakdowns(raw: Vec<RawModelBreakdown>) -> Vec<TokenUsageModelBreakdown> {
+    raw.into_iter()
+        .filter_map(RawModelBreakdown::into_normalized)
+        .collect()
 }
 
 fn sum_daily_totals(daily: &[TokenUsageDayEntry]) -> TokenUsageTotals {
@@ -428,20 +455,21 @@ fn sum_daily_totals(daily: &[TokenUsageDayEntry]) -> TokenUsageTotals {
     totals
 }
 
-fn normalize_totals(raw_totals: Option<&Value>, daily: &[TokenUsageDayEntry]) -> TokenUsageTotals {
-    let Some(record) = raw_totals.and_then(Value::as_object) else {
+fn normalize_totals(
+    raw_totals: Option<RawTokenCounts>,
+    daily: &[TokenUsageDayEntry],
+) -> TokenUsageTotals {
+    let Some(counts) = raw_totals else {
         return sum_daily_totals(daily);
     };
-
-    let counts = TokenCounts::from_record(record, ("totalCost", "cost"));
 
     TokenUsageTotals {
         input_tokens: counts.input_tokens,
         output_tokens: counts.output_tokens,
         cache_creation_tokens: counts.cache_creation_tokens,
         cache_read_tokens: counts.cache_read_tokens,
-        total_tokens: counts.total_tokens,
-        total_cost: counts.cost,
+        total_tokens: counts.effective_total_tokens(),
+        total_cost: counts.cost_prefer_total(),
     }
 }
 
@@ -547,35 +575,32 @@ pub fn normalize_ccusage_response(
 ) -> Result<TokenUsageSnapshot, ChatError> {
     let payload =
         payload.ok_or_else(|| ChatError::internal("ccusage returned empty or non-JSON output"))?;
+    let parsed = parse_map_ref::<RawCcusagePayload>(payload).unwrap_or_default();
 
-    let raw_daily = payload
-        .get("daily")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ChatError::internal("ccusage JSON output did not contain a \"daily\" array")
-        })?;
+    let raw_daily = parsed.daily.ok_or_else(|| {
+        ChatError::internal("ccusage JSON output did not contain a \"daily\" array")
+    })?;
 
     let mut daily_by_date: BTreeMap<String, TokenUsageDayEntry> = BTreeMap::new();
 
-    for item in raw_daily {
-        if let Some(normalized) = normalize_day_entry(item) {
+    for entry in raw_daily {
+        if let Some(normalized) = entry.into_normalized() {
             daily_by_date.insert(normalized.date.clone(), normalized);
         }
     }
 
     let daily: Vec<TokenUsageDayEntry> = daily_by_date.into_values().collect();
-    let totals = normalize_totals(payload.get("totals"), &daily);
-    let raw_sessions = payload
-        .get("session")
-        .and_then(Value::as_array)
-        .or_else(|| payload.get("sessions").and_then(Value::as_array));
+    let totals = normalize_totals(parsed.totals, &daily);
+    let raw_sessions = parsed.session.or(parsed.sessions);
     let sessions_loaded = include_sessions && raw_sessions.is_some();
 
     let sessions = if let Some(items) = raw_sessions {
-        let mut parsed: Vec<TokenUsageSessionEntry> =
-            items.iter().filter_map(normalize_session_entry).collect();
-        parsed.sort_by(compare_session_recency);
-        select_bounded_recent_sessions(&parsed, TOKEN_USAGE_MAX_RECENT_SESSIONS)
+        let mut parsed_sessions: Vec<TokenUsageSessionEntry> = items
+            .into_iter()
+            .filter_map(RawSessionEntry::into_normalized)
+            .collect();
+        parsed_sessions.sort_by(compare_session_recency);
+        select_bounded_recent_sessions(&parsed_sessions, TOKEN_USAGE_MAX_RECENT_SESSIONS)
     } else {
         Vec::new()
     };

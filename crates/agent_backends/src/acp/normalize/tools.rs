@@ -4,6 +4,9 @@ use nmd_agent_core::agent_client::{
     ClientEvent, InlineImageSource, ToolCallUpdateData, TranscriptEvent,
     extract_inline_image_from_block, extract_inline_images_from_value,
 };
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_u32, non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::mcp_approvals::{
     extract_mcp_input_summary_and_text, extract_mcp_target_from_acp_fields,
     extract_shell_command_input, format_mcp_tool_display,
@@ -14,6 +17,7 @@ use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::{extract_focus_label_from_value, normalize_focus_label_text};
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::artifacts::extract_artifact_from_tool_call;
@@ -40,39 +44,76 @@ pub fn normalize_tool_status(raw: Option<&str>) -> ToolCallStatus {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpToolLocationDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    path: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_u32")]
+    line: Option<u32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpToolMetaNameDto {
+    tool_name: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpToolCallUpdateDto {
+    tool_call_id: Option<String>,
+    name: Option<String>,
+    tool_name: Option<String>,
+    #[serde(rename = "_meta", deserialize_with = "default_on_error")]
+    meta: Option<AcpToolMetaNameDto>,
+    title: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+}
+
+impl AcpToolCallUpdateDto {
+    fn resolve_name(&self) -> Option<String> {
+        [
+            self.name.as_deref(),
+            self.tool_name.as_deref(),
+            self.meta
+                .as_ref()
+                .and_then(|meta| meta.tool_name.as_deref()),
+            self.meta.as_ref().and_then(|meta| meta.name.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+        .map(str::to_string)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpRawToolOutputDto {
+    #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    stdout: Option<String>,
+    stderr: Option<String>,
+}
+
 pub fn normalize_tool_locations(raw: Option<&Value>) -> Vec<ToolLocation> {
     let Some(entries) = raw.and_then(Value::as_array) else {
         return Vec::new();
     };
 
-    let mut locations = Vec::new();
-
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(path) = obj
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            continue;
-        };
-
-        let line = obj
-            .get("line")
-            .and_then(Value::as_u64)
-            .filter(|&val| val > 0)
-            .and_then(|val| u32::try_from(val).ok());
-
-        locations.push(ToolLocation {
-            path: normalize_local_path(path),
-            line,
-        });
-    }
-
-    locations
+    entries
+        .iter()
+        .filter_map(parse_value_ref::<AcpToolLocationDto>)
+        .filter_map(|dto| {
+            Some(ToolLocation {
+                path: normalize_local_path(&dto.path?),
+                line: dto.line.filter(|&val| val > 0),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn normalize_tool_call_started_with_meta(
@@ -129,21 +170,20 @@ pub(super) fn normalize_tool_call_update_with_meta(
 }
 
 pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> {
-    let Some(tool_call_id) = update
-        .get("toolCallId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(dto) = parse_map_ref::<AcpToolCallUpdateDto>(update) else {
+        return Vec::new();
+    };
+    let Some(tool_call_id) = dto.tool_call_id.as_deref().filter(|id| !id.is_empty()) else {
         return Vec::new();
     };
 
-    let raw_title = update
-        .get("title")
-        .and_then(Value::as_str)
+    let raw_title = dto
+        .title
+        .as_deref()
         .map(collapse_whitespace)
         .filter(|val| !val.is_empty())
         .unwrap_or_else(|| "Tool call".to_string());
-    let name = extract_tool_name(update).unwrap_or_else(|| raw_title.clone());
+    let name = dto.resolve_name().unwrap_or_else(|| raw_title.clone());
 
     if name.eq_ignore_ascii_case("update_steps")
         && let Some(steps) = extract_update_steps_input(update.get("rawInput"))
@@ -151,7 +191,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         return vec![ClientEvent::PlanUpdated(steps)];
     }
 
-    let tool_kind = normalize_tool_kind(update.get("kind").and_then(Value::as_str));
+    let tool_kind = normalize_tool_kind(dto.kind.as_deref());
 
     let (resolved_title, input_text) = resolve_acp_tool_title_and_input(
         update,
@@ -160,7 +200,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         Some(tool_kind),
     );
     let title = resolved_title.unwrap_or(raw_title);
-    let status = normalize_tool_status(update.get("status").and_then(Value::as_str));
+    let status = normalize_tool_status(dto.status.as_deref());
     let locations = normalize_tool_locations(update.get("locations"));
 
     let mut events = vec![ClientEvent::ToolCallStarted {
@@ -207,29 +247,26 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
 pub(super) fn normalize_tool_call_update(
     update: &Map<String, Value>,
 ) -> Option<ToolCallUpdateData> {
-    let tool_call_id = update
-        .get("toolCallId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())?;
+    let dto: AcpToolCallUpdateDto = parse_map_ref(update)?;
+    let tool_call_id = dto.tool_call_id.as_deref().filter(|id| !id.is_empty())?;
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
 
-    let name = extract_tool_name(update);
-    let tool_kind = update
-        .get("kind")
-        .and_then(Value::as_str)
+    let name = dto.resolve_name();
+    let tool_kind = dto
+        .kind
+        .as_deref()
         .map(|raw| normalize_tool_kind(Some(raw)));
-    let raw_title = update.get("title").and_then(Value::as_str);
     let (title, input_text) =
-        resolve_acp_tool_title_and_input(update, name.as_deref(), raw_title, tool_kind);
+        resolve_acp_tool_title_and_input(update, name.as_deref(), dto.title.as_deref(), tool_kind);
 
     Some(ToolCallUpdateData {
         tool_call_id: ToolCallId::from(tool_call_id),
         name,
         title,
         tool_type: tool_kind,
-        status: update
-            .get("status")
-            .and_then(Value::as_str)
+        status: dto
+            .status
+            .as_deref()
             .map(|raw| normalize_tool_status(Some(raw))),
         locations: normalize_tool_locations(update.get("locations")),
         diffs: extracted.diffs,
@@ -320,32 +357,6 @@ pub(super) fn resolve_acp_tool_title_and_input(
     )
 }
 
-pub(super) fn extract_tool_name(update: &Map<String, Value>) -> Option<String> {
-    for key in ["name", "toolName"] {
-        if let Some(val) = update
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-
-    if let Some(meta) = update.get("_meta").and_then(Value::as_object) {
-        for key in ["toolName", "name"] {
-            if let Some(val) = meta
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                return Some(val.to_string());
-            }
-        }
-    }
-
-    None
-}
-
 pub(super) struct ExtractedToolOutput {
     output_text: Option<String>,
     diffs: Vec<ToolDiff>,
@@ -414,27 +425,17 @@ pub(super) fn extract_tool_output(
             }
         }
 
-        if let Some(obj) = raw.as_object() {
-            if let Some(code) = obj
-                .get("exitCode")
-                .or_else(|| obj.get("exit_code"))
-                .and_then(Value::as_i64)
-                .and_then(|val| i32::try_from(val).ok())
-            {
-                exit_code = Some(code);
+        if let Some(dto) = parse_value_ref::<AcpRawToolOutputDto>(raw) {
+            if dto.exit_code.is_some() {
+                exit_code = dto.exit_code;
             }
 
             if parts.is_empty() {
-                if let Some(stdout) = obj.get("stdout").and_then(Value::as_str)
-                    && !stdout.is_empty()
-                {
-                    parts.push(stdout.to_string());
+                if let Some(stdout) = dto.stdout.filter(|val| !val.is_empty()) {
+                    parts.push(stdout);
                 }
-
-                if let Some(stderr) = obj.get("stderr").and_then(Value::as_str)
-                    && !stderr.is_empty()
-                {
-                    parts.push(stderr.to_string());
+                if let Some(stderr) = dto.stderr.filter(|val| !val.is_empty()) {
+                    parts.push(stderr);
                 }
 
                 if parts.is_empty()

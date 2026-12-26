@@ -1,4 +1,4 @@
-pub use client::{ClaudeClient, ClaudeLaunchConfig};
+pub use client::{ClaudeClient, ClaudeLaunchConfig, send_ephemeral_control_request};
 #[cfg(any(test, feature = "test-support"))]
 pub use client::{ClaudeStreamConnector, ConnectedClaudeStreams};
 

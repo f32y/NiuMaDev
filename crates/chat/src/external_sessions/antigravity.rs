@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -7,30 +8,125 @@ use std::time::Duration;
 use nmd_agent_backends::session_logs::antigravity::{
     AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
 };
-use nmd_agent_backends::session_logs::{DecodeDetail, PreviewSink, SummarySink};
+use nmd_agent_backends::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
+use nmd_agent_core::json_serde as js;
 use nmd_base::id::ExternalChatId;
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ExternalChatPreview, ExternalChatSource};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::external_db::read_antigravity_summaries_db;
+use serde::Deserialize;
 use serde_json::Value;
 
-use super::images::ExternalImageImporter;
 use super::jsonl::{
-    FileWatermark, JsonlScanPass, ScanControl, for_each_jsonl_line, for_each_jsonl_value,
-    parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded, watermark_from_metadata,
+    FileWatermark, JsonlScanPass, for_each_jsonl_value, read_file_watermark,
+    watermark_from_metadata,
 };
 use super::paths::{
     ParsedExternalSummary, file_uri_to_local_path, normalize_path_for_compare, parse_rfc3339_ms,
-    parse_timestamp_ms, single_line_truncate,
+    single_line_truncate,
 };
-use super::replay::DualChannelHydrator;
+use super::service::{
+    ExternalSessionSource, hydrate_external_file, preview_external_file, scan_external_summary,
+    sort_and_truncate_files,
+};
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
 const HISTORY_MATCH_WINDOW_MS: u64 = 2_000;
-const AG_HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
 const AG_SUMMARY_DB_BUSY_TIMEOUT_MS: u64 = 200;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgConversationMetaFileDto {
+    #[serde(alias = "workspaceRoot", deserialize_with = "js::non_empty_trimmed")]
+    cwd: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgMetadataSummaryDto {
+    #[serde(rename = "Internal", deserialize_with = "js::lenient_bool")]
+    internal: bool,
+    #[serde(
+        rename = "Title",
+        alias = "title",
+        deserialize_with = "js::non_empty_trimmed"
+    )]
+    title: Option<String>,
+    #[serde(
+        rename = "WorkspaceURIs",
+        alias = "workspaceUris",
+        deserialize_with = "js::lossy_vec"
+    )]
+    workspace_uris: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgMetadataEntryDto {
+    #[serde(deserialize_with = "js::lenient_bool")]
+    is_internal: bool,
+    #[serde(deserialize_with = "js::default_on_error")]
+    summary: Option<AgMetadataSummaryDto>,
+    #[serde(flatten)]
+    flat: AgMetadataSummaryDto,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AgMetadataCacheFileDto {
+    Wrapped {
+        conversations: HashMap<String, Value>,
+    },
+    Flat(HashMap<String, Value>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AgProjectEntryDto {
+    Path(String),
+    Object {
+        #[serde(
+            default,
+            alias = "rootPath",
+            alias = "uri",
+            deserialize_with = "js::non_empty_trimmed"
+        )]
+        path: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AgLastConversationEntryDto {
+    ConvId(String),
+    Object {
+        #[serde(
+            default,
+            rename = "ProjectID",
+            alias = "projectId",
+            deserialize_with = "js::non_empty_trimmed"
+        )]
+        project_id: Option<String>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AgHistoryEntryDto {
+    #[serde(
+        alias = "prompt",
+        alias = "text",
+        alias = "input",
+        deserialize_with = "js::non_empty_trimmed"
+    )]
+    display: Option<String>,
+    #[serde(alias = "workspace", deserialize_with = "js::non_empty_trimmed")]
+    cwd: Option<String>,
+    #[serde(alias = "timestampMs", deserialize_with = "js::lenient_timestamp_ms")]
+    timestamp: Option<u64>,
+}
 
 /// Metadata row read from Desktop Antigravity's `conversation_summaries.db`.
 #[derive(Clone, Debug)]
@@ -99,126 +195,90 @@ impl AntigravityCwdIndex {
             return Some(cwd.clone());
         }
 
-        let prompt_key = first_prompt.map(normalize_prompt_key)?;
-
-        let entries = self.history_by_prompt.get(&prompt_key)?;
+        let entries = self
+            .history_by_prompt
+            .get(&first_prompt.map(normalize_prompt_key)?)?;
 
         if let Some(ts) = created_at_ms {
-            let mut best: Option<(u64, &str)> = None;
-
-            for (entry_ts, cwd) in entries {
-                if let Some(h_ts) = entry_ts {
-                    let diff = h_ts.abs_diff(ts);
-
-                    if diff <= HISTORY_MATCH_WINDOW_MS
-                        && best.is_none_or(|(best_diff, _)| diff < best_diff)
-                    {
-                        best = Some((diff, cwd.as_str()));
-                    }
-                }
-            }
+            let best = entries
+                .iter()
+                .filter_map(|(entry_ts, cwd)| {
+                    let diff = (*entry_ts)?.abs_diff(ts);
+                    (diff <= HISTORY_MATCH_WINDOW_MS).then_some((diff, cwd.as_str()))
+                })
+                .min_by_key(|(diff, _)| *diff);
 
             if let Some((_, cwd)) = best {
                 return Some(cwd.to_string());
             }
         }
 
-        if let Some((_, first_cwd)) = entries.first() {
-            let first_norm = normalize_path_for_compare(first_cwd);
+        let (_, first_cwd) = entries.first()?;
+        let first_norm = normalize_path_for_compare(first_cwd);
 
-            if entries
-                .iter()
-                .skip(1)
-                .all(|(_, cwd)| normalize_path_for_compare(cwd) == first_norm)
-            {
-                return Some(first_cwd.clone());
-            }
-        }
-
-        None
+        entries
+            .iter()
+            .skip(1)
+            .all(|(_, cwd)| normalize_path_for_compare(cwd) == first_norm)
+            .then(|| first_cwd.clone())
     }
 
     fn load_conversation_meta_files(&mut self, root: &Path) {
-        let dir = root.join("conversations");
-
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(entries) = fs::read_dir(root.join("conversations")) else {
             return;
         };
 
         for entry in entries.flatten() {
             let path = entry.path();
 
-            if path.extension().and_then(|ext| ext.to_str()) != Some("meta") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-                && let Some(cwd) = parsed
-                    .get("cwd")
-                    .or_else(|| parsed.get("workspaceRoot"))
-                    .and_then(Value::as_str)
-                && !cwd.trim().is_empty()
+            if path.extension().and_then(|ext| ext.to_str()) == Some("meta")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(parsed) = serde_json::from_str::<AgConversationMetaFileDto>(&raw)
+                && let Some(cwd) = parsed.cwd
             {
-                self.by_id.entry(stem.to_string()).or_default().meta_cwd =
-                    Some(cwd.trim().to_string());
+                self.by_id.entry(stem.to_string()).or_default().meta_cwd = Some(cwd);
             }
         }
     }
 
     fn load_conversation_metadata_cache(&mut self, root: &Path) {
-        let path = root.join("cache").join("conversation_metadata.json");
-
-        let Ok(raw) = fs::read_to_string(path) else {
-            return;
-        };
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-            return;
-        };
-        let Some(map) = parsed
-            .get("conversations")
-            .and_then(Value::as_object)
-            .or_else(|| parsed.as_object())
+        let Ok(raw) = fs::read_to_string(root.join("cache").join("conversation_metadata.json"))
         else {
             return;
         };
+        let Ok(file) = serde_json::from_str::<AgMetadataCacheFileDto>(&raw) else {
+            return;
+        };
 
-        for (conv_id, entry) in map {
-            let summary = entry.get("summary").unwrap_or(entry);
-            let is_internal = entry.get("is_internal").and_then(Value::as_bool) == Some(true)
-                || summary.get("Internal").and_then(Value::as_bool) == Some(true);
-            let meta = self.by_id.entry(conv_id.clone()).or_default();
+        let map = match file {
+            AgMetadataCacheFileDto::Wrapped { conversations }
+            | AgMetadataCacheFileDto::Flat(conversations) => conversations,
+        };
 
-            if is_internal {
+        for (conv_id, raw_entry) in map {
+            let Some(entry) = js::parse_value_ref::<AgMetadataEntryDto>(&raw_entry) else {
+                continue;
+            };
+
+            let summary = entry.summary.as_ref().unwrap_or(&entry.flat);
+            let meta = self.by_id.entry(conv_id).or_default();
+
+            if entry.is_internal || summary.internal {
                 meta.internal = true;
             }
 
-            if let Some(title) = summary
-                .get("Title")
-                .or_else(|| summary.get("title"))
-                .and_then(Value::as_str)
-            {
+            if let Some(title) = summary.title.as_deref() {
                 let clean = single_line_truncate(title, 120);
                 if !clean.is_empty() {
                     meta.title = Some(clean);
                 }
             }
 
-            let uris = summary
-                .get("WorkspaceURIs")
-                .or_else(|| summary.get("workspaceUris"))
-                .and_then(Value::as_array);
-
-            if let Some(uris) = uris
-                && let Some(local_path) = uris
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .find_map(file_uri_to_local_path)
+            if let Some(local_path) = summary
+                .workspace_uris
+                .iter()
+                .find_map(|uri| file_uri_to_local_path(uri))
             {
                 meta.cache_metadata_cwd = Some(local_path);
             }
@@ -227,108 +287,87 @@ impl AntigravityCwdIndex {
 
     fn load_projects_cache(&mut self, root: &Path) {
         let cache_dir = root.join("cache");
-        let last_convs_raw = fs::read_to_string(cache_dir.join("last_conversations.json")).ok();
 
-        let Some(last_convs_raw) = last_convs_raw else {
+        let Ok(last_convs_raw) = fs::read_to_string(cache_dir.join("last_conversations.json"))
+        else {
             return;
         };
-        let Ok(last_convs_val) = serde_json::from_str::<Value>(&last_convs_raw) else {
+        let Ok(last_convs) = serde_json::from_str::<HashMap<String, Value>>(&last_convs_raw) else {
             return;
         };
 
         let mut project_path_by_id: HashMap<String, String> = HashMap::new();
 
         if let Ok(projects_raw) = fs::read_to_string(cache_dir.join("projects.json"))
-            && let Ok(projects_val) = serde_json::from_str::<Value>(&projects_raw)
-            && let Some(obj) = projects_val.as_object()
+            && let Ok(projects) = serde_json::from_str::<HashMap<String, Value>>(&projects_raw)
         {
-            for (proj_id, entry) in obj {
-                let candidate = entry
-                    .get("path")
-                    .or_else(|| entry.get("rootPath"))
-                    .or_else(|| entry.get("uri"))
-                    .and_then(Value::as_str)
-                    .or_else(|| entry.as_str());
+            for (proj_id, raw_entry) in projects {
+                let raw = match js::parse_value_ref::<AgProjectEntryDto>(&raw_entry) {
+                    Some(AgProjectEntryDto::Path(raw)) => Some(raw),
+                    Some(AgProjectEntryDto::Object { path }) => path,
+                    None => None,
+                };
 
-                if let Some(raw) = candidate {
-                    let resolved = if raw.starts_with("file://") {
-                        file_uri_to_local_path(raw)
-                    } else {
-                        Some(raw.trim().to_string())
-                    };
-
-                    if let Some(path) = resolved.filter(|p| !p.is_empty()) {
-                        project_path_by_id.insert(proj_id.clone(), path);
-                    }
+                if let Some(path) = raw
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|s| {
+                        if s.starts_with("file://") {
+                            file_uri_to_local_path(s)
+                        } else {
+                            Some(s.to_string())
+                        }
+                    })
+                {
+                    project_path_by_id.insert(proj_id, path);
                 }
             }
         }
 
-        if let Some(obj) = last_convs_val.as_object() {
-            for (key, entry) in obj {
+        for (key, raw_entry) in last_convs {
+            match js::parse_value_ref::<AgLastConversationEntryDto>(&raw_entry) {
                 // Real CLI format maps `{ "<workspace_cwd>": "<conv_id>" }`.
-                if let Some(conv_id) = entry.as_str() {
-                    let trimmed_cwd = key.trim();
-                    let trimmed_id = conv_id.trim();
-
-                    if !trimmed_cwd.is_empty() && !trimmed_id.is_empty() {
-                        self.by_id
-                            .entry(trimmed_id.to_string())
-                            .or_default()
-                            .project_cwd = Some(trimmed_cwd.to_string());
+                Some(AgLastConversationEntryDto::ConvId(conv_id)) => {
+                    let (cwd, id) = (key.trim(), conv_id.trim());
+                    if !cwd.is_empty() && !id.is_empty() {
+                        self.by_id.entry(id.to_string()).or_default().project_cwd =
+                            Some(cwd.to_string());
                     }
-
-                    continue;
                 }
-
-                let proj_id = entry
-                    .get("ProjectID")
-                    .or_else(|| entry.get("projectId"))
-                    .and_then(Value::as_str);
-
-                if let Some(proj_id) = proj_id
-                    && let Some(path) = project_path_by_id.get(proj_id)
-                {
-                    self.by_id.entry(key.clone()).or_default().project_cwd = Some(path.clone());
+                Some(AgLastConversationEntryDto::Object {
+                    project_id: Some(proj_id),
+                }) => {
+                    if let Some(path) = project_path_by_id.get(&proj_id) {
+                        self.by_id.entry(key).or_default().project_cwd = Some(path.clone());
+                    }
                 }
+                _ => {}
             }
         }
     }
 
     fn load_conversation_summaries_db(&mut self, root: &Path) {
-        let db_path = root.join("conversation_summaries.db");
         let rows = read_antigravity_summaries_db(
-            &db_path,
+            &root.join("conversation_summaries.db"),
             Duration::from_millis(AG_SUMMARY_DB_BUSY_TIMEOUT_MS),
         );
 
         for row in rows {
-            let conv_id = row.conversation_id;
-            let raw_title = row.title;
-            let raw_preview = row.preview;
-            let step_count = row.step_count;
-            let last_modified = row.last_modified_time;
-            let workspace_uris = row.workspace_uris;
-            let parent_id = row.parent_conversation_id;
-            let nesting_depth = row.nesting_depth;
-
-            if conv_id.trim().is_empty() {
+            if row.conversation_id.trim().is_empty() {
+                continue;
+            }
+            if row.nesting_depth > 0 || !row.parent_conversation_id.trim().is_empty() {
+                self.by_id.entry(row.conversation_id).or_default().internal = true;
                 continue;
             }
 
-            let is_internal = nesting_depth > 0 || !parent_id.trim().is_empty();
-
-            if is_internal {
-                self.by_id.entry(conv_id).or_default().internal = true;
-                continue;
-            }
-
-            let clean_title = single_line_truncate(&raw_title, 120);
-            let clean_preview = single_line_truncate(&raw_preview, 180);
-            let resolved_cwd = parse_workspace_uris_json(&workspace_uris);
+            let clean_title = single_line_truncate(&row.title, 120);
+            let clean_preview = single_line_truncate(&row.preview, 180);
+            let resolved_cwd = parse_workspace_uris_json(&row.workspace_uris);
 
             if !clean_title.is_empty() || resolved_cwd.is_some() {
-                let meta = self.by_id.entry(conv_id.clone()).or_default();
+                let meta = self.by_id.entry(row.conversation_id.clone()).or_default();
 
                 if !clean_title.is_empty() && meta.title.is_none() {
                     meta.title = Some(clean_title.clone());
@@ -344,60 +383,43 @@ impl AntigravityCwdIndex {
             let title = if !clean_title.is_empty() {
                 clean_title
             } else if !clean_preview.is_empty() {
-                single_line_truncate(&raw_preview, 120)
+                single_line_truncate(&row.preview, 120)
             } else {
                 "Antigravity Session".to_string()
             };
 
-            let updated_at_ms = parse_rfc3339_ms(last_modified.trim()).unwrap_or(0);
-
             self.db_summaries.push(AntigravityDbSummary {
-                conversation_id: conv_id,
+                conversation_id: row.conversation_id,
                 title,
                 preview_snippet: (!clean_preview.is_empty()).then_some(clean_preview),
                 cwd: resolved_cwd,
-                updated_at_ms,
-                step_count: step_count.max(0) as u64,
+                updated_at_ms: parse_rfc3339_ms(row.last_modified_time.trim()).unwrap_or(0),
+                step_count: row.step_count.max(0) as u64,
             });
         }
     }
 
     fn load_history_index(&mut self, root: &Path) {
-        let history_path = root.join("history.jsonl");
         let mut count = 0usize;
 
-        let _ = for_each_jsonl_value(&history_path, |record| {
+        let _ = for_each_jsonl_value(&root.join("history.jsonl"), |record| {
             count += 1;
 
             if count > MAX_HISTORY_INDEX_LINES {
                 return false;
             }
 
-            let prompt = record
-                .get("display")
-                .or_else(|| record.get("prompt"))
-                .or_else(|| record.get("text"))
-                .or_else(|| record.get("input"))
-                .and_then(Value::as_str);
+            if let Some(entry) = js::parse_value_ref::<AgHistoryEntryDto>(&record)
+                && let Some(prompt) = entry.display
+                && let Some(cwd) = entry.cwd
+            {
+                let key = normalize_prompt_key(&prompt);
 
-            let cwd = record
-                .get("cwd")
-                .or_else(|| record.get("workspace"))
-                .and_then(Value::as_str);
-            let ts = record
-                .get("timestamp")
-                .or_else(|| record.get("timestampMs"))
-                .and_then(parse_timestamp_ms);
-
-            if let (Some(prompt), Some(cwd)) = (prompt, cwd) {
-                let key = normalize_prompt_key(prompt);
-                let trimmed_cwd = cwd.trim();
-
-                if !key.is_empty() && !trimmed_cwd.is_empty() {
+                if !key.is_empty() {
                     self.history_by_prompt
                         .entry(key)
                         .or_default()
-                        .push((ts, trimmed_cwd.to_string()));
+                        .push((entry.timestamp, cwd));
                 }
             }
 
@@ -406,44 +428,75 @@ impl AntigravityCwdIndex {
     }
 }
 
+struct AntigravitySource;
+
+impl ExternalSessionSource for AntigravitySource {
+    type State = AgDecodeState;
+
+    const SOURCE: ExternalChatSource = ExternalChatSource::Antigravity;
+
+    fn read_path<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        let compact = resolve_ag_compact_read_path(path);
+
+        if compact == path {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(compact)
+        }
+    }
+
+    fn prefilter_line(
+        &self,
+        line: &[u8],
+        meta: &SessionMetaAcc,
+        pass: Option<JsonlScanPass>,
+    ) -> bool {
+        let need_model = match pass {
+            Some(JsonlScanPass::Head) => meta.model.is_none(),
+            Some(_) => true,
+            None => false,
+        };
+
+        ag_line_may_match_summary(line, need_model)
+    }
+
+    fn decode(
+        &self,
+        record: &Value,
+        detail: DecodeDetail,
+        state: &mut Self::State,
+        out: &mut Vec<LogRecord>,
+    ) {
+        decode_antigravity_record(record, AgLogMode::MainSession, detail, state, out);
+    }
+}
+
 /// Lists Antigravity conversation transcript files under `<root>/brain/<convId>/.system_generated/logs/`,
 /// preferring `transcript_full.jsonl` over `transcript.jsonl`.
 pub fn collect_antigravity_files(root: &Path, max_files: usize) -> Vec<(PathBuf, FileWatermark)> {
-    let brain_dir = root.join("brain");
-
-    let Ok(entries) = fs::read_dir(&brain_dir) else {
+    let Ok(entries) = fs::read_dir(root.join("brain")) else {
         return Vec::new();
     };
 
     let mut files = Vec::new();
 
     for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
         }
 
         let logs_dir = entry.path().join(".system_generated").join("logs");
-        let full_path = logs_dir.join("transcript_full.jsonl");
 
-        if let Some(watermark) = read_file_watermark(&full_path) {
-            files.push((full_path, watermark));
-            continue;
-        }
-
-        let compact_path = logs_dir.join("transcript.jsonl");
-
-        if let Some(watermark) = read_file_watermark(&compact_path) {
-            files.push((compact_path, watermark));
+        for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+            let candidate = logs_dir.join(name);
+            if let Some(watermark) = read_file_watermark(&candidate) {
+                files.push((candidate, watermark));
+                break;
+            }
         }
     }
 
-    files.sort_by_key(|(_, watermark)| Reverse(watermark.mtime_ms));
-    files.truncate(max_files);
-
-    files
+    sort_and_truncate_files(files, max_files)
 }
 
 /// Collects Desktop Antigravity conversations recorded in `conversation_summaries.db` that have a
@@ -458,9 +511,7 @@ pub fn collect_antigravity_db_only_summaries(
         return Vec::new();
     }
 
-    let conv_dir = root.join("conversations");
-
-    let Ok(entries) = fs::read_dir(&conv_dir) else {
+    let Ok(entries) = fs::read_dir(root.join("conversations")) else {
         return Vec::new();
     };
 
@@ -469,15 +520,10 @@ pub fn collect_antigravity_db_only_summaries(
     for entry in entries.flatten() {
         let file_name = entry.file_name();
 
-        let Some(name) = file_name.to_str() else {
-            continue;
-        };
-
-        let stem = name
-            .strip_suffix(".pb")
-            .or_else(|| name.strip_suffix(".db"));
-
-        let Some(conv_id) = stem else {
+        let Some(conv_id) = file_name.to_str().and_then(|name| {
+            name.strip_suffix(".pb")
+                .or_else(|| name.strip_suffix(".db"))
+        }) else {
             continue;
         };
 
@@ -495,39 +541,37 @@ pub fn collect_antigravity_db_only_summaries(
         }
     }
 
-    let mut summaries = Vec::new();
+    let mut summaries: Vec<ParsedExternalSummary> = cwd_index
+        .db_summaries
+        .iter()
+        .filter(|entry| !covered_ids.contains(&entry.conversation_id))
+        .filter_map(|entry| {
+            let &watermark = conv_watermarks.get(&entry.conversation_id)?;
 
-    for entry in &cwd_index.db_summaries {
-        if covered_ids.contains(&entry.conversation_id) {
-            continue;
-        }
-        let Some(&watermark) = conv_watermarks.get(&entry.conversation_id) else {
-            continue;
-        };
+            let updated_at_ms = if entry.updated_at_ms > 0 {
+                entry.updated_at_ms
+            } else {
+                watermark.mtime_ms
+            };
 
-        let updated_at_ms = if entry.updated_at_ms > 0 {
-            entry.updated_at_ms
-        } else {
-            watermark.mtime_ms
-        };
-
-        summaries.push(ParsedExternalSummary {
-            source: ExternalChatSource::Antigravity,
-            provider_type: ProviderType::Antigravity,
-            external_chat_id: ExternalChatId::from(entry.conversation_id.clone()),
-            file_path: String::new(),
-            watermark,
-            cwd: entry.cwd.clone(),
-            title: entry.title.clone(),
-            preview_snippet: entry.preview_snippet.clone(),
-            model: None,
-            git_branch: None,
-            message_count: entry.step_count,
-            created_at_ms: updated_at_ms,
-            updated_at_ms,
-            skipped: false,
-        });
-    }
+            Some(ParsedExternalSummary {
+                source: ExternalChatSource::Antigravity,
+                provider_type: ProviderType::Antigravity,
+                external_chat_id: ExternalChatId::from(entry.conversation_id.clone()),
+                file_path: String::new(),
+                watermark,
+                cwd: entry.cwd.clone(),
+                title: entry.title.clone(),
+                preview_snippet: entry.preview_snippet.clone(),
+                model: None,
+                git_branch: None,
+                message_count: entry.step_count,
+                created_at_ms: updated_at_ms,
+                updated_at_ms,
+                skipped: false,
+            })
+        })
+        .collect();
 
     summaries.sort_by_key(|summary| Reverse(summary.updated_at_ms));
     summaries.truncate(max_files);
@@ -542,9 +586,9 @@ fn parse_workspace_uris_json(raw: &str) -> Option<String> {
         return None;
     }
 
-    let parsed = serde_json::from_str::<Value>(trimmed).ok()?;
-    let uris = parsed.as_array()?;
-    uris.iter()
+    serde_json::from_str::<Vec<Value>>(trimmed)
+        .ok()?
+        .iter()
         .filter_map(Value::as_str)
         .find_map(file_uri_to_local_path)
 }
@@ -566,10 +610,7 @@ fn resolve_ag_compact_read_path(path: &Path) -> PathBuf {
 
 /// Extracts the conversation ID directory name from `<root>/brain/<convId>/.system_generated/logs/...`.
 pub fn extract_antigravity_conv_id(path: &Path) -> Option<String> {
-    let logs_dir = path.parent()?;
-    let sys_dir = logs_dir.parent()?;
-    let conv_dir = sys_dir.parent()?;
-    let name = conv_dir.file_name()?.to_str()?.trim();
+    let name = path.ancestors().nth(3)?.file_name()?.to_str()?.trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
@@ -600,74 +641,20 @@ pub fn parse_antigravity_summary(
         });
     }
 
-    let read_path = resolve_ag_compact_read_path(path);
-    let read_size =
-        read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes);
-    let mut state = AgDecodeState::default();
-    let mut sink = SummarySink::default();
-    let mut records = Vec::new();
+    scan_external_summary(&AntigravitySource, path, watermark, |sink| {
+        let cwd = cwd_index.resolve_cwd(
+            &conv_id,
+            sink.meta.first_user_text.as_deref(),
+            sink.meta.created_at_ms,
+        );
 
-    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| {
-        let need_model = pass != JsonlScanPass::Head || sink.meta.model.is_none();
+        let title = cwd_index
+            .resolve_title(&conv_id)
+            .map(str::to_string)
+            .or_else(|| sink.meta.first_user_title())
+            .unwrap_or_else(|| "Antigravity Session".to_string());
 
-        if ag_line_may_match_summary(line, need_model)
-            && let Some(record) = parse_jsonl_bytes(line)
-        {
-            records.clear();
-
-            decode_antigravity_record(
-                &record,
-                AgLogMode::MainSession,
-                DecodeDetail::SummaryOnly,
-                &mut state,
-                &mut records,
-            );
-
-            sink.apply(&records, pass == JsonlScanPass::Full);
-        }
-
-        if pass == JsonlScanPass::Head
-            && sink.meta.first_user_text.is_some()
-            && sink.meta.created_at_ms.is_some()
-            && (sink.meta.model.is_some() || bytes_read >= AG_HEAD_MODEL_BUDGET_BYTES)
-        {
-            ScanControl::StopPass
-        } else {
-            ScanControl::Continue
-        }
-    });
-
-    let cwd = cwd_index.resolve_cwd(
-        &conv_id,
-        sink.meta.first_user_text.as_deref(),
-        sink.meta.created_at_ms,
-    );
-
-    let title = cwd_index
-        .resolve_title(&conv_id)
-        .map(str::to_string)
-        .or_else(|| sink.meta.first_user_title())
-        .unwrap_or_else(|| "Antigravity Session".to_string());
-
-    let preview_snippet = sink.meta.preview_snippet();
-    let message_count = sink.message_count();
-    let fallback_ts = watermark.mtime_ms;
-
-    Some(ParsedExternalSummary {
-        source: ExternalChatSource::Antigravity,
-        provider_type: ProviderType::Antigravity,
-        external_chat_id: ExternalChatId::from(conv_id),
-        file_path: path.to_string_lossy().to_string(),
-        watermark,
-        cwd,
-        title,
-        preview_snippet,
-        model: sink.meta.model,
-        git_branch: None,
-        message_count,
-        created_at_ms: sink.meta.created_at_ms.unwrap_or(fallback_ts),
-        updated_at_ms: sink.meta.updated_at_ms.unwrap_or(fallback_ts),
-        skipped: !sink.saw_any_message,
+        Some((ExternalChatId::from(conv_id), title, cwd))
     })
 }
 
@@ -678,79 +665,35 @@ pub fn preview_antigravity_file(
     cwd_index: &AntigravityCwdIndex,
     max_messages: usize,
 ) -> Option<ExternalChatPreview> {
-    let read_path = resolve_ag_compact_read_path(path);
-    let mut state = AgDecodeState::default();
-    let mut sink = PreviewSink::new(max_messages);
-    let mut records = Vec::new();
-
-    for_each_jsonl_line(&read_path, None, |line, _| {
-        if !ag_line_may_match_summary(line, false) {
-            return true;
-        }
-        let Some(record) = parse_jsonl_bytes(line) else {
-            return true;
-        };
-
-        records.clear();
-
-        decode_antigravity_record(
-            &record,
-            AgLogMode::MainSession,
-            DecodeDetail::SummaryOnly,
-            &mut state,
-            &mut records,
-        );
-
-        sink.apply(&records)
-    })
-    .ok()?;
-
-    let conv_id = extract_antigravity_conv_id(path).unwrap_or_else(|| external_chat_id.to_string());
-
-    let cwd = cwd_index.resolve_cwd(
-        &conv_id,
-        sink.meta.first_user_text.as_deref(),
-        sink.meta.created_at_ms,
-    );
-
-    let title = sink
-        .meta
-        .first_user_title()
-        .unwrap_or_else(|| "Antigravity Session".to_string());
-
-    Some(sink.into_collector().into_preview(
-        ExternalChatSource::Antigravity,
+    preview_external_file(
+        &AntigravitySource,
+        path,
         external_chat_id,
-        title,
-        cwd,
-    ))
+        max_messages,
+        |sink| {
+            let conv_id =
+                extract_antigravity_conv_id(path).unwrap_or_else(|| external_chat_id.to_string());
+
+            let cwd = cwd_index.resolve_cwd(
+                &conv_id,
+                sink.meta.first_user_text.as_deref(),
+                sink.meta.created_at_ms,
+            );
+
+            let title = sink
+                .meta
+                .first_user_title()
+                .unwrap_or_else(|| "Antigravity Session".to_string());
+
+            (title, cwd)
+        },
+    )
 }
 
 /// Reconstructs transcript items (user/assistant messages, thoughts, tool calls, and media)
 /// from an Antigravity JSONL transcript.
 pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut state = AgDecodeState::default();
-    let mut hydrator = DualChannelHydrator::new("ag");
-    let mut image_importer = ExternalImageImporter::new(blobs);
-    let mut records = Vec::new();
-
-    let _ = for_each_jsonl_value(path, |record| {
-        records.clear();
-
-        decode_antigravity_record(
-            &record,
-            AgLogMode::MainSession,
-            DecodeDetail::Full,
-            &mut state,
-            &mut records,
-        );
-
-        hydrator.apply_records(records.drain(..), &mut image_importer);
-
-        true
-    });
-
-    hydrator.into_items()
+    hydrate_external_file(&AntigravitySource, path, blobs)
 }
 
 fn normalize_prompt_key(raw: &str) -> String {

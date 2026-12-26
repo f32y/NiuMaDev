@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_f64, lenient_timestamp_ms, lossy_vec, non_empty_trimmed,
+    parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::normalize_common::contains_any_ascii_ci;
 use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
-use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_agent_core::utils::{
-    BoundedCommandError, BoundedCommandSpec, extract_str_any, parse_embedded_json_object,
-    run_bounded_command,
+    BoundedCommandError, BoundedCommandSpec, parse_embedded_json_object, run_bounded_command,
 };
 use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
@@ -22,6 +24,7 @@ use nmd_protocol::quota::{
     sort_quota_windows,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 pub const ANTIGRAVITY_PRINT_TIMEOUT_SECONDS: u64 = 20;
@@ -177,20 +180,105 @@ fn resolve_window_spec(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawErrorField {
+    Text(String),
+    Object {
+        #[serde(default, deserialize_with = "non_empty_trimmed")]
+        message: Option<String>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAntigravityBucket {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    window: Option<String>,
+    #[serde(alias = "remainingFraction", deserialize_with = "lenient_opt_f64")]
+    remaining_fraction: Option<f64>,
+    #[serde(alias = "resetTime", deserialize_with = "lenient_timestamp_ms")]
+    reset_time: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAntigravityGroup {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    buckets: Vec<RawAntigravityBucket>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAntigravityData {
+    #[serde(deserialize_with = "default_on_error")]
+    groups: Option<Vec<Value>>,
+    #[serde(deserialize_with = "lossy_vec")]
+    buckets: Vec<RawAntigravityBucket>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAntigravityCommand {
+    #[serde(deserialize_with = "default_on_error")]
+    data: Option<RawAntigravityData>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAntigravityPayload {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    status: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    error: Option<RawErrorField>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    response: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    command: Option<RawAntigravityCommand>,
+    #[serde(deserialize_with = "default_on_error")]
+    data: Option<RawAntigravityData>,
+}
+
+impl RawAntigravityPayload {
+    fn failure_detail(&self, stderr: &str) -> String {
+        let error_text = match &self.error {
+            Some(RawErrorField::Text(raw)) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            _ => None,
+        };
+
+        let error_obj_msg = match &self.error {
+            Some(RawErrorField::Object { message }) => message.as_deref(),
+            _ => None,
+        };
+
+        error_text
+            .or(self.message.as_deref())
+            .or(self.response.as_deref())
+            .or(error_obj_msg)
+            .unwrap_or_else(|| stderr.trim())
+            .to_string()
+    }
+}
+
 pub fn parse_antigravity_usage_json(stdout: &str) -> Option<Map<String, Value>> {
     parse_embedded_json_object(stdout)
 }
 
-fn read_remaining_fraction(bucket: &Map<String, Value>) -> Option<f64> {
-    let raw = bucket
-        .get("remaining_fraction")
-        .or_else(|| bucket.get("remainingFraction"))
-        .and_then(Value::as_f64)?;
-    raw.is_finite().then(|| raw.clamp(0.0, 1.0))
-}
-
 fn normalize_buckets(
-    buckets: &[Value],
+    buckets: Vec<RawAntigravityBucket>,
     group_name: Option<&str>,
     group_description: Option<&str>,
     seen_ids: &mut HashSet<String>,
@@ -201,36 +289,27 @@ fn normalize_buckets(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "antigravity".to_string());
 
-    for (index, item) in buckets.iter().enumerate() {
-        let Some(bucket) = item.as_object() else {
+    for (index, bucket) in buckets.into_iter().enumerate() {
+        let Some(remaining_fraction) = bucket.remaining_fraction.map(|v| v.clamp(0.0, 1.0)) else {
             continue;
         };
-        let Some(remaining_fraction) = read_remaining_fraction(bucket) else {
-            continue;
-        };
-
-        let raw_id = extract_str_any(bucket, &["id"]);
-        let raw_name = extract_str_any(bucket, &["name"]);
-        let raw_window = extract_str_any(bucket, &["window"]);
 
         let spec = resolve_window_spec(
-            raw_window.as_deref(),
-            raw_id.as_deref(),
-            raw_name.as_deref(),
+            bucket.window.as_deref(),
+            bucket.id.as_deref(),
+            bucket.name.as_deref(),
         );
 
-        let resets_at_ms = bucket
-            .get("reset_time")
-            .or_else(|| bucket.get("resetTime"))
-            .and_then(parse_timestamp_ms)
-            .filter(|&ms| ms > 0);
+        let resets_at_ms = bucket.reset_time.filter(|&ms| ms > 0);
 
-        let base_id = raw_id.unwrap_or_else(|| {
-            let suffix = raw_window
+        let base_id = bucket.id.unwrap_or_else(|| {
+            let suffix = bucket
+                .window
                 .as_deref()
                 .map(slug_token)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| index.to_string());
+
             format!("{group_prefix}-{suffix}")
         });
         let mut id = base_id.clone();
@@ -254,19 +333,6 @@ fn normalize_buckets(
     }
 
     windows
-}
-
-fn extract_failure_detail(payload: &Map<String, Value>, stderr: &str) -> String {
-    if let Some(err) = extract_str_any(payload, &["error", "message", "response"]) {
-        return err;
-    }
-    if let Some(err_obj) = payload.get("error").and_then(Value::as_object)
-        && let Some(msg) = extract_str_any(err_obj, &["message"])
-    {
-        return msg;
-    }
-
-    stderr.trim().to_string()
 }
 
 pub fn normalize_antigravity_usage_response(
@@ -294,10 +360,12 @@ pub fn normalize_antigravity_usage_response(
         ));
     };
 
-    if let Some(raw_status) = extract_str_any(payload, &["status"])
+    let parsed = parse_map_ref::<RawAntigravityPayload>(payload).unwrap_or_default();
+
+    if let Some(raw_status) = parsed.status.as_deref()
         && !raw_status.eq_ignore_ascii_case("SUCCESS")
     {
-        let detail = extract_failure_detail(payload, stderr);
+        let detail = parsed.failure_detail(stderr);
 
         if is_antigravity_auth_error(&detail) {
             return Ok(ProviderQuotaSnapshot::unavailable(
@@ -318,47 +386,32 @@ pub fn normalize_antigravity_usage_response(
         }));
     }
 
-    let data = payload
-        .get("command")
-        .and_then(Value::as_object)
-        .and_then(|cmd| cmd.get("data"))
-        .and_then(Value::as_object)
-        .or_else(|| payload.get("data").and_then(Value::as_object));
-
+    let detail = parsed.failure_detail(stderr);
+    let data = parsed.command.and_then(|cmd| cmd.data).or(parsed.data);
     let mut seen_ids = HashSet::new();
     let mut windows = Vec::new();
 
-    if let Some(groups) = data.and_then(|d| d.get("groups")).and_then(Value::as_array) {
-        for raw_group in groups {
-            let Some(group) = raw_group.as_object() else {
-                continue;
-            };
-            let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
-                continue;
-            };
-
-            let group_name = extract_str_any(group, &["name"]);
-            let group_description = extract_str_any(group, &["description"]);
-
-            windows.extend(normalize_buckets(
-                buckets,
-                group_name.as_deref(),
-                group_description.as_deref(),
-                &mut seen_ids,
-            ));
+    if let Some(data) = data {
+        if let Some(raw_groups) = data.groups {
+            for group in raw_groups
+                .iter()
+                .filter_map(parse_value_ref::<RawAntigravityGroup>)
+            {
+                windows.extend(normalize_buckets(
+                    group.buckets,
+                    group.name.as_deref(),
+                    group.description.as_deref(),
+                    &mut seen_ids,
+                ));
+            }
+        } else {
+            windows.extend(normalize_buckets(data.buckets, None, None, &mut seen_ids));
         }
-    } else if let Some(buckets) = data
-        .and_then(|d| d.get("buckets"))
-        .and_then(Value::as_array)
-    {
-        windows.extend(normalize_buckets(buckets, None, None, &mut seen_ids));
     }
 
     sort_quota_windows(&mut windows);
 
     if windows.is_empty() {
-        let detail = extract_failure_detail(payload, stderr);
-
         let reason = if is_antigravity_auth_error(&detail) {
             ProviderQuotaUnavailableReason::NotSignedIn
         } else {

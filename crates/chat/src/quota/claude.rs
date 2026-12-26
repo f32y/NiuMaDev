@@ -4,13 +4,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nmd_agent_backends::claude::send_ephemeral_control_request;
 use nmd_agent_core::agent_client::ClaudeUsageProbeData;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, lenient_opt_bool, lenient_opt_f64, lenient_opt_u32,
+    lenient_timestamp_ms, lossy_vec, non_empty_trimmed, parse_value_ref,
+};
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_core::provider_env::set_env_key;
-use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
-use nmd_agent_core::time::parse_timestamp_ms;
-use nmd_agent_core::utils::extract_str_any;
+use nmd_agent_core::stdio_transport::{StdioLineTransport, StdioTransportConfig};
 use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -21,8 +24,8 @@ use nmd_protocol::quota::{
     clamp_quota_percent, sort_quota_windows,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderOptions};
-use serde_json::{Map, Value, json};
-use tokio::sync::mpsc::Receiver;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::time::timeout;
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
@@ -89,67 +92,87 @@ fn scoped_window_id(display_name: &str) -> String {
     }
 }
 
-fn has_claude_account_identity(account: Option<&Map<String, Value>>) -> bool {
-    let Some(obj) = account else {
-        return false;
-    };
-
-    // Note: Claude CLI reports `tokenSource: "none"` when logged out; ignore `"none"`.
-    let has_token_source = extract_str_any(obj, &["tokenSource", "token_source"])
-        .is_some_and(|val| !val.eq_ignore_ascii_case("none"));
-
-    has_token_source
-        || extract_str_any(obj, &["email"]).is_some()
-        || extract_str_any(obj, &["organization"]).is_some()
-        || extract_str_any(obj, &["subscriptionType", "subscription_type"]).is_some()
-        || extract_str_any(obj, &["apiKeySource", "api_key_source"]).is_some()
-        || extract_str_any(obj, &["apiProvider", "api_provider"])
-            .is_some_and(|val| !val.eq_ignore_ascii_case("firstParty"))
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawClaudeAccount {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    email: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    organization: Option<String>,
+    #[serde(alias = "token_source", deserialize_with = "non_empty_trimmed")]
+    token_source: Option<String>,
+    #[serde(alias = "subscription_type", deserialize_with = "non_empty_trimmed")]
+    subscription_type: Option<String>,
+    #[serde(alias = "api_key_source", deserialize_with = "non_empty_trimmed")]
+    api_key_source: Option<String>,
+    #[serde(alias = "api_provider", deserialize_with = "non_empty_trimmed")]
+    api_provider: Option<String>,
 }
 
-fn is_claude_api_key_or_third_party(account: Option<&Map<String, Value>>) -> bool {
-    let Some(obj) = account else {
-        return false;
-    };
-    if extract_str_any(obj, &["apiKeySource", "api_key_source"]).is_some() {
-        return true;
+impl RawClaudeAccount {
+    fn has_identity(&self) -> bool {
+        // Claude CLI reports `tokenSource: "none"` when logged out; ignore `"none"`.
+        let has_token_source = self
+            .token_source
+            .as_deref()
+            .is_some_and(|val| !val.eq_ignore_ascii_case("none"));
+
+        has_token_source
+            || self.email.is_some()
+            || self.organization.is_some()
+            || self.subscription_type.is_some()
+            || self.api_key_source.is_some()
+            || self
+                .api_provider
+                .as_deref()
+                .is_some_and(|val| !val.eq_ignore_ascii_case("firstParty"))
     }
 
-    extract_str_any(obj, &["apiProvider", "api_provider"])
-        .is_some_and(|provider| provider != "firstParty")
-}
-
-fn percent_from_ratio(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
-    let used = used?;
-    let limit = limit?;
-    if !used.is_finite() || !limit.is_finite() || used < 0.0 || limit <= 0.0 {
-        return None;
+    fn is_api_key_or_third_party(&self) -> bool {
+        self.api_key_source.is_some()
+            || self
+                .api_provider
+                .as_deref()
+                .is_some_and(|provider| provider != "firstParty")
     }
-    Some(clamp_quota_percent((used / limit) * 100.0))
 }
 
-fn parse_spend_money(value: &Value) -> Option<(f64, String, u32)> {
-    let obj = value.as_object()?;
-    let amount_minor = obj.get("amount_minor")?.as_f64()?;
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawSpendMoney {
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    amount_minor: Option<f64>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    currency: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_u32")]
+    exponent: Option<u32>,
+}
 
-    if !amount_minor.is_finite() || amount_minor < 0.0 {
-        return None;
+impl RawSpendMoney {
+    fn parse(self) -> Option<(f64, String, u32)> {
+        let amount_minor = self.amount_minor.filter(|&v| v >= 0.0)?;
+        let currency = self.currency?;
+        let exponent = self.exponent?;
+        Some((amount_minor, currency.to_ascii_uppercase(), exponent))
     }
-
-    let currency = extract_str_any(obj, &["currency"])?;
-    let exponent = obj.get("exponent")?.as_u64()?;
-    let exponent = u32::try_from(exponent).ok()?;
-    Some((amount_minor, currency.to_ascii_uppercase(), exponent))
 }
 
-fn extract_claude_extra_usage(rate_limits: &Map<String, Value>) -> Option<QuotaExtraUsage> {
-    if let Some(spend) = rate_limits.get("spend").and_then(Value::as_object)
-        && let (Some(enabled), Some(used), Some(limit)) = (
-            spend.get("enabled").and_then(Value::as_bool),
-            spend.get("used").and_then(parse_spend_money),
-            spend.get("limit").and_then(parse_spend_money),
-        )
-    {
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawSpend {
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    enabled: Option<bool>,
+    #[serde(deserialize_with = "default_on_error")]
+    used: Option<RawSpendMoney>,
+    #[serde(deserialize_with = "default_on_error")]
+    limit: Option<RawSpendMoney>,
+}
+
+impl RawSpend {
+    fn into_extra_usage(self) -> Option<QuotaExtraUsage> {
+        let enabled = self.enabled?;
+        let used = self.used.and_then(RawSpendMoney::parse)?;
+        let limit = self.limit.and_then(RawSpendMoney::parse)?;
         let used_scale = 10_f64.powi(used.2 as i32);
         let limit_scale = 10_f64.powi(limit.2 as i32);
         let spent = ((used.0 / used_scale) * 100.0).round() / 100.0;
@@ -161,7 +184,7 @@ fn extract_claude_extra_usage(rate_limits: &Map<String, Value>) -> Option<QuotaE
             percent_from_ratio(Some(spent), Some(limit_val))
         };
 
-        return Some(QuotaExtraUsage::Currency {
+        Some(QuotaExtraUsage::Currency {
             enabled,
             currency_code: if used.1.is_empty() {
                 "USD".to_string()
@@ -173,42 +196,114 @@ fn extract_claude_extra_usage(rate_limits: &Map<String, Value>) -> Option<QuotaE
             spent_percent,
             balance: None,
             disabled_reason: None,
-        });
+        })
     }
+}
 
-    let extra = rate_limits.get("extra_usage").and_then(Value::as_object)?;
-    let currency_code = extract_str_any(extra, &["currency"])
-        .map(|s| s.to_ascii_uppercase())
-        .unwrap_or_else(|| "USD".to_string());
-    let used_credits = extra
-        .get("used_credits")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite());
-    let monthly_limit = extra
-        .get("monthly_limit")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite());
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawExtraUsage {
+    #[serde(deserialize_with = "lenient_bool")]
+    is_enabled: bool,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    currency: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    used_credits: Option<f64>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    monthly_limit: Option<f64>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    utilization: Option<f64>,
+}
 
-    // Claude OAuth usage endpoint reports extra_usage amounts in minor units (cents).
-    let spent = used_credits.map(|v| (v.round() / 100.0).max(0.0));
-    let limit = monthly_limit.map(|v| (v.round() / 100.0).max(0.0));
-    let ratio_percent = percent_from_ratio(used_credits, monthly_limit);
+impl RawExtraUsage {
+    fn into_extra_usage(self) -> QuotaExtraUsage {
+        let currency_code = self
+            .currency
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_else(|| "USD".to_string());
 
-    let fallback_utilization = extra
-        .get("utilization")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(clamp_quota_percent);
+        // Claude OAuth usage endpoint reports extra_usage amounts in minor units (cents).
+        let spent = self.used_credits.map(|v| (v.round() / 100.0).max(0.0));
+        let limit = self.monthly_limit.map(|v| (v.round() / 100.0).max(0.0));
+        let ratio_percent = percent_from_ratio(self.used_credits, self.monthly_limit);
+        let fallback_utilization = self
+            .utilization
+            .filter(|&v| v >= 0.0)
+            .map(clamp_quota_percent);
 
-    Some(QuotaExtraUsage::Currency {
-        enabled: extra.get("is_enabled").and_then(Value::as_bool) == Some(true),
-        currency_code,
-        spent,
-        limit,
-        spent_percent: ratio_percent.or(fallback_utilization),
-        balance: None,
-        disabled_reason: None,
-    })
+        QuotaExtraUsage::Currency {
+            enabled: self.is_enabled,
+            currency_code,
+            spent,
+            limit,
+            spent_percent: ratio_percent.or(fallback_utilization),
+            balance: None,
+            disabled_reason: None,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawClaudeWindow {
+    #[serde(alias = "displayName", deserialize_with = "non_empty_trimmed")]
+    display_name: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    utilization: Option<f64>,
+    #[serde(deserialize_with = "lenient_timestamp_ms")]
+    resets_at: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawClaudeRateLimits {
+    #[serde(deserialize_with = "default_on_error")]
+    five_hour: Option<RawClaudeWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    seven_day: Option<RawClaudeWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    seven_day_opus: Option<RawClaudeWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    seven_day_sonnet: Option<RawClaudeWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    seven_day_oauth_apps: Option<RawClaudeWindow>,
+    #[serde(deserialize_with = "lossy_vec")]
+    model_scoped: Vec<RawClaudeWindow>,
+    #[serde(deserialize_with = "default_on_error")]
+    spend: Option<RawSpend>,
+    #[serde(deserialize_with = "default_on_error")]
+    extra_usage: Option<RawExtraUsage>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawClaudeUsageResponse {
+    #[serde(alias = "subscriptionType", deserialize_with = "non_empty_trimmed")]
+    subscription_type: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    rate_limits_available: bool,
+    #[serde(deserialize_with = "default_on_error")]
+    rate_limits: Option<RawClaudeRateLimits>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawClaudeRateLimitEvent {
+    #[serde(alias = "rate_limit_type", deserialize_with = "non_empty_trimmed")]
+    rate_limit_type: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    utilization: Option<f64>,
+    #[serde(alias = "resets_at", deserialize_with = "lenient_timestamp_ms")]
+    resets_at: Option<u64>,
+}
+
+fn percent_from_ratio(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
+    let used = used?;
+    let limit = limit?;
+    if !used.is_finite() || !limit.is_finite() || used < 0.0 || limit <= 0.0 {
+        return None;
+    }
+    Some(clamp_quota_percent((used / limit) * 100.0))
 }
 
 pub fn normalize_claude_usage_response(
@@ -218,22 +313,30 @@ pub fn normalize_claude_usage_response(
     checked_at_ms: u64,
     source: ProviderQuotaSource,
 ) -> (ProviderQuotaSnapshot, ClaudeScopedLimitNames) {
-    let response_obj = response.and_then(Value::as_object);
-    let account_obj = account.and_then(Value::as_object);
+    let account_parsed = account.and_then(parse_value_ref::<RawClaudeAccount>);
+    let response_parsed = response.and_then(parse_value_ref::<RawClaudeUsageResponse>);
+    let has_identity = account_parsed
+        .as_ref()
+        .is_some_and(RawClaudeAccount::has_identity);
+    let is_api_key = account_parsed
+        .as_ref()
+        .is_some_and(RawClaudeAccount::is_api_key_or_third_party);
 
-    let plan_type = response_obj
-        .and_then(|obj| extract_str_any(obj, &["subscription_type", "subscriptionType"]))
+    let plan_type = response_parsed
+        .as_ref()
+        .and_then(|resp| resp.subscription_type.clone())
         .or_else(|| {
-            account_obj
-                .and_then(|obj| extract_str_any(obj, &["subscriptionType", "subscription_type"]))
+            account_parsed
+                .as_ref()
+                .and_then(|acc| acc.subscription_type.clone())
         });
 
-    let email = account_obj.and_then(|obj| extract_str_any(obj, &["email"]));
+    let email = account_parsed.and_then(|acc| acc.email);
 
-    let Some(resp) = response_obj else {
-        let reason = if !has_claude_account_identity(account_obj) {
+    let Some(resp) = response_parsed else {
+        let reason = if !has_identity {
             ProviderQuotaUnavailableReason::NotSignedIn
-        } else if is_claude_api_key_or_third_party(account_obj) {
+        } else if is_api_key {
             ProviderQuotaUnavailableReason::ApiKey
         } else {
             ProviderQuotaUnavailableReason::ProbeFailed
@@ -253,16 +356,12 @@ pub fn normalize_claude_usage_response(
         );
     };
 
-    let rate_limits_available = resp
-        .get("rate_limits_available")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let rate_limits = resp.get("rate_limits").and_then(Value::as_object);
+    let rate_limits_available = resp.rate_limits_available;
 
-    if !rate_limits_available || rate_limits.is_none() {
-        let reason = if !has_claude_account_identity(account_obj) && plan_type.is_none() {
+    let Some(rate_limits) = resp.rate_limits.filter(|_| rate_limits_available) else {
+        let reason = if !has_identity && plan_type.is_none() {
             ProviderQuotaUnavailableReason::NotSignedIn
-        } else if is_claude_api_key_or_third_party(account_obj) || plan_type.is_none() {
+        } else if is_api_key || plan_type.is_none() {
             ProviderQuotaUnavailableReason::ApiKey
         } else if rate_limits_available {
             ProviderQuotaUnavailableReason::ProbeFailed
@@ -282,27 +381,25 @@ pub fn normalize_claude_usage_response(
             ),
             ClaudeScopedLimitNames::default(),
         );
-    }
+    };
 
-    let rate_limits = rate_limits.expect("checked is_some above");
     let mut windows = Vec::new();
 
-    for spec in STANDARD_WINDOWS {
-        let Some(raw) = rate_limits.get(spec.key).and_then(Value::as_object) else {
-            continue;
-        };
-        let Some(utilization) = raw
-            .get("utilization")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-        else {
-            continue;
-        };
+    let standard_entries = [
+        (&STANDARD_WINDOWS[0], rate_limits.five_hour),
+        (&STANDARD_WINDOWS[1], rate_limits.seven_day),
+        (&STANDARD_WINDOWS[2], rate_limits.seven_day_opus),
+        (&STANDARD_WINDOWS[3], rate_limits.seven_day_sonnet),
+        (&STANDARD_WINDOWS[4], rate_limits.seven_day_oauth_apps),
+    ];
 
-        let resets_at_ms = raw
-            .get("resets_at")
-            .and_then(parse_timestamp_ms)
-            .filter(|&ms| ms > 0);
+    for (spec, raw_window) in standard_entries {
+        let Some(raw) = raw_window else {
+            continue;
+        };
+        let Some(utilization) = raw.utilization else {
+            continue;
+        };
 
         windows.push(QuotaWindow {
             id: spec.key.to_string(),
@@ -311,61 +408,50 @@ pub fn normalize_claude_usage_response(
             group: None,
             group_description: None,
             used_percent: clamp_quota_percent(utilization),
-            resets_at_ms,
+            resets_at_ms: raw.resets_at.filter(|&ms| ms > 0),
             window_duration_mins: Some(spec.window_duration_mins),
         });
     }
 
     let mut overage_included: Option<String> = None;
 
-    if let Some(entries) = rate_limits.get("model_scoped").and_then(Value::as_array) {
-        for entry in entries {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-            let Some(display_name) = extract_str_any(obj, &["display_name", "displayName"]) else {
-                continue;
-            };
-            let Some(utilization) = obj
-                .get("utilization")
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-            else {
-                continue;
-            };
+    for entry in rate_limits.model_scoped {
+        let Some(display_name) = entry.display_name else {
+            continue;
+        };
+        let Some(utilization) = entry.utilization else {
+            continue;
+        };
 
-            let id = scoped_window_id(&display_name);
+        let id = scoped_window_id(&display_name);
 
-            if windows.iter().any(|existing| existing.id == id) {
-                if overage_included.is_none() {
-                    overage_included = Some(display_name);
-                }
-                continue;
-            }
-
-            let resets_at_ms = obj
-                .get("resets_at")
-                .and_then(parse_timestamp_ms)
-                .filter(|&ms| ms > 0);
-
-            windows.push(QuotaWindow {
-                id,
-                window_type: QuotaWindowType::Weekly,
-                label: format!("Weekly · {display_name}"),
-                group: None,
-                group_description: None,
-                used_percent: clamp_quota_percent(utilization),
-                resets_at_ms,
-                window_duration_mins: Some(WEEK_WINDOW_MINS),
-            });
-
+        if windows.iter().any(|existing| existing.id == id) {
             if overage_included.is_none() {
                 overage_included = Some(display_name);
             }
+            continue;
+        }
+
+        windows.push(QuotaWindow {
+            id,
+            window_type: QuotaWindowType::Weekly,
+            label: format!("Weekly · {display_name}"),
+            group: None,
+            group_description: None,
+            used_percent: clamp_quota_percent(utilization),
+            resets_at_ms: entry.resets_at.filter(|&ms| ms > 0),
+            window_duration_mins: Some(WEEK_WINDOW_MINS),
+        });
+
+        if overage_included.is_none() {
+            overage_included = Some(display_name);
         }
     }
 
-    let extra_usage = extract_claude_extra_usage(rate_limits);
+    let extra_usage = rate_limits
+        .spend
+        .and_then(RawSpend::into_extra_usage)
+        .or_else(|| rate_limits.extra_usage.map(RawExtraUsage::into_extra_usage));
     sort_quota_windows(&mut windows);
     let has_data = !windows.is_empty()
         || extra_usage
@@ -403,27 +489,15 @@ pub fn normalize_claude_rate_limit_event(
     info: &Value,
     scoped_names: &ClaudeScopedLimitNames,
 ) -> Vec<QuotaWindow> {
-    let Some(obj) = info.as_object() else {
+    let Some(event) = parse_value_ref::<RawClaudeRateLimitEvent>(info) else {
         return Vec::new();
     };
-    let Some(limit_type) = extract_str_any(obj, &["rateLimitType", "rate_limit_type"]) else {
-        return Vec::new();
-    };
-    let Some(utilization) = obj
-        .get("utilization")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-    else {
+    let (Some(limit_type), Some(utilization)) = (event.rate_limit_type, event.utilization) else {
         return Vec::new();
     };
 
     let used_percent = clamp_quota_percent(utilization * 100.0);
-
-    let resets_at_ms = obj
-        .get("resetsAt")
-        .or_else(|| obj.get("resets_at"))
-        .and_then(parse_timestamp_ms)
-        .filter(|&ms| ms > 0);
+    let resets_at_ms = event.resets_at.filter(|&ms| ms > 0);
 
     if let Some(spec) = standard_window_spec(&limit_type) {
         return vec![QuotaWindow {
@@ -523,9 +597,12 @@ pub async fn probe_claude_usage_standalone(
         )
         .await?;
         let account = init_resp.get("account").cloned();
-        let account_obj = account.as_ref().and_then(Value::as_object);
+        let has_identity = account
+            .as_ref()
+            .and_then(parse_value_ref::<RawClaudeAccount>)
+            .is_some_and(|acc| acc.has_identity());
 
-        if !has_claude_account_identity(account_obj) {
+        if !has_identity {
             return Ok(ClaudeUsageProbeData {
                 response: None,
                 account,
@@ -562,67 +639,10 @@ pub async fn probe_claude_usage_standalone(
     }
 }
 
-async fn send_ephemeral_control_request(
-    transport: &StdioLineTransport,
-    incoming_rx: &mut Receiver<StdioIncoming>,
-    request_id: &str,
-    request_body: Value,
-) -> Result<Value, ChatError> {
-    let payload = json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": request_body,
-    });
-    let encoded = serde_json::to_string(&payload)?;
-    transport.write_line(&encoded).await?;
-
-    while let Some(frame) = incoming_rx.recv().await {
-        match frame {
-            StdioIncoming::Line(line) => {
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                if value.get("type").and_then(Value::as_str) != Some("control_response") {
-                    continue;
-                }
-                let Some(resp) = value.get("response").and_then(Value::as_object) else {
-                    continue;
-                };
-                if resp.get("request_id").and_then(Value::as_str) != Some(request_id) {
-                    continue;
-                }
-                if resp.get("subtype").and_then(Value::as_str) == Some("error") {
-                    let msg = resp
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Claude control request failed");
-                    return Err(ChatError::internal(msg));
-                }
-
-                return Ok(resp.get("response").cloned().unwrap_or(Value::Null));
-            }
-            StdioIncoming::OversizedFrame { .. } => continue,
-            StdioIncoming::Closed { error } => {
-                let reason = error.unwrap_or_else(|| "EOF".to_string());
-                return Err(ChatError::not_ready(format!(
-                    "Claude usage probe exited before responding: {reason}"
-                )));
-            }
-        }
-    }
-
-    Err(ChatError::not_ready(
-        "Claude usage probe stream closed before responding",
-    ))
-}
-
 pub fn extract_claude_account_meta(account: Option<&Value>) -> (Option<String>, Option<String>) {
-    let Some(obj) = account.and_then(Value::as_object) else {
+    let Some(acc) = account.and_then(parse_value_ref::<RawClaudeAccount>) else {
         return (None, None);
     };
 
-    (
-        extract_str_any(obj, &["subscriptionType", "subscription_type"]),
-        extract_str_any(obj, &["email"]),
-    )
+    (acc.subscription_type, acc.email)
 }

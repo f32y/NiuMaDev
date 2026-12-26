@@ -11,12 +11,16 @@ use nmd_agent_core::agent_client::{
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 use nmd_agent_core::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, lenient_opt_bool, lenient_opt_u64, lossy_vec,
+    non_empty_trimmed, parse_map_ref, parse_value_ref,
+};
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_question_field, build_standard_config_options,
     contains_any_ascii_ci, discovered_models_from_normalized, effort_options_from_levels,
     encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
-    iter_enabled_mcp_servers, json_u64, mcp_transport_to_json_object, options_from_presets,
+    iter_enabled_mcp_servers, mcp_transport_to_json_object, options_from_presets,
     parse_labeled_question_options, standard_permission_options, truncate_chars,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
@@ -30,6 +34,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_storage::mcp::McpServerConfig;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -123,67 +129,47 @@ pub fn is_claude_subagent_tool_name(name: &str) -> bool {
     matches!(name, "Task" | "Agent" | "dispatch_agent")
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeModelDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    value: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    display_name: Option<String>,
+    description: Option<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    supported_effort_levels: Vec<String>,
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    supports_adaptive_thinking: Option<bool>,
+}
+
 pub fn parse_discovered_models(raw: Option<&Value>) -> Vec<ClaudeModelDescriptor> {
     let Some(entries) = raw.and_then(Value::as_array) else {
         return Vec::new();
     };
 
-    let mut models = Vec::new();
+    entries
+        .iter()
+        .filter_map(parse_value_ref::<ClaudeModelDto>)
+        .filter_map(|dto| {
+            let value = dto.value?;
+            let display_name = dto.display_name.unwrap_or_else(|| value.clone());
 
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(value) = obj
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            continue;
-        };
+            let supported_efforts = dto
+                .supported_effort_levels
+                .into_iter()
+                .filter(|lvl| is_valid_effort_level(lvl))
+                .collect();
 
-        let display_name = obj
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .unwrap_or(value)
-            .to_string();
-
-        let description = obj
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        let supported_efforts = obj
-            .get("supportedEffortLevels")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|lvl| is_valid_effort_level(lvl))
-                    .map(str::to_string)
-                    .collect()
+            Some(ClaudeModelDescriptor {
+                value,
+                display_name,
+                description: dto.description,
+                supported_efforts,
+                supports_adaptive_thinking: dto.supports_adaptive_thinking.unwrap_or(true),
             })
-            .unwrap_or_default();
-
-        let supports_adaptive_thinking = obj
-            .get("supportsAdaptiveThinking")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-
-        models.push(ClaudeModelDescriptor {
-            value: value.to_string(),
-            display_name,
-            description,
-            supported_efforts,
-            supports_adaptive_thinking,
-        });
-    }
-
-    models
+        })
+        .collect()
 }
 
 pub(crate) fn claude_models_to_normalized(
@@ -361,6 +347,25 @@ pub fn build_claude_user_message(session_id: &str, submission: &PromptSubmission
     })
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeTodoEntryDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    content: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeToolUseResultDto {
+    #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    stdout: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    stderr: Option<String>,
+}
+
 pub fn extract_claude_plan_steps(
     tool_name: &str,
     payload: Option<&Value>,
@@ -374,33 +379,26 @@ pub fn extract_claude_plan_steps(
         .get("newTodos")
         .or_else(|| obj.get("todos"))
         .and_then(Value::as_array)?;
-    let mut steps = Vec::new();
 
-    for entry in raw_todos {
-        let Some(item) = entry.as_object() else {
-            continue;
-        };
-        let Some(content) = item
-            .get("content")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
-            continue;
-        };
+    let steps = raw_todos
+        .iter()
+        .filter_map(parse_value_ref::<ClaudeTodoEntryDto>)
+        .filter_map(|item| {
+            let content = item.content?;
 
-        let status = match item.get("status").and_then(Value::as_str) {
-            Some("in_progress") => PlanStepStatus::InProgress,
-            Some("completed") => PlanStepStatus::Completed,
-            _ => PlanStepStatus::Pending,
-        };
+            let status = match item.status.as_deref() {
+                Some("in_progress") => PlanStepStatus::InProgress,
+                Some("completed") => PlanStepStatus::Completed,
+                _ => PlanStepStatus::Pending,
+            };
 
-        steps.push(PlanStep {
-            content: content.to_string(),
-            status,
-            priority: None,
-        });
-    }
+            Some(PlanStep {
+                content,
+                status,
+                priority: None,
+            })
+        })
+        .collect();
 
     Some(steps)
 }
@@ -414,38 +412,15 @@ pub fn extract_claude_tool_output(
     let mut exit_code: Option<i32> = None;
     let mut output_text: Option<String> = None;
 
-    if let Some(structured) = tool_use_result.and_then(Value::as_object) {
-        if let Some(code) = structured
-            .get("exitCode")
-            .or_else(|| structured.get("exit_code"))
-            .and_then(Value::as_i64)
-            .and_then(|val| i32::try_from(val).ok())
-        {
-            exit_code = Some(code);
-        }
+    if let Some(structured) = tool_use_result.and_then(parse_value_ref::<ClaudeToolUseResultDto>) {
+        exit_code = structured.exit_code;
 
-        let stdout = structured
-            .get("stdout")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+        let parts: Vec<&str> = [structured.stdout.as_deref(), structured.stderr.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
 
-        let stderr = structured
-            .get("stderr")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-
-        if !stdout.is_empty() || !stderr.is_empty() {
-            let mut parts = Vec::new();
-
-            if !stdout.is_empty() {
-                parts.push(stdout);
-            }
-            if !stderr.is_empty() {
-                parts.push(stderr);
-            }
-
+        if !parts.is_empty() {
             output_text = Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS));
         }
     }
@@ -496,28 +471,100 @@ pub fn extract_claude_context_window(
         .filter(|&val| val > 0)
 }
 
-pub fn parse_claude_token_usage_breakdown(usage: Option<&Value>) -> Option<TokenUsageBreakdown> {
-    let usage_obj = usage.and_then(Value::as_object)?;
-    let direct_input = json_u64(usage_obj.get("input_tokens"));
-    let cache_write_input_tokens = json_u64(usage_obj.get("cache_creation_input_tokens"));
-    let cache_read_input_tokens = json_u64(usage_obj.get("cache_read_input_tokens"));
-    let output_tokens = json_u64(usage_obj.get("output_tokens"));
-    let has_input = direct_input.is_some()
-        || cache_write_input_tokens.is_some()
-        || cache_read_input_tokens.is_some();
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeUsageDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_read_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    output_tokens: Option<u64>,
+}
 
-    let input_total = direct_input
+impl ClaudeUsageDto {
+    fn total_input_tokens(&self) -> Option<u64> {
+        let has_input = self.input_tokens.is_some()
+            || self.cache_creation_input_tokens.is_some()
+            || self.cache_read_input_tokens.is_some();
+
+        has_input.then(|| {
+            self.input_tokens
+                .unwrap_or(0)
+                .saturating_add(self.cache_creation_input_tokens.unwrap_or(0))
+                .saturating_add(self.cache_read_input_tokens.unwrap_or(0))
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeContextCategoryDto {
+    name: Option<String>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    tokens: Option<u64>,
+    color: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    is_deferred: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeContextCompositionDto {
+    #[serde(deserialize_with = "lossy_vec")]
+    categories: Vec<ClaudeContextCategoryDto>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    total_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    max_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    raw_max_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    auto_compact_threshold: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeCompactMetaDto {
+    #[serde(alias = "postTokens", deserialize_with = "lenient_opt_u64")]
+    post_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeCompactBoundaryDto {
+    #[serde(alias = "compactMetadata", deserialize_with = "default_on_error")]
+    compact_metadata: Option<ClaudeCompactMetaDto>,
+    #[serde(alias = "postTokens", deserialize_with = "lenient_opt_u64")]
+    post_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudePermissionRequestMetaDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    title: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    display_name: Option<String>,
+    #[serde(deserialize_with = "lossy_vec")]
+    permission_suggestions: Vec<IgnoredAny>,
+}
+
+pub fn parse_claude_token_usage_breakdown(usage: Option<&Value>) -> Option<TokenUsageBreakdown> {
+    let dto = usage.and_then(parse_value_ref::<ClaudeUsageDto>)?;
+    let input_tokens = dto.total_input_tokens();
+    let total_tokens = input_tokens
         .unwrap_or(0)
-        .saturating_add(cache_write_input_tokens.unwrap_or(0))
-        .saturating_add(cache_read_input_tokens.unwrap_or(0));
-    let total_tokens = input_total.saturating_add(output_tokens.unwrap_or(0));
+        .saturating_add(dto.output_tokens.unwrap_or(0));
 
     (total_tokens > 0).then_some(TokenUsageBreakdown {
         total_tokens,
-        input_tokens: has_input.then_some(input_total),
-        cache_read_input_tokens,
-        cache_write_input_tokens,
-        output_tokens,
+        input_tokens,
+        cache_read_input_tokens: dto.cache_read_input_tokens,
+        cache_write_input_tokens: dto.cache_creation_input_tokens,
+        output_tokens: dto.output_tokens,
         reasoning_output_tokens: None,
     })
 }
@@ -558,29 +605,24 @@ pub fn build_claude_context_usage(
 }
 
 pub fn parse_claude_context_composition(payload: &Value) -> Option<ContextComposition> {
-    let segments: Vec<ContextSegment> = payload
-        .get("categories")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(|category| {
-            let tokens = json_u64(category.get("tokens"))?;
-            let name = category.get("name").and_then(Value::as_str)?;
+    let dto: ClaudeContextCompositionDto = parse_value_ref(payload)?;
 
-            if CLAUDE_NON_USAGE_CATEGORIES.contains(&name) {
+    let segments: Vec<ContextSegment> = dto
+        .categories
+        .into_iter()
+        .filter_map(|category| {
+            let tokens = category.tokens?;
+            let name = category.name?;
+
+            if CLAUDE_NON_USAGE_CATEGORIES.contains(&name.as_str()) {
                 return None;
             }
 
             Some(ContextSegment {
-                label: name.to_owned(),
+                label: name,
                 tokens,
-                color: category
-                    .get("color")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                deferred: category
-                    .get("isDeferred")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                color: category.color,
+                deferred: category.is_deferred,
             })
         })
         .collect();
@@ -590,31 +632,23 @@ pub fn parse_claude_context_composition(payload: &Value) -> Option<ContextCompos
     }
 
     Some(ContextComposition {
-        used_tokens: json_u64(payload.get("totalTokens"))
+        used_tokens: dto
+            .total_tokens
             .unwrap_or_else(|| segments.iter().map(|segment| segment.tokens).sum()),
-        max_tokens: json_u64(payload.get("maxTokens")).filter(|max| *max > 0),
-        raw_max_tokens: json_u64(payload.get("rawMaxTokens")).filter(|max| *max > 0),
-        auto_compact_threshold: json_u64(payload.get("autoCompactThreshold"))
+        max_tokens: dto.max_tokens.filter(|max| *max > 0),
+        raw_max_tokens: dto.raw_max_tokens.filter(|max| *max > 0),
+        auto_compact_threshold: dto
+            .auto_compact_threshold
             .filter(|threshold| *threshold > 0),
         segments,
     })
 }
 
 pub fn extract_claude_compact_post_tokens(message: &Value) -> Option<u64> {
-    let metadata = message
-        .get("compact_metadata")
-        .filter(|val| val.is_object())
-        .or_else(|| message.get("compactMetadata").filter(|val| val.is_object()));
-
-    metadata
-        .and_then(|meta| json_u64(meta.get("post_tokens").or_else(|| meta.get("postTokens"))))
-        .or_else(|| {
-            json_u64(
-                message
-                    .get("post_tokens")
-                    .or_else(|| message.get("postTokens")),
-            )
-        })
+    let dto: ClaudeCompactBoundaryDto = parse_value_ref(message)?;
+    dto.compact_metadata
+        .and_then(|meta| meta.post_tokens)
+        .or(dto.post_tokens)
         .filter(|&tokens| tokens > 0)
 }
 
@@ -624,22 +658,12 @@ pub fn extract_claude_turn_usage_metrics(
     usage: Option<&Value>,
     api_ttft_ms: Option<u64>,
 ) -> Option<TurnUsageMetricsSample> {
-    let usage_obj = usage.and_then(Value::as_object);
-    let raw_input = usage_obj.and_then(|obj| json_u64(obj.get("input_tokens")));
-    let cache_write = usage_obj.and_then(|obj| json_u64(obj.get("cache_creation_input_tokens")));
-    let cache_read = usage_obj.and_then(|obj| json_u64(obj.get("cache_read_input_tokens")));
-    let output_tokens = usage_obj.and_then(|obj| json_u64(obj.get("output_tokens")));
+    let dto = usage
+        .and_then(parse_value_ref::<ClaudeUsageDto>)
+        .unwrap_or_default();
+    let total_input_tokens = dto.total_input_tokens();
 
-    let has_input_breakdown = raw_input.is_some() || cache_write.is_some() || cache_read.is_some();
-
-    let total_input_tokens = has_input_breakdown.then(|| {
-        raw_input
-            .unwrap_or(0)
-            .saturating_add(cache_write.unwrap_or(0))
-            .saturating_add(cache_read.unwrap_or(0))
-    });
-
-    if total_input_tokens.is_none() && output_tokens.is_none() && api_ttft_ms.is_none() {
+    if total_input_tokens.is_none() && dto.output_tokens.is_none() && api_ttft_ms.is_none() {
         return None;
     }
 
@@ -647,9 +671,9 @@ pub fn extract_claude_turn_usage_metrics(
         scope,
         call_id: call_id.filter(|id| !id.is_empty()).map(ToString::to_string),
         total_input_tokens,
-        cached_read_tokens: cache_read,
-        cache_write_tokens: cache_write,
-        output_tokens,
+        cached_read_tokens: dto.cache_read_input_tokens,
+        cache_write_tokens: dto.cache_creation_input_tokens,
+        output_tokens: dto.output_tokens,
         decode_ms: None,
         cumulative_output_tokens: None,
         thought_tokens: None,
@@ -663,19 +687,12 @@ pub fn build_claude_permission_prompt(
     request_obj: &Map<String, Value>,
     tool_use_id: &str,
 ) -> PermissionPrompt {
-    let title = request_obj
-        .get("title")
-        .or_else(|| request_obj.get("display_name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    let meta = parse_map_ref::<ClaudePermissionRequestMetaDto>(request_obj).unwrap_or_default();
+    let title = meta
+        .title
+        .or(meta.display_name)
         .unwrap_or_else(|| format_claude_tool_title(tool_name, Some(input)));
-
-    let has_suggestions = request_obj
-        .get("permission_suggestions")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| !arr.is_empty());
+    let has_suggestions = !meta.permission_suggestions.is_empty();
 
     let options = standard_permission_options(
         ("allow_once", "Allow once"),
@@ -759,6 +776,17 @@ pub fn build_claude_permission_response_payload(
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AskQuestionEntryDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    question: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    header: Option<String>,
+    #[serde(deserialize_with = "lenient_bool")]
+    multi_select: bool,
+}
+
 pub fn parse_ask_user_question_prompt(
     input: &Value,
     tool_use_id: &str,
@@ -773,47 +801,30 @@ pub fn parse_ask_user_question_prompt(
     let mut fields = Vec::new();
 
     for (index, raw_entry) in raw_questions.iter().enumerate() {
-        let Some(entry) = raw_entry.as_object() else {
+        let Some(entry) = parse_value_ref::<AskQuestionEntryDto>(raw_entry) else {
             continue;
         };
-        let Some(question_text) = entry
-            .get("question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        else {
+        let Some(question_text) = entry.question else {
             continue;
         };
 
-        let header = entry
-            .get("header")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-            .map(str::to_string);
-
-        let multi_select = entry
-            .get("multiSelect")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let (question_opts, parsed_opts) =
-            parse_labeled_question_options(entry.get("options"), false, false);
-
+            parse_labeled_question_options(raw_entry.get("options"), false, false);
         let field_id = format!("q_{index}");
 
         specs.push(AskQuestionSpec {
             id: field_id.clone(),
-            question_text: question_text.to_string(),
-            multi_select,
+            question_text: question_text.clone(),
+            multi_select: entry.multi_select,
             options: parsed_opts,
         });
 
         fields.push(build_question_field(
             field_id,
-            header,
-            question_text.to_string(),
+            entry.header,
+            question_text,
             question_opts,
-            multi_select,
+            entry.multi_select,
             true,
         ));
     }
@@ -960,6 +971,7 @@ fn extract_claude_tool_diffs(tool_name: &str, tool_use_result: Option<&Value>) -
             else {
                 return Vec::new();
             };
+
             if let Some(orig) = original_file
                 && orig.len() <= MAX_RAW_DIFF_INPUT_BYTES
                 && !old_str.is_empty()
@@ -1146,6 +1158,28 @@ pub enum ClaudeStartMode<'a> {
     },
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ClaudeCommandDetailDto {
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    #[serde(alias = "argument_hint", deserialize_with = "non_empty_trimmed")]
+    argument_hint: Option<String>,
+    kind: Option<String>,
+    #[serde(rename = "type")]
+    entry_type: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ClaudeCommandEntryDto {
+    Name(String),
+    Detail(ClaudeCommandDetailDto),
+}
+
 pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
     parse_commands_list_with_kind(raw, SlashCommandType::Command)
 }
@@ -1160,15 +1194,12 @@ pub fn parse_commands_list_with_kind(
 
     entries
         .iter()
+        .filter_map(parse_value_ref::<ClaudeCommandEntryDto>)
         .filter_map(|entry| match entry {
-            Value::String(raw_name) => {
+            ClaudeCommandEntryDto::Name(raw_name) => {
                 let name = raw_name.trim().trim_start_matches('/').trim();
 
-                if name.is_empty() {
-                    return None;
-                }
-
-                Some(SlashCommand {
+                (!name.is_empty()).then(|| SlashCommand {
                     name: name.to_string(),
                     description: String::new(),
                     command_type: default_kind,
@@ -1176,55 +1207,28 @@ pub fn parse_commands_list_with_kind(
                     path: None,
                 })
             }
-            Value::Object(obj) => {
-                let raw_name = obj.get("name").and_then(Value::as_str)?;
-                let name = raw_name.trim().trim_start_matches('/').trim();
+            ClaudeCommandEntryDto::Detail(detail) => {
+                let raw_name = detail.name?;
+                let normalized = raw_name.trim().trim_start_matches('/').trim();
 
-                if name.is_empty() {
+                if normalized.is_empty() {
                     return None;
                 }
 
-                let description = obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-
-                let argument_hint = obj
-                    .get("argumentHint")
-                    .or_else(|| obj.get("argument_hint"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .map(str::to_string);
-
-                let ty = match obj
-                    .get("kind")
-                    .or_else(|| obj.get("type"))
-                    .and_then(Value::as_str)
-                {
+                let command_type = match detail.kind.as_deref().or(detail.entry_type.as_deref()) {
                     Some("skill") => SlashCommandType::Skill,
                     Some("command") => SlashCommandType::Command,
                     _ => default_kind,
                 };
 
-                let path = obj
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .map(str::to_string);
-
                 Some(SlashCommand {
-                    name: name.to_string(),
-                    description,
-                    command_type: ty,
-                    argument_hint,
-                    path,
+                    name: normalized.to_string(),
+                    description: detail.description.unwrap_or_default(),
+                    command_type,
+                    argument_hint: detail.argument_hint,
+                    path: detail.path,
                 })
             }
-            _ => None,
         })
         .collect()
 }

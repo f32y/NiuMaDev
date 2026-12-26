@@ -4,9 +4,14 @@ pub(crate) use nmd_agent_core::provider_env::normalize_http_base_url;
 
 use std::collections::HashSet;
 
-use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_bool, lenient_opt_bool, non_empty_trimmed, parse_map_ref,
+    parse_value_ref,
+};
+use nmd_agent_core::utils::extract_str_any;
 use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
 use nmd_storage::provider::{format_thought_level_label, thought_level_sort_rank};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -69,56 +74,62 @@ fn extract_default_effort_hint(obj: &Map<String, Value>) -> Option<String> {
     None
 }
 
+fn find_effort_choices(
+    map: &Map<String, Value>,
+    keys: &[&str],
+    default_hint: Option<&str>,
+) -> Option<Vec<ModelOptionChoice>> {
+    keys.iter()
+        .filter_map(|key| map.get(*key))
+        .find_map(|val| parse_effort_collection(val, default_hint))
+}
+
 fn extract_effort_choices_from_object(
     obj: &Map<String, Value>,
     default_hint: Option<&str>,
 ) -> Option<Vec<ModelOptionChoice>> {
     // 1. Anthropic `capabilities.effort` map (booleans or `{ supported: bool }`).
-    if let Some(caps) = obj.get("capabilities").and_then(Value::as_object) {
-        if let Some(effort_val) = caps.get("effort").or_else(|| caps.get("efforts"))
-            && let Some(choices) = parse_effort_collection(effort_val, default_hint)
-        {
-            return Some(choices);
-        }
-
-        for key in [
-            "supportedEfforts",
-            "supported_efforts",
-            "supportedEffortLevels",
-            "supported_effort_levels",
-            "reasoningEfforts",
-            "reasoning_efforts",
-        ] {
-            if let Some(val) = caps.get(key)
-                && let Some(choices) = parse_effort_collection(val, default_hint)
-            {
-                return Some(choices);
-            }
-        }
+    if let Some(caps) = obj.get("capabilities").and_then(Value::as_object)
+        && let Some(choices) = find_effort_choices(
+            caps,
+            &[
+                "effort",
+                "efforts",
+                "supportedEfforts",
+                "supported_efforts",
+                "supportedEffortLevels",
+                "supported_effort_levels",
+                "reasoningEfforts",
+                "reasoning_efforts",
+            ],
+            default_hint,
+        )
+    {
+        return Some(choices);
     }
 
     // 2. Top-level effort arrays/maps (Codex, Anthropic CLI proxies, OpenAI gateways).
-    for key in [
-        "supportedReasoningEfforts",
-        "supported_reasoning_efforts",
-        "supportedEffortLevels",
-        "supported_effort_levels",
-        "supportedEfforts",
-        "supported_efforts",
-        "reasoningEfforts",
-        "reasoning_efforts",
-        "effortLevels",
-        "effort_levels",
-        "supportedThinkingLevels",
-        "supported_thinking_levels",
-        "thinkingLevels",
-        "thinking_levels",
-    ] {
-        if let Some(val) = obj.get(key)
-            && let Some(choices) = parse_effort_collection(val, default_hint)
-        {
-            return Some(choices);
-        }
+    if let Some(choices) = find_effort_choices(
+        obj,
+        &[
+            "supportedReasoningEfforts",
+            "supported_reasoning_efforts",
+            "supportedEffortLevels",
+            "supported_effort_levels",
+            "supportedEfforts",
+            "supported_efforts",
+            "reasoningEfforts",
+            "reasoning_efforts",
+            "effortLevels",
+            "effort_levels",
+            "supportedThinkingLevels",
+            "supported_thinking_levels",
+            "thinkingLevels",
+            "thinking_levels",
+        ],
+        default_hint,
+    ) {
+        return Some(choices);
     }
 
     // 3. Nested `reasoning` / `thinking` / `thinkingConfig` objects with concrete effort lists.
@@ -127,23 +138,23 @@ fn extract_effort_choices_from_object(
             let nested_default =
                 extract_default_effort_hint(nested).or_else(|| default_hint.map(str::to_string));
 
-            for key in [
-                "supportedEfforts",
-                "supported_efforts",
-                "supportedReasoningEfforts",
-                "supported_reasoning_efforts",
-                "supportedLevels",
-                "supported_levels",
-                "effortLevels",
-                "effort_levels",
-                "efforts",
-                "levels",
-            ] {
-                if let Some(val) = nested.get(key)
-                    && let Some(choices) = parse_effort_collection(val, nested_default.as_deref())
-                {
-                    return Some(choices);
-                }
+            if let Some(choices) = find_effort_choices(
+                nested,
+                &[
+                    "supportedEfforts",
+                    "supported_efforts",
+                    "supportedReasoningEfforts",
+                    "supported_reasoning_efforts",
+                    "supportedLevels",
+                    "supported_levels",
+                    "effortLevels",
+                    "effort_levels",
+                    "efforts",
+                    "levels",
+                ],
+                nested_default.as_deref(),
+            ) {
+                return Some(choices);
             }
         }
     }
@@ -179,50 +190,88 @@ fn parse_effort_collection(
     (!normalized.is_empty()).then_some(normalized)
 }
 
-fn parse_effort_array_item(item: &Value, default_hint: Option<&str>) -> Option<ModelOptionChoice> {
-    if let Some(raw) = item.as_str().map(str::trim).filter(|val| !val.is_empty()) {
-        return Some(ModelOptionChoice {
-            value: raw.to_string(),
-            label: format_thought_level_label(raw),
-            description: None,
-            is_default: default_hint.map(|def| def.eq_ignore_ascii_case(raw)),
-        });
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawEffortObject {
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    supported: Option<bool>,
+    #[serde(alias = "reasoning_effort", deserialize_with = "non_empty_trimmed")]
+    reasoning_effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    value: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    effort: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    level: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    label: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(alias = "display_name", deserialize_with = "non_empty_trimmed")]
+    display_name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    #[serde(alias = "is_default", deserialize_with = "lenient_opt_bool")]
+    is_default: Option<bool>,
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    default: Option<bool>,
+}
+
+impl RawEffortObject {
+    fn resolve_value(&self) -> Option<&str> {
+        self.reasoning_effort
+            .as_deref()
+            .or(self.value.as_deref())
+            .or(self.id.as_deref())
+            .or(self.effort.as_deref())
+            .or(self.level.as_deref())
     }
 
-    let obj = item.as_object()?;
+    fn into_choice(self, value: String, default_hint: Option<&str>) -> ModelOptionChoice {
+        let label = self
+            .label
+            .or(self.name)
+            .or(self.display_name)
+            .unwrap_or_else(|| format_thought_level_label(&value));
 
-    if obj.get("supported").and_then(Value::as_bool) == Some(false) {
+        let is_default = self
+            .is_default
+            .or(self.default)
+            .or_else(|| default_hint.map(|def| def.eq_ignore_ascii_case(&value)));
+
+        ModelOptionChoice {
+            value,
+            label,
+            description: self.description,
+            is_default,
+        }
+    }
+}
+
+fn simple_effort_choice(value: &str, default_hint: Option<&str>) -> ModelOptionChoice {
+    ModelOptionChoice {
+        value: value.to_string(),
+        label: format_thought_level_label(value),
+        description: None,
+        is_default: default_hint.map(|def| def.eq_ignore_ascii_case(value)),
+    }
+}
+
+fn parse_effort_array_item(item: &Value, default_hint: Option<&str>) -> Option<ModelOptionChoice> {
+    if let Some(raw) = item.as_str().map(str::trim).filter(|val| !val.is_empty()) {
+        return Some(simple_effort_choice(raw, default_hint));
+    }
+
+    let raw = parse_value_ref::<RawEffortObject>(item)?;
+
+    if raw.supported == Some(false) {
         return None;
     }
 
-    let raw_value = extract_str_ref_any(
-        obj,
-        &[
-            "reasoningEffort",
-            "reasoning_effort",
-            "value",
-            "id",
-            "effort",
-            "level",
-        ],
-    )?;
-    let label = extract_str_any(obj, &["label", "name", "displayName", "display_name"])
-        .unwrap_or_else(|| format_thought_level_label(raw_value));
-    let description = extract_str_any(obj, &["description"]);
-
-    let is_default = obj
-        .get("isDefault")
-        .or_else(|| obj.get("is_default"))
-        .or_else(|| obj.get("default"))
-        .and_then(Value::as_bool)
-        .or_else(|| default_hint.map(|def| def.eq_ignore_ascii_case(raw_value)));
-
-    Some(ModelOptionChoice {
-        value: raw_value.to_string(),
-        label,
-        description,
-        is_default,
-    })
+    let value = raw.resolve_value()?.to_string();
+    Some(raw.into_choice(value, default_hint))
 }
 
 fn parse_effort_map_entry(
@@ -245,23 +294,13 @@ fn parse_effort_map_entry(
     }
 
     match entry_val {
-        Value::Bool(true) => Some(ModelOptionChoice {
-            value: trimmed_key.to_string(),
-            label: format_thought_level_label(trimmed_key),
-            description: None,
-            is_default: default_hint.map(|def| def.eq_ignore_ascii_case(trimmed_key)),
-        }),
+        Value::Bool(true) => Some(simple_effort_choice(trimmed_key, default_hint)),
         Value::Bool(false) => None,
         Value::Null => {
             // DSH / YAML-style `off: null` marks "off" as supported without a payload override.
             trimmed_key
                 .eq_ignore_ascii_case("off")
-                .then(|| ModelOptionChoice {
-                    value: trimmed_key.to_string(),
-                    label: format_thought_level_label(trimmed_key),
-                    description: None,
-                    is_default: default_hint.map(|def| def.eq_ignore_ascii_case(trimmed_key)),
-                })
+                .then(|| simple_effort_choice(trimmed_key, default_hint))
         }
         Value::String(val) => {
             let trimmed_val = val.trim();
@@ -272,39 +311,19 @@ fn parse_effort_map_entry(
                 trimmed_val
             };
 
-            Some(ModelOptionChoice {
-                value: chosen.to_string(),
-                label: format_thought_level_label(chosen),
-                description: None,
-                is_default: default_hint.map(|def| {
-                    def.eq_ignore_ascii_case(chosen) || def.eq_ignore_ascii_case(trimmed_key)
-                }),
-            })
+            let mut choice = simple_effort_choice(chosen, default_hint);
+            choice.is_default = default_hint.map(|def| {
+                def.eq_ignore_ascii_case(chosen) || def.eq_ignore_ascii_case(trimmed_key)
+            });
+
+            Some(choice)
         }
         Value::Object(nested) => {
-            let supported = nested.get("supported").and_then(Value::as_bool);
-
-            if supported != Some(true) {
+            let raw = parse_map_ref::<RawEffortObject>(nested)?;
+            if raw.supported != Some(true) {
                 return None;
             }
-
-            let label = extract_str_any(nested, &["label", "name", "displayName", "display_name"])
-                .unwrap_or_else(|| format_thought_level_label(trimmed_key));
-            let description = extract_str_any(nested, &["description"]);
-
-            let is_default = nested
-                .get("isDefault")
-                .or_else(|| nested.get("is_default"))
-                .or_else(|| nested.get("default"))
-                .and_then(Value::as_bool)
-                .or_else(|| default_hint.map(|def| def.eq_ignore_ascii_case(trimmed_key)));
-
-            Some(ModelOptionChoice {
-                value: trimmed_key.to_string(),
-                label,
-                description,
-                is_default,
-            })
+            Some(raw.into_choice(trimmed_key.to_string(), default_hint))
         }
         _ => None,
     }
@@ -342,99 +361,152 @@ fn dedupe_and_sort_effort_choices(
     indexed.into_iter().map(|(_, choice)| choice).collect()
 }
 
-pub(crate) fn extract_model_name(obj: &Map<String, Value>, fallback_slug: &str) -> String {
-    extract_str_ref_any(obj, &["displayName", "display_name", "name"])
-        .unwrap_or(fallback_slug)
-        .to_string()
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawChatCapability {
+    #[serde(deserialize_with = "lenient_bool")]
+    chat: bool,
 }
 
-pub(crate) fn extract_model_description(obj: &Map<String, Value>) -> Option<String> {
-    extract_str_any(obj, &["description"])
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawModelEntry {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) model: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) value: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) name: Option<String>,
+    #[serde(alias = "display_name", deserialize_with = "non_empty_trimmed")]
+    pub(crate) display_name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) description: Option<String>,
+    #[serde(alias = "is_default", deserialize_with = "lenient_opt_bool")]
+    pub(crate) is_default: Option<bool>,
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    pub(crate) is_recommended: Option<bool>,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub(crate) is_internal: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub(crate) hidden: bool,
+    #[serde(rename = "type", deserialize_with = "non_empty_trimmed")]
+    pub(crate) model_type: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) mode: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    capabilities: RawChatCapability,
+    #[serde(deserialize_with = "default_on_error")]
+    supported_generation_methods: Option<Vec<Value>>,
 }
 
-pub(crate) fn extract_model_is_default(obj: &Map<String, Value>) -> Option<bool> {
-    obj.get("isDefault")
-        .or_else(|| obj.get("is_default"))
-        .or_else(|| obj.get("isRecommended"))
-        .and_then(Value::as_bool)
-        .filter(|flag| *flag)
-}
-
-/// Filters out obvious non-chat utility models (embeddings, speech, image, moderation, rerank)
-/// returned by generic OpenAI-compatible `/models` endpoints.
-pub(crate) fn is_non_chat_openai_model(slug: &str, obj: &Map<String, Value>) -> bool {
-    if obj.get("hidden").and_then(Value::as_bool) == Some(true) {
-        return true;
+impl RawModelEntry {
+    pub(crate) fn display_name_or_name(&self, fallback_slug: &str) -> String {
+        self.display_name
+            .clone()
+            .or_else(|| self.name.clone())
+            .unwrap_or_else(|| fallback_slug.to_string())
     }
 
-    if let Some(model_type) = extract_str_ref_any(obj, &["type", "mode"]) {
-        let lower_type = model_type.to_ascii_lowercase();
-
-        if matches!(lower_type.as_str(), "chat" | "responses") {
-            return false;
+    pub(crate) fn supports_gemini_generate_content(&self) -> bool {
+        match self.supported_generation_methods.as_deref() {
+            Some(methods) if !methods.is_empty() => methods.iter().any(|method| {
+                method
+                    .as_str()
+                    .is_some_and(|val| val.eq_ignore_ascii_case("generateContent"))
+            }),
+            _ => true,
         }
-        if matches!(
-            lower_type.as_str(),
-            "embedding"
-                | "embeddings"
-                | "audio"
-                | "image"
-                | "moderation"
-                | "rerank"
-                | "tts"
-                | "stt"
-        ) {
+    }
+
+    /// Filters out obvious non-chat utility models (embeddings, speech, image, moderation, rerank)
+    /// returned by generic OpenAI-compatible `/models` endpoints.
+    pub(crate) fn is_non_chat_openai(&self, slug: &str) -> bool {
+        if self.hidden {
             return true;
         }
+
+        if let Some(model_type) = self.model_type.as_deref().or(self.mode.as_deref()) {
+            let lower_type = model_type.to_ascii_lowercase();
+
+            if matches!(lower_type.as_str(), "chat" | "responses") {
+                return false;
+            }
+            if matches!(
+                lower_type.as_str(),
+                "embedding"
+                    | "embeddings"
+                    | "audio"
+                    | "image"
+                    | "moderation"
+                    | "rerank"
+                    | "tts"
+                    | "stt"
+            ) {
+                return true;
+            }
+        }
+
+        if self.capabilities.chat {
+            return false;
+        }
+
+        // Compare against the bare model id segment (after any vendor prefix like `openai/`).
+        let bare = slug
+            .rsplit_once('/')
+            .map(|(_, tail)| tail)
+            .unwrap_or(slug)
+            .to_ascii_lowercase();
+
+        const NON_CHAT_PREFIXES: &[&str] = &[
+            "text-embedding",
+            "embedding-",
+            "whisper",
+            "tts-",
+            "dall-e",
+            "gpt-image",
+            "imagen-",
+            "omni-moderation",
+            "text-moderation",
+            "babbage-",
+            "davinci-",
+            "rerank",
+            "bge-",
+            "sora-",
+            "gpt-realtime",
+        ];
+
+        if NON_CHAT_PREFIXES
+            .iter()
+            .any(|prefix| bare.starts_with(prefix))
+        {
+            return true;
+        }
+
+        bare.contains("-embedding")
+            || bare.contains("embedding-")
+            || bare.ends_with("-tts")
+            || bare.ends_with("-transcribe")
+            || bare.contains("-transcribe-")
     }
 
-    if obj
-        .get("capabilities")
-        .and_then(Value::as_object)
-        .and_then(|caps| caps.get("chat"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        return false;
+    pub(crate) fn into_discovered(
+        self,
+        slug: String,
+        name: String,
+        raw_obj: &Map<String, Value>,
+    ) -> DiscoveredProviderModel {
+        let is_default = self.is_default.or(self.is_recommended).filter(|&flag| flag);
+
+        DiscoveredProviderModel {
+            slug,
+            name,
+            description: self.description,
+            is_default,
+            options: extract_strict_thought_options(raw_obj),
+        }
     }
-
-    // Compare against the bare model id segment (after any vendor prefix like `openai/`).
-    let bare = slug
-        .rsplit_once('/')
-        .map(|(_, tail)| tail)
-        .unwrap_or(slug)
-        .to_ascii_lowercase();
-
-    const NON_CHAT_PREFIXES: &[&str] = &[
-        "text-embedding",
-        "embedding-",
-        "whisper",
-        "tts-",
-        "dall-e",
-        "gpt-image",
-        "imagen-",
-        "omni-moderation",
-        "text-moderation",
-        "babbage-",
-        "davinci-",
-        "rerank",
-        "bge-",
-        "sora-",
-        "gpt-realtime",
-    ];
-
-    if NON_CHAT_PREFIXES
-        .iter()
-        .any(|prefix| bare.starts_with(prefix))
-    {
-        return true;
-    }
-
-    bare.contains("-embedding")
-        || bare.contains("embedding-")
-        || bare.ends_with("-tts")
-        || bare.ends_with("-transcribe")
-        || bare.contains("-transcribe-")
 }
 
 fn last_non_empty_path_segment(url: &Url) -> Option<&str> {

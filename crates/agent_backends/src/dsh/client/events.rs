@@ -10,6 +10,10 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction_async;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_u64, lenient_u64, non_empty_trimmed, parse_map_ref,
+    parse_value_ref,
+};
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
@@ -18,6 +22,7 @@ use nmd_protocol::chat::{
     SubagentStatus, ToolCallStatus,
 };
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -462,14 +467,9 @@ pub(super) fn apply_follow_snapshot(
             for entry in records {
                 if let Some(event) = entry.get("event")
                     && event.get("type").and_then(Value::as_str) == Some("tool/call")
-                    && let Some(data) = event.get("data").and_then(Value::as_object)
-                    && let (Some(cid), Some(name)) = (
-                        data.get("callId").and_then(Value::as_str),
-                        data.get("name").and_then(Value::as_str),
-                    )
+                    && let Some(parsed) = parse_dsh_tool_call_data(event.get("data"))
                 {
-                    let raw_args = data.get("arguments").and_then(Value::as_str).unwrap_or("");
-                    guard.cache_tool_call(normalize_dsh_tool_call(cid, name, raw_args));
+                    guard.cache_tool_call(parsed);
                 }
             }
         }
@@ -605,6 +605,98 @@ pub(super) fn extract_dsh_session_id(response: &Value, method: &str) -> Result<S
         .ok_or_else(|| ChatError::internal(format!("DSH {method} missing sessionId")))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshAttemptMetaDto {
+    attempt_id: Option<String>,
+    started_after_seq: Option<i64>,
+    turn: Option<i64>,
+    step: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshStreamChunkDeltaDto {
+    #[serde(rename = "type")]
+    chunk_type: Option<String>,
+    text: Option<String>,
+    arguments_delta: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshStreamEndOutcomeDto {
+    kind: Option<String>,
+    event_type: Option<String>,
+    seq: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshStreamFrameDto {
+    #[serde(rename = "type")]
+    frame_type: Option<String>,
+    #[serde(flatten)]
+    meta: DshAttemptMetaDto,
+    #[serde(deserialize_with = "default_on_error")]
+    chunk: Option<DshStreamChunkDeltaDto>,
+    #[serde(deserialize_with = "default_on_error")]
+    outcome: Option<DshStreamEndOutcomeDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshToolCallDataDto {
+    call_id: Option<String>,
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshJobEventDto {
+    job_id: Option<String>,
+    status: Option<String>,
+    label: Option<String>,
+    #[serde(deserialize_with = "lenient_u64")]
+    started_at: u64,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    finished_at: Option<u64>,
+    detail: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshCompactionEventDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    summary: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DshErrorFieldDto {
+    Object {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    Text(String),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshTurnEndReasonDto {
+    kind: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    error: Option<DshErrorFieldDto>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct ActiveDshStreamAttempt {
     attempt_id: Option<String>,
@@ -657,16 +749,13 @@ impl DshAssistantStreamTracker {
             }
         }
 
+        let meta = parse_map_ref::<DshAttemptMetaDto>(active_attempt).unwrap_or_default();
+
         self.active_attempt = Some(ActiveDshStreamAttempt {
-            attempt_id: active_attempt
-                .get("attemptId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            started_after_seq: active_attempt
-                .get("startedAfterSeq")
-                .and_then(Value::as_i64),
-            turn: active_attempt.get("turn").and_then(Value::as_i64),
-            step: active_attempt.get("step").and_then(Value::as_i64),
+            attempt_id: meta.attempt_id,
+            started_after_seq: meta.started_after_seq,
+            turn: meta.turn,
+            step: meta.step,
             coverage,
         });
     }
@@ -675,33 +764,28 @@ impl DshAssistantStreamTracker {
         &mut self,
         frame: &Map<String, Value>,
     ) -> Option<TranscriptEvent> {
-        let frame_attempt_id = frame
-            .get("attemptId")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let dto: DshStreamFrameDto = parse_map_ref(frame)?;
+        let frame_attempt_id = dto.meta.attempt_id;
 
-        match frame.get("type").and_then(Value::as_str) {
+        match dto.frame_type.as_deref() {
             Some("start") => {
                 self.active_attempt = Some(ActiveDshStreamAttempt {
                     attempt_id: frame_attempt_id,
-                    started_after_seq: frame.get("startedAfterSeq").and_then(Value::as_i64),
-                    turn: frame.get("turn").and_then(Value::as_i64),
-                    step: frame.get("step").and_then(Value::as_i64),
+                    started_after_seq: dto.meta.started_after_seq,
+                    turn: dto.meta.turn,
+                    step: dto.meta.step,
                     coverage: StreamedMessageCoverage::default(),
                 });
 
                 None
             }
             Some("chunk") => {
-                let chunk = frame.get("chunk").and_then(Value::as_object)?;
-                let delta = chunk
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|val| !val.is_empty())?;
+                let chunk = dto.chunk?;
+                let delta = chunk.text.filter(|val| !val.is_empty())?;
 
-                let event = match chunk.get("type").and_then(Value::as_str) {
-                    Some("text-delta") => TranscriptEvent::AssistantTextDelta(delta.to_string()),
-                    Some("reasoning-delta") => TranscriptEvent::ThoughtTextDelta(delta.to_string()),
+                let event = match chunk.chunk_type.as_deref() {
+                    Some("text-delta") => TranscriptEvent::AssistantTextDelta(delta),
+                    Some("reasoning-delta") => TranscriptEvent::ThoughtTextDelta(delta),
                     _ => return None,
                 };
 
@@ -739,10 +823,10 @@ impl DshAssistantStreamTracker {
                     _ => None,
                 };
 
-                if let Some(outcome) = frame.get("outcome").and_then(Value::as_object)
-                    && outcome.get("kind").and_then(Value::as_str) == Some("committed")
-                    && outcome.get("eventType").and_then(Value::as_str) == Some("assistant/message")
-                    && let Some(seq) = outcome.get("seq").and_then(Value::as_i64)
+                if let Some(outcome) = dto.outcome
+                    && outcome.kind.as_deref() == Some("committed")
+                    && outcome.event_type.as_deref() == Some("assistant/message")
+                    && let Some(seq) = outcome.seq
                     && let Some(attempt) = ended
                     && attempt.coverage.any()
                 {
@@ -926,11 +1010,15 @@ pub(super) fn dsh_assistant_message_events(
 }
 
 pub(super) fn parse_dsh_tool_call_data(data: Option<&Value>) -> Option<ParsedDshToolCall> {
-    let obj = data?.as_object()?;
-    let call_id = obj.get("callId").and_then(Value::as_str)?;
-    let name = obj.get("name").and_then(Value::as_str)?;
-    let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-    Some(normalize_dsh_tool_call(call_id, name, raw_args))
+    let dto = data.and_then(parse_value_ref::<DshToolCallDataDto>)?;
+    let call_id = dto.call_id?;
+    let name = dto.name?;
+
+    Some(normalize_dsh_tool_call(
+        &call_id,
+        &name,
+        dto.arguments.as_deref().unwrap_or(""),
+    ))
 }
 
 pub(super) fn dsh_tool_call_started_event(parsed: ParsedDshToolCall) -> TranscriptEvent {
@@ -979,26 +1067,16 @@ pub(super) fn handle_assistant_stream_frame(
 
     // Mirror DSH's `isTokenDelta` for `tool-call-delta` frames so tool-only steps record
     // first-token timing accurately for TTFT and fallback decode duration.
-    if frame.get("type").and_then(Value::as_str) == Some("chunk")
-        && let Some(chunk) = frame.get("chunk").and_then(Value::as_object)
-        && chunk.get("type").and_then(Value::as_str) == Some("tool-call-delta")
-    {
-        let delta = chunk
-            .get("argumentsDelta")
-            .and_then(Value::as_str)
+    if let Some(dto) = parse_map_ref::<DshStreamFrameDto>(frame)
+        && dto.frame_type.as_deref() == Some("chunk")
+        && let Some(chunk) = dto.chunk
+        && chunk.chunk_type.as_deref() == Some("tool-call-delta")
+        && let Some(delta) = chunk
+            .arguments_delta
             .filter(|val| !val.is_empty())
-            .or_else(|| {
-                chunk
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|val| !val.is_empty())
-            });
-
-        if let Some(delta) = delta {
-            let _ = events_tx.send(ClientEvent::ToolInputDelta {
-                delta: delta.to_string(),
-            });
-        }
+            .or_else(|| chunk.name.filter(|val| !val.is_empty()))
+    {
+        let _ = events_tx.send(ClientEvent::ToolInputDelta { delta });
     }
 }
 
@@ -1101,16 +1179,13 @@ pub(super) fn handle_session_event(
             }
         }
         "job/registered" | "job/settled" => {
-            if let Some(obj) = data.and_then(Value::as_object)
-                && let Some(job_id) = obj
-                    .get("jobId")
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.trim().is_empty())
+            if let Some(dto) = data.and_then(parse_value_ref::<DshJobEventDto>)
+                && let Some(job_id) = dto.job_id.filter(|v| !v.trim().is_empty())
             {
                 let status = if event_type == "job/registered" {
                     BackgroundTaskStatus::Running
                 } else {
-                    match obj.get("status").and_then(Value::as_str) {
+                    match dto.status.as_deref() {
                         Some("completed") => BackgroundTaskStatus::Completed,
                         Some("killed") => BackgroundTaskStatus::Stopped,
                         Some("failed") => BackgroundTaskStatus::Failed,
@@ -1120,28 +1195,22 @@ pub(super) fn handle_session_event(
 
                 let is_active = status == BackgroundTaskStatus::Running;
 
+                let (summary, error) = if status == BackgroundTaskStatus::Failed {
+                    (None, dto.detail)
+                } else {
+                    (dto.detail, None)
+                };
+
                 let task = BackgroundTask {
                     task_id: BackgroundTaskId::from(job_id),
                     group_id: "default".to_string(),
                     task_type: BackgroundTaskType::Command,
-                    label: obj
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Background job")
-                        .to_string(),
+                    label: dto.label.unwrap_or_else(|| "Background job".to_string()),
                     status,
-                    started_at_ms: obj.get("startedAt").and_then(Value::as_u64).unwrap_or(0),
-                    settled_at_ms: obj.get("finishedAt").and_then(Value::as_u64),
-                    summary: obj
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .filter(|_| status != BackgroundTaskStatus::Failed)
-                        .map(str::to_string),
-                    error: obj
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .filter(|_| status == BackgroundTaskStatus::Failed)
-                        .map(str::to_string),
+                    started_at_ms: dto.started_at,
+                    settled_at_ms: dto.finished_at,
+                    summary,
+                    error,
                     can_stop: Some(is_active),
                     has_output: Some(true),
                     ..BackgroundTask::default()
@@ -1154,28 +1223,19 @@ pub(super) fn handle_session_event(
         | "session/compacted"
         | "compaction/completed"
         | "compaction" => {
-            let status_completed = data
-                .and_then(|d| d.get("status"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .is_none_or(|status| {
-                    matches!(
-                        status.to_ascii_lowercase().as_str(),
-                        "completed" | "done" | "finished" | "succeeded" | "ok"
-                    )
-                });
+            let dto = data
+                .and_then(parse_value_ref::<DshCompactionEventDto>)
+                .unwrap_or_default();
+
+            let status_completed = dto.status.as_deref().is_none_or(|status| {
+                matches!(
+                    status.to_ascii_lowercase().as_str(),
+                    "completed" | "done" | "finished" | "succeeded" | "ok"
+                )
+            });
 
             if status_completed {
-                let message = data
-                    .and_then(|d| {
-                        d.get("message")
-                            .or_else(|| d.get("summary"))
-                            .or_else(|| d.get("text"))
-                    })
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|val| !val.is_empty())
-                    .map(str::to_string);
+                let message = dto.message.or(dto.summary).or(dto.text);
                 let _ = events_tx.send(ClientEvent::ContextCompacted { message });
             }
         }
@@ -1199,10 +1259,10 @@ pub(super) fn map_turn_end_reason(
     reason: Option<&Value>,
     usage: Option<ContextUsage>,
 ) -> Result<PromptOutcome, ChatError> {
-    let kind = reason
-        .and_then(|r| r.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("completed");
+    let dto = reason
+        .and_then(parse_value_ref::<DshTurnEndReasonDto>)
+        .unwrap_or_default();
+    let kind = dto.kind.as_deref().unwrap_or("completed");
 
     match kind {
         "completed" | "forked" | "blocked" => Ok(PromptOutcome {
@@ -1218,17 +1278,16 @@ pub(super) fn map_turn_end_reason(
             usage,
         }),
         "error" => {
-            let msg = reason
-                .and_then(|r| r.get("error"))
-                .and_then(|e| {
-                    e.get("message")
-                        .and_then(Value::as_str)
-                        .or_else(|| e.as_str())
+            let msg = dto
+                .error
+                .and_then(|err| match err {
+                    DshErrorFieldDto::Object { message } => message,
+                    DshErrorFieldDto::Text(text) => Some(text),
                 })
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("DeepSeek Harness turn failed");
+                .unwrap_or_else(|| "DeepSeek Harness turn failed".to_string());
 
-            if is_dsh_auth_error(msg) {
+            if is_dsh_auth_error(&msg) {
                 Err(ChatError::auth_required(msg))
             } else {
                 Err(ChatError::internal(msg))

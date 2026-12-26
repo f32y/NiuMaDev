@@ -20,13 +20,17 @@ use nmd_agent_core::agent_client::{
     normalize_chat_title,
 };
 use nmd_agent_core::drivers::is_elevated_permission_mode;
-use nmd_agent_core::normalize_common::{json_u64, normalize_plan_steps};
-use nmd_agent_core::time::parse_timestamp_ms;
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_u64, lenient_timestamp_ms, lossy_vec, non_empty_trimmed,
+    parse_map_ref, parse_value_ref,
+};
+use nmd_agent_core::normalize_common::normalize_plan_steps;
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
     ContextUsage, PlanStep, PlanStepStatus, SlashCommand,
 };
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::{Map, Number, Value};
 
 use self::artifacts::normalize_artifact_update;
 use self::tools::{normalize_tool_call_started_with_meta, normalize_tool_call_update_with_meta};
@@ -184,15 +188,144 @@ pub fn normalize_session_setup_config(
     normalized
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpCompactionUpdateDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    message: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    summary: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    text: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    state: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpSessionInfoUpdateDto {
+    title: Option<String>,
+    #[serde(deserialize_with = "lenient_timestamp_ms")]
+    updated_at: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpCommandInputDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    hint: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpCommandEntryDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    input: Option<AcpCommandInputDto>,
+    #[serde(alias = "argument_hint", deserialize_with = "non_empty_trimmed")]
+    argument_hint: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AcpConfigValueDto {
+    String(String),
+    Bool(bool),
+    Number(Number),
+}
+
+impl AcpConfigValueDto {
+    fn into_string(self) -> String {
+        match self {
+            Self::String(s) => s,
+            Self::Bool(b) => b.to_string(),
+            Self::Number(n) => n.to_string(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpSelectEntryDto {
+    #[serde(deserialize_with = "lossy_vec")]
+    options: Vec<AcpSelectEntryDto>,
+    value: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpConfigOptionDto {
+    id: Option<String>,
+    name: Option<String>,
+    category: Option<String>,
+    description: Option<String>,
+    #[serde(rename = "type")]
+    option_type: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    current_value: Option<AcpConfigValueDto>,
+    #[serde(deserialize_with = "lossy_vec")]
+    options: Vec<AcpSelectEntryDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpPromptUsageDto {
+    #[serde(alias = "input_tokens", deserialize_with = "lenient_opt_u64")]
+    input_tokens: Option<u64>,
+    #[serde(alias = "output_tokens", deserialize_with = "lenient_opt_u64")]
+    output_tokens: Option<u64>,
+    #[serde(alias = "thought_tokens", deserialize_with = "lenient_opt_u64")]
+    thought_tokens: Option<u64>,
+    #[serde(alias = "cached_read_tokens", deserialize_with = "lenient_opt_u64")]
+    cached_read_tokens: Option<u64>,
+    #[serde(alias = "cached_write_tokens", deserialize_with = "lenient_opt_u64")]
+    cached_write_tokens: Option<u64>,
+    #[serde(alias = "total_tokens", deserialize_with = "lenient_opt_u64")]
+    total_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AcpUsageUpdateDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    used: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    used_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    size: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    window_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpResourceBodyDto {
+    text: Option<String>,
+    uri: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AcpContentBlockDto {
+    #[serde(rename = "type")]
+    block_type: Option<String>,
+    text: Option<String>,
+    name: Option<String>,
+    uri: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    resource: Option<AcpResourceBodyDto>,
+}
+
 fn extract_compaction_message(update: &Map<String, Value>) -> Option<String> {
-    update
-        .get("message")
-        .or_else(|| update.get("summary"))
-        .or_else(|| update.get("text"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    parse_map_ref::<AcpCompactionUpdateDto>(update)
+        .and_then(|dto| dto.message.or(dto.summary).or(dto.text))
         .or_else(|| {
             let content = extract_content_block_text(update.get("content"));
             let trimmed = content.trim();
@@ -201,12 +334,8 @@ fn extract_compaction_message(update: &Map<String, Value>) -> Option<String> {
 }
 
 fn is_compaction_update_completed(update: &Map<String, Value>) -> bool {
-    let Some(status) = update
-        .get("status")
-        .or_else(|| update.get("state"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
+    let Some(status) =
+        parse_map_ref::<AcpCompactionUpdateDto>(update).and_then(|dto| dto.status.or(dto.state))
     else {
         return true;
     };
@@ -218,21 +347,21 @@ fn is_compaction_update_completed(update: &Map<String, Value>) -> bool {
 }
 
 fn normalize_session_info_update(update: &Map<String, Value>) -> Option<ClientEvent> {
-    let title = update
-        .get("title")
-        .and_then(Value::as_str)
+    let dto: AcpSessionInfoUpdateDto = parse_map_ref(update)?;
+
+    let title = dto
+        .title
+        .as_deref()
         .map(normalize_chat_title)
         .filter(|val| !val.is_empty());
 
-    let updated_at_ms = update.get("updatedAt").and_then(parse_timestamp_ms);
-
-    if title.is_none() && updated_at_ms.is_none() {
+    if title.is_none() && dto.updated_at.is_none() {
         return None;
     }
 
     Some(ClientEvent::SessionInfoUpdated {
         title,
-        updated_at_ms,
+        updated_at_ms: dto.updated_at,
     })
 }
 
@@ -317,38 +446,24 @@ fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {
 
     entries
         .iter()
+        .filter_map(parse_value_ref::<AcpCommandEntryDto>)
         .filter_map(|entry| {
-            let obj = entry.as_object()?;
-
-            let name = obj
-                .get("name")?
-                .as_str()?
-                .trim()
-                .trim_start_matches('/')
-                .trim();
+            let raw_name = entry.name?;
+            let name = raw_name.trim_start_matches('/').trim();
 
             if name.is_empty() {
                 return None;
             }
 
-            let description = obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
+            let argument_hint = entry
+                .input
+                .and_then(|input| input.hint)
+                .or(entry.argument_hint);
 
-            let argument_hint = obj
-                .get("input")
-                .and_then(|input| input.get("hint"))
-                .or_else(|| obj.get("argumentHint"))
-                .or_else(|| obj.get("argument_hint"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            Some(SlashCommand::command(name, description).with_argument_hint(argument_hint))
+            Some(
+                SlashCommand::command(name, entry.description.unwrap_or_default())
+                    .with_argument_hint(argument_hint),
+            )
         })
         .collect()
 }
@@ -358,112 +473,76 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
         return Vec::new();
     };
 
-    let mut result = Vec::new();
+    entries
+        .iter()
+        .filter_map(parse_value_ref::<AcpConfigOptionDto>)
+        .filter_map(|dto| {
+            let id = dto.id.filter(|val| !val.is_empty())?;
+            let name = dto
+                .name
+                .filter(|val| !val.is_empty())
+                .unwrap_or_else(|| id.clone());
 
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(id) = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|val| !val.is_empty())
-        else {
-            continue;
-        };
+            let option_type = match dto.option_type.as_deref() {
+                Some("boolean") => ChatConfigOptionType::Boolean,
+                _ => ChatConfigOptionType::Select,
+            };
 
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|val| !val.is_empty())
-            .unwrap_or(id)
-            .to_string();
+            let current_value = dto
+                .current_value
+                .map(AcpConfigValueDto::into_string)
+                .unwrap_or_default();
 
-        let category = obj
-            .get("category")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let description = obj
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+            let mut choices = Vec::new();
 
-        let option_type = match obj.get("type").and_then(Value::as_str) {
-            Some("boolean") => ChatConfigOptionType::Boolean,
-            _ => ChatConfigOptionType::Select,
-        };
-
-        let current_value = match obj.get("currentValue") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Bool(b)) => b.to_string(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        };
-
-        let mut choices = Vec::new();
-
-        if let Some(raw_options) = obj.get("options").and_then(Value::as_array) {
-            for choice in raw_options {
+            for choice in dto.options {
                 collect_select_options(choice, &mut choices);
             }
-        }
 
-        let option_category = ChatConfigOptionCategory::infer(id, category.as_deref());
+            let option_category = ChatConfigOptionCategory::infer(&id, dto.category.as_deref());
 
-        if option_category == ChatConfigOptionCategory::Mode {
-            for choice in &mut choices {
-                choice.is_elevated_permission =
-                    is_elevated_permission_mode(&choice.value, Some(&choice.name));
+            if option_category == ChatConfigOptionCategory::Mode {
+                for choice in &mut choices {
+                    choice.is_elevated_permission =
+                        is_elevated_permission_mode(&choice.value, Some(&choice.name));
+                }
             }
-        }
 
-        result.push(ChatConfigOption {
-            id: id.to_string(),
-            name,
-            option_category,
-            category,
-            description,
-            option_type,
-            current_value,
-            options: choices,
-        });
-    }
-
-    result
+            Some(ChatConfigOption {
+                id,
+                name,
+                option_category,
+                category: dto.category,
+                description: dto.description,
+                option_type,
+                current_value,
+                options: choices,
+            })
+        })
+        .collect()
 }
 
-fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
-    let Some(obj) = entry.as_object() else {
-        return;
-    };
-    if let Some(grouped) = obj.get("options").and_then(Value::as_array) {
-        for nested in grouped {
+fn collect_select_options(entry: AcpSelectEntryDto, out: &mut Vec<ConfigSelectOption>) {
+    if !entry.options.is_empty() {
+        for nested in entry.options {
             collect_select_options(nested, out);
         }
         return;
     }
-    let Some(value) = obj
-        .get("value")
-        .and_then(Value::as_str)
-        .filter(|val| !val.is_empty())
-    else {
+
+    let Some(value) = entry.value.filter(|val| !val.is_empty()) else {
         return;
     };
 
-    let name = obj
-        .get("name")
-        .and_then(Value::as_str)
+    let name = entry
+        .name
         .filter(|val| !val.is_empty())
-        .unwrap_or(value)
-        .to_string();
+        .unwrap_or_else(|| value.clone());
 
     out.push(ConfigSelectOption {
-        value: value.to_string(),
+        value,
         name,
-        description: obj
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        description: entry.description,
         is_custom: None,
         is_favorite: None,
         is_elevated_permission: false,
@@ -474,24 +553,13 @@ fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
 /// handling agents where `inputTokens` either includes or excludes cached tokens by cross-checking
 /// `totalTokens`.
 pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetricsSample> {
-    let obj = usage.as_object()?;
-
-    let raw_input = json_u64(obj.get("inputTokens").or_else(|| obj.get("input_tokens")));
-    let raw_output = json_u64(obj.get("outputTokens").or_else(|| obj.get("output_tokens")));
-    let thought_tokens = json_u64(
-        obj.get("thoughtTokens")
-            .or_else(|| obj.get("thought_tokens")),
-    );
-
-    let cached_read = json_u64(
-        obj.get("cachedReadTokens")
-            .or_else(|| obj.get("cached_read_tokens")),
-    );
-    let cached_write = json_u64(
-        obj.get("cachedWriteTokens")
-            .or_else(|| obj.get("cached_write_tokens")),
-    );
-    let total_tokens = json_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
+    let dto: AcpPromptUsageDto = parse_value_ref(usage)?;
+    let raw_input = dto.input_tokens;
+    let raw_output = dto.output_tokens;
+    let thought_tokens = dto.thought_tokens;
+    let cached_read = dto.cached_read_tokens;
+    let cached_write = dto.cached_write_tokens;
+    let total_tokens = dto.total_tokens;
     let mut output_tokens = raw_output.or_else(|| thought_tokens.filter(|&val| val > 0));
 
     if let (Some(raw_out), Some(thought), Some(total), Some(raw_in)) =
@@ -551,39 +619,21 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
 }
 
 fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {
-    let used = update
-        .get("used")
-        .or_else(|| update.get("usedTokens"))
-        .and_then(Value::as_u64)?;
-    let window = update
-        .get("size")
-        .or_else(|| update.get("windowTokens"))
-        .and_then(Value::as_u64)?;
-
-    if window == 0 {
-        return None;
-    }
-
+    let dto: AcpUsageUpdateDto = parse_map_ref(update)?;
+    let used = dto.used.or(dto.used_tokens)?;
+    let window = dto.size.or(dto.window_tokens).filter(|&val| val > 0)?;
     Some(ContextUsage::new(used, window))
 }
 
 fn extract_content_block_text(block: Option<&Value>) -> String {
-    let Some(obj) = block.and_then(Value::as_object) else {
+    let Some(dto) = block.and_then(parse_value_ref::<AcpContentBlockDto>) else {
         return String::new();
     };
 
-    match obj.get("type").and_then(Value::as_str) {
-        Some("text") => obj
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+    match dto.block_type.as_deref() {
+        Some("text") => dto.text.unwrap_or_default(),
         Some("resource_link") => {
-            let label = obj
-                .get("name")
-                .or_else(|| obj.get("uri"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let label = dto.name.or(dto.uri).unwrap_or_default();
 
             if label.is_empty() {
                 String::new()
@@ -592,18 +642,15 @@ fn extract_content_block_text(block: Option<&Value>) -> String {
             }
         }
         Some("resource") => {
-            let Some(resource) = obj.get("resource").and_then(Value::as_object) else {
+            let Some(resource) = dto.resource else {
                 return String::new();
             };
-            if let Some(text) = resource.get("text").and_then(Value::as_str)
-                && !text.is_empty()
-            {
-                return text.to_string();
+            if let Some(text) = resource.text.filter(|val| !val.is_empty()) {
+                return text;
             }
 
             resource
-                .get("uri")
-                .and_then(Value::as_str)
+                .uri
                 .map(|uri| format!("[{uri}]"))
                 .unwrap_or_default()
         }

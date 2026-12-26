@@ -8,9 +8,12 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
+use nmd_agent_core::json_serde::{default_on_error, parse_map_ref, parse_value_ref};
 use nmd_agent_core::normalize_common::{ParsedMcpElicitation, parse_mcp_elicitation_request};
+use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport};
 use nmd_protocol::chat::SlashCommandType;
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -24,6 +27,92 @@ use crate::claude::normalize::{
     build_control_response_success, merge_claude_commands, parse_ask_user_question_prompt,
     parse_commands_list, parse_commands_list_with_kind,
 };
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ControlResponseFrameDto {
+    #[serde(rename = "type")]
+    msg_type: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    response: Option<ControlResponsePayloadDto>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ControlResponsePayloadDto {
+    request_id: Option<String>,
+    subtype: Option<String>,
+    error: Option<String>,
+    error_code: Option<String>,
+    model: Option<String>,
+    response: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CanUseToolRequestDto {
+    tool_name: Option<String>,
+    input: Option<Value>,
+    #[serde(alias = "toolUseID")]
+    tool_use_id: Option<String>,
+    permission_suggestions: Option<Value>,
+}
+
+/// Sends a single standalone Claude `control_request` over an ephemeral stdio transport and waits
+/// for the matching `control_response` frame.
+pub async fn send_ephemeral_control_request(
+    transport: &StdioLineTransport,
+    incoming_rx: &mut mpsc::Receiver<StdioIncoming>,
+    request_id: &str,
+    request_body: Value,
+) -> Result<Value, ChatError> {
+    let payload = json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": request_body,
+    });
+    let encoded = serde_json::to_string(&payload)?;
+    transport.write_line(&encoded).await?;
+
+    while let Some(frame) = incoming_rx.recv().await {
+        match frame {
+            StdioIncoming::Line(line) => {
+                let Ok(parsed) = serde_json::from_str::<ControlResponseFrameDto>(&line) else {
+                    continue;
+                };
+                if parsed.msg_type.as_deref() != Some("control_response") {
+                    continue;
+                }
+                let Some(resp) = parsed.response else {
+                    continue;
+                };
+                if resp.request_id.as_deref() != Some(request_id) {
+                    continue;
+                }
+                if resp.subtype.as_deref() == Some("error") {
+                    let msg = resp
+                        .error
+                        .as_deref()
+                        .unwrap_or("Claude control request failed");
+                    return Err(ChatError::internal(msg));
+                }
+
+                return Ok(resp.response.unwrap_or(Value::Null));
+            }
+            StdioIncoming::OversizedFrame { .. } => continue,
+            StdioIncoming::Closed { error } => {
+                let reason = error.unwrap_or_else(|| "EOF".to_string());
+                return Err(ChatError::not_ready(format!(
+                    "Claude control process exited before responding: {reason}"
+                )));
+            }
+        }
+    }
+
+    Err(ChatError::not_ready(
+        "Claude control stream closed before responding",
+    ))
+}
 
 pub(super) async fn send_claude_control_request(
     core: &Arc<Mutex<ClaudeClientCore>>,
@@ -73,37 +162,43 @@ pub(super) async fn send_claude_control_request(
 }
 
 pub(super) fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, message: &Value) {
-    let Some(resp) = message.get("response").and_then(Value::as_object) else {
+    let Some(frame) = parse_value_ref::<ControlResponseFrameDto>(message) else {
         return;
     };
-    let Some(request_id) = resp.get("request_id").and_then(Value::as_str) else {
+    if frame
+        .msg_type
+        .as_deref()
+        .is_some_and(|ty| ty != "control_response")
+    {
+        return;
+    }
+    let Some(resp) = frame.response else {
+        return;
+    };
+    let Some(request_id) = resp.request_id.as_deref() else {
         return;
     };
     let Some(waiter) = core.lock().pending_control_requests.remove(request_id) else {
         return;
     };
 
-    let subtype = resp.get("subtype").and_then(Value::as_str).unwrap_or("");
-
-    if subtype == "error" {
+    if resp.subtype.as_deref() == Some("error") {
         let err_msg = resp
-            .get("error")
-            .and_then(Value::as_str)
+            .error
+            .as_deref()
             .unwrap_or("Claude control request failed");
-        let error_code = resp.get("error_code").and_then(Value::as_str);
-        let resp_model = resp.get("model").and_then(Value::as_str);
 
         tracing::warn!(
             request_id,
             error = err_msg,
-            error_code = ?error_code,
-            model = ?resp_model,
+            error_code = ?resp.error_code.as_deref(),
+            model = ?resp.model.as_deref(),
             "Claude control_response returned error"
         );
 
         let _ = waiter.send(Err(ChatError::internal(err_msg)));
     } else {
-        let body = resp.get("response").cloned().unwrap_or(Value::Null);
+        let body = resp.response.unwrap_or(Value::Null);
 
         let init_commands = parse_commands_list(body.get("commands"));
         let init_skills =
@@ -181,21 +276,10 @@ pub(super) fn handle_can_use_tool_request(
     request_id: String,
     request_obj: &Map<String, Value>,
 ) {
-    let tool_name = request_obj
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .unwrap_or("tool");
-    let input = request_obj
-        .get("input")
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
-
-    let tool_use_id = request_obj
-        .get("tool_use_id")
-        .or_else(|| request_obj.get("toolUseID"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let dto = parse_map_ref::<CanUseToolRequestDto>(request_obj).unwrap_or_default();
+    let tool_name = dto.tool_name.as_deref().unwrap_or("tool");
+    let input = dto.input.unwrap_or_else(|| Value::Object(Map::new()));
+    let tool_use_id = dto.tool_use_id.unwrap_or_default();
 
     let attributed_subagent = core
         .lock()
@@ -245,7 +329,7 @@ pub(super) fn handle_can_use_tool_request(
 
     let mut prompt = build_claude_permission_prompt(tool_name, &input, request_obj, &tool_use_id);
     prompt.subagent_id = attributed_subagent;
-    let suggestions = request_obj.get("permission_suggestions").cloned();
+    let suggestions = dto.permission_suggestions;
     let core_ref = Arc::clone(core);
     let reply_id = request_id.clone();
 

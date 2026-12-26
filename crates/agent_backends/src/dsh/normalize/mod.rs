@@ -24,6 +24,10 @@ use nmd_agent_core::agent_client::{
     ClientEvent, PromptSubmission, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block,
 };
+use nmd_agent_core::json_serde::{
+    default_on_error, lenient_opt_f64, lenient_opt_u64, lenient_u64, non_empty_trimmed,
+    parse_value_ref,
+};
 use nmd_agent_core::normalize_common::{contains_any_ascii_ci, json_u64, normalize_plan_steps};
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
@@ -32,7 +36,8 @@ use nmd_protocol::chat::{
     ContextSegment, ContextUsage, ContextUsageScope, PlanStep, ScopedTokenUsage, SlashCommand,
     SlashCommandType, TokenUsageBreakdown,
 };
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 256 * 1024;
 const MAX_SERVER_NAME_LEN: usize = 32;
@@ -120,7 +125,7 @@ pub fn extract_dsh_assistant_usage_metrics(data: &Value) -> Option<TurnUsageMetr
 /// Extracts per-step usage and exact `decode_ms = event.time - firstTokenTime` from a durable DSH
 /// `assistant/message` event, mirroring DSH's `sessionStats` projection logic.
 pub fn extract_dsh_assistant_event_usage_metrics(
-    event: &serde_json::Map<String, Value>,
+    event: &Map<String, Value>,
 ) -> Option<TurnUsageMetricsSample> {
     let data = event.get("data")?;
     let mut sample = extract_dsh_assistant_usage_metrics(data)?;
@@ -190,10 +195,7 @@ pub fn extract_dsh_assistant_stream_first_token_time(stream: &[Value]) -> Option
     None
 }
 
-fn first_packed_run_token_time(
-    obj: &serde_json::Map<String, Value>,
-    fragments_key: &str,
-) -> Option<u64> {
+fn first_packed_run_token_time(obj: &Map<String, Value>, fragments_key: &str) -> Option<u64> {
     let fragments = obj.get(fragments_key).and_then(Value::as_array)?;
     let mut time = json_u64(obj.get("time0"))?;
     let dt = obj.get("dt").and_then(Value::as_array);
@@ -214,21 +216,137 @@ fn first_packed_run_token_time(
     None
 }
 
-fn json_nonneg_u64(value: Option<&Value>) -> Option<u64> {
-    json_u64(value).or_else(|| {
-        value
-            .and_then(Value::as_f64)
-            .filter(|val| val.is_finite() && *val >= 0.0)
-            .map(|val| val.round() as u64)
-    })
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshTokenUsageProjectionDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    uncached_input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_read_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_write_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    output_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshSessionStatsDto {
+    #[serde(deserialize_with = "lenient_u64")]
+    turns: u64,
+    #[serde(deserialize_with = "lenient_u64")]
+    steps: u64,
+    #[serde(deserialize_with = "lenient_u64")]
+    llm_ms: u64,
+    #[serde(deserialize_with = "lenient_u64")]
+    tool_ms: u64,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    decode_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    decode_ms: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshStepUsageDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    input_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    output_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_read_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    cache_write_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshContextBreakdownDto {
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    system_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    tools_tokens: Option<u64>,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    message_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshContextPressureDto {
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    projected_tokens: Option<f64>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    pressure_tokens: Option<f64>,
+    #[serde(deserialize_with = "lenient_opt_f64")]
+    context_window: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshCommandEntryDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    name: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    description: Option<String>,
+    #[serde(alias = "argument_hint", deserialize_with = "non_empty_trimmed")]
+    argument_hint: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DshSessionTitleFieldDto {
+    Text(String),
+    Object {
+        #[serde(default, deserialize_with = "non_empty_trimmed")]
+        title: Option<String>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshSessionTitleDto {
+    #[serde(deserialize_with = "default_on_error")]
+    session_title: Option<DshSessionTitleFieldDto>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    title: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DshJobOutputDto {
+    #[serde(deserialize_with = "lenient_u64")]
+    total: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DshJobViewDto {
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    id: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    detail: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    label: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    progress: Option<String>,
+    #[serde(deserialize_with = "lenient_u64")]
+    started_at: u64,
+    #[serde(deserialize_with = "lenient_opt_u64")]
+    finished_at: Option<u64>,
+    #[serde(deserialize_with = "default_on_error")]
+    output: Option<DshJobOutputDto>,
 }
 
 /// Normalizes DSH's whole-session `tokenUsage` projection into session cache totals.
 pub fn normalize_dsh_token_usage_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
-    let obj = raw.as_object()?;
-    let uncached_input = json_u64(obj.get("uncachedInputTokens"))?;
-    let cache_read = json_u64(obj.get("cacheReadTokens")).unwrap_or(0);
-    let cache_write = json_u64(obj.get("cacheWriteTokens")).unwrap_or(0);
+    let dto: DshTokenUsageProjectionDto = parse_value_ref(raw)?;
+    let uncached_input = dto.uncached_input_tokens?;
+    let cache_read = dto.cache_read_tokens.unwrap_or(0);
+    let cache_write = dto.cache_write_tokens.unwrap_or(0);
     let total_input_tokens = uncached_input
         .saturating_add(cache_read)
         .saturating_add(cache_write);
@@ -249,9 +367,9 @@ pub fn normalize_dsh_token_usage_projection(raw: &Value) -> Option<TurnUsageMetr
 
 /// Normalizes DSH's whole-session `sessionStats` projection into session decode totals.
 pub fn normalize_dsh_session_stats_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
-    let obj = raw.as_object()?;
-    let decode_ms = json_nonneg_u64(obj.get("decodeMs"))?;
-    let decode_tokens = json_nonneg_u64(obj.get("decodeTokens"))?;
+    let dto: DshSessionStatsDto = parse_value_ref(raw)?;
+    let decode_ms = dto.decode_ms?;
+    let decode_tokens = dto.decode_tokens?;
 
     Some(TurnUsageMetricsSample {
         scope: TurnUsageMetricsScope::Session,
@@ -268,21 +386,19 @@ pub fn normalize_dsh_session_stats_projection(raw: &Value) -> Option<TurnUsageMe
 }
 
 fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
-    let obj = raw.as_object()?;
-    let input_tokens = json_u64(obj.get("inputTokens"))?;
-    let output_tokens = json_u64(obj.get("outputTokens"))?;
-    let cached_read_tokens = json_u64(obj.get("cacheReadTokens"));
-    let cache_write_tokens = json_u64(obj.get("cacheWriteTokens"));
+    let dto: DshStepUsageDto = parse_value_ref(raw)?;
+    let input_tokens = dto.input_tokens?;
+    let output_tokens = dto.output_tokens?;
     let total_input_tokens = input_tokens
-        .saturating_add(cached_read_tokens.unwrap_or(0))
-        .saturating_add(cache_write_tokens.unwrap_or(0));
+        .saturating_add(dto.cache_read_tokens.unwrap_or(0))
+        .saturating_add(dto.cache_write_tokens.unwrap_or(0));
 
     Some(TurnUsageMetricsSample {
         scope: TurnUsageMetricsScope::Step,
         call_id: None,
         total_input_tokens: Some(total_input_tokens),
-        cached_read_tokens,
-        cache_write_tokens,
+        cached_read_tokens: dto.cache_read_tokens,
+        cache_write_tokens: dto.cache_write_tokens,
         output_tokens: Some(output_tokens),
         decode_ms: None,
         cumulative_output_tokens: None,
@@ -293,53 +409,49 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
 
 /// Normalizes DSH's whole-session `tokenUsage` projection into a structured breakdown.
 pub fn normalize_dsh_token_usage_breakdown(raw: &Value) -> Option<TokenUsageBreakdown> {
-    let obj = raw.as_object()?;
-    let uncached_input = json_u64(obj.get("uncachedInputTokens"));
-    let cache_read = json_u64(obj.get("cacheReadTokens"));
-    let cache_write = json_u64(obj.get("cacheWriteTokens"));
-    let output = json_u64(obj.get("outputTokens"));
+    let dto: DshTokenUsageProjectionDto = parse_value_ref(raw)?;
 
-    if uncached_input.is_none() && cache_read.is_none() && cache_write.is_none() && output.is_none()
+    if dto.uncached_input_tokens.is_none()
+        && dto.cache_read_tokens.is_none()
+        && dto.cache_write_tokens.is_none()
+        && dto.output_tokens.is_none()
     {
         return None;
     }
 
-    let input_total = uncached_input
+    let input_total = dto
+        .uncached_input_tokens
         .unwrap_or(0)
-        .saturating_add(cache_read.unwrap_or(0))
-        .saturating_add(cache_write.unwrap_or(0));
-    let total_tokens = input_total.saturating_add(output.unwrap_or(0));
+        .saturating_add(dto.cache_read_tokens.unwrap_or(0))
+        .saturating_add(dto.cache_write_tokens.unwrap_or(0));
+    let total_tokens = input_total.saturating_add(dto.output_tokens.unwrap_or(0));
 
     Some(TokenUsageBreakdown {
         total_tokens,
         input_tokens: Some(input_total),
-        cache_read_input_tokens: Some(cache_read.unwrap_or(0)),
-        cache_write_input_tokens: Some(cache_write.unwrap_or(0)),
-        output_tokens: Some(output.unwrap_or(0)),
+        cache_read_input_tokens: Some(dto.cache_read_tokens.unwrap_or(0)),
+        cache_write_input_tokens: Some(dto.cache_write_tokens.unwrap_or(0)),
+        output_tokens: Some(dto.output_tokens.unwrap_or(0)),
         reasoning_output_tokens: None,
     })
 }
 
 /// Normalizes DSH's whole-session `sessionStats` projection into [`ChatSessionStats`].
 pub fn normalize_dsh_chat_session_stats(raw: &Value) -> Option<ChatSessionStats> {
-    let obj = raw.as_object()?;
+    let dto: DshSessionStatsDto = parse_value_ref(raw)?;
+    let decode_tokens = dto.decode_tokens.unwrap_or(0);
+    let decode_ms = dto.decode_ms.unwrap_or(0);
 
-    let turns = json_nonneg_u64(obj.get("turns")).unwrap_or(0);
-    let steps = json_nonneg_u64(obj.get("steps")).unwrap_or(0);
-    let model_ms = json_nonneg_u64(obj.get("llmMs")).unwrap_or(0);
-    let tool_ms = json_nonneg_u64(obj.get("toolMs")).unwrap_or(0);
-    let decode_tokens = json_nonneg_u64(obj.get("decodeTokens")).unwrap_or(0);
-    let decode_ms = json_nonneg_u64(obj.get("decodeMs")).unwrap_or(0);
-
-    if turns == 0 && steps == 0 && model_ms == 0 && tool_ms == 0 && decode_tokens == 0 {
+    if dto.turns == 0 && dto.steps == 0 && dto.llm_ms == 0 && dto.tool_ms == 0 && decode_tokens == 0
+    {
         return None;
     }
 
     Some(ChatSessionStats {
-        turns,
-        steps,
-        model_ms,
-        tool_ms,
+        turns: dto.turns,
+        steps: dto.steps,
+        model_ms: dto.llm_ms,
+        tool_ms: dto.tool_ms,
         decode_tokens,
         decode_ms,
     })
@@ -350,18 +462,18 @@ pub fn normalize_dsh_context_composition(
     raw: &Value,
     context_window: Option<u64>,
 ) -> Option<ContextComposition> {
-    let obj = raw.as_object()?;
+    let dto: DshContextBreakdownDto = parse_value_ref(raw)?;
 
     let segments: Vec<ContextSegment> = [
-        ("System prompt", "systemTokens"),
-        ("Tools", "toolsTokens"),
-        ("Messages", "messageTokens"),
+        ("System prompt", dto.system_tokens),
+        ("Tools", dto.tools_tokens),
+        ("Messages", dto.message_tokens),
     ]
     .into_iter()
-    .filter_map(|(label, field)| {
+    .filter_map(|(label, tokens)| {
         Some(ContextSegment {
             label: label.to_string(),
-            tokens: json_u64(obj.get(field))?,
+            tokens: tokens?,
             color: None,
             deferred: false,
         })
@@ -405,17 +517,9 @@ pub fn build_dsh_context_usage(
 }
 
 pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {
-    let obj = raw.as_object()?;
-    let used = obj
-        .get("projectedTokens")
-        .or_else(|| obj.get("pressureTokens"))
-        .and_then(Value::as_f64)?;
-    let window = obj.get("contextWindow").and_then(Value::as_f64)?;
-
-    if !used.is_finite() || !window.is_finite() || window <= 0.0 {
-        return None;
-    }
-
+    let dto: DshContextPressureDto = parse_value_ref(raw)?;
+    let used = dto.projected_tokens.or(dto.pressure_tokens)?;
+    let window = dto.context_window.filter(|&val| val > 0.0)?;
     let used_tokens = used.max(0.0).round() as u64;
     let window_tokens = window.round() as u64;
 
@@ -456,50 +560,26 @@ pub fn normalize_dsh_commands_and_skills(
             continue;
         };
 
-        for entry in entries {
-            let Some(obj) = entry.as_object() else {
+        for entry in entries
+            .iter()
+            .filter_map(parse_value_ref::<DshCommandEntryDto>)
+        {
+            let Some(raw_name) = entry.name else {
                 continue;
             };
-            let Some(name) = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(|raw| raw.trim().trim_start_matches('/').trim())
-                .filter(|val| !val.is_empty())
-            else {
-                continue;
-            };
-            if !seen.insert(name.to_ascii_lowercase()) {
+
+            let name = raw_name.trim_start_matches('/').trim();
+
+            if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
                 continue;
             }
 
-            let description = obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-
-            let argument_hint = obj
-                .get("argumentHint")
-                .or_else(|| obj.get("argument_hint"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
-            let path = obj
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(str::to_string);
-
             out.push(SlashCommand {
                 name: name.to_string(),
-                description,
+                description: entry.description.unwrap_or_default(),
                 command_type: ty,
-                argument_hint,
-                path,
+                argument_hint: entry.argument_hint,
+                path: entry.path,
             });
         }
     }
@@ -508,32 +588,17 @@ pub fn normalize_dsh_commands_and_skills(
 }
 
 pub fn extract_dsh_session_title(projections: &Value) -> Option<String> {
-    let obj = projections.as_object()?;
+    let dto: DshSessionTitleDto = parse_value_ref(projections)?;
 
-    if let Some(title) = obj
-        .get("sessionTitle")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return Some(title.to_string());
-    }
-    if let Some(title) = obj
-        .get("sessionTitle")
-        .and_then(Value::as_object)
-        .and_then(|inner| inner.get("title"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return Some(title.to_string());
-    }
+    let primary = dto.session_title.and_then(|field| match field {
+        DshSessionTitleFieldDto::Text(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        DshSessionTitleFieldDto::Object { title } => title,
+    });
 
-    obj.get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(str::to_string)
+    primary.or(dto.title)
 }
 
 pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientEvent> {
@@ -594,20 +659,9 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
 }
 
 pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
-    let obj = raw.as_object()?;
-
-    let task_id = obj
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|val| !val.is_empty())?
-        .to_string();
-
-    let kind_str = obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let dto: DshJobViewDto = parse_value_ref(raw)?;
+    let task_id = dto.id?;
+    let kind_str = dto.kind.as_deref().unwrap_or("").to_ascii_lowercase();
 
     let ty = if kind_str.contains("bash")
         || kind_str.contains("shell")
@@ -626,7 +680,7 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
         BackgroundTaskType::Unknown
     };
 
-    let status = match obj.get("status").and_then(Value::as_str) {
+    let status = match dto.status.as_deref() {
         Some("running") => BackgroundTaskStatus::Running,
         Some("stopping") => BackgroundTaskStatus::Stopping,
         Some("completed") => BackgroundTaskStatus::Completed,
@@ -640,53 +694,25 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
         BackgroundTaskStatus::Running | BackgroundTaskStatus::Stopping
     );
 
-    let detail = obj
-        .get("detail")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-
     let (summary, error) = if status == BackgroundTaskStatus::Failed {
-        (None, detail)
+        (None, dto.detail)
     } else {
-        (detail, None)
+        (dto.detail, None)
     };
-
-    let started_at_ms = obj.get("startedAt").and_then(Value::as_u64).unwrap_or(0);
-    let settled_at_ms = obj.get("finishedAt").and_then(Value::as_u64);
 
     Some(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
         task_type: ty,
-        label: obj
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("Background job")
-            .to_string(),
+        label: dto.label.unwrap_or_else(|| "Background job".to_string()),
         status,
-        started_at_ms,
-        settled_at_ms,
-        progress: obj
-            .get("progress")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string),
+        started_at_ms: dto.started_at,
+        settled_at_ms: dto.finished_at,
+        progress: dto.progress,
         summary,
         error,
         can_stop: Some(is_active),
-        has_output: Some(
-            is_active
-                || obj
-                    .get("output")
-                    .and_then(|o| o.get("total"))
-                    .and_then(Value::as_u64)
-                    .is_some_and(|total| total > 0),
-        ),
+        has_output: Some(is_active || dto.output.is_some_and(|out| out.total > 0)),
         ..BackgroundTask::default()
     })
 }
