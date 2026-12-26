@@ -33,7 +33,9 @@ use self::overview_widgets::{
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
-use crate::views::settings_helpers::observe_active_theme_locale;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::observe_section_revisions;
 use crate::views::token_stats_helpers::{
     TokenStatsViewModel, build_token_stats_view_model, format_agent_display_name, format_usd_cost,
 };
@@ -50,8 +52,6 @@ struct CachedViewModelKey {
 
 pub(crate) struct TokenStatsSettingsPanel {
     store: Entity<AppState>,
-    active: bool,
-    last_revision: u64,
     range_days: u32,
     selected_agent: String,
     hidden_chart_series: DailySeriesSet,
@@ -61,42 +61,34 @@ pub(crate) struct TokenStatsSettingsPanel {
 }
 
 impl TokenStatsSettingsPanel {
-    pub(crate) fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let token_usage_store = store.read(cx).token_usage_store().clone();
-        let initial_rev = token_usage_store.read(cx).revision();
 
-        let store_sub = cx.observe(&token_usage_store, |this, usage_store, cx| {
-            let rev = usage_store.read(cx).revision();
-
-            if rev == this.last_revision {
-                return;
-            }
-
-            this.last_revision = rev;
-
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
+        let subscriptions = observe_section_revisions(
+            &token_usage_store,
+            &overlays,
+            SettingsSection::TokenStats,
+            |usage| usage.revision(),
+            cx,
+            |_, _, _| {},
+        );
 
         Self {
             store,
-            active: false,
-            last_revision: initial_rev,
             range_days: TOKEN_USAGE_DEFAULT_RANGE_DAYS,
             selected_agent: "all".to_string(),
             hidden_chart_series: DailySeriesSet::default(),
             sessions_expanded: false,
             cached_view_model: Memoized::new(),
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.active = true;
-
         self.store.update(cx, |store, cx| {
             store.refresh_token_usage(
                 RefreshTokenUsageOptions {
@@ -109,10 +101,6 @@ impl TokenStatsSettingsPanel {
         });
 
         cx.notify();
-    }
-
-    pub(crate) fn on_deactivated(&mut self) {
-        self.active = false;
     }
 
     fn trigger_force_refresh(&mut self, cx: &mut Context<Self>) {
@@ -911,7 +899,10 @@ mod tests {
         token_usage_store.update(cx, |s, cx| {
             s.apply_snapshot(snapshot, cx);
         });
-        let panel = cx.update(|cx| cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), cx)));
+        let overlays = cx.update(|cx| cx.new(ShellOverlayState::new));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| TokenStatsSettingsPanel::new(store.clone(), overlays.clone(), cx))
+        });
         let (_host, visual_cx) = cx.add_window_view(|_window, _cx| TokenStatsTestHost {
             panel: panel.clone(),
         });

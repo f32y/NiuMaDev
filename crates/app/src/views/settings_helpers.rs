@@ -1,7 +1,10 @@
 //! Shared helpers for settings panels and dialogs: toast dispatch, enum segmented controls,
 //! boolean preference rows, file/directory pickers, provider model warm-up, and inline footers.
 
+pub(super) use crate::settings_group;
+
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, ElementId, Entity,
@@ -13,19 +16,20 @@ use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus, ProviderType};
-use nmd_protocol::terminal::TerminalPreferencesPatch;
-use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
+use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut};
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SegmentOption,
     SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, TextInputView, Theme,
-    ToastTone, ToggleSwitch, UiSize,
+    ToastTone, ToggleSwitch, UiSize, ValueStepper,
 };
 use tokio::sync::watch;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use crate::app_state::{AppState, ProviderModelNotice};
+use crate::shortcuts::send_shortcut_label;
 use crate::utils::resolve_provider_logo;
 
 pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
@@ -193,7 +197,7 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
     })
 }
 
-/// Builds a standard boolean `SettingRow` wired to an arbitrary toggle callback.
+/// Builds a standard boolean `SettingRow` connected to an arbitrary toggle callback.
 pub(super) fn toggle_setting_row(
     id: &'static str,
     title: impl Into<SharedString>,
@@ -204,169 +208,473 @@ pub(super) fn toggle_setting_row(
 ) -> SettingRow {
     let toggle = ToggleSwitch::new(id, checked).on_toggle(on_toggle);
 
-    let control: AnyElement = if let Some(selector) = debug_selector {
-        div()
-            .debug_selector(move || selector.to_string())
-            .child(toggle)
-            .into_any_element()
-    } else {
-        toggle.into_any_element()
+    build_setting_row(
+        title,
+        toggle.into_any_element(),
+        RowOpts {
+            description,
+            debug_selector,
+            ..RowOpts::default()
+        },
+    )
+}
+
+type PatchDispatcher<P> = Rc<dyn Fn(P, &mut Window, &mut App)>;
+
+pub(super) type SelectOpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// Optional row chrome shared across declarative `PrefsBinder` controls.
+#[derive(Default)]
+pub(super) struct RowOpts {
+    pub(super) description: Option<SharedString>,
+    pub(super) debug_selector: Option<&'static str>,
+    pub(super) disabled: bool,
+    pub(super) compact: bool,
+    pub(super) leading_control: Option<AnyElement>,
+}
+
+/// Configuration for `PrefsBinder::select` and `PrefsBinder::select_indexed`.
+pub(super) struct SelectOpts {
+    pub(super) row: RowOpts,
+    pub(super) min_width: Pixels,
+    pub(super) menu_width: Option<Pixels>,
+    pub(super) priority: usize,
+    pub(super) on_open_change: Option<SelectOpenChangeHandler>,
+}
+
+impl Default for SelectOpts {
+    fn default() -> Self {
+        Self {
+            row: RowOpts::default(),
+            min_width: px(164.0),
+            menu_width: None,
+            priority: SETTINGS_SELECT_PRIORITY,
+            on_open_change: None,
+        }
+    }
+}
+
+/// Numeric bounds and stepping operations for `PrefsBinder::stepper`.
+pub(super) trait StepperValue: Copy + 'static {
+    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self;
+
+    fn bounds_state(self, min: Self, max: Self, default: Self, eps: Self) -> (bool, bool, bool);
+}
+
+impl StepperValue for u8 {
+    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self {
+        (i16::from(self) + i16::from(dir) * i16::from(step)).clamp(i16::from(min), i16::from(max))
+            as u8
+    }
+
+    fn bounds_state(self, min: Self, max: Self, default: Self, _eps: Self) -> (bool, bool, bool) {
+        (self <= min, self >= max, self == default)
+    }
+}
+
+impl StepperValue for f32 {
+    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self {
+        (((self + f32::from(dir) * step) / step).round() * step).clamp(min, max)
+    }
+
+    fn bounds_state(self, min: Self, max: Self, default: Self, eps: Self) -> (bool, bool, bool) {
+        (
+            self <= min + eps,
+            self >= max - eps,
+            (self - default).abs() < eps,
+        )
+    }
+}
+
+/// Static range and label formatter specification for a `ValueStepper` preference row.
+#[derive(Clone, Copy)]
+pub(super) struct StepperSpec<T> {
+    pub(super) min: T,
+    pub(super) max: T,
+    pub(super) step: T,
+    pub(super) default: T,
+    pub(super) epsilon: T,
+    pub(super) format: fn(T) -> SharedString,
+}
+
+/// Reusable specification for a boolean preference row shared across multiple settings sections.
+#[derive(Clone, Copy)]
+pub(super) struct TogglePrefSpec<S, P> {
+    pub(super) title_key: &'static str,
+    pub(super) desc_key: Option<&'static str>,
+    pub(super) get: fn(&S) -> bool,
+    pub(super) set: fn(&mut P, bool),
+}
+
+pub(super) const AUTO_PRE_TRUST_PREF: TogglePrefSpec<AppPreferences, AppPreferencesPatch> =
+    TogglePrefSpec {
+        title_key: "settings.auto_pre_trust",
+        desc_key: Some("settings.auto_pre_trust_desc"),
+        get: |p| p.auto_pre_trust_workspaces,
+        set: |p, enabled| p.auto_pre_trust_workspaces = Some(enabled),
+    };
+
+pub(super) const MONITOR_EXTERNAL_SESSIONS_PREF: TogglePrefSpec<
+    AppPreferences,
+    AppPreferencesPatch,
+> = TogglePrefSpec {
+    title_key: "settings.monitor_external_session_changes",
+    desc_key: Some("settings.monitor_external_session_changes_desc"),
+    get: |p| p.monitor_external_session_changes,
+    set: |p, enabled| p.monitor_external_session_changes = Some(enabled),
+};
+
+#[cfg(test)]
+const SHARED_TOGGLE_PREFS: &[TogglePrefSpec<AppPreferences, AppPreferencesPatch>] =
+    &[AUTO_PRE_TRUST_PREF, MONITOR_EXTERNAL_SESSIONS_PREF];
+
+fn build_setting_row(
+    title: impl Into<SharedString>,
+    control: AnyElement,
+    opts: RowOpts,
+) -> SettingRow {
+    let primary: AnyElement = match opts.debug_selector {
+        Some(sel) => div()
+            .debug_selector(move || sel.to_string())
+            .child(control)
+            .into_any_element(),
+        None => control,
+    };
+
+    let control_el: AnyElement = match opts.leading_control {
+        Some(leading) => div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(leading)
+            .child(primary)
+            .into_any_element(),
+        None => primary,
     };
 
     let mut row = SettingRow::new(title);
 
-    if let Some(desc) = description {
+    if let Some(desc) = opts.description {
         row = row.description(desc);
     }
+    if opts.compact {
+        row = row.compact();
+    }
 
-    row.control(control)
+    row.control(control_el)
 }
 
-/// Declarative row builder binding settings controls directly to `AppPreferencesPatch`
-/// or `TerminalPreferencesPatch` updates on `AppState`.
-pub(super) struct PrefsBinder<'a, P> {
-    store: &'a Entity<AppState>,
-    apply: fn(&mut AppState, P, &mut Context<AppState>),
+fn dispatch_field<P: Default, T>(
+    dispatch: &PatchDispatcher<P>,
+    set_field: fn(&mut P, T),
+    value: T,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut patch = P::default();
+    set_field(&mut patch, value);
+    dispatch(patch, window, cx);
 }
 
-impl<'a> PrefsBinder<'a, AppPreferencesPatch> {
-    pub(super) fn app(store: &'a Entity<AppState>) -> Self {
+/// Declarative row builder binding settings controls to a snapshot `S` and patch dispatcher `P`.
+pub(super) struct PrefsBinder<'a, S, P> {
+    snapshot: &'a S,
+    dispatch: PatchDispatcher<P>,
+}
+
+impl<'a> PrefsBinder<'a, AppPreferences, AppPreferencesPatch> {
+    pub(super) fn app(store: &Entity<AppState>, prefs: &'a AppPreferences) -> Self {
+        let store = store.clone();
+        Self::custom(prefs, move |patch, _, cx| {
+            store.update(cx, |s, cx| s.patch_preferences(patch, cx));
+        })
+    }
+}
+
+impl<'a> PrefsBinder<'a, TerminalPreferences, TerminalPreferencesPatch> {
+    pub(super) fn terminal(store: &Entity<AppState>, prefs: &'a TerminalPreferences) -> Self {
+        let store = store.clone();
+        Self::custom(prefs, move |patch, _, cx| {
+            store.update(cx, |s, cx| s.patch_terminal_preferences(patch, cx));
+        })
+    }
+}
+
+impl<'a, S, P> PrefsBinder<'a, S, P> {
+    pub(super) fn custom(
+        snapshot: &'a S,
+        dispatch: impl Fn(P, &mut Window, &mut App) + 'static,
+    ) -> Self {
         Self {
-            store,
-            apply: |store, patch, cx| {
-                store.patch_preferences(patch, cx);
-            },
+            snapshot,
+            dispatch: Rc::new(dispatch),
         }
     }
 }
 
-impl<'a> PrefsBinder<'a, TerminalPreferencesPatch> {
-    pub(super) fn terminal(store: &'a Entity<AppState>) -> Self {
-        Self {
-            store,
-            apply: |store, patch, cx| {
-                store.patch_terminal_preferences(patch, cx);
-            },
-        }
-    }
-}
-
-impl<'a, P: Default + 'static> PrefsBinder<'a, P> {
-    fn dispatch(&self, mutate: impl FnOnce(&mut P), cx: &mut App) {
-        let mut patch = P::default();
-        mutate(&mut patch);
-        let apply = self.apply;
-        self.store.update(cx, |store, cx| apply(store, patch, cx));
-    }
-
+impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
     pub(super) fn toggle(
         &self,
         id: &'static str,
         title: impl Into<SharedString>,
-        description: Option<SharedString>,
-        checked: bool,
-        debug_selector: Option<&'static str>,
+        read: fn(&S) -> bool,
         set_field: fn(&mut P, bool),
+        opts: RowOpts,
     ) -> SettingRow {
-        let store = self.store.clone();
-        let apply = self.apply;
+        let dispatch = Rc::clone(&self.dispatch);
 
-        toggle_setting_row(
+        let toggle = ToggleSwitch::new(id, read(self.snapshot))
+            .disabled(opts.disabled)
+            .on_toggle(move |&checked, window, cx| {
+                dispatch_field(&dispatch, set_field, checked, window, cx);
+            });
+
+        build_setting_row(title, toggle.into_any_element(), opts)
+    }
+
+    pub(super) fn toggle_spec(
+        &self,
+        id: &'static str,
+        spec: TogglePrefSpec<S, P>,
+        mut opts: RowOpts,
+        cx: &App,
+    ) -> SettingRow {
+        if opts.description.is_none()
+            && let Some(desc_key) = spec.desc_key
+        {
+            opts.description = Some(translate_in_app(cx, desc_key));
+        }
+
+        self.toggle(
             id,
-            title,
-            description,
-            checked,
-            debug_selector,
-            move |&checked, _window, cx| {
-                PrefsBinder {
-                    store: &store,
-                    apply,
-                }
-                .dispatch(|patch| set_field(patch, checked), cx);
-            },
+            translate_in_app(cx, spec.title_key),
+            spec.get,
+            spec.set,
+            opts,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    pub(super) fn segmented_control<T: Copy + PartialEq + 'static>(
+        &self,
+        id: impl Into<SharedString>,
+        items: &[(T, SharedString)],
+        read: fn(&S) -> T,
+        set_field: fn(&mut P, T),
+        compact: bool,
+    ) -> SegmentedControl {
+        let dispatch = Rc::clone(&self.dispatch);
+
+        enum_segmented_control(id, items, read(self.snapshot), move |next, window, cx| {
+            dispatch_field(&dispatch, set_field, next, window, cx);
+        })
+        .compact(compact)
+    }
+
     pub(super) fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: impl Into<SharedString>,
         title: impl Into<SharedString>,
-        description: Option<SharedString>,
         items: &[(T, SharedString)],
-        current: T,
-        debug_selector: Option<&'static str>,
-        compact: bool,
+        read: fn(&S) -> T,
         set_field: fn(&mut P, T),
+        mut opts: RowOpts,
     ) -> SettingRow {
-        let store = self.store.clone();
-        let apply = self.apply;
+        let control_compact = opts.compact;
+        opts.compact = false;
+        let control = self.segmented_control(id, items, read, set_field, control_compact);
 
-        let control = enum_segmented_control(id, items, current, move |next, _window, cx| {
-            PrefsBinder {
-                store: &store,
-                apply,
-            }
-            .dispatch(|patch| set_field(patch, next), cx);
-        })
-        .compact(compact);
-
-        let control_el: AnyElement = if let Some(selector) = debug_selector {
-            div()
-                .debug_selector(move || selector.to_string())
-                .child(control)
-                .into_any_element()
-        } else {
-            control.into_any_element()
-        };
-
-        let mut row = SettingRow::new(title);
-
-        if let Some(desc) = description {
-            row = row.description(desc);
-        }
-
-        row.control(control_el)
+        build_setting_row(title, control.into_any_element(), opts)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn select<T: Copy + PartialEq + 'static>(
+    pub(super) fn select<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
         title: impl Into<SharedString>,
-        description: Option<SharedString>,
         values: Vec<T>,
         options: Vec<SelectOption>,
-        current: &T,
-        min_width: Pixels,
+        read: fn(&S) -> &T,
         set_field: fn(&mut P, T),
+        opts: SelectOpts,
     ) -> SettingRow {
-        let store = self.store.clone();
-        let apply = self.apply;
+        let current = read(self.snapshot);
+        let selected_index = values.iter().position(|v| v == current).unwrap_or(0);
 
-        let select = value_select(
-            id,
-            values,
-            options,
-            current,
-            min_width,
-            move |&next, _window, cx| {
-                PrefsBinder {
-                    store: &store,
-                    apply,
+        self.select_indexed(id, title, values, options, selected_index, set_field, opts)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_indexed<T: Clone + 'static>(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        values: Vec<T>,
+        options: Vec<SelectOption>,
+        selected_index: usize,
+        set_field: fn(&mut P, T),
+        opts: SelectOpts,
+    ) -> SettingRow {
+        let dispatch = Rc::clone(&self.dispatch);
+
+        let mut select = Select::auto(id, options, selected_index)
+            .align(SelectAlign::Right)
+            .min_width(opts.min_width)
+            .priority(opts.priority)
+            .disabled(opts.row.disabled)
+            .on_select(move |&index, window, cx| {
+                if let Some(next) = values.get(index).cloned() {
+                    dispatch_field(&dispatch, set_field, next, window, cx);
                 }
-                .dispatch(|patch| set_field(patch, next), cx);
-            },
-        );
+            });
 
-        let mut row = SettingRow::new(title);
-
-        if let Some(desc) = description {
-            row = row.description(desc);
+        if let Some(menu_width) = opts.menu_width {
+            select = select.menu_width(menu_width);
+        }
+        if let Some(on_open_change) = opts.on_open_change {
+            select = select.on_open_change(move |open, w, cx| on_open_change(open, w, cx));
         }
 
-        row.control(select)
+        build_setting_row(title, select.into_any_element(), opts.row)
     }
+
+    pub(super) fn stepper<T: StepperValue>(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        read: fn(&S) -> T,
+        spec: StepperSpec<T>,
+        set_field: fn(&mut P, T),
+        opts: RowOpts,
+    ) -> SettingRow {
+        let current = read(self.snapshot);
+        let (at_min, at_max, is_default) =
+            current.bounds_state(spec.min, spec.max, spec.default, spec.epsilon);
+        let dec_next = current.step_clamped(-1, spec.step, spec.min, spec.max);
+        let inc_next = current.step_clamped(1, spec.step, spec.min, spec.max);
+
+        let on_step = |next: T| {
+            let dispatch = Rc::clone(&self.dispatch);
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                dispatch_field(&dispatch, set_field, next, window, cx);
+            }
+        };
+
+        let stepper = ValueStepper::new(id, (spec.format)(current))
+            .disabled(opts.disabled)
+            .decrement_disabled(at_min)
+            .increment_disabled(at_max)
+            .on_decrement(on_step(dec_next))
+            .on_increment(on_step(inc_next))
+            .show_reset(!is_default)
+            .on_reset(on_step(spec.default));
+
+        build_setting_row(title, stepper.into_any_element(), opts)
+    }
+}
+
+/// Shared send-message shortcut preference row reused across `General` and `Shortcuts`.
+pub(super) fn send_shortcut_row(
+    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesPatch>,
+    id: &'static str,
+    cx: &App,
+) -> SettingRow {
+    let mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
+
+    bind.segmented(
+        id,
+        tr!(cx, "settings.send_message"),
+        &[
+            (SendShortcut::Enter, SharedString::new_static("Enter")),
+            (SendShortcut::ModEnter, mod_label),
+        ],
+        |p| p.send_shortcut,
+        |p, value| p.send_shortcut = Some(value),
+        RowOpts::default(),
+    )
+}
+
+/// Declarative builder for `SettingGroup` cards backed by a `PrefsBinder`.
+#[macro_export]
+macro_rules! settings_group {
+    ($bind:expr, $cx:expr $(, title: $title:literal)? ; $($items:tt)*) => {{
+        #[allow(unused_imports)]
+        use $crate::views::settings_helpers::{RowOpts, SelectOpts};
+        #[allow(unused_imports)]
+        use gpui::{IntoElement, SharedString};
+        #[allow(unused_imports)]
+        use nmd_i18n::translate_in_app;
+        use nmd_ui::SettingGroup;
+
+        let mut __group = SettingGroup::new();
+        $( __group = __group.title(translate_in_app($cx, $title)); )?
+        settings_group!(@push __group, $bind, $cx; $($items)*);
+        __group
+    }};
+    (@push $g:ident, $b:expr, $cx:expr;) => {};
+    (@push $g:ident, $b:expr, $cx:expr; row($row:expr $(,)?) ; $($rest:tt)*) => {
+        $g = $g.row($row);
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; when ($cond:expr) => { $($inner:tt)* } $(;)? $($rest:tt)*) => {
+        if $cond { settings_group!(@push $g, $b, $cx; $($inner)*); }
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; toggle($id:expr, $f:ident, $t:literal $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.toggle($id, translate_in_app($cx, $t), |s| s.$f, |p, v| p.$f = Some(v), settings_group!(@row_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; toggle_spec($id:expr, $spec:expr $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.toggle_spec($id, $spec, settings_group!(@row_opts $cx $(, $($k : $v),*)?), $cx));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; nested_toggle($id:expr, $get:expr, $set:expr, $t:literal $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.toggle($id, translate_in_app($cx, $t), $get, $set, settings_group!(@row_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; segmented($id:expr, $f:ident, $t:literal, [ $( ( $($seg:tt)+ ) ),* $(,)? ] $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.segmented($id, translate_in_app($cx, $t), &[ $( settings_group!(@seg $cx; $($seg)+) ),* ], |s| s.$f, |p, v| p.$f = Some(v), settings_group!(@row_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; select($id:expr, $f:ident, $t:literal, $vals:expr, $opts:expr, selected: $idx:expr $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.select_indexed($id, translate_in_app($cx, $t), $vals, $opts, $idx, |p, v| p.$f = Some(v), settings_group!(@select_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; select($id:expr, $f:ident, $t:literal, $vals:expr, $opts:expr $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.select($id, translate_in_app($cx, $t), $vals, $opts, |s| &s.$f, |p, v| p.$f = Some(v), settings_group!(@select_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@push $g:ident, $b:expr, $cx:expr; stepper($id:expr, $f:ident, $t:literal, $spec:expr $(, $($k:ident : $v:expr),* $(,)?)?) ; $($rest:tt)*) => {
+        $g = $g.row($b.stepper($id, translate_in_app($cx, $t), |s| s.$f, $spec, |p, v| p.$f = Some(v), settings_group!(@row_opts $cx $(, $($k : $v),*)?)));
+        settings_group!(@push $g, $b, $cx; $($rest)*);
+    };
+    (@seg $cx:expr; $val:expr, $key:literal) => { ($val, translate_in_app($cx, $key)) };
+    (@seg $cx:expr; $val:expr => $label:expr) => { ($val, SharedString::from($label)) };
+    (@row_opts $cx:expr $(, $($k:ident : $v:expr),* $(,)?)?) => {{
+        #[allow(unused_mut)]
+        let mut __o = RowOpts::default();
+        $( $( settings_group!(@set_row __o, $cx, $k: $v); )* )?
+        __o
+    }};
+    (@set_row $o:ident, $cx:expr, desc: $v:expr) => { $o.description = Some(translate_in_app($cx, $v)); };
+    (@set_row $o:ident, $cx:expr, desc_expr: $v:expr) => { $o.description = Some(SharedString::from($v)); };
+    (@set_row $o:ident, $cx:expr, debug: $v:expr) => { $o.debug_selector = Some($v); };
+    (@set_row $o:ident, $cx:expr, disabled: $v:expr) => { $o.disabled = $v; };
+    (@set_row $o:ident, $cx:expr, compact: $v:expr) => { $o.compact = $v; };
+    (@set_row $o:ident, $cx:expr, leading: $v:expr) => { $o.leading_control = Some(IntoElement::into_any_element($v)); };
+    (@set_row $o:ident, $cx:expr, leading_opt: $v:expr) => { $o.leading_control = $v; };
+    (@select_opts $cx:expr $(, $($k:ident : $v:expr),* $(,)?)?) => {{
+        #[allow(unused_mut)]
+        let mut __o = SelectOpts::default();
+        $( $( settings_group!(@set_sel __o, $cx, $k: $v); )* )?
+        __o
+    }};
+    (@set_sel $o:ident, $cx:expr, desc: $v:expr) => { $o.row.description = Some(translate_in_app($cx, $v)); };
+    (@set_sel $o:ident, $cx:expr, debug: $v:expr) => { $o.row.debug_selector = Some($v); };
+    (@set_sel $o:ident, $cx:expr, disabled: $v:expr) => { $o.row.disabled = $v; };
+    (@set_sel $o:ident, $cx:expr, min_width: $v:expr) => { $o.min_width = $v; };
+    (@set_sel $o:ident, $cx:expr, menu_width: $v:expr) => { $o.menu_width = Some($v); };
+    (@set_sel $o:ident, $cx:expr, priority: $v:expr) => { $o.priority = $v; };
+    (@set_sel $o:ident, $cx:expr, on_open_change: $v:expr) => { $o.on_open_change = Some($v); };
 }
 
 /// Builds a right-aligned settings `Select::for_value` backed by parallel typed values and options.
@@ -523,6 +831,53 @@ pub(crate) fn observe_active_theme_locale<V: 'static>(
     [theme_sub, locale_sub]
 }
 
+/// Subscribes a settings panel to an entity's revision key (or every notification when `read_rev`
+/// is `None`), firing `on_change` and `cx.notify()` only while `section` is active.
+pub(super) fn observe_section_entity_revisions<
+    V: 'static,
+    E: 'static,
+    R: Copy + PartialEq + 'static,
+>(
+    entity: &Entity<E>,
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    read_rev: Option<fn(&E) -> R>,
+    cx: &mut Context<V>,
+    mut on_change: impl FnMut(&mut V, &Entity<E>, &mut Context<V>) + 'static,
+) -> Subscription {
+    let overlays = overlays.clone();
+    let mut last_revision = read_rev.map(|read| read(entity.read(cx)));
+
+    cx.observe(entity, move |this, entity, cx| {
+        if !overlays.read(cx).is_settings_section_active(section) {
+            return;
+        }
+
+        if let Some(read) = read_rev {
+            let revision = read(entity.read(cx));
+
+            if last_revision == Some(revision) {
+                return;
+            }
+
+            last_revision = Some(revision);
+        }
+
+        on_change(this, &entity, cx);
+        cx.notify();
+    })
+}
+
+/// Subscribes a settings panel to an unversioned entity, notifying only while `section` is active.
+pub(super) fn observe_section_entity<V: 'static, E: 'static>(
+    entity: &Entity<E>,
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    cx: &mut Context<V>,
+) -> Subscription {
+    observe_section_entity_revisions::<_, _, ()>(entity, overlays, section, None, cx, |_, _, _| {})
+}
+
 /// Subscribes a settings panel to active-section `settings_revision`, `Theme`, and `UiLocale` changes.
 pub(super) fn observe_settings_section<V: 'static>(
     store: &Entity<AppState>,
@@ -541,40 +896,20 @@ pub(super) fn observe_settings_section<V: 'static>(
     )
 }
 
-/// Subscribes a settings panel to an arbitrary revision tuple on `AppState` plus `Theme` and
+/// Subscribes a settings panel to an arbitrary revision tuple on `entity` plus `Theme` and
 /// `UiLocale`, skipping `cx.notify()` whenever the section is inactive or revisions are unchanged.
-pub(super) fn observe_section_revisions<V: 'static, R: Copy + PartialEq + 'static>(
-    store: &Entity<AppState>,
+pub(super) fn observe_section_revisions<V: 'static, E: 'static, R: Copy + PartialEq + 'static>(
+    entity: &Entity<E>,
     overlays: &Entity<ShellOverlayState>,
     section: SettingsSection,
-    read_rev: fn(&AppState) -> R,
+    read_rev: fn(&E) -> R,
     cx: &mut Context<V>,
-    mut on_change: impl FnMut(&mut V, &Entity<AppState>, &mut Context<V>) + 'static,
+    on_change: impl FnMut(&mut V, &Entity<E>, &mut Context<V>) + 'static,
 ) -> Vec<Subscription> {
-    let overlays_for_store = overlays.clone();
-    let mut last_revision = read_rev(store.read(cx));
-
-    let store_sub = cx.observe(store, move |this, store, cx| {
-        if !overlays_for_store
-            .read(cx)
-            .is_settings_section_active(section)
-        {
-            return;
-        }
-
-        let revision = read_rev(store.read(cx));
-
-        if revision == last_revision {
-            return;
-        }
-
-        last_revision = revision;
-        on_change(this, &store, cx);
-        cx.notify();
-    });
-
+    let entity_sub =
+        observe_section_entity_revisions(entity, overlays, section, Some(read_rev), cx, on_change);
     let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
-    vec![store_sub, theme_sub, locale_sub]
+    vec![entity_sub, theme_sub, locale_sub]
 }
 
 /// Reusable state holder for a validated inline text input paired with a persisted scalar value
@@ -1208,7 +1543,11 @@ pub(super) fn format_compact_byte_size(bytes: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_compact_byte_size;
+    use std::iter;
+
+    use nmd_i18n::{ResolvedLocale, translate_for};
+
+    use super::{SHARED_TOGGLE_PREFS, format_compact_byte_size};
 
     #[test]
     fn format_compact_byte_size_formats_bounds_and_units() {
@@ -1221,5 +1560,20 @@ mod tests {
         assert_eq!(format_compact_byte_size(2560.0), "2 KB");
         assert_eq!(format_compact_byte_size(1024.0 * 1024.0), "1.0 MB");
         assert_eq!(format_compact_byte_size(1.5 * 1024.0 * 1024.0), "1.5 MB");
+    }
+
+    #[test]
+    fn shared_toggle_pref_specs_resolve_in_all_locales() {
+        for spec in SHARED_TOGGLE_PREFS {
+            for key in iter::once(spec.title_key).chain(spec.desc_key) {
+                for locale in [ResolvedLocale::En, ResolvedLocale::ZhCn] {
+                    let translated = translate_for(locale, key);
+                    assert!(
+                        !translated.trim().is_empty() && translated.as_ref() != key,
+                        "missing translation for `{key}` in {locale:?}"
+                    );
+                }
+            }
+        }
     }
 }

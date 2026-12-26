@@ -45,8 +45,9 @@ use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, SETTINGS_SELECT_PRIORITY, observe_section_revisions, pick_single_path,
-    probe_provider_and_warm_models, rounded_text_input,
+    OverlayToastExt, SETTINGS_SELECT_PRIORITY, observe_section_entity_revisions,
+    observe_section_revisions, pick_single_path, probe_provider_and_warm_models,
+    rounded_text_input,
 };
 use crate::app_state::{AppState, ProviderModelNotice};
 
@@ -193,32 +194,14 @@ impl ProvidersSettingsPanel {
 
         let provider_health_store = store.read(cx).provider_health_store().clone();
 
-        let mut last_health_revs = {
-            let health = provider_health_store.read(cx);
-            (health.notices_revision(), health.status_revision())
-        };
-
-        subscriptions.push(
-            cx.observe(&provider_health_store, move |this, health_store, cx| {
-                if !this
-                    .overlays
-                    .read(cx)
-                    .is_settings_section_active(SettingsSection::Providers)
-                {
-                    return;
-                }
-
-                let revs = {
-                    let health = health_store.read(cx);
-                    (health.notices_revision(), health.status_revision())
-                };
-
-                if revs != last_health_revs {
-                    last_health_revs = revs;
-                    cx.notify();
-                }
-            }),
-        );
+        subscriptions.push(observe_section_entity_revisions(
+            &provider_health_store,
+            &overlays,
+            SettingsSection::Providers,
+            Some(|health| (health.notices_revision(), health.status_revision())),
+            cx,
+            |_, _, _| {},
+        ));
 
         subscriptions.push(cx.on_app_quit(|this, cx| {
             this.flush_pending_saves_in_app(None, cx, false, false);

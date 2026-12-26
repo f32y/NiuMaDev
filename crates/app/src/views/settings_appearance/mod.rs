@@ -5,6 +5,7 @@ mod custom_themes_section;
 mod status_bar_section;
 mod typography_section;
 
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use gpui::{
@@ -21,9 +22,8 @@ use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes}
 #[cfg(test)]
 use nmd_ui::FontSelect;
 use nmd_ui::{
-    ActiveTheme, Button, IconName, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign, SelectOption,
-    SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, dismiss_active_select,
-    ensure_system_fonts_loaded, parse_css_color,
+    ActiveTheme, Button, IconName, Select, SelectAlign, SelectOption, SettingRow, TextInputEvent,
+    TextInputView, UiSize, dismiss_active_select, ensure_system_fonts_loaded, parse_css_color,
 };
 
 use self::custom_themes_section::CustomThemesSection;
@@ -34,12 +34,11 @@ use self::typography_section::{TypographySection, TypographySectionEvent};
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, PrefsBinder, observe_settings_section, rounded_text_input,
+    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
+    observe_settings_section, rounded_text_input, settings_group,
 };
 use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_state::AppState;
-
-const APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
 const ACCENT_PRESETS: &[(&str, &str)] = &[
     ("#2F75C3", "settings.accent_cobalt"),
@@ -257,29 +256,6 @@ impl AppearanceSettingsPanel {
 
         self.terminal_appearance
             .update(cx, |section, cx| section.dismiss_active_submodal(cx))
-    }
-
-    fn render_appearance_select(
-        &self,
-        id: &'static str,
-        options: Vec<SelectOption>,
-        selected_index: usize,
-        on_select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-        cx: &Context<Self>,
-    ) -> Select {
-        Select::auto(id, options, selected_index)
-            .align(SelectAlign::Right)
-            .min_width(px(176.0))
-            .priority(APPEARANCE_SELECT_PRIORITY)
-            .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                if open {
-                    this.typography
-                        .update(cx, |section, cx| section.close_font_selects(cx));
-                }
-            }))
-            .on_select(cx.listener(move |this, &index: &usize, window, cx| {
-                on_select(this, index, window, cx);
-            }))
     }
 
     fn apply_custom_accent(&mut self, cx: &mut Context<Self>) {
@@ -525,54 +501,52 @@ impl AppearanceSettingsPanel {
         };
 
         let store = self.store.read(cx);
-        let prefs = store.preferences();
+        let bind = PrefsBinder::app(&self.store, store.preferences());
 
-        let theme_pref = prefs.theme;
-        let contrast_pref = prefs.theme_contrast;
-        let locale_pref = prefs.locale;
-
-        let diff_palettes = [
+        let diff_palettes = vec![
             DiffPalettePreference::FollowTheme,
             DiffPalettePreference::GithubClassic,
             DiffPalettePreference::HighContrast,
             DiffPalettePreference::ColorblindSafe,
         ];
 
-        let diff_palette_index = diff_palettes
-            .iter()
-            .position(|&palette| palette == prefs.diff_palette)
-            .unwrap_or(0);
-        let bind = PrefsBinder::app(&self.store);
+        let typography = self.typography.clone();
 
-        let accent_select = self
-            .render_appearance_select(
-                "settings-accent-select",
-                cache.accent_options.clone(),
-                cache.selected_accent_index,
-                move |this, index, window, cx| {
-                    if index == 0 {
-                        this.custom_accent_open = false;
-                        this.store.update(cx, |store, cx| {
-                            store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
-                        });
-                    } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
-                        this.custom_accent_open = false;
+        let close_fonts: SelectOpenChangeHandler = Rc::new(move |&open, _window, cx| {
+            if open {
+                typography.update(cx, |section, cx| section.close_font_selects(cx));
+            }
+        });
+        let close_fonts_accent = Rc::clone(&close_fonts);
 
-                        this.store.update(cx, |store, cx| {
-                            store.update_prefs(
-                                |p| p.accent_color = FieldPatch::Set(hex.to_string()),
-                                cx,
-                            );
-                        });
-                    } else {
-                        this.custom_accent_open = true;
-                        let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
-                        window.focus(&focus_handle, cx);
-                    }
-                },
-                cx,
-            )
-            .menu_width(px(236.0));
+        let accent_select = Select::auto(
+            "settings-accent-select",
+            cache.accent_options.clone(),
+            cache.selected_accent_index,
+        )
+        .align(SelectAlign::Right)
+        .min_width(px(176.0))
+        .menu_width(px(236.0))
+        .priority(SETTINGS_SELECT_PRIORITY)
+        .on_open_change(move |open, window, cx| close_fonts_accent(open, window, cx))
+        .on_select(cx.listener(|this, &index: &usize, window, cx| {
+            if index == 0 {
+                this.custom_accent_open = false;
+                this.store.update(cx, |store, cx| {
+                    store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
+                });
+            } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
+                this.custom_accent_open = false;
+
+                this.store.update(cx, |store, cx| {
+                    store.update_prefs(|p| p.accent_color = FieldPatch::Set(hex.to_string()), cx);
+                });
+            } else {
+                this.custom_accent_open = true;
+                let focus_handle = this.accent_hex_input.read(cx).focus_handle(cx);
+                window.focus(&focus_handle, cx);
+            }
+        }));
 
         let mut accent_block = div()
             .flex()
@@ -627,139 +601,36 @@ impl AppearanceSettingsPanel {
             accent_block = accent_block.child(custom_hex_drawer);
         }
 
-        let accent_row = accent_block;
-
-        SettingGroup::new()
-            .title(tr!(cx, "settings.appearance_theme_group"))
-            .row(bind.segmented(
-                "settings-appearance-mode",
-                tr!(cx, "settings.theme"),
-                None,
-                &[
-                    (ThemePreference::System, tr!(cx, "settings.system_mode")),
-                    (ThemePreference::Light, tr!(cx, "settings.light_mode")),
-                    (ThemePreference::Dark, tr!(cx, "settings.dark_mode")),
-                ],
-                theme_pref,
-                None,
-                false,
-                |p, next| p.theme = Some(next),
-            ))
-            .row(SettingRow::new(tr!(cx, "settings.light_theme")).control(
-                self.render_appearance_select(
-                    "settings-light-theme-select",
-                    cache.light_theme_options.clone(),
-                    cache.light_index,
-                    move |this, index, _window, cx| {
-                        if let Some(theme_id) = this
-                            .select_cache
-                            .as_ref()
-                            .and_then(|cache| cache.theme_ids.get(index))
-                            .cloned()
-                        {
-                            this.store.update(cx, |store, cx| {
-                                store.update_prefs(|p| p.light_theme_id = Some(theme_id), cx);
-                            });
-                        }
-                    },
-                    cx,
-                ),
-            ))
-            .row(SettingRow::new(tr!(cx, "settings.dark_theme")).control(
-                self.render_appearance_select(
-                    "settings-dark-theme-select",
-                    cache.dark_theme_options.clone(),
-                    cache.dark_index,
-                    move |this, index, _window, cx| {
-                        if let Some(theme_id) = this
-                            .select_cache
-                            .as_ref()
-                            .and_then(|cache| cache.theme_ids.get(index))
-                            .cloned()
-                        {
-                            this.store.update(cx, |store, cx| {
-                                store.update_prefs(|p| p.dark_theme_id = Some(theme_id), cx);
-                            });
-                        }
-                    },
-                    cx,
-                ),
-            ))
-            .row(bind.segmented(
-                "settings-contrast",
-                tr!(cx, "settings.contrast"),
-                None,
-                &[
-                    (
-                        ThemeContrastPreference::Default,
-                        tr!(cx, "settings.contrast_default"),
-                    ),
-                    (
-                        ThemeContrastPreference::Strong,
-                        tr!(cx, "settings.contrast_strong"),
-                    ),
-                ],
-                contrast_pref,
-                None,
-                false,
-                |p, next| p.theme_contrast = Some(next),
-            ))
-            .row(bind.segmented(
-                "settings-locale",
-                tr!(cx, "settings.language"),
-                None,
-                &[
-                    (LocalePreference::System, tr!(cx, "settings.system_mode")),
-                    (LocalePreference::En, SharedString::new_static("English")),
-                    (LocalePreference::ZhCn, SharedString::new_static("中文")),
-                ],
-                locale_pref,
-                None,
-                false,
-                |p, next| p.locale = Some(next),
-            ))
-            .row(
-                div()
-                    .debug_selector(|| "settings-accent-row".to_string())
-                    .w_full()
-                    .child(accent_row),
-            )
-            .row(SettingRow::new(tr!(cx, "settings.code_theme")).control(
-                self.render_appearance_select(
-                    "settings-code-theme-select",
-                    cache.code_theme_options.clone(),
-                    cache.code_theme_index,
-                    move |this, index, _window, cx| {
-                        if let Some(theme_id) = this
-                            .select_cache
-                            .as_ref()
-                            .and_then(|cache| cache.code_theme_ids.get(index))
-                            .cloned()
-                        {
-                            this.store.update(cx, |store, cx| {
-                                store.update_prefs(|p| p.code_theme = Some(theme_id), cx);
-                            });
-                        }
-                    },
-                    cx,
-                ),
-            ))
-            .row(SettingRow::new(tr!(cx, "settings.diff_palette")).control(
-                self.render_appearance_select(
-                    "settings-diff-palette-select",
-                    cache.diff_palette_options.clone(),
-                    diff_palette_index,
-                    move |this, index, _window, cx| {
-                        if let Some(&palette) = diff_palettes.get(index) {
-                            this.store.update(cx, |store, cx| {
-                                store.update_prefs(|p| p.diff_palette = Some(palette), cx);
-                            });
-                        }
-                    },
-                    cx,
-                ),
-            ))
-            .into_any_element()
+        settings_group! { bind, cx, title: "settings.appearance_theme_group";
+            segmented("settings-appearance-mode", theme, "settings.theme", [
+                (ThemePreference::System, "settings.system_mode"),
+                (ThemePreference::Light, "settings.light_mode"),
+                (ThemePreference::Dark, "settings.dark_mode"),
+            ]);
+            select("settings-light-theme-select", light_theme_id, "settings.light_theme",
+                cache.theme_ids.clone(), cache.light_theme_options.clone(), selected: cache.light_index,
+                min_width: px(176.0), on_open_change: Rc::clone(&close_fonts));
+            select("settings-dark-theme-select", dark_theme_id, "settings.dark_theme",
+                cache.theme_ids.clone(), cache.dark_theme_options.clone(), selected: cache.dark_index,
+                min_width: px(176.0), on_open_change: Rc::clone(&close_fonts));
+            segmented("settings-contrast", theme_contrast, "settings.contrast", [
+                (ThemeContrastPreference::Default, "settings.contrast_default"),
+                (ThemeContrastPreference::Strong, "settings.contrast_strong"),
+            ]);
+            segmented("settings-locale", locale, "settings.language", [
+                (LocalePreference::System, "settings.system_mode"),
+                (LocalePreference::En => "English"),
+                (LocalePreference::ZhCn => "中文"),
+            ]);
+            row(div().debug_selector(|| "settings-accent-row".to_string()).w_full().child(accent_block));
+            select("settings-code-theme-select", code_theme, "settings.code_theme",
+                cache.code_theme_ids.clone(), cache.code_theme_options.clone(), selected: cache.code_theme_index,
+                min_width: px(176.0), on_open_change: Rc::clone(&close_fonts));
+            select("settings-diff-palette-select", diff_palette, "settings.diff_palette",
+                diff_palettes, cache.diff_palette_options.clone(),
+                min_width: px(176.0), on_open_change: close_fonts);
+        }
+        .into_any_element()
     }
 }
 

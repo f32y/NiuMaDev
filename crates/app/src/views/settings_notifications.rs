@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_platform::timezone::resolve_local_timezone;
@@ -16,18 +16,16 @@ use nmd_protocol::remote::{
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Selectable, SettingGroup, SettingRow, TextInputEvent,
-    TextInputView, ToggleSwitch, UiSize, UiTone,
+    ActiveTheme, Badge, Button, Selectable, SettingRow, TextInputEvent, TextInputView, UiSize,
+    UiTone,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{PrefsBinder, ValidatedInputSlot, observe_settings_section};
+use super::settings_helpers::{
+    PrefsBinder, ValidatedInputSlot, observe_settings_section, settings_group,
+};
 use crate::app_state::AppState;
-
-pub(super) enum NotificationsPanelEvent {
-    OpenRemoteSettings,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuietTimeSlot {
@@ -126,8 +124,6 @@ pub(crate) struct NotificationsSettingsPanel {
     pending_restore_focus: bool,
     _subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<NotificationsPanelEvent> for NotificationsSettingsPanel {}
 
 impl Focusable for NotificationsSettingsPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -420,46 +416,20 @@ impl Render for NotificationsSettingsPanel {
             (theme.fg_muted, theme.danger)
         };
 
-        let (notify_turn, notify_approval, notify_show_output, notify_mobile_push, quiet_hours) = {
-            let prefs = self.store.read(cx).preferences();
+        let store_ref = self.store.read(cx);
+        let prefs = store_ref.preferences();
+        let notify_mobile_push = prefs.notify_mobile_push;
+        let quiet_hours = prefs.notify_mobile_push_quiet_hours.normalized();
+        let bind = PrefsBinder::app(&self.store, prefs);
 
-            (
-                prefs.notify_on_turn_complete,
-                prefs.notify_on_approval,
-                prefs.notify_show_output_preview,
-                prefs.notify_mobile_push,
-                prefs.notify_mobile_push_quiet_hours.normalized(),
-            )
+        let desktop_group = settings_group! { bind, cx, title: "settings.notify_desktop_group";
+            toggle("settings-notify-turn", notify_on_turn_complete, "settings.notify_turn_complete",
+                desc: "settings.notify_turn_complete_desc");
+            toggle("settings-notify-approval", notify_on_approval, "settings.notify_approval",
+                desc: "settings.notify_approval_desc");
+            toggle("settings-notify-show-output", notify_show_output_preview, "settings.notify_show_output_preview",
+                desc: "settings.notify_show_output_preview_desc");
         };
-
-        let bind = PrefsBinder::app(&self.store);
-
-        let desktop_group = SettingGroup::new()
-            .title(tr!(cx, "settings.notify_desktop_group"))
-            .row(bind.toggle(
-                "settings-notify-turn",
-                tr!(cx, "settings.notify_turn_complete"),
-                Some(tr!(cx, "settings.notify_turn_complete_desc")),
-                notify_turn,
-                None,
-                |p, enabled| p.notify_on_turn_complete = Some(enabled),
-            ))
-            .row(bind.toggle(
-                "settings-notify-approval",
-                tr!(cx, "settings.notify_approval"),
-                Some(tr!(cx, "settings.notify_approval_desc")),
-                notify_approval,
-                None,
-                |p, enabled| p.notify_on_approval = Some(enabled),
-            ))
-            .row(bind.toggle(
-                "settings-notify-show-output",
-                tr!(cx, "settings.notify_show_output_preview"),
-                Some(tr!(cx, "settings.notify_show_output_preview_desc")),
-                notify_show_output,
-                None,
-                |p, enabled| p.notify_show_output_preview = Some(enabled),
-            ));
 
         let mobile_hint = match &self.remote_status {
             Some(status) if status.enabled => {
@@ -482,99 +452,49 @@ impl Render for NotificationsSettingsPanel {
             _ => tr!(cx, "settings.notify_mobile_push_status_disabled"),
         };
 
-        let store_mobile = self.store.clone();
         let is_quiet_now = notify_mobile_push && is_quiet_hours_active_now(quiet_hours);
 
-        let mut mobile_group = SettingGroup::new()
-            .title(tr!(cx, "settings.notify_mobile_group"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_mobile_push"))
-                    .description(format!(
-                        "{} {}",
-                        tr!(cx, "settings.notify_mobile_push_desc"),
-                        mobile_hint
-                    ))
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                Button::new(
-                                    "settings-notify-open-remote",
-                                    tr!(cx, "settings.notify_mobile_push_configure"),
-                                )
-                                .size(UiSize::Xs)
-                                .secondary()
-                                .on_click(cx.listener(
-                                    |_this, _event, _window, cx| {
-                                        cx.emit(NotificationsPanelEvent::OpenRemoteSettings);
-                                    },
-                                )),
-                            )
-                            .child(
-                                ToggleSwitch::new(
-                                    "settings-notify-mobile-push",
-                                    notify_mobile_push,
-                                )
-                                .on_toggle(
-                                    move |&checked, _window, cx| {
-                                        store_mobile.update(cx, |store, cx| {
-                                            store.update_prefs(
-                                                |p| p.notify_mobile_push = Some(checked),
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ),
-                            ),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.notify_mobile_push_quiet_hours"))
-                    .description(tr!(
-                        cx,
-                        "settings.notify_mobile_push_quiet_hours_desc",
-                        timezone = self.local_timezone.as_str()
-                    ))
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(is_quiet_now, |el| {
-                                el.child(
-                                    Badge::new(tr!(
-                                        cx,
-                                        "settings.notify_mobile_push_quiet_hours_active_badge"
-                                    ))
-                                    .tone(UiTone::Warn),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .debug_selector(|| "settings-notify-quiet-hours-toggle".into())
-                                    .child(
-                                        ToggleSwitch::new(
-                                            "settings-notify-quiet-hours-toggle",
-                                            quiet_hours.enabled,
-                                        )
-                                        .disabled(!notify_mobile_push)
-                                        .on_toggle(
-                                            cx.listener(|this, &checked, _window, cx| {
-                                                this.patch_quiet_hours(
-                                                    MobilePushQuietHoursPatch {
-                                                        enabled: Some(checked),
-                                                        ..MobilePushQuietHoursPatch::default()
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    ),
+        let open_remote_btn = Button::new(
+            "settings-notify-open-remote",
+            tr!(cx, "settings.notify_mobile_push_configure"),
+        )
+        .size(UiSize::Xs)
+        .secondary()
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.overlays.update(cx, |overlays, cx| {
+                overlays.open_settings_section(SettingsSection::Remote, cx);
+            });
+        }));
+
+        let quiet_badge = is_quiet_now.then(|| {
+            Badge::new(tr!(
+                cx,
+                "settings.notify_mobile_push_quiet_hours_active_badge"
+            ))
+            .tone(UiTone::Warn)
+            .into_any_element()
+        });
+
+        let mut mobile_group = settings_group! { bind, cx, title: "settings.notify_mobile_group";
+            toggle("settings-notify-mobile-push", notify_mobile_push, "settings.notify_mobile_push",
+                desc_expr: format!("{} {}", tr!(cx, "settings.notify_mobile_push_desc"), mobile_hint),
+                leading: open_remote_btn);
+            nested_toggle(
+                "settings-notify-quiet-hours-toggle",
+                |p| p.notify_mobile_push_quiet_hours.enabled,
+                |p, checked| {
+                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
+                        enabled: Some(checked),
+                        ..MobilePushQuietHoursPatch::default()
+                    });
+                },
+                "settings.notify_mobile_push_quiet_hours",
+                desc_expr: tr!(cx, "settings.notify_mobile_push_quiet_hours_desc", timezone = self.local_timezone.as_str()),
+                debug: "settings-notify-quiet-hours-toggle",
+                disabled: !notify_mobile_push,
+                leading_opt: quiet_badge,
             );
+        };
 
         if notify_mobile_push && quiet_hours.enabled {
             let start_label = format_time_of_day(quiet_hours.start_minute);

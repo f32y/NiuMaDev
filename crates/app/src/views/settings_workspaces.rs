@@ -19,8 +19,8 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, PrefsBinder, enum_segmented_control, observe_settings_section,
-    pick_single_path, rounded_text_input, value_select,
+    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, enum_segmented_control,
+    observe_settings_section, pick_single_path, rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
 
@@ -754,7 +754,6 @@ impl WorkspacesSettingsPanel {
     fn render_global_defaults_detail(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let store = self.store.read(cx);
-        let auto_pre_trust = store.preferences().auto_pre_trust_workspaces;
         let has_workspaces = !store.workspaces().is_empty();
         let overlays_add = self.overlays.clone();
 
@@ -779,15 +778,13 @@ impl WorkspacesSettingsPanel {
                     ),
             );
 
-        let bind = PrefsBinder::app(&self.store);
+        let bind = PrefsBinder::app(&self.store, store.preferences());
 
-        let global_trust = SettingGroup::new().row(bind.toggle(
+        let global_trust = SettingGroup::new().row(bind.toggle_spec(
             "settings-ws-auto-pre-trust",
-            tr!(cx, "settings.auto_pre_trust"),
-            Some(tr!(cx, "settings.auto_pre_trust_desc")),
-            auto_pre_trust,
-            None,
-            |patch, enabled| patch.auto_pre_trust_workspaces = Some(enabled),
+            AUTO_PRE_TRUST_PREF,
+            RowOpts::default(),
+            cx,
         ));
 
         let mut col = v_stack(16.0).child(header).child(global_trust);

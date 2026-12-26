@@ -4,27 +4,27 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
-use nmd_storage::preferences::SendShortcut;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SettingGroup,
-    SettingRow, TextInputEvent, TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
+    TextInputEvent, TextInputView, UiSize, UiTone, h_between, h_stack, v_stack,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    IndexedFilterCache, enum_segmented_control, observe_settings_section, tokens_match_any,
+    IndexedFilterCache, PrefsBinder, enum_segmented_control, new_search_input_with_locale,
+    observe_settings_section, send_shortcut_row, tokens_match_any,
 };
 use crate::app_state::AppState;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
     find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
-    resolve_shortcut_for_os, send_shortcut_label, set_global_shortcuts_paused,
+    resolve_shortcut_for_os, set_global_shortcuts_paused,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,11 +111,8 @@ impl ShortcutsSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(tr!(cx, "shortcuts.search_placeholder"))
-        });
+        let (search_input, locale_placeholder_sub) =
+            new_search_input_with_locale("shortcuts.search_placeholder", |_| false, cx);
 
         let search_sub = cx.subscribe(&search_input, |_this, _input, event, cx| {
             if matches!(event, TextInputEvent::Changed(_)) {
@@ -153,7 +150,12 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        subscriptions.extend([search_sub, keystroke_sub, release_sub]);
+        subscriptions.extend([
+            search_sub,
+            locale_placeholder_sub,
+            keystroke_sub,
+            release_sub,
+        ]);
 
         Self {
             store,
@@ -368,8 +370,6 @@ impl Render for ShortcutsSettingsPanel {
         let theme = cx.theme();
         let os = cx.platform_info().os;
         let filter_key = self.ensure_prepared_cache(os, cx);
-        let send_shortcut = self.store.read(cx).preferences().send_shortcut;
-        let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
         let store_send = self.store.clone();
         let store_reset_all = self.store.clone();
         let entity_send = cx.entity().downgrade();
@@ -380,24 +380,20 @@ impl Render for ShortcutsSettingsPanel {
             .as_ref()
             .map_or((0, 0), |cache| (cache.modified_count, cache.conflict_count));
 
-        let send_group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "settings.send_message")).control(enum_segmented_control(
-                "shortcuts-send-key",
-                &[
-                    (SendShortcut::Enter, SharedString::new_static("Enter")),
-                    (SendShortcut::ModEnter, send_mod_label),
-                ],
-                send_shortcut,
-                move |next, _window, cx| {
-                    let _ = entity_send.update(cx, |this, cx| {
-                        this.stop_recording(cx);
-                    });
-                    store_send.update(cx, |store, cx| {
-                        store.update_prefs(|p| p.send_shortcut = Some(next), cx);
-                    });
-                },
-            )),
-        );
+        let send_group = {
+            let store_ref = self.store.read(cx);
+
+            let bind = PrefsBinder::custom(store_ref.preferences(), move |patch, _window, cx| {
+                let _ = entity_send.update(cx, |this, cx| {
+                    this.stop_recording(cx);
+                });
+                store_send.update(cx, |store, cx| {
+                    store.patch_preferences(patch, cx);
+                });
+            });
+
+            SettingGroup::new().row(send_shortcut_row(&bind, "shortcuts-send-key", cx))
+        };
 
         let format_filter_tab = |base: SharedString, count: usize| {
             if count > 0 {

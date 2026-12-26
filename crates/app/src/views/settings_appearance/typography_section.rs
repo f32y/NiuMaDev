@@ -17,14 +17,15 @@ use nmd_storage::preferences::{
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
-    SettingGroup, SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper,
-    ui_font_display_name,
+    SettingRow, TextInputEvent, TextInputView, UiSize, ValueStepper, ui_font_display_name,
 };
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{PrefsBinder, ValidatedInputSlot, observe_settings_section};
-use super::APPEARANCE_SELECT_PRIORITY;
+use super::super::settings_helpers::{
+    PrefsBinder, SETTINGS_SELECT_PRIORITY, ValidatedInputSlot, observe_settings_section,
+    settings_group,
+};
 use crate::app_state::AppState;
 
 pub(super) enum TypographySectionEvent {
@@ -203,7 +204,7 @@ impl TypographySection {
                     .align(SelectAlign::Right)
                     .min_width(px(176.0))
                     .menu_width(px(284.0))
-                    .priority(APPEARANCE_SELECT_PRIORITY);
+                    .priority(SETTINGS_SELECT_PRIORITY);
 
                 match slot {
                     FontSlot::Ui => base
@@ -461,11 +462,9 @@ impl TypographySection {
         let prefs = store_ref.preferences();
         let font_size = prefs.font_size;
         let transcript_font_size = prefs.transcript_font_size;
-        let chat_width = prefs.chat_width;
-        let font_antialiasing = prefs.font_antialiasing;
         let default_ui_font = store_ref.default_ui_font_family().clone();
         let default_mono_font = store_ref.default_mono_font_family().clone();
-        let bind = PrefsBinder::app(&self.store);
+        let bind = PrefsBinder::app(&self.store, prefs);
 
         let font_size_ctrl = self.render_font_size_stepper(FontSizeSlot::Chat, font_size, cx);
         let transcript_font_size_ctrl =
@@ -625,69 +624,24 @@ impl TypographySection {
             )
             .child(div().px(px(16.0)).pb(px(12.0)).child(preview_box));
 
-        SettingGroup::new()
-            .title(tr!(cx, "settings.typography_group"))
-            .row(
-                SettingRow::new(tr!(cx, "settings.ui_font_family"))
-                    .control(self.fonts[FontSlot::Ui.index()].select.clone()),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.mono_font_family"))
-                    .control(self.fonts[FontSlot::Mono.index()].select.clone()),
-            )
-            .row(bind.segmented(
-                "settings-font-antialiasing",
-                tr!(cx, "settings.font_antialiasing"),
-                None,
-                &[
-                    (
-                        FontAntialiasing::Subpixel,
-                        tr!(cx, "settings.font_antialiasing_subpixel"),
-                    ),
-                    (
-                        FontAntialiasing::Grayscale,
-                        tr!(cx, "settings.font_antialiasing_grayscale"),
-                    ),
-                    (
-                        FontAntialiasing::Off,
-                        tr!(cx, "settings.font_antialiasing_off"),
-                    ),
-                ],
-                font_antialiasing,
-                None,
-                false,
-                |p, next| p.font_antialiasing = Some(next),
-            ))
-            .row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl))
-            .row(
-                SettingRow::new(tr!(cx, "settings.chat_transcript_font_size"))
-                    .control(transcript_font_size_ctrl),
-            )
-            .row(font_family_block)
-            .row(bind.segmented(
-                "settings-chat-width",
-                tr!(cx, "settings.chat_width"),
-                None,
-                &[
-                    (
-                        ChatWidthPreference::Comfortable,
-                        tr!(cx, "settings.chat_width_comfortable"),
-                    ),
-                    (
-                        ChatWidthPreference::Wide,
-                        tr!(cx, "settings.chat_width_wide"),
-                    ),
-                    (
-                        ChatWidthPreference::Full,
-                        tr!(cx, "settings.chat_width_full"),
-                    ),
-                ],
-                chat_width,
-                None,
-                false,
-                |p, next| p.chat_width = Some(next),
-            ))
-            .into_any_element()
+        settings_group! { bind, cx, title: "settings.typography_group";
+            row(SettingRow::new(tr!(cx, "settings.ui_font_family")).control(self.fonts[FontSlot::Ui.index()].select.clone()));
+            row(SettingRow::new(tr!(cx, "settings.mono_font_family")).control(self.fonts[FontSlot::Mono.index()].select.clone()));
+            segmented("settings-font-antialiasing", font_antialiasing, "settings.font_antialiasing", [
+                (FontAntialiasing::Subpixel, "settings.font_antialiasing_subpixel"),
+                (FontAntialiasing::Grayscale, "settings.font_antialiasing_grayscale"),
+                (FontAntialiasing::Off, "settings.font_antialiasing_off"),
+            ]);
+            row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl));
+            row(SettingRow::new(tr!(cx, "settings.chat_transcript_font_size")).control(transcript_font_size_ctrl));
+            row(font_family_block);
+            segmented("settings-chat-width", chat_width, "settings.chat_width", [
+                (ChatWidthPreference::Comfortable, "settings.chat_width_comfortable"),
+                (ChatWidthPreference::Wide, "settings.chat_width_wide"),
+                (ChatWidthPreference::Full, "settings.chat_width_full"),
+            ]);
+        }
+        .into_any_element()
     }
 }
 

@@ -23,8 +23,8 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconName,
-    MasterDetailLayout, PathInputField, RailItem, SelectOption, SettingGroup, TextInputView, Theme,
-    ToggleSwitch, UiSize, UiTone, dismiss_active_select, parse_css_color,
+    MasterDetailLayout, PathInputField, RailItem, SelectOption, TextInputView, Theme, ToggleSwitch,
+    UiSize, UiTone, dismiss_active_select, parse_css_color,
 };
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
     OverlayToastExt, PrefsBinder, icon_choice_chip, observe_settings_section, patch_terminal_prefs,
-    pick_path_into_input, rounded_text_input, value_select,
+    pick_path_into_input, rounded_text_input, settings_group, value_select,
 };
 use crate::app_state::AppState;
 
@@ -536,59 +536,24 @@ impl TerminalSettingsPanel {
     }
 
     fn render_behavior_card(&self, cx: &Context<Self>) -> AnyElement {
-        let prefs = &self.store.read(cx).preferences().terminal;
-        let bind = PrefsBinder::terminal(&self.store);
+        let store_ref = self.store.read(cx);
+        let bind = PrefsBinder::terminal(&self.store, &store_ref.preferences().terminal);
 
-        let mut group = SettingGroup::new()
-            .title(tr!(cx, "terminal_settings.behavior_group"))
-            .row(bind.segmented(
-                "settings-terminal-prompt-pos",
-                tr!(cx, "terminal_settings.prompt_position"),
-                None,
-                &[
-                    (
-                        TerminalPromptPosition::Bottom,
-                        tr!(cx, "terminal_settings.prompt_bottom"),
-                    ),
-                    (
-                        TerminalPromptPosition::Top,
-                        tr!(cx, "terminal_settings.prompt_top"),
-                    ),
-                ],
-                prefs.prompt_position,
-                None,
-                false,
-                |p, next| p.prompt_position = Some(next),
-            ))
-            .row(bind.toggle(
-                "settings-terminal-command-blocks",
-                tr!(cx, "terminal_settings.command_blocks"),
-                Some(tr!(cx, "terminal_settings.command_blocks_desc")),
-                prefs.command_blocks,
-                None,
-                |p, enabled| p.command_blocks = Some(enabled),
-            ))
-            .row(bind.toggle(
-                "settings-terminal-shell-integration",
-                tr!(cx, "terminal_settings.shell_integration"),
-                Some(tr!(cx, "terminal_settings.shell_integration_desc")),
-                prefs.shell_integration,
-                None,
-                |p, enabled| p.shell_integration = Some(enabled),
-            ));
-
-        if cx.platform_info().os == OperatingSystem::Mac {
-            group = group.row(bind.toggle(
-                "settings-terminal-option-as-meta",
-                tr!(cx, "terminal_settings.option_as_meta"),
-                Some(tr!(cx, "terminal_settings.option_as_meta_desc")),
-                prefs.option_as_meta,
-                None,
-                |p, enabled| p.option_as_meta = Some(enabled),
-            ));
+        settings_group! { bind, cx, title: "terminal_settings.behavior_group";
+            segmented("settings-terminal-prompt-pos", prompt_position, "terminal_settings.prompt_position", [
+                (TerminalPromptPosition::Bottom, "terminal_settings.prompt_bottom"),
+                (TerminalPromptPosition::Top, "terminal_settings.prompt_top"),
+            ]);
+            toggle("settings-terminal-command-blocks", command_blocks, "terminal_settings.command_blocks",
+                desc: "terminal_settings.command_blocks_desc");
+            toggle("settings-terminal-shell-integration", shell_integration, "terminal_settings.shell_integration",
+                desc: "terminal_settings.shell_integration_desc");
+            when (cx.platform_info().os == OperatingSystem::Mac) => {
+                toggle("settings-terminal-option-as-meta", option_as_meta, "terminal_settings.option_as_meta",
+                    desc: "terminal_settings.option_as_meta_desc");
+            }
         }
-
-        group.into_any_element()
+        .into_any_element()
     }
 
     fn ensure_profile_scheme_cache(&mut self, cx: &App) {

@@ -4,14 +4,14 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
-use nmd_i18n::{UiLocale, tr};
+use nmd_i18n::tr;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
@@ -29,8 +29,9 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    IndexedFilterCache, OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY,
-    format_compact_byte_size, observe_section_revisions, tokens_match_any,
+    IndexedFilterCache, MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts,
+    SETTINGS_SELECT_PRIORITY, format_compact_byte_size, new_search_input_with_locale,
+    observe_section_revisions, tokens_match_any,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
@@ -226,11 +227,8 @@ impl ExternalSessionsSettingsPanel {
     ) -> Self {
         let initial_workspace_id = resolve_fallback_workspace_id(store.read(cx));
 
-        let search_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .search()
-                .placeholder(tr!(cx, "external_sessions.search_placeholder"))
-        });
+        let (search_input, locale_placeholder_sub) =
+            new_search_input_with_locale("external_sessions.search_placeholder", |_| false, cx);
 
         let search_sub = cx.subscribe(&search_input, |this, _input, event, cx| match event {
             TextInputEvent::Changed(value) => {
@@ -262,23 +260,7 @@ impl ExternalSessionsSettingsPanel {
             },
         );
 
-        let search_for_locale = search_input.clone();
-        let overlays_for_locale = overlays.clone();
-
-        let locale_placeholder_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
-            if overlays_for_locale
-                .read(cx)
-                .is_settings_section_active(SettingsSection::Sessions)
-            {
-                let placeholder = tr!(cx, "external_sessions.search_placeholder");
-                search_for_locale.update(cx, |input, cx| {
-                    input.set_placeholder(placeholder, cx);
-                });
-            }
-        });
-
-        subscriptions.push(search_sub);
-        subscriptions.push(locale_placeholder_sub);
+        subscriptions.extend([search_sub, locale_placeholder_sub]);
 
         Self {
             store,
@@ -345,13 +327,6 @@ impl ExternalSessionsSettingsPanel {
         if !entering && self.target_workspace_id == resolved_ws {
             dismiss_active_select(cx);
             return;
-        }
-
-        if entering {
-            let placeholder = tr!(cx, "external_sessions.search_placeholder");
-            self.search_input.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, cx);
-            });
         }
 
         self.target_workspace_id = resolved_ws;
@@ -1062,29 +1037,27 @@ impl ExternalSessionsSettingsPanel {
             );
         }
 
-        let monitor_external_sessions = self
-            .store
-            .read(cx)
-            .preferences()
-            .monitor_external_session_changes;
+        let monitor_toggle = {
+            let store_ref = self.store.read(cx);
+
+            PrefsBinder::app(&self.store, store_ref.preferences()).toggle_spec(
+                "external-sessions-monitor-toggle",
+                MONITOR_EXTERNAL_SESSIONS_PREF,
+                RowOpts {
+                    debug_selector: Some("external-sessions-monitor-toggle"),
+                    compact: true,
+                    ..RowOpts::default()
+                },
+                cx,
+            )
+        };
 
         let monitor_row = div()
             .w_full()
             .px(px(6.0))
             .border_t_1()
             .border_color(theme.border_subtle)
-            .child(
-                PrefsBinder::app(&self.store)
-                    .toggle(
-                        "external-sessions-monitor-toggle",
-                        tr!(cx, "settings.monitor_external_session_changes"),
-                        Some(tr!(cx, "settings.monitor_external_session_changes_desc")),
-                        monitor_external_sessions,
-                        Some("external-sessions-monitor-toggle"),
-                        |p, checked| p.monitor_external_session_changes = Some(checked),
-                    )
-                    .compact(),
-            );
+            .child(monitor_toggle);
 
         v_flex()
             .w_full()

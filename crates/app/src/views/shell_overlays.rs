@@ -298,16 +298,24 @@ impl ShellOverlayState {
         self.open_dialog(ActiveDialog::Settings, false, cx);
     }
 
+    pub(crate) fn open_settings_section(
+        &mut self,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_target(SettingsTarget::Section(section), cx);
+    }
+
     pub fn open_terminal_settings(&mut self, cx: &mut Context<Self>) {
-        self.open_settings_target(SettingsTarget::Section(SettingsSection::Terminal), cx);
+        self.open_settings_section(SettingsSection::Terminal, cx);
     }
 
     pub fn open_usage_settings(&mut self, cx: &mut Context<Self>) {
-        self.open_settings_target(SettingsTarget::Section(SettingsSection::Usage), cx);
+        self.open_settings_section(SettingsSection::Usage, cx);
     }
 
     pub fn open_token_stats_settings(&mut self, cx: &mut Context<Self>) {
-        self.open_settings_target(SettingsTarget::Section(SettingsSection::TokenStats), cx);
+        self.open_settings_section(SettingsSection::TokenStats, cx);
     }
 
     fn request_terminal_command(&mut self, cmd: TerminalControlCommand, cx: &mut Context<Self>) {

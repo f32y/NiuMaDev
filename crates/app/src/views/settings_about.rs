@@ -7,15 +7,14 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
-use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingGroup, SettingRow, UiSize,
-    UiTone,
-};
+use nmd_ui::{ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingRow, UiSize, UiTone};
 
 use super::ShellOverlayState;
 use super::onboarding_dialog::OnboardingMode;
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{PrefsBinder, observe_settings_section};
+use super::settings_helpers::{
+    PrefsBinder, observe_section_entity, observe_settings_section, settings_group,
+};
 use super::update_presenter::{
     UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView,
     render_download_progress, render_loading_update_button, render_update_button,
@@ -43,15 +42,12 @@ impl AboutSettingsPanel {
         let mut subscriptions =
             observe_settings_section(&store, &overlays, SettingsSection::About, cx, |_, _, _| {});
 
-        subscriptions.push(cx.observe(&updater, |this, _updater, cx| {
-            if this
-                .overlays
-                .read(cx)
-                .is_settings_section_active(SettingsSection::About)
-            {
-                cx.notify();
-            }
-        }));
+        subscriptions.push(observe_section_entity(
+            &updater,
+            &overlays,
+            SettingsSection::About,
+            cx,
+        ));
 
         Self {
             store,
@@ -179,59 +175,36 @@ impl AboutSettingsPanel {
 
     fn render_updates_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-
-        let (auto_check, channel) = {
-            let prefs = self.store.read(cx).preferences();
-            (prefs.auto_check_updates, prefs.update_channel)
-        };
-
         let snapshot = UpdateSnapshotView::read(&self.updater, &self.store, cx);
-        let bind = PrefsBinder::app(&self.store);
         let (status_badge_label, status_badge_tone) = snapshot.status_badge(cx);
         let status_description = snapshot.status_description(cx);
         let status_actions = self.render_status_actions(&snapshot, cx);
+        let store_ref = self.store.read(cx);
+        let bind = PrefsBinder::app(&self.store, store_ref.preferences());
 
-        let mut group =
-            SettingGroup::new()
-                .title(tr!(cx, "updates.section_title"))
-                .row(SettingRow::new(tr!(cx, "about.version")).control(
-                    Badge::new(snapshot.state.current_version.clone()).tone(UiTone::Neutral),
-                ))
-                .row(bind.toggle(
-                    "settings-auto-check-updates",
-                    tr!(cx, "updates.auto_check"),
-                    None,
-                    auto_check,
-                    Some("about-auto-check-toggle"),
-                    |p, enabled| p.auto_check_updates = Some(enabled),
-                ))
-                .row(bind.segmented(
-                    "settings-update-channel",
-                    tr!(cx, "updates.channel"),
-                    None,
-                    &[
-                        (UpdateChannel::Stable, tr!(cx, "updates.channel_stable")),
-                        (UpdateChannel::Nightly, tr!(cx, "updates.channel_nightly")),
-                    ],
-                    channel,
-                    Some("about-update-channel"),
-                    true,
-                    |p, next| p.update_channel = Some(next),
-                ))
-                .row(
-                    SettingRow::new(tr!(cx, "updates.status_row"))
-                        .description(status_description)
-                        .control(
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(Badge::new(status_badge_label).tone(status_badge_tone))
-                                .child(status_actions),
-                        ),
-                );
+        let mut group = settings_group! { bind, cx, title: "updates.section_title";
+            row(SettingRow::new(tr!(cx, "about.version")).control(
+                Badge::new(snapshot.state.current_version.clone()).tone(UiTone::Neutral),
+            ));
+            toggle("settings-auto-check-updates", auto_check_updates, "updates.auto_check",
+                debug: "about-auto-check-toggle");
+            segmented("settings-update-channel", update_channel, "updates.channel", [
+                (UpdateChannel::Stable, "updates.channel_stable"),
+                (UpdateChannel::Nightly, "updates.channel_nightly"),
+            ], debug: "about-update-channel", compact: true);
+            row(SettingRow::new(tr!(cx, "updates.status_row"))
+                .description(status_description)
+                .control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(Badge::new(status_badge_label).tone(status_badge_tone))
+                        .child(status_actions),
+                ));
+        };
 
         if snapshot.state.status == AppUpdateStatus::Downloading
             && let Some(progress) = snapshot.state.progress

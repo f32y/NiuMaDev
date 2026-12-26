@@ -17,7 +17,7 @@ use nmd_ui::{
 
 use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::observe_section_theme_and_locale;
+use super::super::settings_helpers::observe_settings_section;
 use crate::app_state::AppState;
 
 #[derive(Clone, Debug)]
@@ -49,7 +49,6 @@ impl Render for DraggedStatusBarChipPreview {
 
 pub(super) struct StatusBarEditorSection {
     store: Entity<AppState>,
-    overlays: Entity<ShellOverlayState>,
     status_bar_active_drag: Option<DraggedStatusBarItem>,
     status_bar_drop_target: Option<StatusBarDropTarget>,
     status_bar_chip_hit_pos: Option<Point<Pixels>>,
@@ -62,35 +61,20 @@ impl StatusBarEditorSection {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut last_data_revision = store.read(cx).settings_revision();
-
-        let store_sub = cx.observe(&store, move |this, store, cx| {
-            if !this.overlays.read(cx).is_settings_section_active(
-                super::super::settings_dialog::SettingsSection::Appearance,
-            ) {
-                return;
-            }
-
-            let data_rev = store.read(cx).settings_revision();
-
-            if data_rev == last_data_revision {
-                return;
-            }
-
-            last_data_revision = data_rev;
-            cx.notify();
-        });
-
-        let [theme_sub, locale_sub] =
-            observe_section_theme_and_locale(&overlays, SettingsSection::Appearance, cx);
+        let subscriptions = observe_settings_section(
+            &store,
+            &overlays,
+            SettingsSection::Appearance,
+            cx,
+            |_, _, _| {},
+        );
 
         Self {
             store,
-            overlays,
             status_bar_active_drag: None,
             status_bar_drop_target: None,
             status_bar_chip_hit_pos: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 

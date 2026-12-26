@@ -27,7 +27,7 @@ use qrcode::{Color, QrCode};
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, observe_settings_section, rounded_text_input, toggle_setting_row,
+    OverlayToastExt, PrefsBinder, observe_settings_section, rounded_text_input, settings_group,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
@@ -385,27 +385,6 @@ impl RemoteSettingsPanel {
         .detach();
     }
 
-    fn toggle_patch_row(
-        &self,
-        id: &'static str,
-        title: SharedString,
-        description: SharedString,
-        checked: bool,
-        set_field: fn(&mut RemoteHostConfigPatch, bool),
-        cx: &Context<Self>,
-    ) -> SettingRow {
-        toggle_setting_row(
-            id,
-            title,
-            Some(description),
-            checked,
-            None,
-            cx.listener(move |this, &checked, _window, cx| {
-                this.patch_remote(|p| set_field(p, checked), cx);
-            }),
-        )
-    }
-
     fn input_save_row(
         &self,
         title: SharedString,
@@ -459,19 +438,16 @@ impl Render for RemoteSettingsPanel {
 
         let grouped_host_id = format_grouped_device_id(status.host_id.as_str());
         let raw_host_id = status.host_id.as_str().to_string();
+        let panel_weak = cx.entity().downgrade();
+
+        let bind = PrefsBinder::custom(&status, move |patch, _window, cx| {
+            let _ = panel_weak.update(cx, |this, cx| this.apply_patch(patch, cx));
+        });
 
         // 1. Host group
-        let host_group = SettingGroup::new()
-            .title(tr!(cx, "settings.remote_host_group"))
-            .row(self.toggle_patch_row(
-                "remote-host-enabled",
-                tr!(cx, "settings.remote_enable"),
-                tr!(cx, "settings.remote_enable_desc"),
-                status.enabled,
-                |p, checked| p.enabled = Some(checked),
-                cx,
-            ))
-            .row(
+        let host_group = settings_group! { bind, cx, title: "settings.remote_host_group";
+            toggle("remote-host-enabled", enabled, "settings.remote_enable", desc: "settings.remote_enable_desc");
+            row(
                 SettingRow::new(tr!(cx, "settings.remote_host_id")).control(
                     div()
                         .flex()
@@ -488,15 +464,12 @@ impl Render for RemoteSettingsPanel {
                                 })),
                         ),
                 ),
-            )
-            .row(self.input_save_row(
-                tr!(cx, "settings.remote_device_name"),
-                &self.device_name_input,
-                200.0,
-                "remote-save-name",
-                Self::save_device_name,
-                cx,
+            );
+            row(self.input_save_row(
+                tr!(cx, "settings.remote_device_name"), &self.device_name_input, 200.0,
+                "remote-save-name", Self::save_device_name, cx,
             ));
+        };
 
         // 2. LAN group
         let lan_chips = if status.lan_addresses.is_empty() {
@@ -512,33 +485,14 @@ impl Render for RemoteSettingsPanel {
             row
         };
 
-        let lan_group = SettingGroup::new()
-            .title(tr!(cx, "settings.remote_lan_group"))
-            .row(self.toggle_patch_row(
-                "remote-lan-enabled",
-                tr!(cx, "settings.remote_lan_enable"),
-                tr!(cx, "settings.remote_lan_enable_desc"),
-                status.lan_enabled,
-                |p, checked| p.lan_enabled = Some(checked),
-                cx,
-            ))
-            .row(self.input_save_row(
-                tr!(cx, "settings.remote_lan_port"),
-                &self.lan_port_input,
-                100.0,
-                "remote-save-port",
-                Self::save_lan_port,
-                cx,
-            ))
-            .row(self.toggle_patch_row(
-                "remote-lan-announce",
-                tr!(cx, "settings.remote_lan_announce"),
-                tr!(cx, "settings.remote_lan_announce_desc"),
-                status.lan_announce,
-                |p, checked| p.lan_announce = Some(checked),
-                cx,
-            ))
-            .row(
+        let lan_group = settings_group! { bind, cx, title: "settings.remote_lan_group";
+            toggle("remote-lan-enabled", lan_enabled, "settings.remote_lan_enable", desc: "settings.remote_lan_enable_desc");
+            row(self.input_save_row(
+                tr!(cx, "settings.remote_lan_port"), &self.lan_port_input, 100.0,
+                "remote-save-port", Self::save_lan_port, cx,
+            ));
+            toggle("remote-lan-announce", lan_announce, "settings.remote_lan_announce", desc: "settings.remote_lan_announce_desc");
+            row(
                 SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(
                     div()
                         .flex()
@@ -547,29 +501,19 @@ impl Render for RemoteSettingsPanel {
                         .gap(px(6.0))
                         .child(lan_chips)
                         .when(status.lan_wt_active, |el| {
-                            el.child(
-                                Badge::new(tr!(cx, "settings.remote_lan_wt_active"))
-                                    .tone(UiTone::Ok),
-                            )
+                            el.child(Badge::new(tr!(cx, "settings.remote_lan_wt_active")).tone(UiTone::Ok))
                         }),
                 ),
-            )
-            .row(self.input_save_row(
-                tr!(cx, "settings.remote_lan_wss_urls"),
-                &self.lan_wss_input,
-                260.0,
-                "remote-save-lan-wss",
-                Self::save_lan_wss_urls,
-                cx,
-            ))
-            .row(self.input_save_row(
-                tr!(cx, "settings.remote_web_app_url"),
-                &self.web_app_url_input,
-                220.0,
-                "remote-save-web-url",
-                Self::save_web_app_url,
-                cx,
+            );
+            row(self.input_save_row(
+                tr!(cx, "settings.remote_lan_wss_urls"), &self.lan_wss_input, 260.0,
+                "remote-save-lan-wss", Self::save_lan_wss_urls, cx,
             ));
+            row(self.input_save_row(
+                tr!(cx, "settings.remote_web_app_url"), &self.web_app_url_input, 220.0,
+                "remote-save-web-url", Self::save_web_app_url, cx,
+            ));
+        };
 
         // 3. Relay Servers group (Primary + optional Fallback sharing one Access Key)
         let relay_badge = |relay_status: RemoteRelayStatus| match relay_status {

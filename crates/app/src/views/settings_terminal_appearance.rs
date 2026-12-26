@@ -1,6 +1,7 @@
 //! Terminal typography and 20-color scheme appearance cards mounted inside `AppearanceSettingsPanel`.
 
 use std::fs;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla,
@@ -24,28 +25,41 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, UiSize, UiTone,
-    ValueStepper, dismiss_active_select, parse_css_color,
+    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG, SelectAlign, SelectOption,
+    SettingRow, TextAreaView, TextInputView, Theme, UiSize, UiTone, dismiss_active_select,
+    parse_css_color,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, enum_segmented_control, observe_section_revisions, patch_terminal_prefs,
-    pick_single_path, rounded_text_input,
+    OverlayToastExt, PrefsBinder, SelectOpenChangeHandler, StepperSpec, enum_segmented_control,
+    observe_section_revisions, patch_terminal_prefs, pick_single_path, rounded_text_input,
+    settings_group,
 };
 use crate::app_state::AppState;
 
 const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 6;
 const TERMINAL_LINE_HEIGHT_STEP: f32 = 0.05;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SchemeSlot {
-    Light,
-    Dark,
-}
+const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
+    min: TERMINAL_FONT_SIZE_MIN,
+    max: TERMINAL_FONT_SIZE_MAX,
+    step: 1,
+    default: TERMINAL_FONT_SIZE_DEFAULT,
+    epsilon: 0,
+    format: |size| SharedString::from(format!("{size} px")),
+};
+
+const TERMINAL_LINE_HEIGHT_STEPPER: StepperSpec<f32> = StepperSpec {
+    min: TERMINAL_LINE_HEIGHT_MIN,
+    max: TERMINAL_LINE_HEIGHT_MAX,
+    step: TERMINAL_LINE_HEIGHT_STEP,
+    default: TERMINAL_LINE_HEIGHT_DEFAULT,
+    epsilon: 0.005,
+    format: |lh| SharedString::from(format!("{lh:.2}")),
+};
 
 macro_rules! define_scheme_color_fields {
     ( $( $variant:ident => $field:ident ),+ $(,)? ) => {
@@ -433,29 +447,6 @@ impl TerminalAppearanceSection {
         }
     }
 
-    fn step_font_size(&mut self, delta: i8, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().terminal.font_size;
-        let next = (i16::from(current) + i16::from(delta)).clamp(
-            i16::from(TERMINAL_FONT_SIZE_MIN),
-            i16::from(TERMINAL_FONT_SIZE_MAX),
-        ) as u8;
-
-        if next != current {
-            patch_terminal_prefs(&self.store, cx, |p| p.font_size = Some(next));
-        }
-    }
-
-    fn step_line_height(&mut self, delta: f32, cx: &mut Context<Self>) {
-        let current = self.store.read(cx).preferences().terminal.line_height;
-        let stepped =
-            ((current + delta) / TERMINAL_LINE_HEIGHT_STEP).round() * TERMINAL_LINE_HEIGHT_STEP;
-        let clamped = stepped.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
-
-        if (clamped - current).abs() >= 0.005 {
-            patch_terminal_prefs(&self.store, cx, |p| p.line_height = Some(clamped));
-        }
-    }
-
     fn find_custom_scheme(&self, id: &str, cx: &App) -> Option<TerminalColorScheme> {
         self.store
             .read(cx)
@@ -804,37 +795,7 @@ impl TerminalAppearanceSection {
                 .unwrap_or(default_mono),
         };
 
-        let size_ctrl = ValueStepper::new("settings-terminal-font", format!("{font_size} px"))
-            .decrement_disabled(font_size <= TERMINAL_FONT_SIZE_MIN)
-            .increment_disabled(font_size >= TERMINAL_FONT_SIZE_MAX)
-            .on_decrement(cx.listener(|this, _ev, _window, cx| {
-                this.step_font_size(-1, cx);
-            }))
-            .on_increment(cx.listener(|this, _ev, _window, cx| {
-                this.step_font_size(1, cx);
-            }))
-            .show_reset(font_size != TERMINAL_FONT_SIZE_DEFAULT)
-            .on_reset(cx.listener(|this, _ev, _window, cx| {
-                patch_terminal_prefs(&this.store, cx, |p| {
-                    p.font_size = Some(TERMINAL_FONT_SIZE_DEFAULT);
-                });
-            }));
-
-        let lh_ctrl = ValueStepper::new("settings-terminal-lh", format!("{line_height:.2}"))
-            .decrement_disabled(line_height <= TERMINAL_LINE_HEIGHT_MIN + 0.005)
-            .increment_disabled(line_height >= TERMINAL_LINE_HEIGHT_MAX - 0.005)
-            .on_decrement(cx.listener(|this, _ev, _window, cx| {
-                this.step_line_height(-TERMINAL_LINE_HEIGHT_STEP, cx);
-            }))
-            .on_increment(cx.listener(|this, _ev, _window, cx| {
-                this.step_line_height(TERMINAL_LINE_HEIGHT_STEP, cx);
-            }))
-            .show_reset((line_height - TERMINAL_LINE_HEIGHT_DEFAULT).abs() > 0.005)
-            .on_reset(cx.listener(|this, _ev, _window, cx| {
-                patch_terminal_prefs(&this.store, cx, |p| {
-                    p.line_height = Some(TERMINAL_LINE_HEIGHT_DEFAULT);
-                });
-            }));
+        let bind = PrefsBinder::terminal(&self.store, prefs);
 
         let preview = div()
             .w_full()
@@ -854,16 +815,13 @@ impl TerminalAppearanceSection {
             .text_color(theme.fg_primary)
             .child(tr!(cx, "terminal_appearance.font_preview_sample"));
 
-        SettingGroup::new()
-            .title(tr!(cx, "terminal_appearance.font_group"))
-            .row(
-                SettingRow::new(tr!(cx, "terminal_appearance.font_family"))
-                    .control(self.font_select.clone()),
-            )
-            .row(SettingRow::new(tr!(cx, "terminal_appearance.font_size")).control(size_ctrl))
-            .row(SettingRow::new(tr!(cx, "terminal_appearance.line_height")).control(lh_ctrl))
-            .row(div().px(px(16.0)).pb(px(12.0)).child(preview))
-            .into_any_element()
+        settings_group! { bind, cx, title: "terminal_appearance.font_group";
+            row(SettingRow::new(tr!(cx, "terminal_appearance.font_family")).control(self.font_select.clone()));
+            stepper("settings-terminal-font", font_size, "terminal_appearance.font_size", TERMINAL_FONT_SIZE_STEPPER);
+            stepper("settings-terminal-lh", line_height, "terminal_appearance.line_height", TERMINAL_LINE_HEIGHT_STEPPER);
+            row(div().px(px(16.0)).pb(px(12.0)).child(preview));
+        }
+        .into_any_element()
     }
 
     fn ensure_schemes_cache(&mut self, cx: &App) {
@@ -1066,47 +1024,13 @@ impl TerminalAppearanceSection {
             return div().into_any_element();
         };
 
-        let build_scheme_select = |id: &'static str,
-                                   slot: SchemeSlot,
-                                   selected_idx: usize,
-                                   options: Vec<SelectOption>| {
-            Select::auto(id, options, selected_idx)
-                .align(SelectAlign::Right)
-                .min_width(px(196.0))
-                .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
-                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                    if open && this.font_select.read(cx).is_open() {
-                        this.font_select.update(cx, |picker, cx| picker.close(cx));
-                    }
-                }))
-                .on_select(cx.listener(move |this, idx: &usize, _window, cx| {
-                    if let Some(scheme_id) = this
-                        .schemes_cache
-                        .as_ref()
-                        .and_then(|cache| cache.scheme_ids.get(*idx))
-                        .cloned()
-                    {
-                        patch_terminal_prefs(&this.store, cx, |p| match slot {
-                            SchemeSlot::Light => p.light_scheme_id = Some(scheme_id),
-                            SchemeSlot::Dark => p.dark_scheme_id = Some(scheme_id),
-                        });
-                    }
-                }))
-        };
+        let font_select = self.font_select.clone();
 
-        let light_select = build_scheme_select(
-            "settings-terminal-light-scheme",
-            SchemeSlot::Light,
-            cache.light_selected_idx,
-            cache.scheme_options.clone(),
-        );
-
-        let dark_select = build_scheme_select(
-            "settings-terminal-dark-scheme",
-            SchemeSlot::Dark,
-            cache.dark_selected_idx,
-            cache.scheme_options.clone(),
-        );
+        let close_font: SelectOpenChangeHandler = Rc::new(move |&open, _window, cx| {
+            if open && font_select.read(cx).is_open() {
+                font_select.update(cx, |picker, cx| picker.close(cx));
+            }
+        });
 
         let mut body = div()
             .flex()
@@ -1307,12 +1231,19 @@ impl TerminalAppearanceSection {
             body = body.child(chips);
         }
 
-        SettingGroup::new()
-            .title(tr!(cx, "terminal_appearance.schemes_group"))
-            .row(SettingRow::new(tr!(cx, "terminal_appearance.light_scheme")).control(light_select))
-            .row(SettingRow::new(tr!(cx, "terminal_appearance.dark_scheme")).control(dark_select))
-            .row(body)
-            .into_any_element()
+        let store_ref = self.store.read(cx);
+        let bind = PrefsBinder::terminal(&self.store, &store_ref.preferences().terminal);
+
+        settings_group! { bind, cx, title: "terminal_appearance.schemes_group";
+            select("settings-terminal-light-scheme", light_scheme_id, "terminal_appearance.light_scheme",
+                cache.scheme_ids.clone(), cache.scheme_options.clone(), selected: cache.light_selected_idx,
+                min_width: px(196.0), priority: TERMINAL_APPEARANCE_SELECT_PRIORITY, on_open_change: Rc::clone(&close_font));
+            select("settings-terminal-dark-scheme", dark_scheme_id, "terminal_appearance.dark_scheme",
+                cache.scheme_ids.clone(), cache.scheme_options.clone(), selected: cache.dark_selected_idx,
+                min_width: px(196.0), priority: TERMINAL_APPEARANCE_SELECT_PRIORITY, on_open_change: close_font);
+            row(body);
+        }
+        .into_any_element()
     }
 
     fn render_scheme_editor(

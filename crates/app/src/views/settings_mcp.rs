@@ -33,8 +33,8 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
     IndexedFilterCache, OverlayToastExt, PrefsBinder, enum_segmented_control, inline_drawer_footer,
-    observe_settings_section, rounded_text_input, spawn_section_watch, toggle_setting_row,
-    value_select,
+    observe_settings_section, rounded_text_input, settings_group, spawn_section_watch,
+    toggle_setting_row, value_select,
 };
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
@@ -1210,13 +1210,12 @@ impl Render for McpSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (servers, workspaces, idle_shutdown, settings_rev) = {
+        let (servers, workspaces, settings_rev) = {
             let store = self.store.read(cx);
 
             (
                 store.mcp_servers().to_vec(),
                 store.workspaces().to_vec(),
-                store.preferences().mcp_shared_idle_shutdown,
                 store.settings_revision(),
             )
         };
@@ -1232,18 +1231,16 @@ impl Render for McpSettingsPanel {
             .map(|policy| SelectOption::new(idle_shutdown_label(*policy, cx)))
             .collect();
 
-        let bind = PrefsBinder::app(&self.store);
+        let idle_group = {
+            let store_ref = self.store.read(cx);
+            let bind = PrefsBinder::app(&self.store, store_ref.preferences());
 
-        let idle_group = SettingGroup::new().row(bind.select(
-            "mcp-idle-shutdown-select",
-            tr!(cx, "mcp.idle_shutdown_label"),
-            Some(tr!(cx, "mcp.idle_shutdown_desc")),
-            McpSharedIdleShutdown::ALL.to_vec(),
-            idle_options,
-            &idle_shutdown,
-            px(150.0),
-            |p, policy| p.mcp_shared_idle_shutdown = Some(policy),
-        ));
+            settings_group! { bind, cx;
+                select("mcp-idle-shutdown-select", mcp_shared_idle_shutdown, "mcp.idle_shutdown_label",
+                    McpSharedIdleShutdown::ALL.to_vec(), idle_options,
+                    desc: "mcp.idle_shutdown_desc", min_width: px(150.0));
+            }
+        };
 
         let filter_key = (settings_rev, self.scope_filter.clone());
         let active_filter = &self.scope_filter;

@@ -22,7 +22,7 @@ use nmd_protocol::quota::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, SegmentOption, SegmentedControl, Spinner, UiSize, UiTone, tooltip_text,
+    Memoized, Spinner, UiSize, UiTone, tooltip_text,
 };
 
 use super::ShellOverlayState;
@@ -30,7 +30,8 @@ use super::quota_helpers::{
     build_quota_progress_bar, format_credits_balance, format_currency_amount, format_plan_label,
     format_quota_reset_duration, format_quota_window_label, group_quota_windows,
 };
-use super::settings_helpers::observe_active_theme_locale;
+use super::settings_dialog::SettingsSection;
+use super::settings_helpers::{PrefsBinder, observe_section_revisions};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
@@ -90,7 +91,6 @@ pub(crate) struct UsageSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     active: bool,
-    last_revisions: (u64, u64),
     view_cache: Memoized<(u64, u64, ResolvedLocale), Rc<UsageViewCache>>,
     countdown_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -104,36 +104,22 @@ impl UsageSettingsPanel {
     ) -> Self {
         let quota_store = store.read(cx).quota_store().clone();
 
-        let initial_revs = {
-            let quota = quota_store.read(cx);
-            (quota.revision(), quota.providers_revision())
-        };
-
-        let store_sub = cx.observe(&quota_store, |this, quota_store, cx| {
-            let quota = quota_store.read(cx);
-            let revs = (quota.revision(), quota.providers_revision());
-
-            if revs == this.last_revisions {
-                return;
-            }
-
-            this.last_revisions = revs;
-
-            if this.active {
-                cx.notify();
-            }
-        });
-
-        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
+        let subscriptions = observe_section_revisions(
+            &quota_store,
+            &overlays,
+            SettingsSection::Usage,
+            |quota| (quota.revision(), quota.providers_revision()),
+            cx,
+            |_, _, _| {},
+        );
 
         Self {
             store,
             overlays,
             active: false,
-            last_revisions: initial_revs,
             view_cache: Memoized::new(),
             countdown_task: None,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -995,33 +981,20 @@ impl Render for UsageSettingsPanel {
             .map(|formatted| tr!(cx, "quota.last_updated", time = formatted.as_ref()))
             .unwrap_or_else(|| tr!(cx, "quota.not_checked_yet"));
 
-        let selected_mode_idx = match cache.display_mode {
-            QuotaDisplayMode::Remaining => 0,
-            QuotaDisplayMode::Used => 1,
+        let mode_control = {
+            let store_ref = self.store.read(cx);
+
+            PrefsBinder::app(&self.store, store_ref.preferences()).segmented_control(
+                "usage-display-mode",
+                &[
+                    (QuotaDisplayMode::Remaining, tr!(cx, "quota.mode_remaining")),
+                    (QuotaDisplayMode::Used, tr!(cx, "quota.mode_used")),
+                ],
+                |p| p.quota_display_mode,
+                |p, next| p.quota_display_mode = Some(next),
+                true,
+            )
         };
-
-        let store_for_mode = self.store.clone();
-
-        let mode_control = SegmentedControl::new(
-            "usage-display-mode",
-            vec![
-                SegmentOption::text(tr!(cx, "quota.mode_remaining")),
-                SegmentOption::text(tr!(cx, "quota.mode_used")),
-            ],
-            selected_mode_idx,
-        )
-        .compact(true)
-        .on_select(move |&idx, _window, cx| {
-            let next = if idx == 1 {
-                QuotaDisplayMode::Used
-            } else {
-                QuotaDisplayMode::Remaining
-            };
-
-            store_for_mode.update(cx, |store, cx| {
-                store.update_prefs(|p| p.quota_display_mode = Some(next), cx);
-            });
-        });
 
         let store_for_refresh_all = self.store.clone();
 
