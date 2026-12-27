@@ -1,4 +1,13 @@
-use crate::declarations::inspect;
+use std::path::Path;
+
+use crate::declarations::{Issue, inspect as inspect_file};
+
+fn inspect(source: &str) -> Vec<Issue> {
+    inspect_file(
+        Path::new("crates/demo/src/lib.rs"),
+        &syn::parse_file(source).unwrap(),
+    )
+}
 
 #[test]
 fn orders_import_sources_within_each_visibility_group() {
@@ -18,10 +27,7 @@ fn orders_import_sources_within_each_visibility_group() {
     }
 
     for source in [header.clone(), format!("mod inner {{\n{header}}}\n")] {
-        assert!(
-            inspect(&syn::parse_file(&source).unwrap().items).is_empty(),
-            "{source}"
-        );
+        assert!(inspect(&source).is_empty(), "{source}");
     }
 }
 
@@ -36,7 +42,7 @@ fn rejects_reversed_import_sources_even_with_blank_lines() {
                     "{visibility}use {later};\n\n#[cfg(unix)]\n{visibility}use {earlier};\n"
                 );
 
-                let issues = inspect(&syn::parse_file(&source).unwrap().items);
+                let issues = inspect(&source);
 
                 assert_eq!(issues.len(), 1, "{source}");
                 assert_eq!(issues[0].rule, "import-order", "{source}");
@@ -47,7 +53,7 @@ fn rejects_reversed_import_sources_even_with_blank_lines() {
     }
 
     let source = "use crate::api::Public;\n\nuse serde::Serialize;\n\nuse anyhow::Result;\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 2);
     assert!(issues.iter().all(|issue| issue.rule == "import-order"));
@@ -65,7 +71,7 @@ fn rejects_mixed_sources_inside_a_single_use_tree() {
     ] {
         for visibility in ["pub ", "pub(crate) ", "pub(super) ", ""] {
             let source = format!("{visibility}use {tree};\n");
-            let issues = inspect(&syn::parse_file(&source).unwrap().items);
+            let issues = inspect(&source);
 
             assert_eq!(issues.len(), 1, "{source}");
             assert_eq!(issues[0].rule, "mixed-imports", "{source}");
@@ -80,7 +86,7 @@ fn reports_import_groups_on_one_line_without_duplicate_visibility_issues() {
         "use serde::Serialize; use crate::api::Public;",
         "pub use std::fmt; use serde::Serialize;",
     ] {
-        let issues = inspect(&syn::parse_file(source).unwrap().items);
+        let issues = inspect(source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "group-spacing", "{source}");
@@ -92,14 +98,14 @@ fn keeps_import_checks_active_in_skipped_modules_but_exempts_local_blocks() {
     let source =
         "#[rustfmt::skip]\nmod inner {\n    use crate::api::Public;\n\n    use std::fmt;\n}\n";
 
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "import-order");
 
     let source = "fn run() { use crate::api::Public; use std::fmt; mod local { use {std::io, serde::Serialize}; } }\n\ngenerated! { use {std::fmt, crate::api::Public}; }\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -116,9 +122,9 @@ fn checks_alphabetical_order_within_each_visibility_and_source_group() {
                 "{visibility}use {later};\n\n// Available on Unix systems.\n#[cfg(unix)]\n{visibility}use {earlier};\n"
             );
 
-            assert!(inspect(&syn::parse_file(&ordered).unwrap().items).is_empty());
+            assert!(inspect(&ordered).is_empty());
 
-            let issues = inspect(&syn::parse_file(&reversed).unwrap().items);
+            let issues = inspect(&reversed);
 
             assert_eq!(issues.len(), 1, "{reversed}");
             assert_eq!(issues[0].rule, "import-alphabetical");
@@ -129,7 +135,7 @@ fn checks_alphabetical_order_within_each_visibility_and_source_group() {
 
     let source = "pub use crate::zeta::Value;\n\npub(crate) use crate::alpha::Value;\n\nuse std::fmt;\n\nuse anyhow::Result;\n\nuse crate::alpha::Value;\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -137,7 +143,7 @@ fn checks_nested_import_lists_and_keeps_the_earlier_out_of_order_path() {
     let source =
         "use crate::api::{\n    Zebra,\n    Alpha,\n    Beta,\n    nested::{Zulu, Alpha},\n};\n";
 
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 3);
     assert!(
@@ -152,7 +158,7 @@ fn checks_nested_import_lists_and_keeps_the_earlier_out_of_order_path() {
     assert_eq!(issues[2].span.start().line, 5);
 
     let source = "use crate::zeta::Value;\nuse crate::alpha::Value;\nuse crate::beta::Value;\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 2);
     assert!(issues.iter().all(|issue| issue.related.start().line == 1));
@@ -171,10 +177,7 @@ fn accepts_rust_2024_name_order_aliases_and_equivalent_path_spellings() {
         "use crate::api::{foo, foo as alias, foo::A, foo::B, foo::*, foo::{A, B}};\n",
         "use crate::foo::{self};\nuse crate::foo;\nuse crate::foo::{self as renamed};\nuse crate::foo::Bar;\n",
     ] {
-        assert!(
-            inspect(&syn::parse_file(source).unwrap().items).is_empty(),
-            "{source}"
-        );
+        assert!(inspect(source).is_empty(), "{source}");
     }
 
     for source in [
@@ -185,7 +188,7 @@ fn accepts_rust_2024_name_order_aliases_and_equivalent_path_spellings() {
         "use crate::api::{zeta as alpha, alpha as zeta};\n",
         "use r#zebra::A;\nuse alpha::Z;\n",
     ] {
-        let issues = inspect(&syn::parse_file(source).unwrap().items);
+        let issues = inspect(source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "import-alphabetical", "{source}");
@@ -196,7 +199,7 @@ fn accepts_rust_2024_name_order_aliases_and_equivalent_path_spellings() {
 fn checks_alphabetical_order_in_nested_and_skipped_modules_only() {
     for attribute in ["", "#[rustfmt::skip]\n"] {
         let source = format!("{attribute}mod inner {{\n    use std::io;\n    use std::fmt;\n}}\n");
-        let issues = inspect(&syn::parse_file(&source).unwrap().items);
+        let issues = inspect(&source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "import-alphabetical");
@@ -204,5 +207,5 @@ fn checks_alphabetical_order_in_nested_and_skipped_modules_only() {
 
     let source = "fn run() { use std::io; use std::fmt; mod local { use crate::{Zebra, Alpha}; } }\n\ngenerated! { use crate::{Zebra, Alpha}; }\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }

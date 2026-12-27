@@ -269,8 +269,8 @@ with a blank line between source categories:
 1. Standard library: paths starting with `std`, `core`, or `alloc`.
 2. Third-party crates: paths starting with other crate names, including other
    workspace crates.
-3. Current crate: paths starting with `crate` (`self` and `super` also belong to
-   this category if present).
+3. Current crate: paths starting with `crate` (`self` also belongs to this
+   category; `super` is permitted only in test code).
 
 Source order restarts for each visibility group, so a `pub use crate::...` may
 precede a private `use std::...`. Imports within each source category must also
@@ -336,6 +336,15 @@ omitting visibility for `pub(self)`. Private declarations, `pub(super)`,
 `pub(crate)`, and `pub` remain allowed. Macro input is not expanded or inspected
 for visibility.
 
+`super::` imports (`use super::...`) and inline `super::...` paths (such as
+`super::foo()` or `super::Type`) are forbidden in non-test code and report
+`declarations/super-path`. Use `crate::` paths instead. Visibility declarations
+using `pub(super)` remain allowed. Test files (`tests/`, `benches/`, `tests.rs`,
+`*_test.rs`, `*_tests.rs`, `test_support.rs`), items gated by test-only
+`#[cfg(...)]` attributes (`#[cfg(test)]`, `#[cfg(all(test, ...))]`,
+`#[cfg(any(test, feature = "test-support"))]`), and test functions (`#[test]`,
+`#[tokio::test]`, etc.) are exempt.
+
 Module file overrides using `#[path = ...]` are allowed only on modules that
 directly carry `#[cfg(test)]`. This exception also permits paths inside
 `cfg_attr` on the same module. An inherited test condition, `cfg_attr` adding
@@ -351,8 +360,8 @@ attributes separate it from the path attribute. `--fix` reports forbidden
 attributes without removing them or moving files.
 
 The diagnostic rules are `declarations/header`, `declarations/order`,
-`declarations/visibility`, `declarations/test-module-cfg`,
-`declarations/path-attribute`, and
+`declarations/visibility`, `declarations/super-path`,
+`declarations/test-module-cfg`, `declarations/path-attribute`, and
 `spacing/declaration-groups`. Different groups placed on the same line produce
 `declarations/group-spacing` and must be split
 manually. `--fix` only changes blank lines: moving declarations can affect macro

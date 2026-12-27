@@ -1,4 +1,14 @@
-use crate::declarations::inspect;
+use std::path::Path;
+
+use crate::declarations::{Issue, inspect as inspect_file};
+
+fn inspect(source: &str) -> Vec<Issue> {
+    inspect_at("crates/demo/src/lib.rs", source)
+}
+
+fn inspect_at(path: &str, source: &str) -> Vec<Issue> {
+    inspect_file(Path::new(path), &syn::parse_file(source).unwrap())
+}
 
 const GROUPS: [&str; 9] = [
     "pub use crate::api::Public;",
@@ -19,11 +29,11 @@ fn accepts_ordered_headers_with_attributes_and_nested_modules() {
         GROUPS.join("\n\n")
     );
 
-    assert!(inspect(&syn::parse_file(&source).unwrap().items).is_empty());
+    assert!(inspect(&source).is_empty());
 
     let source = "#[cfg(test)]\nmod tests {\n    pub use crate::api::{\n        First,\n        Second,\n    };\n\n    pub(crate) use crate::api::Internal;\n\n    pub(super) use crate::api::Parent;\n\n    pub mod public;\n\n    pub(crate) mod shared;\n\n    pub(super) mod sibling;\n\n    mod private;\n\n    use std::fmt;\n\n    fn run() {}\n}\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -31,7 +41,7 @@ fn rejects_every_reversed_group_pair() {
     for (index, earlier) in GROUPS.iter().enumerate() {
         for later in &GROUPS[index + 1..] {
             let source = format!("{later}\n\n{earlier}\n");
-            let issues = inspect(&syn::parse_file(&source).unwrap().items);
+            let issues = inspect(&source);
 
             assert_eq!(issues.len(), 1, "{source}");
             assert_eq!(issues[0].rule, "order", "{source}");
@@ -58,7 +68,7 @@ fn rejects_declarations_after_other_items_in_each_module() {
     ] {
         for declaration in GROUPS {
             let source = format!("{body}\n\n{declaration}\n");
-            let issues = inspect(&syn::parse_file(&source).unwrap().items);
+            let issues = inspect(&source);
 
             assert_eq!(issues.len(), 1, "{source}");
             assert_eq!(issues[0].rule, "header", "{source}");
@@ -66,7 +76,7 @@ fn rejects_declarations_after_other_items_in_each_module() {
     }
 
     let source = "mod outer { mod inner { fn run() {} use std::fmt; } }";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "header");
@@ -117,7 +127,7 @@ fn checks_visibility_on_all_declaration_kinds_and_in_nested_bodies() {
             ("pub", false),
         ] {
             let source = declaration.replace("$vis", visibility);
-            let issues = inspect(&syn::parse_file(&source).unwrap().items);
+            let issues = inspect(&source);
 
             assert_eq!(issues.len(), usize::from(rejected), "{source}");
             assert!(
@@ -132,11 +142,11 @@ fn checks_visibility_on_all_declaration_kinds_and_in_nested_bodies() {
 fn exempts_local_declaration_order_and_does_not_parse_macro_input() {
     let source = "fn run() { action(); use std::fmt; mod local_tests { fn a() {} use std::io; } }\n\nimpl Value { fn run() { use std::fmt; mod local_tests {} } }\n\ntrait Run { fn run() { action(); use std::fmt; } }\n\nconst CALLBACK: fn() = || { action(); use std::fmt; };\n\ngenerated! { fn run() {} mod tests; use std::fmt; }\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 
     let source = "// pub(self) struct Comment;\nconst TEXT: &str = \"pub(in crate) fn text() {}\";\n\nmacro_rules! generate { () => { pub(self) struct Generated; } }\n\ngenerate! { pub(in crate) fn run() {} }\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -158,7 +168,7 @@ fn requires_explicit_test_cfg_on_every_matching_module_name() {
             "#[test]",
         ] {
             let source = format!("{attribute}\nmod {name};\n");
-            let issues = inspect(&syn::parse_file(&source).unwrap().items);
+            let issues = inspect(&source);
 
             assert_eq!(issues.len(), 1, "{source}");
             assert_eq!(issues[0].rule, "test-module-cfg", "{source}");
@@ -166,7 +176,7 @@ fn requires_explicit_test_cfg_on_every_matching_module_name() {
     }
 
     let source = "#[cfg(test)]\nmod tests {\n    mod nested_tests;\n}\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "test-module-cfg");
@@ -177,7 +187,7 @@ fn requires_explicit_test_cfg_on_every_matching_module_name() {
 fn groups_test_modules_after_normal_modules_regardless_of_visibility() {
     let source = "mod runtime;\n\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\npub(super) mod parser_tests;\n#[cfg(test)]\npub(crate) mod test_support;\n#[cfg(test)]\npub mod integration_tests;\n\nuse std::fmt;\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -187,16 +197,16 @@ fn exempts_only_test_support_from_the_test_attribute_requirement() {
             "mod runtime;\n\n#[cfg(any(test, feature = \"test-support\"))]\npub mod {name};\n\nuse std::fmt;\n"
         );
 
-        assert!(inspect(&syn::parse_file(&source).unwrap().items).is_empty());
+        assert!(inspect(&source).is_empty());
 
         let source = format!("mod {name};\n\nmod runtime;\n");
-        let issues = inspect(&syn::parse_file(&source).unwrap().items);
+        let issues = inspect(&source);
 
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].rule, "order");
     }
 
-    let issues = inspect(&syn::parse_file("mod shared_test_support;").unwrap().items);
+    let issues = inspect("mod shared_test_support;");
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "test-module-cfg");
@@ -209,20 +219,20 @@ fn allows_inline_test_modules_after_code_but_checks_their_contents() {
             "mod runtime;\n\nuse std::fmt;\n\nfn run() {{}}\n\nmod {name} {{\n    use std::io;\n\n    fn check() {{}}\n}}\n"
         );
 
-        assert!(inspect(&syn::parse_file(&source).unwrap().items).is_empty());
+        assert!(inspect(&source).is_empty());
     }
 
     let source =
         "fn run() {}\n\n#[cfg(test)]\nmod tests {\n    fn check() {}\n\n    use std::fmt;\n}\n";
 
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "header");
     assert_eq!(issues[0].span.start().line, 7);
 
     let source = "mod tests {}\n\nuse std::fmt;\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].rule, "header");
@@ -233,11 +243,11 @@ fn allows_inline_test_modules_after_code_but_checks_their_contents() {
 fn allows_private_inline_modules_among_body_items_after_imports() {
     let source = "mod external;\n\nuse std::fmt;\n\nmod first {\n    use std::io;\n\n    fn run() {}\n\n    mod nested {}\n}\n\nfn run() {}\n\n#[allow(dead_code)]\nmod second {}\n\nconst N: u8 = 0;\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 
     for visibility in ["pub ", "pub(crate) ", "pub(super) "] {
         let source = format!("fn run() {{}}\n\n{visibility}mod inner {{}}\n");
-        let issues = inspect(&syn::parse_file(&source).unwrap().items);
+        let issues = inspect(&source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "header", "{source}");
@@ -252,7 +262,7 @@ fn rejects_imports_after_private_inline_modules_and_checks_nested_headers() {
         "mod outer {\n    mod sys {}\n\n    use std::fmt;\n}\n",
         "use std::fmt;\n\nmod sys {}\n\nuse serde::Serialize;\n",
     ] {
-        let issues = inspect(&syn::parse_file(source).unwrap().items);
+        let issues = inspect(source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "header", "{source}");
@@ -273,7 +283,7 @@ fn rejects_module_paths_in_attributes_and_conditional_attributes() {
         "#[cfg(test)]\nmod outer {\n    #[path = \"other.rs\"]\n    mod inner;\n}\n",
         "#[cfg(test)]\n#[path = \"other.rs\"]\nfn run() {}\n",
     ] {
-        let issues = inspect(&syn::parse_file(source).unwrap().items);
+        let issues = inspect(source);
 
         assert_eq!(issues.len(), 1, "{source}");
         assert_eq!(issues[0].rule, "path-attribute", "{source}");
@@ -281,7 +291,7 @@ fn rejects_module_paths_in_attributes_and_conditional_attributes() {
 
     let source = "#[cfg_attr(path = \"setting\", allow(unused))]\nmod inner;\n\nconst TEXT: &str = r#\"#[path = \"other.rs\"]\"#;\n\nmake_modules! { #[path = \"other.rs\"] mod generated; }\n";
 
-    assert!(inspect(&syn::parse_file(source).unwrap().items).is_empty());
+    assert!(inspect(source).is_empty());
 }
 
 #[test]
@@ -294,21 +304,98 @@ fn permits_paths_only_on_modules_with_their_own_explicit_test_cfg() {
         "fn run() {\n    #[cfg(test)]\n    #[path = \"other.rs\"]\n    mod fixtures;\n}\n",
         "#[cfg(test)]\n#[path = \"outer\"]\nmod fixtures {\n    #[cfg(test)]\n    #[path = \"inner.rs\"]\n    mod inner;\n}\n",
     ] {
-        assert!(
-            inspect(&syn::parse_file(source).unwrap().items).is_empty(),
-            "{source}"
-        );
+        assert!(inspect(source).is_empty(), "{source}");
     }
 
     let source = "#[cfg(test)]\n#[path = \"outer\"]\npub(self) mod fixtures {\n    pub(in crate) fn run() {}\n}\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 2);
     assert!(issues.iter().all(|issue| issue.rule == "visibility"));
 
     let source = "#[cfg(test)]\n#[path = \"outer\"]\npub(crate) mod fixtures {\n    #[path = \"inner.rs\"]\n    mod inner;\n}\n\n#[path = \"sibling.rs\"]\nmod sibling;\n";
-    let issues = inspect(&syn::parse_file(source).unwrap().items);
+    let issues = inspect(source);
 
     assert_eq!(issues.len(), 2);
     assert!(issues.iter().all(|issue| issue.rule == "path-attribute"));
+}
+
+#[test]
+fn rejects_super_imports_and_paths_in_non_test_code_while_allowing_pub_super() {
+    for source in [
+        "use super::Foo;\n",
+        "use super::{Alpha, Beta};\n",
+        "use super::*;\n",
+        "use super::super::Foo;\n",
+        "pub use super::Foo;\n",
+        "pub(crate) use super::Foo;\n",
+        "pub(super) use super::Foo;\n",
+        "use {super::beta, crate::alpha};\n",
+        "use super as parent;\n",
+        "fn run() {\n    use super::Foo;\n}\n",
+        "fn run() {\n    super::foo();\n}\n",
+        "fn run() {\n    super::super::foo();\n}\n",
+        "fn run(value: super::Arg) {}\n",
+        "fn run() -> super::Ret {\n    todo!()\n}\n",
+        "fn run() {\n    let value = super::Record { id: 1 };\n}\n",
+        "fn run(value: Item) {\n    if let super::Enum::Unit = value {}\n}\n",
+        "impl super::Trait for Local {}\n",
+        "fn run<T: super::Trait>() {}\n",
+        "fn run() {\n    call::<super::Arg>();\n}\n",
+        "#[rustfmt::skip]\nmod inner {\n    use super::Foo;\n}\n",
+        "#[cfg(not(test))]\nuse super::Foo;\n",
+        "#[cfg(any(test, unix))]\nuse super::Foo;\n",
+        "mod tests {\n    use super::Foo;\n}\n",
+    ] {
+        let issues = inspect(source);
+
+        assert_eq!(issues.len(), 1, "{source}");
+        assert_eq!(issues[0].rule, "super-path", "{source}");
+    }
+
+    let nested = "fn run() {\n    super::call::<super::Arg>();\n}\n";
+    let issues = inspect(nested);
+
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().all(|issue| issue.rule == "super-path"));
+
+    let pub_super_source = "pub(super) use crate::api::Parent;\n\npub(super) mod sibling;\n\npub(super) struct Record {\n    pub(super) field: u8,\n}\n\nimpl Record {\n    pub(super) fn run(&self) {\n        self::helper();\n    }\n}\n\npub(super) fn helper() {}\n";
+
+    assert!(inspect(pub_super_source).is_empty());
+
+    let ignored = "// use super::Comment;\nconst TEXT: &str = \"super::foo()\";\n\nmacro_rules! gen { () => { use super::Foo; } }\n\ngen! { super::foo(); }\n";
+
+    assert!(inspect(ignored).is_empty());
+}
+
+#[test]
+fn permits_super_imports_and_paths_in_test_contexts_and_test_files() {
+    for source in [
+        "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn check() {\n        super::helper();\n    }\n}\n",
+        "#[cfg(all(test, unix))]\nmod tests {\n    use super::helper;\n\n    fn check() {\n        super::helper();\n    }\n}\n",
+        "#[cfg(any(test, feature = \"test-support\"))]\npub fn fixture() {\n    use super::helper;\n    super::helper();\n}\n",
+        "#[test]\nfn check() {\n    use super::helper;\n    super::helper();\n}\n",
+        "#[tokio::test]\nasync fn check() {\n    super::helper();\n}\n",
+        "#[cfg_attr(unix, test)]\nfn check() {\n    super::helper();\n}\n",
+        "#[cfg(test)]\nuse super::helper;\n",
+        "fn run() {\n    #[cfg(test)]\n    {\n        use super::helper;\n        super::helper();\n    }\n}\n",
+        "impl Value {\n    #[cfg(test)]\n    fn check(&self) {\n        super::helper();\n    }\n}\n",
+        "#![cfg(test)]\n\nuse super::helper;\n\nfn check() {\n    super::helper();\n}\n",
+    ] {
+        assert!(inspect(source).is_empty(), "{source}");
+    }
+
+    let test_file_source = "use super::*;\n\nfn check() {\n    super::helper();\n}\n";
+
+    for path in [
+        "crates/demo/tests/e2e.rs",
+        "crates/demo/src/foo/tests.rs",
+        "crates/demo/src/foo/tests/helpers.rs",
+        "crates/demo/src/foo/domain_tests.rs",
+        "crates/demo/src/foo/parser_test.rs",
+        "crates/demo/src/test_support.rs",
+        "crates/demo/benches/perf.rs",
+    ] {
+        assert!(inspect_at(path, test_file_source).is_empty(), "{path}");
+    }
 }

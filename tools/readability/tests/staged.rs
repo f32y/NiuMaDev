@@ -1402,3 +1402,54 @@ windows = { workspace = true, features = [
     );
     assert!(!output.contains("dotted-workspace"), "{output}");
 }
+
+#[test]
+fn forbids_super_imports_and_paths_in_non_test_code_across_modes() {
+    let repo = Repository::new();
+    let baseline =
+        "use super::Legacy;\n\npub(super) fn keep() {}\n\nfn run() {\n    let value = 1;\n}\n";
+
+    repo.baseline(baseline);
+
+    // Editing an unrelated line in a file with untouched legacy `use super::`
+    // passes `--staged`, while `--check` reports the existing violation.
+    let unrelated_edit = baseline.replace("let value = 1;", "let value = 2;");
+    repo.write(SOURCE, &unrelated_edit);
+    repo.git(&["add", SOURCE]);
+
+    let staged = repo.tool(&["--staged"]);
+
+    assert_eq!(staged.status.code(), Some(0), "{staged:?}");
+
+    let full = repo.tool(&["--check", SOURCE]);
+    let full_output = String::from_utf8_lossy(&full.stdout).replace('\\', "/");
+
+    assert_eq!(full.status.code(), Some(1), "{full:?}");
+    assert!(
+        full_output.contains("crates/demo/src/lib.rs:1:5: declarations/super-path"),
+        "{full_output}"
+    );
+
+    // Staging a new inline `super::foo()` call is caught by `--staged`, while
+    // `pub(super)` declarations and test files/modules using `super::` pass.
+    let with_super_call = baseline.replace("let value = 1;", "super::helper();");
+    repo.write(SOURCE, &with_super_call);
+    repo.write(
+        "crates/demo/src/feature/tests.rs",
+        "use super::*;\n\n#[test]\nfn check() {\n    super::helper();\n}\n",
+    );
+    repo.git(&["add", SOURCE, "crates/demo/src/feature/tests.rs"]);
+
+    let staged = repo.tool(&["--staged"]);
+    let staged_output = String::from_utf8_lossy(&staged.stdout).replace('\\', "/");
+
+    assert_eq!(staged.status.code(), Some(1), "{staged:?}");
+    assert!(
+        staged_output.contains("crates/demo/src/lib.rs:6:5: declarations/super-path"),
+        "{staged_output}"
+    );
+    assert!(
+        !staged_output.contains("feature/tests.rs"),
+        "{staged_output}"
+    );
+}

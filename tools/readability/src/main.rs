@@ -32,8 +32,8 @@ Explicit paths are relative to the current directory and may name directories.
 --staged checks changed boundaries, declarations, and Cargo.toml dependencies in
 the same staged files.
 --fix adds or removes blank lines in working files; it never stages changes.
-Declaration position, order, visibility, attribute, and Cargo.toml dependency
-issues require manual edits.
+Declaration position, order, visibility, attribute, super:: path, and Cargo.toml
+dependency issues require manual edits.
 Immediately calling an anonymous Rust closure is forbidden and requires a manual
 rewrite.
 --enable RULE opts into spacing/match-arms, spacing/enum-variants,
@@ -245,6 +245,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
 
     let mut totals = Totals::default();
     let mut workspaces = cargo_toml::WorkspaceCache::default();
+
     let load_staged = |git_path: &str| -> Result<Option<String>, Box<dyn Error>> {
         let Some(root) = staged_root.as_deref() else {
             return Ok(None);
@@ -380,7 +381,7 @@ fn inspect(
         Language::Rust => {
             let parsed = parse(path, source)?;
 
-            let declarations = declarations::inspect(&parsed.items)
+            let declarations = declarations::inspect(path, &parsed)
                 .into_iter()
                 .map(|issue| Finding {
                     category: Category::Declarations,
