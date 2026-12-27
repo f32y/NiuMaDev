@@ -1,9 +1,5 @@
-//! Unified single-pass JSONL session log decoders and reusable sinks shared across live
-//! subagent history loaders (`claude`, `acp`) and external session scanning/hydration (`chat`).
-
-pub mod antigravity;
-pub mod claude;
-pub mod codex;
+//! Harness-agnostic JSONL session log intermediate representation and reusable sinks shared
+//! across live subagent history loaders and external session archive scanning/hydration.
 
 use nmd_agent_core::agent_client::{
     InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallNormalizedMeta,

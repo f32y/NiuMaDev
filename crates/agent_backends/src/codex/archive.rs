@@ -23,12 +23,12 @@ use serde_json::Value;
 
 use super::config::{CodexConfigOps, decode_codex_async_question_replies};
 use super::descriptor::CODEX_DESCRIPTOR;
-use crate::session_logs::codex::{codex_line_may_match_summary, decode_codex_record};
-use crate::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
+use super::session_log::{codex_line_may_match_summary, decode_codex_record};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
     resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,
 };
+use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SESSION_INDEX_LINES: usize = 10_000;

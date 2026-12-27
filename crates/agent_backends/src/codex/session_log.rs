@@ -9,9 +9,11 @@ use nmd_protocol::chat::AsyncQuestionAttachment;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult};
-use crate::codex::normalize::{
+use super::normalize::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
+};
+use crate::shared::session_log::{
+    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult,
 };
 
 #[derive(Default, Deserialize)]

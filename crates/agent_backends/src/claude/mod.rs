@@ -16,5 +16,6 @@ pub(crate) mod descriptor;
 pub(crate) mod harness;
 pub(crate) mod probe;
 pub(crate) mod quota;
+pub(crate) mod session_log;
 pub(crate) mod subagent_tracker;
 pub(crate) mod workspace;

@@ -1,5 +1,5 @@
 //! Unified Antigravity JSONL record decoder shared by live subagent history/enrichment
-//! (`acp/subagent_loader`) and external session summary/preview/hydration scans (`chat`).
+//! (`antigravity/subagent_loader`) and external session summary/preview/hydration scans.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -13,7 +13,7 @@ use nmd_protocol::chat::ToolCallStatus;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
+use crate::shared::session_log::{
     DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, PlannerTailState,
     TokenUsageDto,
 };

@@ -13,13 +13,13 @@ use nmd_protocol::chat::{NoticeLevel, NoticeType, ToolCallStatus};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
-    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto,
-    build_session_log_tool_meta,
-};
-use crate::claude::normalize::{
+use super::normalize::{
     classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
     extract_claude_tool_output, format_claude_tool_title, is_claude_subagent_tool_name,
+};
+use crate::shared::session_log::{
+    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto,
+    build_session_log_tool_meta,
 };
 
 /// Selects between main external session transcripts and sidechain subagent transcripts.

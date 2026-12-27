@@ -23,5 +23,4 @@ pub(crate) mod codex;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod dsh;
 pub(crate) mod registry;
-pub(crate) mod session_logs;
 pub(crate) mod shared;

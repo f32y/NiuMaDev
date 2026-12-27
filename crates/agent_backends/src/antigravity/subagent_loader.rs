@@ -16,10 +16,10 @@ use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
-use crate::session_logs::antigravity::{
+use super::session_log::{
     AgDecodeState, AgLogMode, decode_antigravity_record, extract_ag_timestamp_ms,
 };
-use crate::session_logs::{DecodeDetail, LogRecord, PlannerTailState, SubagentHistorySink};
+use crate::shared::session_log::{DecodeDetail, LogRecord, PlannerTailState, SubagentHistorySink};
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
 const MAX_DISCOVERED_SUBAGENTS: usize = 128;

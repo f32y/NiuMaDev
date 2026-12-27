@@ -20,15 +20,15 @@ use serde_json::Value;
 
 use super::config::ClaudeConfigOps;
 use super::descriptor::CLAUDE_DESCRIPTOR;
-use crate::session_logs::claude::{
+use super::session_log::{
     ClaudeDecodeState, ClaudeLogMode, claude_line_may_match_summary, decode_claude_record,
     extract_claude_title_from_record,
 };
-use crate::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
     resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,
 };
+use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
 
 struct ClaudeSource;
 

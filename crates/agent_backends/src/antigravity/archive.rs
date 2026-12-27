@@ -30,14 +30,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::paths::resolve_antigravity_roots;
-use crate::session_logs::antigravity::{
+use super::session_log::{
     AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
 };
-use crate::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, ResolvedScanRoot, file_uri_to_local_path, hydrate_external_file,
     preview_external_file, push_scan_root, scan_external_summary, sort_and_truncate_files,
 };
+use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
 const HISTORY_MATCH_WINDOW_MS: u64 = 2_000;

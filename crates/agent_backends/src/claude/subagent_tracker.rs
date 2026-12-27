@@ -15,11 +15,11 @@ use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
-use crate::session_logs::claude::{
+use super::session_log::{
     ClaudeDecodeState, ClaudeLogMode, decode_claude_record, extract_usage_total_tokens,
     normalize_claude_model_name,
 };
-use crate::session_logs::{DecodeDetail, SubagentHistorySink};
+use crate::shared::session_log::{DecodeDetail, SubagentHistorySink};
 
 pub const PROVISIONAL_SUBAGENT_PREFIX: &str = "provisional:";
 const MAX_SUBAGENT_HISTORY_LINES: usize = 5_000;
