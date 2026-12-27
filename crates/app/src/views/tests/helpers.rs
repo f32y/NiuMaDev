@@ -5,17 +5,18 @@ use std::time::Duration;
 
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
-    BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent,
+    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, OpenSessionMode, PromptOutcome,
+    PromptStopReason, PromptSubmission, SharedAgentClient, ToolCallNormalizedMeta,
+    ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::test_support::{
-    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript,
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript, fn_client_factory,
 };
 use nmd_protocol::chat::{
-    SlashCommand, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType,
-    ToolLocation,
+    ChatConfigOption, SlashCommand, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff,
+    ToolDiffChangeType, ToolLocation,
 };
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
@@ -174,4 +175,124 @@ impl TestAgentClient for ScriptedSubagentClient {
             Ok(SubagentStopOutcome::Stopped)
         })
     }
+}
+
+pub(super) struct RecordingClientSpec {
+    pub(super) external_chat_id: &'static str,
+    pub(super) capabilities: ClientCapabilities,
+    pub(super) initial_options: Vec<ChatConfigOption>,
+    pub(super) call_log: Arc<Mutex<Vec<String>>>,
+    pub(super) reply_text: &'static str,
+    pub(super) emit_config_updates: bool,
+    pub(super) reject_non_start_open: bool,
+    pub(super) turn_release: Option<Arc<Mutex<Option<oneshot::Receiver<()>>>>>,
+}
+
+/// Builds a factory that spawns a fresh `ScriptedAgentClient` per spawn, logging `set_mode`,
+/// `set_config`, and `send_prompt` calls in order while maintaining per-spawn option state.
+pub(super) fn recording_option_client_factory(
+    spec: RecordingClientSpec,
+) -> Arc<dyn AgentClientFactory> {
+    let spec = Arc::new(spec);
+
+    fn_client_factory(move |_request| {
+        let s = Arc::clone(&spec);
+        let log_mode = Arc::clone(&s.call_log);
+        let log_cfg = Arc::clone(&s.call_log);
+        let log_prompt = Arc::clone(&s.call_log);
+        let emit_cfg_mode = s.emit_config_updates;
+        let emit_cfg_opt = s.emit_config_updates;
+        let reply_text = s.reply_text;
+        let turn_release = s.turn_release.clone();
+
+        let mut builder = ScriptedAgentClient::builder()
+            .external_chat_id(s.external_chat_id)
+            .capabilities(s.capabilities.clone())
+            .config_options(s.initial_options.clone())
+            .on_set_mode(move |mode_id, options, tx| {
+                log_mode.lock().push(format!("set_mode:{mode_id}"));
+
+                for opt in options.iter_mut() {
+                    if opt.id == "mode" {
+                        opt.current_value = mode_id.clone();
+                    }
+                }
+
+                if let Some(tx) = tx {
+                    let _ = tx.send(ClientEvent::ModeChanged { mode_id });
+
+                    if emit_cfg_mode {
+                        let _ = tx.send(ClientEvent::ConfigOptionsUpdated(options.clone()));
+                    }
+                }
+
+                Ok(())
+            })
+            .on_set_config_option_with_events(move |config_id, value, options, tx| {
+                log_cfg
+                    .lock()
+                    .push(format!("set_config:{config_id}={value}"));
+
+                for opt in options.iter_mut() {
+                    if opt.id == config_id {
+                        opt.current_value = value.clone();
+                    }
+                }
+
+                let snapshot = options.clone();
+
+                if emit_cfg_opt && let Some(tx) = tx {
+                    let _ = tx.send(ClientEvent::ConfigOptionsUpdated(snapshot.clone()));
+                }
+
+                Ok(snapshot)
+            })
+            .default_turn(move |_sub| {
+                let log_prompt = Arc::clone(&log_prompt);
+                let turn_release = turn_release.clone();
+
+                TurnScript::custom(move |submission, tx| {
+                    let log_prompt = Arc::clone(&log_prompt);
+                    let release_rx = turn_release.as_ref().and_then(|slot| slot.lock().take());
+
+                    async move {
+                        log_prompt
+                            .lock()
+                            .push(format!("send_prompt:{}", submission.text));
+                        let _ = tx.send(ClientEvent::main_transcript(
+                            TranscriptEvent::AssistantTextDelta(reply_text.to_string()),
+                        ));
+
+                        if let Some(rx) = release_rx {
+                            let _ = rx.await;
+                        }
+
+                        Ok(PromptOutcome {
+                            stop_reason: PromptStopReason::EndTurn,
+                            usage: None,
+                        })
+                    }
+                })
+            });
+
+        if s.reject_non_start_open {
+            let ext_id = s.external_chat_id;
+            let initial_options = s.initial_options.clone();
+
+            builder = builder.on_open_session(move |req| match req.mode {
+                OpenSessionMode::Start => Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from(ext_id),
+                    config_options: initial_options.clone(),
+                    commands: Vec::new(),
+                }),
+                OpenSessionMode::Load(_) => Err(ChatError::unsupported("load not supported")),
+                OpenSessionMode::Resume(_) => Err(ChatError::unsupported("resume not supported")),
+                OpenSessionMode::Fork(_) => Err(ChatError::unsupported("fork not supported")),
+            });
+        }
+
+        let (client, rx, _handle) = builder.build();
+
+        Ok((Arc::new(client) as SharedAgentClient, rx))
+    })
 }

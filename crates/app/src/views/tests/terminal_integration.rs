@@ -1,9 +1,8 @@
 use std::fs;
 use std::path::Path;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui::{Focusable, Modifiers, MouseButton, OperatingSystem, TestAppContext, VisualTestContext};
+use gpui::{Focusable, Modifiers, MouseButton, OperatingSystem, TestAppContext};
 use nmd_base::FieldPatch;
 use nmd_base::id::TerminalProfileId;
 use nmd_chat_ui::ChatViewEvent;
@@ -26,25 +25,6 @@ fn create_repo_workspace_and_chat(
     let workspace_dir = h.temp_dir.path().join("repo");
     fs::create_dir_all(&workspace_dir).expect("workspace dir");
     h.create_workspace_and_chat(&workspace_dir, Some(ws_name), None, None)
-}
-
-fn wait_until_condition(
-    visual_cx: &mut VisualTestContext,
-    mut predicate: impl FnMut(&mut VisualTestContext) -> bool,
-) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(3);
-
-    while Instant::now() < deadline {
-        visual_cx.run_until_parked();
-        if predicate(visual_cx) {
-            return true;
-        }
-        sleep(Duration::from_millis(10));
-    }
-
-    visual_cx.run_until_parked();
-
-    predicate(visual_cx)
 }
 
 #[gpui::test]
@@ -348,9 +328,7 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
     store.update(h.visual_cx, |store, cx| {
         store.hibernate_terminal(&term_id, cx);
     });
-    assert!(wait_until_condition(h.visual_cx, |_| {
-        controller.is_closed()
-    }));
+    assert!(h.wait_sync(Duration::from_secs(3), |_| { controller.is_closed() }));
 
     let (is_hibernated, state, hosted_after_hib) =
         h.view.read_with(h.visual_cx, |main_view, cx| {
@@ -401,7 +379,7 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
         cx.emit(ChatViewEvent::SendToTerminal("cargo test --locked".into()));
     });
 
-    assert!(wait_until_condition(h.visual_cx, |_| {
+    assert!(h.wait_sync(Duration::from_secs(3), |_| {
         !controller.written_input().is_empty()
     }));
 
@@ -507,21 +485,13 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
         panel.scan_system_shells(cx);
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-
-    while Instant::now() < deadline {
-        h.park();
-        if !terminal_panel.read_with(h.visual_cx, |panel, _| panel.is_scanning_for_test()) {
-            break;
-        }
-        sleep(Duration::from_millis(10));
-    }
-
-    h.park();
     assert!(
-        !terminal_panel.read_with(h.visual_cx, |panel, _| panel.is_scanning_for_test()),
+        h.wait_sync(Duration::from_secs(5), |vcx| {
+            !terminal_panel.read_with(vcx, |panel, _| panel.is_scanning_for_test())
+        }),
         "scan_system_shells should finish cleanly on Tokio runtime"
     );
+
     let detected_count = store.read_with(h.visual_cx, |s, _| s.merged_terminal_profiles().len());
     assert!(
         detected_count > 0,
@@ -987,7 +957,9 @@ async fn terminal_drawer_keeps_ctrl_e_and_focus_when_right_sidebar_shortcuts_tri
     );
 
     if !cfg!(target_os = "macos") {
-        let _ = wait_until_condition(h.visual_cx, |_| !controller.written_input().is_empty());
+        let _ = h.wait_sync(Duration::from_secs(3), |_| {
+            !controller.written_input().is_empty()
+        });
 
         let pty_bytes = controller.written_input();
         assert!(
@@ -1063,7 +1035,7 @@ async fn terminal_drawer_auto_closes_and_releases_memory_on_clean_exit(cx: &mut 
     controller.exit(Some(0));
 
     assert!(
-        wait_until_condition(h.visual_cx, |vcx| {
+        h.wait_sync(Duration::from_secs(3), |vcx| {
             store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_term.id).is_none())
         }),
         "drawer terminal must be removed from AppState after clean exit (code 0)"
@@ -1155,7 +1127,7 @@ async fn terminal_drawer_stays_open_on_abnormal_exit_and_standalone_tab_stays_op
     ctrl_crash.exit(Some(crash_code));
 
     assert!(
-        wait_until_condition(h.visual_cx, |vcx| {
+        h.wait_sync(Duration::from_secs(3), |vcx| {
             store.read_with(vcx, |s, _| {
                 s.terminal_by_id(&drawer_crash.id)
                     .is_some_and(|t| t.state == TerminalRuntimeState::Exited(Some(crash_code)))
@@ -1194,7 +1166,7 @@ async fn terminal_drawer_stays_open_on_abnormal_exit_and_standalone_tab_stays_op
         ctrl.exit(exit_code);
 
         assert!(
-            wait_until_condition(h.visual_cx, |vcx| {
+            h.wait_sync(Duration::from_secs(3), |vcx| {
                 store.read_with(vcx, |s, _| {
                     s.terminal_by_id(&drawer.id)
                         .is_some_and(|t| t.state == TerminalRuntimeState::Exited(exit_code))
@@ -1223,7 +1195,7 @@ async fn terminal_drawer_stays_open_on_abnormal_exit_and_standalone_tab_stays_op
     tab_ctrl.exit(Some(0));
 
     assert!(
-        wait_until_condition(h.visual_cx, |vcx| {
+        h.wait_sync(Duration::from_secs(3), |vcx| {
             store.read_with(vcx, |s, _| {
                 s.terminal_by_id(&tab.id)
                     .is_some_and(|t| t.state == TerminalRuntimeState::Exited(Some(0)))
@@ -1280,7 +1252,7 @@ async fn minimized_and_background_terminal_drawers_release_memory_on_clean_exit(
     ctrl_min.exit(Some(0));
 
     assert!(
-        wait_until_condition(h.visual_cx, |vcx| {
+        h.wait_sync(Duration::from_secs(3), |vcx| {
             store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_a.id).is_none())
         }),
         "minimized drawer must be removed on clean exit"
@@ -1318,7 +1290,7 @@ async fn minimized_and_background_terminal_drawers_release_memory_on_clean_exit(
     ctrl_bg.exit(Some(0));
 
     assert!(
-        wait_until_condition(h.visual_cx, |vcx| {
+        h.wait_sync(Duration::from_secs(3), |vcx| {
             store.read_with(vcx, |s, _| s.terminal_by_id(&drawer_bg.id).is_none())
         }),
         "background chat drawer must be removed on clean exit"

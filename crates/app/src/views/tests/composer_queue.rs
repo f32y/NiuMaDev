@@ -4,16 +4,9 @@ use std::time::Duration;
 
 use gpui::{Modifiers, MouseButton, TestAppContext};
 use gpui_tokio::Tokio;
-use nmd_base::id::{ExternalChatId, ProviderId};
-use nmd_chat::agent_client::{
-    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
-    PromptStopReason, PromptSubmission, TranscriptEvent,
-};
-use nmd_chat::error::ChatError;
-use nmd_chat::test_support::{
-    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript,
-    simple_client_factory,
-};
+use nmd_base::id::ProviderId;
+use nmd_chat::agent_client::{ClientCapabilities, ClientEvent, TranscriptEvent};
+use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_protocol::chat::{
     ChatConfigOption, ChatPhase, ChatSnapshot, ConfigSelectOption, QueuePauseReason,
     QueuedPromptItem, SteeringMode, TranscriptItem, TurnOutcome, ViewCursor, ViewSlots,
@@ -21,163 +14,17 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
-use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::{AppPreferencesPatch, BusySubmitBehavior};
 use nmd_storage::provider::PromptCacheTtl;
 use nmd_ui::OverlayMotion;
 use parking_lot::Mutex;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
-use super::super::test_support::{AppTestHarness, click_debug_no_park, wait_until};
+use super::super::test_support::{AppTestHarness, wait_until};
+use super::helpers::{RecordingClientSpec, recording_option_client_factory};
 use crate::app_runtime::now_ms;
 use crate::views::composer_view::{ComposerEvent, ComposerSessionState, is_queued_item_expandable};
-
-struct RecordingPrestartClient {
-    events_tx: mpsc::UnboundedSender<ClientEvent>,
-    call_log: Arc<Mutex<Vec<String>>>,
-    turn_release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
-    options: Arc<Mutex<Vec<ChatConfigOption>>>,
-}
-
-impl TestAgentClient for RecordingPrestartClient {
-    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-        Box::pin(async {
-            Ok(InitializeOutcome {
-                agent_name: Some("Mock Claude".to_string()),
-                agent_version: None,
-                capabilities: ClientCapabilities {
-                    supports_images: true,
-                    ..ClientCapabilities::default()
-                },
-            })
-        })
-    }
-
-    fn start_chat(
-        &self,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        let initial_options = self.options.lock().clone();
-
-        Box::pin(async move {
-            Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from("ext-prestart-1"),
-                config_options: initial_options,
-                commands: Vec::new(),
-            })
-        })
-    }
-
-    fn load_chat(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async { Err(ChatError::unsupported("load not supported")) })
-    }
-
-    fn resume_chat(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async { Err(ChatError::unsupported("resume not supported")) })
-    }
-
-    fn fork_chat(
-        &self,
-        _source_external_chat_id: ExternalChatId,
-        _cwd: String,
-        _additional_dirs: Vec<String>,
-        _mcp_servers: Vec<McpServerConfig>,
-    ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-        Box::pin(async { Err(ChatError::unsupported("fork not supported")) })
-    }
-
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        submission: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let call_log = Arc::clone(&self.call_log);
-        let tx = self.events_tx.clone();
-        let release_rx = self.turn_release.lock().take();
-
-        Box::pin(async move {
-            call_log
-                .lock()
-                .push(format!("send_prompt:{}", submission.text));
-            let _ = tx.send(ClientEvent::main_transcript(
-                TranscriptEvent::AssistantTextDelta("Working on request...".to_string()),
-            ));
-
-            if let Some(rx) = release_rx {
-                let _ = rx.await;
-            }
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
-
-    fn set_mode(
-        &self,
-        _external_chat_id: ExternalChatId,
-        mode_id: String,
-    ) -> BoxFuture<'_, Result<(), ChatError>> {
-        let call_log = Arc::clone(&self.call_log);
-        let options = Arc::clone(&self.options);
-        let tx = self.events_tx.clone();
-
-        Box::pin(async move {
-            call_log.lock().push(format!("set_mode:{mode_id}"));
-
-            for opt in options.lock().iter_mut() {
-                if opt.id == "mode" {
-                    opt.current_value = mode_id.clone();
-                }
-            }
-
-            let _ = tx.send(ClientEvent::ModeChanged { mode_id });
-
-            Ok(())
-        })
-    }
-
-    fn set_config_option(
-        &self,
-        _external_chat_id: ExternalChatId,
-        config_id: String,
-        value: String,
-    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-        let call_log = Arc::clone(&self.call_log);
-        let options = Arc::clone(&self.options);
-
-        Box::pin(async move {
-            call_log
-                .lock()
-                .push(format!("set_config:{config_id}={value}"));
-            let mut guard = options.lock();
-
-            for opt in guard.iter_mut() {
-                if opt.id == config_id {
-                    opt.current_value = value.clone();
-                }
-            }
-
-            Ok(guard.clone())
-        })
-    }
-}
 
 #[gpui::test]
 async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_working(
@@ -216,18 +63,24 @@ async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_w
         ),
     ];
 
-    let call_log_for_factory = Arc::clone(&call_log);
-    let turn_release_for_factory = Arc::new(Mutex::new(Some(release_rx)));
-
-    let factory = simple_client_factory(move |events_tx| RecordingPrestartClient {
-        events_tx,
-        call_log: Arc::clone(&call_log_for_factory),
-        turn_release: Arc::clone(&turn_release_for_factory),
-        options: Arc::new(Mutex::new(live_initial_options.clone())),
+    let factory = recording_option_client_factory(RecordingClientSpec {
+        external_chat_id: "ext-prestart-1",
+        capabilities: ClientCapabilities {
+            supports_images: true,
+            ..ClientCapabilities::default()
+        },
+        initial_options: live_initial_options,
+        call_log: Arc::clone(&call_log),
+        reply_text: "Working on request...",
+        emit_config_updates: false,
+        reject_non_start_open: true,
+        turn_release: Some(Arc::new(Mutex::new(Some(release_rx)))),
     });
+
     let mut h = AppTestHarness::builder().with_factory(factory).mount(cx);
     let workspace_dir = h.temp_dir.path().join("prestart-repo");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
     h.wait_ready().await;
 
     let store = h.store();
@@ -509,13 +362,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
     // 1. Start a blocking turn so subsequent submissions enqueue.
     h.submit_prompt("hold_turn");
-
-    assert!(
-        wait_until(h.visual_cx, 120, 15, |vcx| {
-            chat_view.read_with(vcx, |pane, _| pane.slots().phase == ChatPhase::Prompting)
-        })
-        .await
-    );
+    h.wait_active_phase(ChatPhase::Prompting).await;
 
     // 2. Queue 5 prompts sequentially.
     for (idx, text) in ["q1", "q2", "q3", "q4", "q5"].into_iter().enumerate() {
@@ -532,12 +379,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         );
     }
 
-    assert!(
-        wait_until(h.visual_cx, 40, 15, |vcx| {
-            vcx.debug_bounds("queued-show-more").is_some()
-        })
-        .await
-    );
+    h.wait_visible("queued-show-more").await;
 
     let queued_texts: Vec<String> = chat_view.read_with(h.visual_cx, |pane, _| {
         pane.slots()
@@ -556,7 +398,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     assert!(h.bounds("queued-row:4").is_some());
 
     // 3. Manual Pause -> QueuePauseReason::Manual + Resume button.
-    click_debug_no_park(h.visual_cx, "queued-pause");
+    h.click_no_park("queued-pause");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -569,7 +411,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     );
 
     // 4. Move item #2 ("q2") up to index 0.
-    click_debug_no_park(h.visual_cx, "queued-up:1");
+    h.click_no_park("queued-up:1");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -589,7 +431,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         c.set_draft_text("unsent draft", window, cx);
     });
     h.visual_cx.run_until_parked();
-    click_debug_no_park(h.visual_cx, "queued-edit:0");
+    h.click_no_park("queued-edit:0");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -614,7 +456,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         c.set_draft_text("q2 updated", window, cx);
     });
     h.visual_cx.run_until_parked();
-    click_debug_no_park(h.visual_cx, "queued-editing-save");
+    h.click_no_park("queued-editing-save");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -640,7 +482,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx)),
         "q1"
     );
-    click_debug_no_park(h.visual_cx, "queued-editing-cancel");
+    h.click_no_park("queued-editing-cancel");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -663,7 +505,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
 
     // 7. Steer row 0 ("q2 updated") while Turn 1 is blocking.
     let latch = handle.next_latch().await;
-    click_debug_no_park(h.visual_cx, "queued-steer:0");
+    h.click_no_park("queued-steer:0");
     assert!(wait_until(h.visual_cx, 40, 10, |_| latch.is_cancelled()).await);
     latch.cancel();
 
@@ -704,7 +546,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         Some(4)
     );
 
-    click_debug_no_park(h.visual_cx, "queued-clear");
+    h.click_no_park("queued-clear");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {
@@ -821,7 +663,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     assert!(handle.recorded_prompts().is_empty());
 
     // 5. Cancelling confirmation preserves draft without sending.
-    click_debug_no_park(h.visual_cx, "confirm-cancel:confirm-cache-expired-send");
+    h.click_no_park("confirm-cancel:confirm-cache-expired-send");
     h.visual_cx
         .background_executor
         .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
@@ -836,7 +678,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
     // 6. Confirming sends prompt, clears draft, and advances last_model_activity_at_ms.
     composer.update_in(h.visual_cx, |c, window, cx| c.submit_current(window, cx));
     h.visual_cx.run_until_parked();
-    click_debug_no_park(h.visual_cx, "confirm-ok:confirm-cache-expired-send");
+    h.click_no_park("confirm-ok:confirm-cache-expired-send");
 
     assert!(
         wait_until(h.visual_cx, 80, 15, |vcx| {

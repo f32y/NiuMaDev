@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::future::ready;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::thread::sleep as thread_sleep;
 use std::time::{Duration, Instant};
@@ -9,13 +11,14 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, OperatingSystem, Pixels,
     Point, Render, TestAppContext, VisualTestContext, Window, WindowAppearance,
 };
-use gpui_tokio::Tokio;
+use gpui_tokio::{Tokio, init as init_tokio};
+use image::{ImageBuffer, ImageFormat, Rgba};
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::runtime::AgentClientFactory;
-use nmd_chat_ui::{ChatView, ImageLightboxView};
-use nmd_i18n::ResolvedLocale;
-use nmd_protocol::chat::ChatBackendMeta;
+use nmd_chat_ui::{ChatView, ImageLightboxView, PreparedRow};
+use nmd_i18n::{ResolvedLocale, UiLocale};
+use nmd_protocol::chat::{ChatBackendMeta, ChatPatch, ChatPhase, ViewOp};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::error::StorageError;
@@ -23,6 +26,7 @@ use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::{Database, DbWrite};
 use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmd_terminal_ui::{TerminalPane, create_wake_hook};
+use nmd_ui::init as init_ui;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::time::sleep;
@@ -38,7 +42,7 @@ use super::workspace_history_dialog::WorkspaceHistoryDialog;
 use super::{MainView, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{ActiveSurface, AppState, ChatSummary, SideChatEntry, sync_ui_labels};
-use crate::update::{UpdaterController, UpdaterRuntimeConfig};
+use crate::update::{AppUpdateStatus, UpdaterController, UpdaterRuntimeConfig};
 
 type UpdaterConfigFactory = Box<dyn FnOnce(&Path) -> UpdaterRuntimeConfig>;
 
@@ -69,21 +73,24 @@ pub(super) fn debug_bounds_of(
     visual_cx.debug_bounds(selector_str(selector))
 }
 
-/// Encodes a solid-color PNG image in memory for image attachment and gallery tests.
-pub(super) fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
-    let mut img_buf = image::RgbaImage::new(width, height);
-
-    for pixel in img_buf.pixels_mut() {
-        *pixel = image::Rgba(rgba);
-    }
-
+/// Encodes a solid-color raster image in memory for attachment, clipboard, and gallery tests.
+pub(super) fn make_solid_image(
+    width: u32,
+    height: u32,
+    rgba: [u8; 4],
+    format: ImageFormat,
+) -> Vec<u8> {
+    let img = ImageBuffer::from_pixel(width, height, Rgba(rgba));
     let mut bytes = Vec::new();
-    let mut cursor = Cursor::new(&mut bytes);
-    image::DynamicImage::ImageRgba8(img_buf)
-        .write_to(&mut cursor, image::ImageFormat::Png)
-        .expect("encode png");
+    img.write_to(&mut Cursor::new(&mut bytes), format)
+        .expect("encode image");
 
     bytes
+}
+
+/// Encodes a solid-color PNG image in memory for image attachment and gallery tests.
+pub(super) fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    make_solid_image(width, height, rgba, ImageFormat::Png)
 }
 
 /// Builds a standard test [`WorkspaceConfig`] with minimal boilerplate.
@@ -157,6 +164,8 @@ pub(super) fn test_chat_record(
 pub(super) struct AppTestBuilder {
     use_disk_db: bool,
     park_on_mount: bool,
+    existing_temp_dir: Option<TempDir>,
+    skip_app_init: bool,
     client_factory: Option<Arc<dyn AgentClientFactory>>,
     updater_config: Option<UpdaterConfigFactory>,
     seed_db: Option<DbSeeder>,
@@ -167,6 +176,20 @@ pub(super) struct AppTestBuilder {
 impl AppTestBuilder {
     pub(super) fn disk_db(mut self) -> Self {
         self.use_disk_db = true;
+        self
+    }
+
+    /// Reopens an existing on-disk `TempDir` after a prior harness shutdown without re-running
+    /// `init_test_app`.
+    pub(super) fn reopen_dir(mut self, temp_dir: TempDir) -> Self {
+        self.use_disk_db = true;
+        self.existing_temp_dir = Some(temp_dir);
+        self.skip_app_init = true;
+        self
+    }
+
+    pub(super) fn without_app_init(mut self) -> Self {
+        self.skip_app_init = true;
         self
     }
 
@@ -226,7 +249,7 @@ impl AppTestBuilder {
         let (view, visual_cx) = if let Some(make_cfg) = updater_config {
             let cfg = make_cfg(temp_dir.path());
 
-            let (view, visual_cx) = cx.add_window_view(|window, cx| {
+            cx.add_window_view(|window, cx| {
                 MainView::new_with_bridge_and_updater_config(
                     Instant::now(),
                     runtime.clone(),
@@ -234,18 +257,16 @@ impl AppTestBuilder {
                     window,
                     cx,
                 )
-            });
-
-            if park_on_mount {
-                visual_cx.run_until_parked();
-            }
-
-            (view, visual_cx)
-        } else if park_on_mount {
-            mount_main_view(runtime.clone(), cx)
+            })
         } else {
-            mount_main_view_raw(runtime.clone(), cx)
+            cx.add_window_view(|window, cx| {
+                MainView::new_with_bridge(Instant::now(), runtime.clone(), window, cx)
+            })
         };
+
+        if park_on_mount {
+            visual_cx.run_until_parked();
+        }
 
         AppTestHarness {
             temp_dir,
@@ -256,7 +277,9 @@ impl AppTestBuilder {
     }
 
     pub(super) fn mount<'a>(self, cx: &'a mut TestAppContext) -> AppTestHarness<'a> {
-        let temp_dir = TempDir::new().expect("temp data dir");
+        let temp_dir = self
+            .existing_temp_dir
+            .unwrap_or_else(|| TempDir::new().expect("temp data dir"));
         let use_disk = self.use_disk_db || self.seed_db.is_some();
 
         if let Some(seed) = self.seed_db {
@@ -275,7 +298,9 @@ impl AppTestBuilder {
                 .expect("open in-memory runtime")
         };
 
-        init_test_app(cx);
+        if !self.skip_app_init {
+            init_test_app(cx);
+        }
 
         Self::mount_runtime(
             temp_dir,
@@ -343,6 +368,8 @@ impl<'a> AppTestHarness<'a> {
         AppTestBuilder {
             use_disk_db: false,
             park_on_mount: true,
+            existing_temp_dir: None,
+            skip_app_init: false,
             client_factory: None,
             updater_config: None,
             seed_db: None,
@@ -368,6 +395,19 @@ impl<'a> AppTestHarness<'a> {
     pub(super) fn store(&mut self) -> Entity<AppState> {
         self.view
             .read_with(self.visual_cx, |view, _| view.store.clone())
+    }
+
+    pub(super) fn read_store<R>(&mut self, f: impl FnOnce(&AppState, &App) -> R) -> R {
+        let store = self.store();
+        store.read_with(self.visual_cx, f)
+    }
+
+    pub(super) fn update_store<R>(
+        &mut self,
+        f: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
+    ) -> R {
+        let store = self.store();
+        store.update(self.visual_cx, f)
     }
 
     pub(super) fn overlays(&mut self) -> Entity<ShellOverlayState> {
@@ -573,24 +613,44 @@ impl<'a> AppTestHarness<'a> {
         (pane, controller, session)
     }
 
-    pub(super) fn wait_for_terminal_text(&mut self, session: &TerminalSession, needle: &str) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+    pub(super) fn wait_sync(
+        &mut self,
+        timeout: Duration,
+        mut predicate: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
 
         while Instant::now() < deadline {
             self.visual_cx.run_until_parked();
-            if session.latest_frame().plain_text().contains(needle) {
-                return;
+            if predicate(self.visual_cx) {
+                return true;
             }
             thread_sleep(Duration::from_millis(10));
         }
 
         self.visual_cx.run_until_parked();
 
+        predicate(self.visual_cx)
+    }
+
+    pub(super) fn wait_for_terminal_text(&mut self, session: &TerminalSession, needle: &str) {
         assert!(
-            session.latest_frame().plain_text().contains(needle),
+            self.wait_sync(Duration::from_secs(3), |_| {
+                session.latest_frame().plain_text().contains(needle)
+            }),
             "timed out waiting for terminal text containing {needle:?}; got: {:?}",
             session.latest_frame().plain_text()
         );
+    }
+
+    /// Flushes pending composer drafts and shuts down the runtime, returning `TempDir` for a
+    /// clean disk restart via `AppTestHarness::builder().reopen_dir(dir)`.
+    pub(super) async fn shutdown_for_restart(self) -> TempDir {
+        self.view.update(self.visual_cx, |main_view, cx| {
+            main_view.flush_pending_drafts(cx);
+        });
+        self.runtime.shutdown().await;
+        self.temp_dir
     }
 
     pub(super) fn rehydrate_from_disk(&self) -> HydratedShellState {
@@ -739,6 +799,97 @@ impl<'a> AppTestHarness<'a> {
             "expected debug selector `{selector}` to become hidden"
         );
     }
+
+    pub(super) async fn wait_phase(&mut self, chat_id: &ChatId, expected: ChatPhase) {
+        let store = self.store();
+
+        assert!(
+            pump_until(self.visual_cx, |vcx| {
+                store.read_with(vcx, |s, _| {
+                    s.chats()
+                        .iter()
+                        .find(|c| &c.chat_id == chat_id)
+                        .is_some_and(|c| c.phase == expected)
+                })
+            })
+            .await,
+            "expected chat `{}` to reach phase {expected:?}",
+            chat_id.as_str()
+        );
+    }
+
+    pub(super) async fn wait_active_phase(&mut self, expected: ChatPhase) {
+        let chat = self.active_chat_view();
+
+        assert!(
+            pump_until(self.visual_cx, |vcx| {
+                chat.read_with(vcx, |pane, _| pane.slots().phase == expected)
+            })
+            .await,
+            "expected active chat view to reach phase {expected:?}"
+        );
+    }
+
+    pub(super) async fn wait_rows(
+        &mut self,
+        mut predicate: impl FnMut(&[Rc<PreparedRow>]) -> bool,
+    ) {
+        let chat = self.active_chat_view();
+
+        assert!(
+            pump_until(self.visual_cx, |vcx| {
+                chat.read_with(vcx, |pane, _| predicate(pane.rows()))
+            })
+            .await,
+            "timed out waiting for ChatView rows predicate"
+        );
+    }
+
+    pub(super) async fn wait_turn_footers(&mut self, expected_min: usize) {
+        self.wait_rows(|rows| {
+            rows.iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+                >= expected_min
+        })
+        .await;
+    }
+
+    pub(super) async fn wait_updater_status(&mut self, expected: AppUpdateStatus) {
+        let updater = self.updater();
+
+        assert!(
+            pump_until(self.visual_cx, |vcx| {
+                updater.read_with(vcx, |c, _| c.state().status) == expected
+            })
+            .await,
+            "expected updater status to reach {expected:?}"
+        );
+    }
+
+    pub(super) fn apply_chat_patch(
+        &mut self,
+        chat_id: &ChatId,
+        from_revision: u64,
+        to_revision: u64,
+        ops: Vec<ViewOp>,
+    ) {
+        let chat = self.active_chat_view();
+
+        chat.update(self.visual_cx, |pane, cx| {
+            pane.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat_id.clone(),
+                    from_revision,
+                    to_revision,
+                    ops,
+                }],
+                cx,
+            );
+        });
+
+        self.park();
+    }
 }
 
 /// Lightweight test harness for mounting a single panel view directly with hydrated `AppState`
@@ -816,41 +967,23 @@ impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
     }
 }
 
-pub(super) fn init_test_app(cx: &mut TestAppContext) {
+pub(crate) fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
 
     cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::set(cx, ResolvedLocale::En);
+        init_tokio(cx);
+        init_ui(cx, WindowAppearance::Light);
+        UiLocale::set(cx, ResolvedLocale::En);
         sync_ui_labels(cx);
     });
 }
 
-pub(super) fn mount_main_view_raw(
-    bridge: AppRuntime,
-    cx: &mut TestAppContext,
-) -> (Entity<MainView>, &mut VisualTestContext) {
-    cx.add_window_view(|window, cx| MainView::new_with_bridge(Instant::now(), bridge, window, cx))
-}
-
-pub(super) fn mount_main_view(
-    bridge: AppRuntime,
-    cx: &mut TestAppContext,
-) -> (Entity<MainView>, &mut VisualTestContext) {
-    let (view, visual_cx) = mount_main_view_raw(bridge, cx);
-    visual_cx.run_until_parked();
-    (view, visual_cx)
-}
-
-pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &str) {
-    let bounds = debug_bounds_of(visual_cx, selector)
-        .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
-    visual_cx.simulate_click(bounds.center(), Modifiers::none());
+fn click_debug(visual_cx: &mut VisualTestContext, selector: &str) {
+    click_debug_no_park(visual_cx, selector);
     visual_cx.run_until_parked();
 }
 
-pub(super) fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &str) {
+fn click_debug_no_park(visual_cx: &mut VisualTestContext, selector: &str) {
     let bounds = debug_bounds_of(visual_cx, selector)
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
@@ -910,6 +1043,48 @@ pub(super) async fn settle_background(
     }
 }
 
+async fn poll_until_some<T, F, Fut>(
+    visual_cx: &mut VisualTestContext,
+    max_iters: usize,
+    step_ms: u64,
+    advance_bg_timer: bool,
+    mut fetch: F,
+) -> Option<T>
+where
+    F: FnMut(&mut VisualTestContext) -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    for _ in 0..max_iters {
+        visual_cx.run_until_parked();
+
+        if let Some(value) = fetch(visual_cx).await {
+            return Some(value);
+        }
+
+        if advance_bg_timer {
+            visual_cx
+                .background_executor
+                .timer(Duration::from_millis(step_ms))
+                .await;
+        }
+
+        let real_ms = if advance_bg_timer {
+            step_ms.clamp(2, 8)
+        } else {
+            step_ms
+        };
+
+        let real_yield = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async move {
+                sleep(Duration::from_millis(real_ms)).await;
+            })
+        });
+        let _ = real_yield.await;
+    }
+
+    None
+}
+
 pub(super) async fn wait_until<F>(
     visual_cx: &mut VisualTestContext,
     max_iters: usize,
@@ -919,28 +1094,11 @@ pub(super) async fn wait_until<F>(
 where
     F: FnMut(&mut VisualTestContext) -> bool,
 {
-    for _ in 0..max_iters {
-        visual_cx.run_until_parked();
-
-        if predicate(visual_cx) {
-            return true;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(step_ms))
-            .await;
-
-        let real_yield = visual_cx.update(|_window, cx| {
-            let real_ms = step_ms.clamp(2, 8);
-            Tokio::spawn(cx, async move {
-                sleep(Duration::from_millis(real_ms)).await;
-            })
-        });
-        let _ = real_yield.await;
-    }
-
-    false
+    poll_until_some(visual_cx, max_iters, step_ms, true, |vcx| {
+        ready(predicate(vcx).then_some(()))
+    })
+    .await
+    .is_some()
 }
 
 pub(super) async fn wait_until_value<T, F, Fut>(
@@ -953,28 +1111,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
 {
-    for _ in 0..max_iters {
-        visual_cx.run_until_parked();
-
-        if let Some(value) = fetch().await {
-            return Some(value);
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(step_ms))
-            .await;
-
-        let real_yield = visual_cx.update(|_window, cx| {
-            let real_ms = step_ms.clamp(2, 8);
-            Tokio::spawn(cx, async move {
-                sleep(Duration::from_millis(real_ms)).await;
-            })
-        });
-        let _ = real_yield.await;
-    }
-
-    None
+    poll_until_some(visual_cx, max_iters, step_ms, true, |_| fetch()).await
 }
 
 pub(super) async fn pump_until_async<F, Fut>(
@@ -987,7 +1124,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    wait_until_value(visual_cx, max_iters, step_ms, || {
+    poll_until_some(visual_cx, max_iters, step_ms, true, |_| {
         let fut = predicate();
         async move { fut.await.then_some(()) }
     })
@@ -999,22 +1136,11 @@ pub(super) async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predica
 where
     F: FnMut(&mut VisualTestContext) -> bool,
 {
-    for _ in 0..120 {
-        visual_cx.run_until_parked();
-
-        if predicate(visual_cx) {
-            return true;
-        }
-
-        let wait = visual_cx.update(|_window, cx| {
-            Tokio::spawn(cx, async {
-                sleep(Duration::from_millis(12)).await;
-            })
-        });
-        let _ = wait.await;
-    }
-
-    false
+    poll_until_some(visual_cx, 120, 12, false, |vcx| {
+        ready(predicate(vcx).then_some(()))
+    })
+    .await
+    .is_some()
 }
 
 pub(super) async fn wait_for_runtime(bridge: &AppRuntime, visual_cx: &mut VisualTestContext) {

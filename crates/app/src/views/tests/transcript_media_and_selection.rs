@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use nmd_base::id::ProviderId;
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
-use nmd_chat_ui::{PreparedRow, clear_image_cache, clear_mermaid_cache};
+use nmd_chat_ui::{clear_image_cache, clear_mermaid_cache};
 use nmd_protocol::chat::{ChatPhase, ToolCallStatus, TranscriptItem};
 use nmd_protocol::fixtures::{
     ChatSnapshotBuilder, TINY_PNG, assistant_msg, assistant_msg_with_images, tool_call, user_msg,
@@ -12,9 +12,7 @@ use nmd_protocol::fixtures::{
 };
 use tempfile::TempDir;
 
-use super::super::test_support::{
-    AppTestHarness, click_debug, click_debug_no_park, make_solid_png, pump_until, wait_until,
-};
+use super::super::test_support::{AppTestHarness, make_solid_png, pump_until, wait_until};
 
 async fn wait_lightbox_unmounted(harness: &mut AppTestHarness<'_>) {
     let overlays = harness.overlays();
@@ -552,25 +550,14 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
         Some("Export Architecture"),
     );
 
-    let chat_view = h.active_chat_view();
     h.submit_prompt("Explain architecture");
-
-    assert!(
-        wait_until(h.visual_cx, 120, 15, |vcx| {
-            chat_view.read_with(vcx, |pane, _| {
-                pane.rows()
-                    .iter()
-                    .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-            })
-        })
-        .await
-    );
+    h.wait_turn_footers(1).await;
 
     // 1. Open Topbar More Menu -> Copy as Markdown -> verify clipboard content.
-    click_debug_no_park(h.visual_cx, "topbar-more-menu-trigger");
-    h.visual_cx.run_until_parked();
+    h.click_no_park("topbar-more-menu-trigger");
+    h.park();
     assert!(h.bounds("topbar-rename-chat").is_some());
-    click_debug(h.visual_cx, "topbar-copy-md");
+    h.click("topbar-copy-md");
 
     assert!(
         wait_until(h.visual_cx, 40, 15, |vcx| {

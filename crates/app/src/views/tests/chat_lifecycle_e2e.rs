@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
@@ -11,29 +11,28 @@ use nmd_app_core::MAX_CACHED_BACKGROUND_VIEWS;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, SubagentId};
 use nmd_chat::agent_client::{
-    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, PromptOutcome,
-    PromptStopReason, PromptSubmission, RewindChatOutcome, SharedAgentClient, SubagentDelta,
+    ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome, OpenSessionMode,
+    PromptOutcome, PromptStopReason, RewindChatOutcome, SharedAgentClient, SubagentDelta,
     TranscriptEvent,
 };
-use nmd_chat::error::ChatError;
 use nmd_chat::external_sessions::{
     LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync, read_file_watermark,
 };
 use nmd_chat::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmd_chat::test_support::{
-    ScriptedAgentClient, TestAgentClient, TurnScript, fn_client_factory, simple_client_factory,
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
+    simple_client_factory,
 };
-use nmd_chat_ui::{ChatView, MessageActionTarget, PreparedRow};
+use nmd_chat_ui::{MessageActionTarget, PreparedRow};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPhase, ExternalImportMeta, PermissionOption, PermissionOptionType,
-    RewindScope, SubagentOperation, SubagentStatus, TranscriptItem,
+    ChatPhase, ExternalImportMeta, PermissionOption, PermissionOptionType, RewindScope,
+    SubagentOperation, SubagentStatus, TranscriptItem,
 };
 use nmd_protocol::fixtures::{permission_prompt, select_config_option};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
-use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_storage::provider::{
     ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
@@ -42,35 +41,19 @@ use nmd_storage::records::ChatRecordPatch;
 use parking_lot::Mutex;
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, oneshot};
 use tokio::time::sleep;
 
 use super::super::test_support::{
-    AppTestHarness, click_debug, init_test_app, mount_main_view, mount_main_view_raw, pump_until,
-    settle_background, wait_for_runtime, wait_until, wait_until_value,
+    AppTestHarness, pump_until, settle_background, wait_until, wait_until_value,
 };
 use super::helpers::{
-    ScriptedSubagentClient, ScriptedSubagentState, mock_capture_factory, mock_streaming_factory,
+    RecordingClientSpec, ScriptedSubagentClient, ScriptedSubagentState, mock_capture_factory,
+    mock_streaming_factory, recording_option_client_factory,
 };
 use crate::app_runtime::{AppRuntime, now_ms};
+use crate::views::MainView;
 use crate::views::composer_view::ComposerEvent;
-
-async fn wait_for_turn_footers(
-    visual_cx: &mut VisualTestContext,
-    chat_view: &Entity<ChatView>,
-    min_footers: usize,
-) -> bool {
-    wait_until(visual_cx, 120, 15, |vcx| {
-        chat_view.read_with(vcx, |pane, _| {
-            pane.rows()
-                .iter()
-                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-                .count()
-                >= min_footers
-        })
-    })
-    .await
-}
 
 #[gpui::test]
 async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
@@ -94,7 +77,7 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
 
     // Wait for mock turn stream + TurnFooter diff summary to arrive in ChatView.
     let chat_view = h.active_chat_view();
-    wait_for_turn_footers(h.visual_cx, &chat_view, 1).await;
+    h.wait_turn_footers(1).await;
 
     let has_expected_rows = chat_view.read_with(h.visual_cx, |pane, _| {
         let rows = pane.rows();
@@ -180,7 +163,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         (2usize, "Second turn deep dive excluded"),
     ] {
         h.submit_prompt(prompt);
-        wait_for_turn_footers(h.visual_cx, &chat_view, expected_footers).await;
+        h.wait_turn_footers(expected_footers).await;
     }
 
     h.park();
@@ -344,7 +327,7 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
     assert!(submissions[0].text.ends_with("Try Option B instead"));
 
     // Wait for the follow-up turn to settle and verify ForkBoundary remains between turn 1 and turn 2.
-    wait_for_turn_footers(h.visual_cx, &forked_view, 2).await;
+    h.wait_turn_footers(2).await;
     h.park();
 
     forked_view.read_with(h.visual_cx, |pane, _| {
@@ -465,7 +448,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 
     // 1. Run 1 turn on ACP/Antigravity chat and verify Rewind button stays hidden on hover.
     h.submit_prompt("No native rewind here");
-    wait_for_turn_footers(h.visual_cx, &acp_view, 1).await;
+    h.wait_turn_footers(1).await;
 
     let acp_user_key = acp_view.read_with(h.visual_cx, |pane, _| {
         pane.rows()
@@ -507,7 +490,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         (2usize, "Second prompt to edit"),
     ] {
         h.submit_prompt(prompt);
-        wait_for_turn_footers(h.visual_cx, &chat_view, expected_footers).await;
+        h.wait_turn_footers(expected_footers).await;
     }
 
     let turn_2_user_key = chat_view.read_with(h.visual_cx, |pane, _| {
@@ -570,20 +553,12 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_background_warmup(
     cx: &mut TestAppContext,
 ) {
-    init_test_app(cx);
-
     // Part 1: Hibernated flag persists in SQLite `sessions.hibernated` across restart,
     // and the Hibernated card's Close Tab button honors `confirm_before_close_tab`.
-    let persist_dir = TempDir::new().expect("persist data dir");
+    let (persist_dir, ws_id, chat_a_id) = {
+        let mut h = AppTestHarness::disk(cx);
 
-    let (ws_id, chat_a_id) = {
-        let bridge =
-            AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
-        let (view, visual_cx) = mount_main_view(bridge, cx);
-
-        let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-        let (ws, chat_a) = store.update(visual_cx, |s, cx| {
+        let (ws, chat_a) = h.update_store(|s, cx| {
             let ws = s
                 .add_workspace(
                     "/tmp/niumadev-hib-persist".to_string(),
@@ -607,27 +582,21 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             (ws, chat_a)
         });
 
-        visual_cx.run_until_parked();
-        assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
-        assert!(visual_cx.debug_bounds("hibernated-resume-btn").is_some());
-        assert!(visual_cx.debug_bounds("hibernated-close-btn").is_some());
-        store
-            .read_with(visual_cx, |s, _| s.runtime().clone())
-            .flush_db()
-            .await;
+        h.park();
+        assert!(h.bounds("hibernated-chat-card").is_some());
+        assert!(h.bounds("hibernated-resume-btn").is_some());
+        assert!(h.bounds("hibernated-close-btn").is_some());
+        let dir = h.shutdown_for_restart().await;
 
-        (ws.id, chat_a.chat_id)
+        (dir, ws.id, chat_a.chat_id)
     };
 
     // Reopen from the same SQLite directory to simulate an app restart.
     {
-        let reopened =
-            AppRuntime::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
-        let (view, visual_cx) = mount_main_view(reopened, cx);
-        let (store, overlays) =
-            view.read_with(visual_cx, |v, _| (v.state().clone(), v.overlays().clone()));
+        let mut h = AppTestHarness::builder().reopen_dir(persist_dir).mount(cx);
+        let overlays = h.overlays();
 
-        store.read_with(visual_cx, |s, _| {
+        h.read_store(|s, _| {
             let active = s.active_chat().expect("restored active chat");
             assert_eq!(active.chat_id, chat_a_id);
             assert!(
@@ -638,28 +607,30 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         });
 
         assert!(
-            visual_cx.debug_bounds("hibernated-chat-card").is_some(),
+            h.bounds("hibernated-chat-card").is_some(),
             "reopened hibernated chat must render hibernated card"
         );
 
         // Close Tab button respects confirm_before_close_tab.
-        store.update(visual_cx, |s, cx| {
+        h.update_store(|s, cx| {
             s.update_prefs(|p| p.confirm_before_close_tab = Some(true), cx);
         });
-        visual_cx.run_until_parked();
-        click_debug(visual_cx, "hibernated-close-btn");
-        assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+        h.park();
+        h.click("hibernated-close-btn");
+        assert!(overlays.read_with(h.visual_cx, |o, _| o.is_confirm_open()));
 
-        click_debug(visual_cx, "confirm-ok:confirm-close-chat");
+        h.click("confirm-ok:confirm-close-chat");
 
-        let close_bridge = store.read_with(visual_cx, |s, _| {
+        h.read_store(|s, _| {
             assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
-            s.runtime().clone()
         });
-        let history = close_bridge
+
+        let history = h
+            .runtime
             .list_workspace_chat_history(&ws_id)
             .await
             .expect("history records");
+
         let closed = history
             .iter()
             .find(|r| r.chat_id == chat_a_id)
@@ -672,23 +643,24 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // Part 2: Resuming immediately loads persisted messages, kicks off background harness startup
     // without a resuming spinner, and sending while starting shows `Starting` while reusing the
     // single in-flight harness startup.
-    struct PausedWarmClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        startup_barrier: Option<Arc<Notify>>,
-        paused_in_init: Option<Arc<AtomicBool>>,
-    }
+    let ws_dir = TempDir::new().expect("warm ws dir");
+    let pause_next = Arc::new(AtomicBool::new(false));
+    let startup_barrier = Arc::new(Notify::new());
+    let paused_in_init = Arc::new(AtomicBool::new(false));
+    let pause_next_cb = Arc::clone(&pause_next);
+    let barrier_cb = Arc::clone(&startup_barrier);
+    let paused_cb = Arc::clone(&paused_in_init);
 
-    impl TestAgentClient for PausedWarmClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-            let startup_barrier = self.startup_barrier.clone();
-            let paused_in_init = self.paused_in_init.clone();
+    let (factory, warm_handle) = ScriptedAgentClient::builder()
+        .on_initialize_async(move || {
+            let should_pause = pause_next_cb.load(Ordering::SeqCst);
+            let barrier = Arc::clone(&barrier_cb);
+            let paused = Arc::clone(&paused_cb);
 
-            Box::pin(async move {
-                if let Some(entered) = paused_in_init {
-                    entered.store(true, Ordering::SeqCst);
-                }
-                if let Some(notify) = startup_barrier {
-                    notify.notified().await;
+            async move {
+                if should_pause {
+                    paused.store(true, Ordering::SeqCst);
+                    barrier.notified().await;
                 }
 
                 Ok(InitializeOutcome {
@@ -699,106 +671,49 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
                     agent_name: Some("Warm Test".to_string()),
                     agent_version: Some("1.0".to_string()),
                 })
-            })
-        }
+            }
+        })
+        .default_turn(|sub| TurnScript::Reply(format!("Echo: {}", sub.text)))
+        .build_factory();
 
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let events_tx = self.events_tx.clone();
+    let mut h = AppTestHarness::builder()
+        .raw()
+        .without_app_init()
+        .with_factory(factory)
+        .mount_ready(cx)
+        .await;
 
-            Box::pin(async move {
-                let _ = events_tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::AssistantTextDelta(format!("Echo: {}", submission.text)),
-                ));
+    let runtime = h.runtime.chat_runtime().expect("runtime started");
 
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
-    let data_dir = TempDir::new().expect("warm data dir");
-    let ws_dir = TempDir::new().expect("warm ws dir");
-    let spawn_count = Arc::new(AtomicUsize::new(0));
-    let pause_next = Arc::new(AtomicBool::new(false));
-    let startup_barrier = Arc::new(Notify::new());
-    let paused_in_init = Arc::new(AtomicBool::new(false));
-    let spawn_count_for_factory = Arc::clone(&spawn_count);
-    let pause_next_for_factory = Arc::clone(&pause_next);
-    let barrier_for_factory = Arc::clone(&startup_barrier);
-    let paused_for_factory = Arc::clone(&paused_in_init);
-
-    let factory = simple_client_factory(move |events_tx| {
-        spawn_count_for_factory.fetch_add(1, Ordering::SeqCst);
-        let should_pause = pause_next_for_factory.load(Ordering::SeqCst);
-
-        PausedWarmClient {
-            events_tx,
-            startup_barrier: should_pause.then(|| Arc::clone(&barrier_for_factory)),
-            paused_in_init: should_pause.then(|| Arc::clone(&paused_for_factory)),
-        }
-    });
-
-    let bridge = AppRuntime::open_in_memory_with_factory(data_dir.path(), Some(factory))
-        .expect("warm bridge");
-    let (view, visual_cx) = mount_main_view_raw(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-
-    let runtime = bridge.chat_runtime().expect("runtime started");
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
-
-    let ws = store.update(visual_cx, |s, cx| {
-        s.add_workspace(
-            ws_dir.path().to_string_lossy().to_string(),
-            Some("WarmWs".to_string()),
-            cx,
-        )
-        .expect("add workspace")
-    });
-
-    let chat = store.update(visual_cx, |s, cx| {
-        s.create_chat(
-            Some(ws.id.clone()),
-            Some(ProviderId::from("codex")),
-            Some("Warm Resume".to_string()),
-            cx,
-        )
-        .expect("create chat")
-    });
-
-    visual_cx.run_until_parked();
+    let (_ws, chat) = h.create_workspace_and_chat(
+        ws_dir.path(),
+        Some("WarmWs"),
+        Some(ProviderId::from("codex")),
+        Some("Warm Resume"),
+    );
 
     // Complete turn 1 so we have persisted messages to verify upon resume.
-    let composer = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("First turn before sleep", window, cx);
-        composer.submit_current(window, cx);
-    });
+    h.submit_prompt("First turn before sleep");
 
-    wait_until(visual_cx, 120, 10, |visual_cx| {
-        view.read_with(visual_cx, |v, cx| {
+    let active_items_len = |vcx: &mut VisualTestContext, view: &Entity<MainView>| {
+        view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
                 .active_chat_pane()
-                .is_some_and(|pane| pane.read(cx).items().len() >= 2)
+                .map_or(0, |pane| pane.read(cx).items().len())
         })
+    };
+
+    let view = h.view.clone();
+    wait_until(h.visual_cx, 120, 10, |vcx| {
+        active_items_len(vcx, &view) >= 2
     })
     .await;
-
-    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+    assert_eq!(warm_handle.spawn_count(), 1);
 
     // Hibernate and verify ActiveChat is evicted from ChatRuntime memory.
-    store.update(visual_cx, |s, cx| {
-        s.hibernate_chat(&chat.chat_id, cx);
-    });
-    wait_until(visual_cx, 80, 10, |_visual_cx| {
+    h.update_store(|s, cx| s.hibernate_chat(&chat.chat_id, cx));
+    wait_until(h.visual_cx, 80, 10, |_| {
         runtime.get_active_chat(&chat.chat_id).is_none()
     })
     .await;
@@ -806,48 +721,31 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         runtime.get_active_chat(&chat.chat_id).is_none(),
         "hibernating must evict ActiveChat from ChatRuntime"
     );
-    assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
+    assert!(h.bounds("hibernated-chat-card").is_some());
 
     // Pause the next harness spawn so we can observe immediate message hydration and
     // concurrent prompt submission while background warm-up is still in flight.
     pause_next.store(true, Ordering::SeqCst);
-    click_debug(visual_cx, "hibernated-resume-btn");
+    h.click("hibernated-resume-btn");
 
     // Immediately after clicking Resume (while harness initialize is still blocked):
     // 1. Hibernated card is gone (no resuming spinner).
     // 2. Persisted turn 1 messages are already loaded in ChatView.
-    assert!(visual_cx.debug_bounds("hibernated-chat-card").is_none());
+    assert!(h.bounds("hibernated-chat-card").is_none());
 
     assert!(
-        pump_until(visual_cx, |vcx| {
-            view.read_with(vcx, |v, cx| {
-                v.workspace_view()
-                    .read(cx)
-                    .active_chat_pane()
-                    .is_some_and(|pane| pane.read(cx).items().len() >= 2)
-            })
-        })
-        .await,
+        pump_until(h.visual_cx, |vcx| active_items_len(vcx, &view) >= 2).await,
         "resumed chat must load persisted messages from SQLite while harness warms up"
     );
 
-    let loaded_count = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_pane()
-            .expect("chat view mounted immediately")
-            .read(cx)
-            .items()
-            .len()
-    });
-
+    let loaded_count = active_items_len(h.visual_cx, &view);
     assert!(
         loaded_count >= 2,
         "resumed chat must immediately load persisted messages, got {loaded_count}"
     );
 
     // Wait for background warm-up to enter initialize().
-    wait_until(visual_cx, 80, 10, |_visual_cx| {
+    wait_until(h.visual_cx, 80, 10, |_| {
         paused_in_init.load(Ordering::SeqCst)
     })
     .await;
@@ -855,16 +753,12 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         paused_in_init.load(Ordering::SeqCst),
         "resuming must start the harness in the background"
     );
-    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+    assert_eq!(warm_handle.spawn_count(), 2);
 
     // Send a prompt while background warm-up is still blocked -> shows Starting just like a new tab.
-    composer.update_in(visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Second turn while warming", window, cx);
-        composer.submit_current(window, cx);
-    });
-    visual_cx.run_until_parked();
-    let phase_while_starting =
-        store.read_with(visual_cx, |s, _| s.active_chat().map(|entry| entry.phase));
+    h.submit_prompt("Second turn while warming");
+    h.park();
+    let phase_while_starting = h.read_store(|s, _| s.active_chat().map(|entry| entry.phase));
 
     assert_eq!(
         phase_while_starting,
@@ -875,32 +769,18 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     // Release the background startup barrier -> turn 2 finishes using the SAME warmed harness.
     startup_barrier.notify_waiters();
 
-    wait_until(visual_cx, 120, 10, |visual_cx| {
-        view.read_with(visual_cx, |v, cx| {
-            v.workspace_view()
-                .read(cx)
-                .active_chat_pane()
-                .is_some_and(|pane| pane.read(cx).items().len() >= 4)
-        })
+    wait_until(h.visual_cx, 120, 10, |vcx| {
+        active_items_len(vcx, &view) >= 4
     })
     .await;
 
     assert_eq!(
-        spawn_count.load(Ordering::SeqCst),
+        warm_handle.spawn_count(),
         2,
         "sending while background warm-up is in flight must reuse the single starting harness"
     );
 
-    let final_items = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view()
-            .read(cx)
-            .active_chat_pane()
-            .expect("active chat view")
-            .read(cx)
-            .items()
-            .len()
-    });
-
+    let final_items = active_items_len(h.visual_cx, &view);
     assert!(
         final_items >= 4,
         "turn 2 must complete after background harness finishes starting, got {final_items}"
@@ -1929,154 +1809,6 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_options(
     cx: &mut TestAppContext,
 ) {
-    struct AntigravityDefaultsClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        call_log: Arc<Mutex<Vec<String>>>,
-        options: Arc<Mutex<Vec<ChatConfigOption>>>,
-    }
-
-    impl TestAgentClient for AntigravityDefaultsClient {
-        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
-            Box::pin(async {
-                Ok(InitializeOutcome {
-                    agent_name: Some("MockAntigravity".to_string()),
-                    agent_version: Some("1.5.25".to_string()),
-                    capabilities: ClientCapabilities {
-                        supports_images: true,
-                        supports_load: true,
-                        supports_resume: true,
-                        supports_fork: true,
-                        supports_list: true,
-                        supports_additional_dirs: true,
-                        ..ClientCapabilities::default()
-                    },
-                })
-            })
-        }
-
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            let initial_options = self.options.lock().clone();
-
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("agy-fresh-1"),
-                    config_options: initial_options,
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            let initial_options = self.options.lock().clone();
-
-            Box::pin(async move {
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: initial_options,
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let call_log = Arc::clone(&self.call_log);
-            let tx = self.events_tx.clone();
-
-            Box::pin(async move {
-                call_log
-                    .lock()
-                    .push(format!("send_prompt:{}", submission.text));
-                let _ = tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::AssistantTextDelta("ok".to_string()),
-                ));
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn set_mode(
-            &self,
-            _external_chat_id: ExternalChatId,
-            mode_id: String,
-        ) -> BoxFuture<'_, Result<(), ChatError>> {
-            let call_log = Arc::clone(&self.call_log);
-            let options = Arc::clone(&self.options);
-            let tx = self.events_tx.clone();
-
-            Box::pin(async move {
-                call_log.lock().push(format!("set_mode:{mode_id}"));
-
-                let snapshot = {
-                    let mut guard = options.lock();
-
-                    for opt in guard.iter_mut() {
-                        if opt.id == "mode" {
-                            opt.current_value = mode_id.clone();
-                        }
-                    }
-
-                    guard.clone()
-                };
-
-                let _ = tx.send(ClientEvent::ModeChanged { mode_id });
-                let _ = tx.send(ClientEvent::ConfigOptionsUpdated(snapshot));
-
-                Ok(())
-            })
-        }
-
-        fn set_config_option(
-            &self,
-            _external_chat_id: ExternalChatId,
-            config_id: String,
-            value: String,
-        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, ChatError>> {
-            let call_log = Arc::clone(&self.call_log);
-            let options = Arc::clone(&self.options);
-            let tx = self.events_tx.clone();
-
-            Box::pin(async move {
-                call_log
-                    .lock()
-                    .push(format!("set_config:{config_id}={value}"));
-
-                let snapshot = {
-                    let mut guard = options.lock();
-
-                    for opt in guard.iter_mut() {
-                        if opt.id == config_id {
-                            opt.current_value = value.clone();
-                        }
-                    }
-
-                    guard.clone()
-                };
-
-                let _ = tx.send(ClientEvent::ConfigOptionsUpdated(snapshot.clone()));
-
-                Ok(snapshot)
-            })
-        }
-    }
-
     let call_log = Arc::new(Mutex::new(Vec::new()));
 
     let harness_defaults = vec![
@@ -2108,12 +1840,23 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         ),
     ];
 
-    let call_log_for_factory = Arc::clone(&call_log);
-
-    let factory = simple_client_factory(move |events_tx| AntigravityDefaultsClient {
-        events_tx,
-        call_log: Arc::clone(&call_log_for_factory),
-        options: Arc::new(Mutex::new(harness_defaults.clone())),
+    let factory = recording_option_client_factory(RecordingClientSpec {
+        external_chat_id: "agy-fresh-1",
+        capabilities: ClientCapabilities {
+            supports_images: true,
+            supports_load: true,
+            supports_resume: true,
+            supports_fork: true,
+            supports_list: true,
+            supports_additional_dirs: true,
+            ..ClientCapabilities::default()
+        },
+        initial_options: harness_defaults,
+        call_log: Arc::clone(&call_log),
+        reply_text: "ok",
+        emit_config_updates: true,
+        reject_non_start_open: false,
+        turn_release: None,
     });
 
     let mut h = AppTestHarness::builder()
@@ -2308,99 +2051,6 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
 async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_sync_banner(
     cx: &mut TestAppContext,
 ) {
-    struct ResumeWriteAntigravityClient {
-        events_tx: mpsc::UnboundedSender<ClientEvent>,
-        log_path: PathBuf,
-        resume_writes: Arc<AtomicUsize>,
-        turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    }
-
-    impl TestAgentClient for ResumeWriteAntigravityClient {
-        fn start_chat(
-            &self,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            Box::pin(async {
-                Ok(ChatSessionStart {
-                    external_chat_id: ExternalChatId::from("ag-live-sync-1"),
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn load_chat(
-            &self,
-            external_chat_id: ExternalChatId,
-            _cwd: String,
-            _additional_dirs: Vec<String>,
-            _mcp_servers: Vec<McpServerConfig>,
-        ) -> BoxFuture<'_, Result<ChatSessionStart, ChatError>> {
-            let log_path = self.log_path.clone();
-            let resume_writes = Arc::clone(&self.resume_writes);
-
-            Box::pin(async move {
-                let count = resume_writes.fetch_add(1, Ordering::SeqCst) + 1;
-                let pad = "r".repeat(2048);
-                let mut file = fs::OpenOptions::new()
-                    .append(true)
-                    .open(&log_path)
-                    .expect("open ag transcript during resume");
-
-                writeln!(
-                    file,
-                    "{{\"step_index\":{},\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"resume-{count}-{pad}\"}}",
-                    10 + count
-                )
-                .expect("append resume notice");
-
-                Ok(ChatSessionStart {
-                    external_chat_id,
-                    config_options: Vec::new(),
-                    commands: Vec::new(),
-                })
-            })
-        }
-
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            let log_path = self.log_path.clone();
-            let tx = self.events_tx.clone();
-            let turn_release = Arc::clone(&self.turn_release);
-
-            Box::pin(async move {
-                let (release_tx, release_rx) = oneshot::channel();
-                *turn_release.lock() = Some(release_tx);
-                let pad = "w".repeat(2200);
-                let mut file = fs::OpenOptions::new()
-                    .append(true)
-                    .open(&log_path)
-                    .expect("open ag transcript during working turn");
-
-                writeln!(
-                    file,
-                    "{{\"step_index\":50,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"working-{pad}\"}}"
-                )
-                .expect("append working turn output");
-
-                let _ = tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::AssistantTextDelta("Working on task...".to_string()),
-                ));
-                let _ = release_rx.await;
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-    }
-
     let work_dir = TempDir::new().expect("work dir");
     let workspace_dir = work_dir.path().join("ag-sync-repo");
 
@@ -2424,20 +2074,82 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
     let initial_watermark = read_file_watermark(&log_path).expect("initial watermark");
     let resume_writes = Arc::new(AtomicUsize::new(0));
     let turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>> = Arc::new(Mutex::new(None));
-    let log_path_for_factory = log_path.clone();
-    let resume_writes_for_factory = Arc::clone(&resume_writes);
-    let turn_release_for_factory = Arc::clone(&turn_release);
+    let log_open = log_path.clone();
+    let log_turn = log_path.clone();
+    let resume_writes_cb = Arc::clone(&resume_writes);
+    let turn_release_cb = Arc::clone(&turn_release);
+
+    let (factory, _sync_handle) = ScriptedAgentClient::builder()
+        .external_chat_id("ag-live-sync-1")
+        .on_open_session(move |req| {
+            let external_chat_id = match req.mode {
+                OpenSessionMode::Start => ExternalChatId::from("ag-live-sync-1"),
+                OpenSessionMode::Load(id) | OpenSessionMode::Resume(id) => {
+                    let count = resume_writes_cb.fetch_add(1, Ordering::SeqCst) + 1;
+                    let pad = "r".repeat(2048);
+                    let mut file = fs::OpenOptions::new()
+                        .append(true)
+                        .open(&log_open)
+                        .expect("open ag transcript during resume");
+
+                    writeln!(
+                        file,
+                        "{{\"step_index\":{},\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"resume-{count}-{pad}\"}}",
+                        10 + count
+                    )
+                    .expect("append resume notice");
+
+                    id
+                }
+                OpenSessionMode::Fork(id) => id,
+            };
+
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+        .default_turn(move |_sub| {
+            let log_path = log_turn.clone();
+            let turn_release = Arc::clone(&turn_release_cb);
+
+            TurnScript::custom(move |_sub, tx| {
+                let log_path = log_path.clone();
+                let turn_release = Arc::clone(&turn_release);
+
+                async move {
+                    let (release_tx, release_rx) = oneshot::channel();
+                    *turn_release.lock() = Some(release_tx);
+                    let pad = "w".repeat(2200);
+                    let mut file = fs::OpenOptions::new()
+                        .append(true)
+                        .open(&log_path)
+                        .expect("open ag transcript during working turn");
+
+                    writeln!(
+                        file,
+                        "{{\"step_index\":50,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"working-{pad}\"}}"
+                    )
+                    .expect("append working turn output");
+
+                    let _ = tx.send(ClientEvent::main_transcript(
+                        TranscriptEvent::AssistantTextDelta("Working on task...".to_string()),
+                    ));
+                    let _ = release_rx.await;
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                }
+            })
+        })
+        .build_factory();
 
     let mut h = AppTestHarness::builder()
         .raw()
-        .with_factory(simple_client_factory(move |events_tx| {
-            ResumeWriteAntigravityClient {
-                events_tx,
-                log_path: log_path_for_factory.clone(),
-                resume_writes: Arc::clone(&resume_writes_for_factory),
-                turn_release: Arc::clone(&turn_release_for_factory),
-            }
-        }))
+        .with_factory(factory)
         .mount_ready(cx)
         .await;
 

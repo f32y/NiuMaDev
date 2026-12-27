@@ -38,6 +38,9 @@ mod stores;
 mod terminals;
 mod theme_locale;
 
+#[cfg(test)]
+mod domain_tests;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::path::Path;

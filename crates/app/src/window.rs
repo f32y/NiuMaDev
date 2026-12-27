@@ -219,3 +219,96 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
         open_task.await
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, TestAppContext, WindowBounds, point, px, size};
+
+    use super::{
+        DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
+        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
+        main_window_options_with_saved_bounds, resolve_window_bounds,
+    };
+
+    #[gpui::test]
+    fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
+        let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
+        let min_size = options.window_min_size.expect("min size configured");
+        let titlebar = options.titlebar.expect("titlebar configured");
+        let bounds = options
+            .window_bounds
+            .expect("window bounds configured")
+            .get_bounds();
+
+        assert_eq!(f32::from(bounds.size.width), DEFAULT_WINDOW_WIDTH);
+        assert_eq!(f32::from(bounds.size.height), DEFAULT_WINDOW_HEIGHT);
+        assert_eq!(f32::from(min_size.width), MIN_WINDOW_WIDTH);
+        assert_eq!(f32::from(min_size.height), MIN_WINDOW_HEIGHT);
+        assert_eq!(
+            titlebar.appears_transparent,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+
+        if cfg!(target_os = "macos") {
+            let traffic_light = titlebar
+                .traffic_light_position
+                .expect("traffic light position configured on macOS");
+            assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
+            assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
+        } else {
+            assert!(titlebar.traffic_light_position.is_none());
+        }
+    }
+
+    #[test]
+    fn resolve_window_bounds_clamps_maximizes_and_rejects_offscreen() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let fallback = Bounds::new(point(px(370.0), px(160.0)), size(px(1180.0), px(760.0)));
+
+        let cases = [
+            (
+                PersistedWindowBounds {
+                    x: 120,
+                    y: 80,
+                    width: 1400,
+                    height: 900,
+                    maximized: true,
+                },
+                WindowBounds::Maximized(Bounds::new(
+                    point(px(120.0), px(80.0)),
+                    size(px(1400.0), px(900.0)),
+                )),
+            ),
+            (
+                PersistedWindowBounds {
+                    x: 40,
+                    y: 40,
+                    width: 300,
+                    height: 200,
+                    maximized: false,
+                },
+                WindowBounds::Windowed(Bounds::new(
+                    point(px(40.0), px(40.0)),
+                    size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+                )),
+            ),
+            (
+                PersistedWindowBounds {
+                    x: 4200,
+                    y: 120,
+                    width: 1200,
+                    height: 800,
+                    maximized: false,
+                },
+                WindowBounds::Windowed(fallback),
+            ),
+        ];
+
+        for (saved, expected) in cases {
+            assert_eq!(
+                resolve_window_bounds(Some(saved), &[display], fallback),
+                expected
+            );
+        }
+    }
+}

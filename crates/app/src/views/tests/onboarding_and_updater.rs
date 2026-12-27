@@ -1,326 +1,89 @@
-use std::collections::BTreeMap;
 use std::fs;
-#[cfg(windows)]
-use std::fs::File;
-#[cfg(windows)]
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc as std_mpsc};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
-use gpui::{TestAppContext, VisualTestContext};
-use gpui_tokio::Tokio;
-use nmd_base::id::{ProviderId, WorkspaceId};
+use gpui::TestAppContext;
+use nmd_base::id::ProviderId;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::state::UpdateChannel;
-use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::preferences::AppPreferencesPatch;
-use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::ToastTone;
 #[cfg(not(windows))]
 use nmd_updater::InstallError;
 #[cfg(windows)]
 use nmd_updater::install_zip_package;
 use parking_lot::Mutex;
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-#[cfg(windows)]
-use zip::ZipWriter;
-#[cfg(windows)]
-use zip::write::SimpleFileOptions;
 
-use super::super::test_support::{AppTestHarness, init_test_app, pump_until};
+use super::super::test_support::{AppTestHarness, pump_until};
 #[cfg(windows)]
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
-use crate::app_runtime::{AppRuntime, now_ms};
-use crate::update::{
-    AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdateErrorType, UpdaterController,
-    UpdaterRuntimeConfig,
+use crate::app_runtime::AppRuntime;
+use crate::update::tests::{
+    DynamicMockUpdateFeedState, build_mock_update_zip, spawn_dynamic_mock_update_feed_server,
+    test_updater_config,
 };
-use crate::views::MainView;
+use crate::update::{AppUpdateStatus, UpdateErrorType, UpdaterController, UpdaterRuntimeConfig};
 use crate::views::onboarding_dialog::{OnboardingMode, OnboardingStep};
 use crate::window::TITLEBAR_HEIGHT;
 
-fn test_updater_config(
+struct UpdaterUiSetup {
     updates_dir: PathBuf,
     install_dir: PathBuf,
-    feed_url: impl Into<String>,
-) -> UpdaterRuntimeConfig {
-    UpdaterRuntimeConfig {
-        feed_base_url: feed_url.into(),
-        current_version: "3.0.0-alpha.0".to_string(),
-        target_key: "windows-x86_64".to_string(),
-        updates_dir,
-        install_dir: Some(install_dir),
-        use_sparkle: false,
-        auto_schedule: false,
-        quit_on_install: false,
-        install_hook: None,
-    }
+    config: UpdaterRuntimeConfig,
+    server_state: Arc<Mutex<DynamicMockUpdateFeedState>>,
 }
 
-fn build_mock_update_zip(exe_bytes: &[u8]) -> Vec<u8> {
-    #[cfg(windows)]
-    {
-        let dir = TempDir::new().expect("temp zip dir");
-        let zip_path = dir.path().join("mock-release.zip");
-        let file = File::create(&zip_path).expect("create zip");
-        let mut writer = ZipWriter::new(file);
-        writer
-            .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
-            .expect("start zip entry");
-        writer.write_all(exe_bytes).expect("write exe bytes");
-        writer.finish().expect("finish zip");
-
-        fs::read(&zip_path).expect("read zip bytes")
-    }
-
-    #[cfg(not(windows))]
-    {
-        exe_bytes.to_vec()
-    }
-}
-
-fn spawn_mock_update_feed_server(
+fn mount_updater_ui_harness<'a>(
+    cx: &'a mut TestAppContext,
     version: &str,
-    zip_bytes: Vec<u8>,
-    cx: &mut VisualTestContext,
-) -> String {
-    let sha256 = hex::encode(Sha256::digest(&zip_bytes));
-    let version = version.to_string();
+    exe_bytes: &[u8],
+    install_subdir: &str,
+    create_install_dir: bool,
+    raw: bool,
+) -> (AppTestHarness<'a>, UpdaterUiSetup) {
+    let install_name = install_subdir.to_string();
 
-    let (tx, rx) = std_mpsc::channel::<String>();
+    let mut builder = AppTestHarness::builder()
+        .disk_db()
+        .with_updater_config(move |root| {
+            test_updater_config(
+                root.join("updates"),
+                root.join(&install_name),
+                "http://127.0.0.1:1",
+            )
+        });
 
-    cx.update(|_w, app| {
-        Tokio::spawn(app, async move {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind mock update server");
-            let addr = listener.local_addr().expect("local addr");
-            let base_url = format!("http://{addr}");
+    if raw {
+        builder = builder.raw();
+    }
 
-            let manifest = format!(
-                r#"{{
-                    "version": "{version}",
-                    "tag": "v{version}",
-                    "releaseDate": "2026-05-01T12:00:00Z",
-                    "releaseNotes": "Highlights:\n- Faster startup\n- Auto-update flow",
-                    "targets": {{
-                        "windows-x86_64": {{
-                            "url": "{base_url}/NiuMaDev-{version}.zip",
-                            "sha256": "{sha256}",
-                            "size": {}
-                        }}
-                    }}
-                }}"#,
-                zip_bytes.len()
-            );
+    let h = builder.mount(cx);
+    let updates_dir = h.temp_dir.path().join("updates");
+    let install_dir = h.temp_dir.path().join(install_subdir);
 
-            let _ = tx.send(base_url);
+    if create_install_dir {
+        fs::create_dir_all(&install_dir).expect("create install dir");
+    }
 
-            for _ in 0..10 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
+    let zip_bytes = build_mock_update_zip(exe_bytes);
 
-                let manifest_body = manifest.clone();
-                let payload = zip_bytes.clone();
-                let zip_route = format!("/NiuMaDev-{version}.zip");
-
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-
-                    let Ok(read) = stream.read(&mut buf).await else {
-                        return;
-                    };
-
-                    let req = String::from_utf8_lossy(&buf[..read]);
-
-                    let path = req
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("/");
-
-                    if path == "/v3/stable.json" || path == "/v3/nightly.json" {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            manifest_body.len()
-                        );
-                        let _ = stream.write_all(header.as_bytes()).await;
-                        let _ = stream.write_all(manifest_body.as_bytes()).await;
-                    } else if path == zip_route {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            payload.len()
-                        );
-                        let _ = stream.write_all(header.as_bytes()).await;
-                        let _ = stream.write_all(&payload).await;
-                    } else {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .await;
-                    }
-
-                    let _ = stream.shutdown().await;
-                });
-            }
-        })
-        .detach();
+    let (feed_base_url, server_state) = h.visual_cx.update(|_w, app| {
+        spawn_dynamic_mock_update_feed_server(version, vec![(version, zip_bytes)], app)
     });
+    let config = test_updater_config(updates_dir.clone(), install_dir.clone(), feed_base_url);
 
-    rx.recv_timeout(Duration::from_secs(5))
-        .expect("mock update server URL")
-}
-
-struct DynamicMockUpdateFeedState {
-    manifest_version: Option<String>,
-    releases: BTreeMap<String, Vec<u8>>,
-    manifest_requests: usize,
-    download_requests: Vec<String>,
-}
-
-fn spawn_dynamic_mock_update_feed_server(
-    initial_version: &str,
-    releases: Vec<(&str, Vec<u8>)>,
-    cx: &mut VisualTestContext,
-) -> (String, Arc<Mutex<DynamicMockUpdateFeedState>>) {
-    let release_map = releases
-        .into_iter()
-        .map(|(version, bytes)| (version.to_string(), bytes))
-        .collect::<BTreeMap<_, _>>();
-
-    let state = Arc::new(Mutex::new(DynamicMockUpdateFeedState {
-        manifest_version: Some(initial_version.to_string()),
-        releases: release_map,
-        manifest_requests: 0,
-        download_requests: Vec::new(),
-    }));
-    let server_state = Arc::clone(&state);
-    let (tx, rx) = std_mpsc::channel::<String>();
-
-    cx.update(|_w, app| {
-        Tokio::spawn(app, async move {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind dynamic mock update server");
-            let addr = listener.local_addr().expect("local addr");
-            let base_url = format!("http://{addr}");
-
-            let _ = tx.send(base_url.clone());
-
-            for _ in 0..64 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-
-                let base_url = base_url.clone();
-                let server_state = Arc::clone(&server_state);
-
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-
-                    let Ok(read) = stream.read(&mut buf).await else {
-                        return;
-                    };
-
-                    let req = String::from_utf8_lossy(&buf[..read]);
-
-                    let path = req
-                        .lines()
-                        .next()
-                        .and_then(|line| line.split_whitespace().nth(1))
-                        .unwrap_or("/");
-
-                    if path == "/v3/stable.json" || path == "/v3/nightly.json" {
-                        let manifest_body = {
-                            let mut guard = server_state.lock();
-                            guard.manifest_requests += 1;
-
-                            guard.manifest_version.clone().map(|version| {
-                                let payload = guard
-                                    .releases
-                                    .get(&version)
-                                    .cloned()
-                                    .unwrap_or_else(|| build_mock_update_zip(b"placeholder"));
-                                let sha256 = hex::encode(Sha256::digest(&payload));
-
-                                format!(
-                                    r#"{{
-                                        "version": "{version}",
-                                        "tag": "v{version}",
-                                        "releaseDate": "2026-05-01T12:00:00Z",
-                                        "releaseNotes": "Release {version}",
-                                        "targets": {{
-                                            "windows-x86_64": {{
-                                                "url": "{base_url}/NiuMaDev-{version}.zip",
-                                                "sha256": "{sha256}",
-                                                "size": {}
-                                            }}
-                                        }}
-                                    }}"#,
-                                    payload.len()
-                                )
-                            })
-                        };
-
-                        if let Some(body) = manifest_body {
-                            let header = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
-                            let _ = stream.write_all(header.as_bytes()).await;
-                            let _ = stream.write_all(body.as_bytes()).await;
-                        } else {
-                            let _ = stream
-                                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                                .await;
-                        }
-                    } else if let Some(version) = path
-                        .strip_prefix("/NiuMaDev-")
-                        .and_then(|rest| rest.strip_suffix(".zip"))
-                    {
-                        let payload = {
-                            let mut guard = server_state.lock();
-                            guard.download_requests.push(path.to_string());
-                            guard.releases.get(version).cloned()
-                        };
-
-                        if let Some(payload) = payload {
-                            let header = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                payload.len()
-                            );
-                            let _ = stream.write_all(header.as_bytes()).await;
-                            let _ = stream.write_all(&payload).await;
-                        } else {
-                            let _ = stream
-                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                                .await;
-                        }
-                    } else {
-                        let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                            .await;
-                    }
-
-                    let _ = stream.shutdown().await;
-                });
-            }
-        })
-        .detach();
-    });
-
-    let base_url = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("dynamic mock update server URL");
-
-    (base_url, state)
+    (
+        h,
+        UpdaterUiSetup {
+            updates_dir,
+            install_dir,
+            config,
+            server_state,
+        },
+    )
 }
 
 #[gpui::test]
@@ -388,36 +151,17 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     #[cfg(not(windows))]
     let mock_binary_name = "NiuMaDev";
 
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
+    let (mut h, mut setup) =
+        mount_updater_ui_harness(cx, "3.0.1", b"updated-v3-0-1-exe", "install", true, false);
     let workspace_dir = h.temp_dir.path().join("workspace");
-    fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-    fs::write(install_dir.join(mock_binary_name), b"old-v3-exe").expect("seed old exe");
+    fs::write(setup.install_dir.join(mock_binary_name), b"old-v3-exe").expect("seed old exe");
 
     let installed_archive = Arc::new(Mutex::new(None::<PathBuf>));
     let installed_capture = Arc::clone(&installed_archive);
-    let staging_dir = updates_dir.join("staging");
+    let staging_dir = setup.updates_dir.join("staging");
 
-    let zip_bytes = build_mock_update_zip(b"updated-v3-0-1-exe");
-    let feed_base_url = spawn_mock_update_feed_server("3.0.1", zip_bytes, h.visual_cx);
-    let store = h.store();
-    let updater = h.updater();
-
-    let mut real_config = test_updater_config(updates_dir, install_dir.clone(), feed_base_url);
-
-    real_config.install_hook = Some(Arc::new(move |archive, target_install| {
+    setup.config.install_hook = Some(Arc::new(move |archive, target_install| {
         #[cfg(windows)]
         install_zip_package(
             archive,
@@ -438,19 +182,13 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         Ok(())
     }));
 
+    let store = h.store();
+    let updater = h.updater();
     updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
+        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
         controller.check_for_updates(true, cx);
     });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Available
-    );
+    h.wait_updater_status(AppUpdateStatus::Available).await;
     assert!(h.bounds("update-notification-card").is_some());
 
     // Create a workspace chat and mark it busy before downloading so the card offers Restart After Turn.
@@ -462,14 +200,7 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 
     h.park();
     h.click_no_park("update-card-download");
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Downloaded
-    );
+    h.wait_updater_status(AppUpdateStatus::Downloaded).await;
 
     h.click("update-card-restart-after-turn");
     assert!(updater.read_with(h.visual_cx, |c, _| c.waiting_for_idle()));
@@ -480,10 +211,9 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
     store.update(h.visual_cx, |store, cx| {
         store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
     });
-    pump_until(h.visual_cx, |_visual_cx| installed_archive.lock().is_some()).await;
-    assert!(installed_archive.lock().is_some());
+    assert!(pump_until(h.visual_cx, |_| installed_archive.lock().is_some()).await);
     assert_eq!(
-        fs::read(install_dir.join(mock_binary_name)).expect("read updated exe"),
+        fs::read(setup.install_dir.join(mock_binary_name)).expect("read updated exe"),
         b"updated-v3-0-1-exe"
     );
 }
@@ -492,36 +222,23 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
 async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismiss_card(
     cx: &mut TestAppContext,
 ) {
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("missing-readonly-install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let updates_dir = h.temp_dir.path().join("updates");
-    let unwritable_install_dir = h.temp_dir.path().join("missing-readonly-install");
-
-    let zip_bytes = build_mock_update_zip(b"updated-exe");
-    let feed_base_url = spawn_mock_update_feed_server("3.0.2", zip_bytes, h.visual_cx);
-
+    let (mut h, setup) = mount_updater_ui_harness(
+        cx,
+        "3.0.2",
+        b"updated-exe",
+        "missing-readonly-install",
+        false,
+        false,
+    );
     let store = h.store();
     let overlays = h.overlays();
     let updater = h.updater();
-    let config = test_updater_config(updates_dir, unwritable_install_dir, feed_base_url);
 
     updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
         controller.check_for_updates(true, cx);
     });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
+    h.wait_updater_status(AppUpdateStatus::Available).await;
     h.click("update-card-download");
 
     assert_eq!(
@@ -562,33 +279,17 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
 
 #[gpui::test]
 async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut TestAppContext) {
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
+    let (mut h, setup) =
+        mount_updater_ui_harness(cx, "3.0.3", b"updated-v3-0-3-exe", "install", true, false);
     let workspace_dir = h.temp_dir.path().join("workspace");
-    fs::create_dir_all(&install_dir).expect("create install dir");
     fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
-    let zip_bytes = build_mock_update_zip(b"updated-v3-0-3-exe");
-    let feed_base_url = spawn_mock_update_feed_server("3.0.3", zip_bytes, h.visual_cx);
 
     let store = h.store();
     let overlays = h.overlays();
     let updater = h.updater();
-    let config = test_updater_config(updates_dir.clone(), install_dir.clone(), feed_base_url);
 
     updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
     });
     overlays.update(h.visual_cx, |overlays, cx| {
         overlays.open_settings(cx);
@@ -605,28 +306,19 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
 
     // Trigger check from Settings -> Available keeps Check for Updates visible alongside Download.
     h.click_no_park("about-check-updates");
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
+    h.wait_updater_status(AppUpdateStatus::Available).await;
     h.park();
     assert!(h.bounds("about-check-updates").is_some());
     assert!(h.bounds("about-download-update").is_some());
 
     // Clicking Check for Updates while Available re-runs a check and settles cleanly.
     h.click_no_park("about-check-updates");
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
+    h.wait_updater_status(AppUpdateStatus::Available).await;
     h.park();
 
     // Download update -> Downloaded (idle) keeps Check for Updates visible alongside Restart to Update.
     h.click_no_park("about-download-update");
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
+    h.wait_updater_status(AppUpdateStatus::Downloaded).await;
     h.park();
     assert!(h.bounds("about-check-updates").is_some());
     assert!(h.bounds("about-restart-update").is_some());
@@ -658,490 +350,13 @@ async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut
     });
 
     // Generic error state keeps Check for Updates visible and clickable.
-    let failing_config = test_updater_config(updates_dir, install_dir, "http://127.0.0.1:1");
+    setup.server_state.lock().manifest_version = None;
     updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), failing_config, cx);
         controller.check_for_updates(true, cx);
     });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Error
-    })
-    .await;
+    h.wait_updater_status(AppUpdateStatus::Error).await;
     h.park();
     assert!(h.bounds("about-check-updates").is_some());
-}
-
-#[gpui::test]
-async fn updater_silent_background_refresh_updates_available_and_downloaded_states(
-    cx: &mut TestAppContext,
-) {
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
-    let workspace_dir = h.temp_dir.path().join("workspace");
-    fs::create_dir_all(&install_dir).expect("create install dir");
-    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
-    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
-        "3.0.1",
-        vec![
-            ("3.0.1", build_mock_update_zip(b"exe-3-0-1")),
-            ("3.0.2", build_mock_update_zip(b"exe-3-0-2")),
-            ("3.0.3", build_mock_update_zip(b"exe-3-0-3")),
-        ],
-        h.visual_cx,
-    );
-
-    let store = h.store();
-    let updater = h.updater();
-    let config = test_updater_config(updates_dir, install_dir, feed_base_url);
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-        controller.check_for_updates(true, cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| {
-            c.state().release.as_ref().map(|r| r.version.clone())
-        }),
-        Some("3.0.1".to_string())
-    );
-
-    // Dismiss the 3.0.1 floating card; silent refresh failures must preserve Available state
-    // without entering Error, changing checked_at_ms, or waking observers.
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.dismiss_floating_card(cx);
-    });
-    assert!(!updater.read_with(h.visual_cx, |c, _| c.should_show_floating_card()));
-    let checked_before_error = updater.read_with(h.visual_cx, |c, _| c.state().checked_at_ms);
-    let notify_count = Arc::new(AtomicUsize::new(0));
-    let notify_counter = Arc::clone(&notify_count);
-
-    let _observer = h.visual_cx.update(|_w, cx| {
-        cx.observe(&updater, move |_entity, _cx| {
-            notify_counter.fetch_add(1, Ordering::SeqCst);
-        })
-    });
-
-    server_state.lock().manifest_version = None;
-    assert!(updater.read_with(h.visual_cx, |c, _| c.can_run_background_check_for_test()));
-
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.trigger_background_check_for_test(cx);
-    });
-    pump_until(h.visual_cx, |_visual_cx| {
-        server_state.lock().manifest_requests >= 2
-    })
-    .await;
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
-    })
-    .await;
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Available
-    );
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| {
-            c.state().release.as_ref().map(|r| r.version.clone())
-        }),
-        Some("3.0.1".to_string())
-    );
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().checked_at_ms),
-        checked_before_error
-    );
-    assert_eq!(notify_count.load(Ordering::SeqCst), 0);
-
-    // Publishing 3.0.2 updates the cached release in-place and re-shows the floating card.
-    server_state.lock().manifest_version = Some("3.0.2".to_string());
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.trigger_background_check_for_test(cx);
-    });
-
-    // Silent refresh must not flash status back to Checking while the request is in flight.
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Available
-    );
-
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| {
-            c.state()
-                .release
-                .as_ref()
-                .is_some_and(|r| r.version == "3.0.2")
-        })
-    })
-    .await;
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Available
-    );
-    assert!(updater.read_with(h.visual_cx, |c, _| c.should_show_floating_card()));
-
-    // A subsequent silent refresh returning the same 3.0.2 release must emit zero redraws.
-    let notifies_before_noop = notify_count.load(Ordering::SeqCst);
-    let requests_before_noop = server_state.lock().manifest_requests;
-
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.trigger_background_check_for_test(cx);
-    });
-    pump_until(h.visual_cx, |_visual_cx| {
-        server_state.lock().manifest_requests > requests_before_noop
-    })
-    .await;
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.can_run_background_check_for_test())
-    })
-    .await;
-    assert_eq!(notify_count.load(Ordering::SeqCst), notifies_before_noop);
-
-    // Download 3.0.2 to reach Downloaded state.
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.download_update(cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
-    let archive_302 = updater
-        .read_with(h.visual_cx, |c, _| c.downloaded_archive_path_for_test())
-        .expect("downloaded 3.0.2 archive path");
-    assert!(archive_302.is_file());
-
-    // While waiting_for_idle is armed for a busy chat, background refresh must be suppressed.
-    let (_ws, chat) = h.create_workspace_and_chat(&workspace_dir, Some("Demo"), None, None);
-    let chat_id = chat.chat_id;
-    store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&chat_id, ChatPhase::Prompting, cx);
-    });
-
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.schedule_install_when_idle(cx);
-    });
-    assert!(updater.read_with(h.visual_cx, |c, _| c.waiting_for_idle()));
-    assert!(!updater.read_with(h.visual_cx, |c, _| c.can_run_background_check_for_test()));
-
-    // Once waiting_for_idle is cancelled, a newer 3.0.3 release supersedes the downloaded 3.0.2
-    // package and deletes the stale archive asynchronously.
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.cancel_waiting_for_idle(cx);
-    });
-    store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
-    });
-    assert!(updater.read_with(h.visual_cx, |c, _| c.can_run_background_check_for_test()));
-    server_state.lock().manifest_version = Some("3.0.3".to_string());
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.trigger_background_check_for_test(cx);
-    });
-
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| {
-            c.state().status == AppUpdateStatus::Available
-                && c.state()
-                    .release
-                    .as_ref()
-                    .is_some_and(|r| r.version == "3.0.3")
-        })
-    })
-    .await;
-
-    assert!(
-        updater
-            .read_with(h.visual_cx, |c, _| c.downloaded_archive_path_for_test())
-            .is_none()
-    );
-
-    pump_until(h.visual_cx, |_visual_cx| !archive_302.exists()).await;
-    assert!(!archive_302.exists());
-}
-
-#[gpui::test]
-async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(cx: &mut TestAppContext) {
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
-    fs::create_dir_all(&install_dir).expect("create install dir");
-
-    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
-        "3.0.1",
-        vec![
-            ("3.0.1", build_mock_update_zip(b"exe-3-0-1")),
-            ("3.0.2", build_mock_update_zip(b"exe-3-0-2")),
-        ],
-        h.visual_cx,
-    );
-
-    let store = h.store();
-    let updater = h.updater();
-    let config = test_updater_config(updates_dir, install_dir, feed_base_url);
-
-    // Case 1: Fresh manifest (< 5 min) skips redundant manifest re-fetch before download.
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
-        controller.check_for_updates(true, cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-
-    assert_eq!(server_state.lock().manifest_requests, 1);
-    server_state.lock().manifest_version = Some("3.0.2".to_string());
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.download_update(cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
-
-    assert_eq!(server_state.lock().manifest_requests, 1);
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| {
-            c.state().release.as_ref().map(|r| r.version.clone())
-        }),
-        Some("3.0.1".to_string())
-    );
-    assert_eq!(
-        server_state.lock().download_requests,
-        vec!["/NiuMaDev-3.0.1.zip".to_string()]
-    );
-
-    // Case 2: Stale manifest (>= 5 min) refreshes first and downloads the newer 3.0.2 directly.
-    {
-        let mut guard = server_state.lock();
-        guard.manifest_version = Some("3.0.1".to_string());
-        guard.download_requests.clear();
-    }
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-        controller.check_for_updates(true, cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-    server_state.lock().manifest_version = Some("3.0.2".to_string());
-
-    let stale_ms = now_ms()
-        .saturating_sub(u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(0))
-        .saturating_sub(1_000);
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.set_checked_at_ms_for_test(Some(stale_ms));
-        controller.download_update(cx);
-    });
-
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
-
-    assert_eq!(server_state.lock().manifest_requests, 3);
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| {
-            c.state().release.as_ref().map(|r| r.version.clone())
-        }),
-        Some("3.0.2".to_string())
-    );
-    assert_eq!(
-        server_state.lock().download_requests,
-        vec!["/NiuMaDev-3.0.2.zip".to_string()]
-    );
-}
-
-#[gpui::test]
-async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_release(
-    cx: &mut TestAppContext,
-) {
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .with_updater_config(|root| {
-            test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            )
-        })
-        .mount(cx);
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
-    fs::create_dir_all(&install_dir).expect("create install dir");
-
-    let (feed_base_url, server_state) = spawn_dynamic_mock_update_feed_server(
-        "3.0.1",
-        vec![("3.0.1", build_mock_update_zip(b"exe-3-0-1"))],
-        h.visual_cx,
-    );
-
-    let store = h.store();
-    let updater = h.updater();
-    let config = test_updater_config(updates_dir, install_dir, feed_base_url);
-
-    let stale_ms = now_ms()
-        .saturating_sub(u64::try_from(PRE_DOWNLOAD_REFRESH_MAX_AGE.as_millis()).unwrap_or(0))
-        .saturating_sub(1_000);
-
-    // Case 1: Pre-download manifest check fails with HTTP 500 -> falls back to cached 3.0.1.
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config.clone(), cx);
-        controller.check_for_updates(true, cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-
-    server_state.lock().manifest_version = None;
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.set_checked_at_ms_for_test(Some(stale_ms));
-        controller.download_update(cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-    })
-    .await;
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| {
-            c.state().release.as_ref().map(|r| r.version.clone())
-        }),
-        Some("3.0.1".to_string())
-    );
-    assert_eq!(
-        server_state.lock().download_requests,
-        vec!["/NiuMaDev-3.0.1.zip".to_string()]
-    );
-
-    // Case 2: Pre-download manifest check finds feed reverted to current version (UpToDate) ->
-    // aborts download and transitions cleanly to UpToDate.
-    {
-        let mut guard = server_state.lock();
-        guard.manifest_version = Some("3.0.1".to_string());
-        guard.download_requests.clear();
-    }
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
-        controller.check_for_updates(true, cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available
-    })
-    .await;
-
-    server_state.lock().manifest_version = Some("3.0.0-alpha.0".to_string());
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.set_checked_at_ms_for_test(Some(stale_ms));
-        controller.download_update(cx);
-    });
-    pump_until(h.visual_cx, |visual_cx| {
-        updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::UpToDate
-    })
-    .await;
-
-    assert!(
-        updater
-            .read_with(h.visual_cx, |c, _| c.state().release.clone())
-            .is_none()
-    );
-    assert!(server_state.lock().download_requests.is_empty());
-}
-
-#[gpui::test]
-async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
-    let fresh_dir = TempDir::new().expect("fresh temp dir");
-    let fresh_bridge =
-        AppRuntime::open_in_memory(fresh_dir.path()).expect("open fresh in-memory bridge");
-    init_test_app(cx);
-    let (fresh_view, fresh_visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), fresh_bridge, window, cx)
-    });
-    fresh_visual_cx.run_until_parked();
-
-    let fresh_store = fresh_view.read_with(fresh_visual_cx, |v, _| v.state().clone());
-    assert!(!fresh_store.read_with(fresh_visual_cx, |s, _| s.onboarding_completed()));
-    assert!(fresh_store.read_with(fresh_visual_cx, |s, _| {
-        s.should_show_onboarding_on_startup()
-    }));
-
-    // Pre-populate a workspace before hydrating to simulate an existing user upgrading.
-    let existing_dir = TempDir::new().expect("existing temp dir");
-    let existing_bridge =
-        AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
-    let ws_root = TempDir::new().expect("ws root");
-
-    existing_bridge.upsert_workspace(&WorkspaceConfig {
-        id: WorkspaceId::from("ws-legacy"),
-        name: "Legacy".to_string(),
-        root_path: ws_root.path().to_string_lossy().into_owned(),
-        additional_dirs: Vec::new(),
-        trust_policy: None,
-        default_provider_id: None,
-        workspace_type: WorkspaceType::Standard,
-        bot_id: None,
-        temporary: false,
-        pinned: false,
-        created_at_ms: 1,
-        updated_at_ms: 1,
-    });
-
-    existing_bridge.flush_db().await;
-    let existing_bridge =
-        AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
-    let (existing_view, existing_visual_cx) = cx.add_window_view(|window, cx| {
-        MainView::new_with_bridge(Instant::now(), existing_bridge.clone(), window, cx)
-    });
-    existing_visual_cx.run_until_parked();
-    let existing_store = existing_view.read_with(existing_visual_cx, |v, _| v.state().clone());
-    assert!(existing_store.read_with(existing_visual_cx, |s, _| s.onboarding_completed()));
-    assert!(!existing_store.read_with(existing_visual_cx, |s, _| {
-        s.should_show_onboarding_on_startup()
-    }));
-
-    // Persisted desktop UI state should also reflect onboarding_completed = true.
-    let hydrated_again = existing_bridge
-        .rehydrate_state_for_test()
-        .await
-        .expect("re-hydrate legacy bridge");
-
-    assert!(
-        hydrated_again
-            .persisted_app_state
-            .desktop_ui
-            .onboarding_completed
-    );
 }
 
 #[gpui::test]
@@ -1535,29 +750,16 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
 async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut TestAppContext) {
     let workspace_dir = TempDir::new().expect("workspace dir");
 
-    let mut h = AppTestHarness::builder()
-        .disk_db()
-        .raw()
-        .with_updater_config(|root| {
-            let mut cfg = test_updater_config(
-                root.join("updates"),
-                root.join("install"),
-                "http://127.0.0.1:1",
-            );
-            cfg.current_version = "3.0.0".to_string();
-
-            cfg
-        })
-        .mount_ready(cx)
-        .await;
-
-    let install_dir = h.temp_dir.path().join("install");
-    let updates_dir = h.temp_dir.path().join("updates");
-    fs::create_dir_all(&install_dir).expect("create install dir");
-    fs::create_dir_all(&updates_dir).expect("create updates dir");
-
-    let archive_bytes = build_mock_update_zip(b"updated-draft-test-exe");
-    let feed_base_url = spawn_mock_update_feed_server("3.0.1", archive_bytes, h.visual_cx);
+    let (mut h, mut setup) = mount_updater_ui_harness(
+        cx,
+        "3.0.1",
+        b"updated-draft-test-exe",
+        "install",
+        true,
+        true,
+    );
+    h.wait_ready().await;
+    fs::create_dir_all(&setup.updates_dir).expect("create updates dir");
 
     let store = h.store();
     let updater = h.updater();
@@ -1574,10 +776,9 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
     let data_dir_for_hook = h.temp_dir.path().to_path_buf();
     let chat_id_for_hook = chat.chat_id.clone();
 
-    let mut real_config = test_updater_config(updates_dir, install_dir, feed_base_url);
-    real_config.current_version = "3.0.0".to_string();
+    setup.config.current_version = "3.0.0".to_string();
 
-    real_config.install_hook = Some(Arc::new(move |_archive, _target_install| {
+    setup.config.install_hook = Some(Arc::new(move |_archive, _target_install| {
         // Inspect SQLite on disk inside the install hook (before cx.quit()) to prove
         // the debounced draft was already flushed before relaunch starts.
         let reopened = AppRuntime::open_at(data_dir_for_hook.clone())
@@ -1597,29 +798,15 @@ async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut Test
     }));
 
     updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
+        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
         controller.check_for_updates(true, cx);
     });
-
-    assert!(
-        pump_until(h.visual_cx, |vcx| {
-            updater.read_with(vcx, |c, _| c.state().status) == AppUpdateStatus::Available
-        })
-        .await,
-        "update must become available"
-    );
+    h.wait_updater_status(AppUpdateStatus::Available).await;
 
     updater.update(h.visual_cx, |controller, cx| {
         controller.download_update(cx);
     });
-
-    assert!(
-        pump_until(h.visual_cx, |vcx| {
-            updater.read_with(vcx, |c, _| c.state().status) == AppUpdateStatus::Downloaded
-        })
-        .await,
-        "update must finish downloading"
-    );
+    h.wait_updater_status(AppUpdateStatus::Downloaded).await;
 
     // Type a brand-new draft and immediately trigger install_and_restart (debounce has not fired!).
     let composer = h.composer();

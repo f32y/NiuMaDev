@@ -15,8 +15,9 @@ use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnS
 use nmd_chat_core::{async_question_request_id, fold_optional_freeform_fields};
 use nmd_chat_ui::{ChatViewEvent, PreparedRow};
 use nmd_protocol::chat::{
-    ChatPhase, PermissionOption, PermissionOptionType, PlanStep, PlanStepStatus, QuestionFieldType,
-    QuestionPromptDeliveryMode, QuestionPromptSource, SteeringMode, ToolCallStatus, ToolCallType,
+    ChatPhase, PermissionOption, PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource,
+    SteeringMode, ToolCallStatus, ToolCallType, UrlPrompt,
 };
 use nmd_protocol::fixtures::{
     permission_prompt, question_field_multi, question_field_single, question_field_text,
@@ -26,16 +27,60 @@ use nmd_ui::CollapsibleMotion;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::super::settings_dialog::SettingsSection;
-use super::super::test_support::{AppTestHarness, click_debug_no_park, pump_until, wait_until};
+use super::super::test_support::{AppTestHarness, pump_until, wait_until};
 
 fn end_turn_ok() -> Result<PromptOutcome, ChatError> {
     Ok(PromptOutcome {
         stop_reason: PromptStopReason::EndTurn,
         usage: None,
     })
+}
+
+fn plan_step(content: &str, status: PlanStepStatus) -> PlanStep {
+    PlanStep {
+        content: content.to_string(),
+        status,
+        priority: None,
+    }
+}
+
+async fn request_permission(
+    tx: &mpsc::UnboundedSender<ClientEvent>,
+    prompt: PermissionPrompt,
+) -> PermissionDecision {
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let _ = tx.send(ClientEvent::PermissionRequested {
+        prompt,
+        responder: resp_tx,
+    });
+
+    resp_rx.await.unwrap_or(PermissionDecision::Cancelled)
+}
+
+async fn request_question(
+    tx: &mpsc::UnboundedSender<ClientEvent>,
+    prompt: QuestionPrompt,
+) -> QuestionDecision {
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let _ = tx.send(ClientEvent::QuestionRequested {
+        prompt,
+        responder: resp_tx,
+    });
+
+    resp_rx.await.unwrap_or(QuestionDecision::Cancelled)
+}
+
+async fn request_url(tx: &mpsc::UnboundedSender<ClientEvent>, prompt: UrlPrompt) -> UrlDecision {
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let _ = tx.send(ClientEvent::UrlRequested {
+        prompt,
+        responder: resp_tx,
+    });
+
+    resp_rx.await.unwrap_or(UrlDecision::Cancelled)
 }
 
 #[gpui::test]
@@ -59,16 +104,8 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
             async move {
                 let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                    PlanStep {
-                        content: "Inspect command".to_string(),
-                        status: PlanStepStatus::Completed,
-                        priority: None,
-                    },
-                    PlanStep {
-                        content: "Await confirmation".to_string(),
-                        status: PlanStepStatus::InProgress,
-                        priority: None,
-                    },
+                    plan_step("Inspect command", PlanStepStatus::Completed),
+                    plan_step("Await confirmation", PlanStepStatus::InProgress),
                 ]));
 
                 let _ = tx.send(ClientEvent::main_transcript(
@@ -85,23 +122,14 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                 ));
 
                 // 1. Permission approval roundtrip.
-                let (perm_tx, perm_rx) = oneshot::channel();
-
-                let _ = tx.send(ClientEvent::PermissionRequested {
-                    prompt: permission_prompt(
-                        "perm-req-1",
-                        "tc-perm-1",
-                        "Run ls -la",
-                        Some("ls -la"),
-                    ),
-                    responder: perm_tx,
-                });
-
-                outcomes.lock().permission =
-                    Some(perm_rx.await.unwrap_or(PermissionDecision::Cancelled));
+                let perm_decision = request_permission(
+                    &tx,
+                    permission_prompt("perm-req-1", "tc-perm-1", "Run ls -la", Some("ls -la")),
+                )
+                .await;
+                outcomes.lock().permission = Some(perm_decision);
 
                 // 2. Question form roundtrip.
-                let (q_tx, q_rx) = oneshot::channel();
                 let mut staging = question_option("staging", "Staging");
                 staging.description = Some("Safe preview".to_string());
                 staging.recommended = Some(true);
@@ -119,26 +147,21 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                     vec![field],
                 );
                 q_prompt.message = Some("Choose deployment target".to_string());
-                let _ = tx.send(ClientEvent::QuestionRequested {
-                    prompt: q_prompt,
-                    responder: q_tx,
-                });
-                outcomes.lock().question = Some(q_rx.await.unwrap_or(QuestionDecision::Cancelled));
+                outcomes.lock().question = Some(request_question(&tx, q_prompt).await);
 
                 // 3. URL elicitation roundtrip.
-                let (url_tx, url_rx) = oneshot::channel();
-
-                let _ = tx.send(ClientEvent::UrlRequested {
-                    prompt: url_prompt(
-                        "url-req-1",
-                        "Authorize OAuth sign-in",
-                        "https://example.com/oauth",
-                        "example.com",
-                    ),
-                    responder: url_tx,
-                });
-
-                outcomes.lock().url = Some(url_rx.await.unwrap_or(UrlDecision::Cancelled));
+                outcomes.lock().url = Some(
+                    request_url(
+                        &tx,
+                        url_prompt(
+                            "url-req-1",
+                            "Authorize OAuth sign-in",
+                            "https://example.com/oauth",
+                            "example.com",
+                        ),
+                    )
+                    .await,
+                );
 
                 let _ = tx.send(ClientEvent::main_transcript(
                     TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -169,16 +192,8 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                 }
 
                 let _ = tx.send(ClientEvent::PlanUpdated(vec![
-                    PlanStep {
-                        content: "Inspect command".to_string(),
-                        status: PlanStepStatus::Completed,
-                        priority: None,
-                    },
-                    PlanStep {
-                        content: "Await confirmation".to_string(),
-                        status: PlanStepStatus::Completed,
-                        priority: None,
-                    },
+                    plan_step("Inspect command", PlanStepStatus::Completed),
+                    plan_step("Await confirmation", PlanStepStatus::Completed),
                 ]));
 
                 end_turn_ok()
@@ -192,12 +207,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     h.create_workspace_and_chat(&ws_path, Some("Interactive"), None, Some("Prompts"));
     h.submit_prompt("Run interactive flow");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("permission-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("permission-prompt-card").await;
 
     let inline_card_bounds = h.bounds("inline-plan-card").expect("inline PlanCard");
     let inline_step0_bounds = h.bounds("inline-plan-step:0").expect("inline step 0");
@@ -213,14 +223,10 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     }));
 
     // Approve permission -> QuestionPrompt appears.
-    click_debug_no_park(h.visual_cx, "permission-opt:allow_once");
+    h.click_no_park("permission-opt:allow_once");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("question-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("question-prompt-card").await;
+
     assert_eq!(
         outcomes.lock().permission,
         Some(PermissionDecision::Selected {
@@ -230,14 +236,9 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     // Select Production -> UrlPrompt appears.
     h.click("question-opt:target:prod");
-    click_debug_no_park(h.visual_cx, "question-submit-btn");
+    h.click_no_park("question-submit-btn");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("url-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("url-prompt-card").await;
 
     let expected_answers =
         BTreeMap::from([("target".to_string(), Value::String("prod".to_string()))]);
@@ -250,7 +251,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     );
 
     // Decline URL -> long reply docks PlanBar.
-    click_debug_no_park(h.visual_cx, "url-decline-btn");
+    h.click_no_park("url-decline-btn");
 
     assert!(
         wait_until(h.visual_cx, 100, 15, |vcx| {
@@ -297,12 +298,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     // Finish turn -> live PlanCard collapses into Worked-for inline plan chip.
     let _ = finish_tx.send(());
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            active_chat.read_with(vcx, |chat, _| chat.slots().phase == ChatPhase::Ready)
-        })
-        .await
-    );
+    h.wait_active_phase(ChatPhase::Ready).await;
 
     active_chat.update(h.visual_cx, |chat, cx| chat.scroll_to_top(cx));
     h.visual_cx.run_until_parked();
@@ -377,12 +373,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     h.submit_prompt("Say hello");
 
-    assert!(
-        wait_until(h.visual_cx, 120, 15, |vcx| {
-            vcx.debug_bounds("auth-required-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("auth-required-card").await;
     assert!(h.bounds("auth-required-error-detail").is_some());
     assert!(h.bounds("composer-last-error-banner").is_none());
 
@@ -457,7 +448,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
 
     fail_prompt.store(false, Ordering::SeqCst);
     assert_eq!(handle.spawn_count(), 1);
-    click_debug_no_park(h.visual_cx, "auth-reconnect-btn");
+    h.click_no_park("auth-reconnect-btn");
 
     assert!(
         wait_until(h.visual_cx, 120, 15, |vcx| {
@@ -506,12 +497,8 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
 
     h.submit_prompt("Check auth recovery");
 
-    assert!(
-        wait_until(h.visual_cx, 120, 15, |vcx| {
-            vcx.debug_bounds("auth-required-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("auth-required-card").await;
+
     assert!(h.bounds("auth-required-error-detail").is_some());
     assert!(
         h.overlays()
@@ -528,19 +515,10 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
     );
 
     fail_init.store(false, Ordering::SeqCst);
-    click_debug_no_park(h.visual_cx, "auth-reconnect-btn");
+    h.click_no_park("auth-reconnect-btn");
     let chat_view = h.active_chat_view();
 
-    assert!(
-        wait_until(h.visual_cx, 120, 15, |vcx| {
-            chat_view.read_with(vcx, |pane, _| {
-                pane.rows()
-                    .iter()
-                    .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
-            })
-        })
-        .await
-    );
+    h.wait_turn_footers(1).await;
     assert!(handle.spawn_count() >= 2);
     assert!(h.bounds("auth-required-card").is_none());
 
@@ -616,12 +594,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
                 wizard.message = Some("Configure release options".to_string());
                 wizard.subagent_label = Some("deployer".to_string());
 
-                let (q_tx, q_rx) = oneshot::channel();
-                let _ = tx.send(ClientEvent::QuestionRequested {
-                    prompt: wizard,
-                    responder: q_tx,
-                });
-                outcomes.lock().question = Some(q_rx.await.unwrap_or(QuestionDecision::Cancelled));
+                outcomes.lock().question = Some(request_question(&tx, wizard).await);
 
                 let (p1_tx, p1_rx) = oneshot::channel();
                 let (p2_tx, p2_rx) = oneshot::channel();
@@ -724,12 +697,7 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     let composer = h.composer();
     h.submit_prompt("Run wizard");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("question-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("question-prompt-card").await;
 
     assert!(h.bounds("question-step-counter").is_some());
     assert!(h.bounds("question-opt:env:prod").is_some());
@@ -843,15 +811,10 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
     h.click("permission-cancel:perm-stack-1");
     h.click("permission-opt:allow_b");
 
-    assert!(
-        wait_until(h.visual_cx, 40, 10, |vcx| {
-            vcx.debug_bounds("url-cancel:url-stack-1").is_some()
-        })
-        .await
-    );
+    h.wait_visible("url-cancel:url-stack-1").await;
 
     h.click("url-cancel:url-stack-1");
-    click_debug_no_park(h.visual_cx, "url-decline:url-stack-2");
+    h.click_no_park("url-decline:url-stack-2");
 
     assert!(wait_until(h.visual_cx, 100, 15, |_| outcomes.lock().urls.len() == 2).await);
     let final_outcomes = outcomes.lock();
@@ -930,12 +893,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
                 );
                 prompt.message = Some("The agent has 2 questions.".to_string());
 
-                let (q_tx, q_rx) = oneshot::channel();
-                let _ = tx.send(ClientEvent::QuestionRequested {
-                    prompt,
-                    responder: q_tx,
-                });
-                *answer_out.lock() = Some(q_rx.await.unwrap_or(QuestionDecision::Cancelled));
+                *answer_out.lock() = Some(request_question(&tx, prompt).await);
 
                 end_turn_ok()
             }
@@ -948,12 +906,7 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
     h.create_workspace_and_chat(&ws_path, Some("Repo"), None, Some("Wrap Chat"));
     h.submit_prompt("ask me");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("question-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("question-prompt-card").await;
 
     let card = h.bounds("question-prompt-card").expect("card");
     let title = h.bounds("question-header-title").expect("title");
@@ -1113,13 +1066,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
                 );
                 opt_prompt.delivery_mode = QuestionPromptDeliveryMode::Optional;
 
-                let (opt_tx, opt_rx) = oneshot::channel();
-                let _ = tx.send(ClientEvent::QuestionRequested {
-                    prompt: opt_prompt,
-                    responder: opt_tx,
-                });
-                *optional_decision.lock() =
-                    Some(opt_rx.await.unwrap_or(QuestionDecision::Cancelled));
+                *optional_decision.lock() = Some(request_question(&tx, opt_prompt).await);
 
                 end_turn_ok()
             }
@@ -1155,7 +1102,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
     );
 
     // 2. "Answer later" hides card while transcript keeps reopen button.
-    click_debug_no_park(h.visual_cx, "question-answer-later-btn");
+    h.click_no_park("question-answer-later-btn");
 
     assert!(
         wait_until(h.visual_cx, 100, 15, |vcx| {
@@ -1168,17 +1115,12 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
     );
 
     // 3. Reopen -> select Staging & submit -> steers turn and shows Optional question next.
-    click_debug_no_park(h.visual_cx, "reopen-async-question-btn:async-ui-1");
+    h.click_no_park("reopen-async-question-btn:async-ui-1");
 
-    assert!(
-        wait_until(h.visual_cx, 100, 15, |vcx| {
-            vcx.debug_bounds("question-prompt-card").is_some()
-        })
-        .await
-    );
+    h.wait_visible("question-prompt-card").await;
 
     h.click("question-opt:q_0:Staging");
-    click_debug_no_park(h.visual_cx, "question-submit-btn");
+    h.click_no_park("question-submit-btn");
 
     assert!(
         wait_until(h.visual_cx, 100, 15, |vcx| {
@@ -1194,7 +1136,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
     assert!(h.bounds("reopen-async-question-btn:async-ui-1").is_none());
 
     // 4. Skip optional question -> delivers Declined.
-    click_debug_no_park(h.visual_cx, "question-skip-optional-btn");
+    h.click_no_park("question-skip-optional-btn");
     assert!(wait_until(h.visual_cx, 100, 15, |_| optional_decision.lock().is_some()).await);
     assert_eq!(*optional_decision.lock(), Some(QuestionDecision::Declined));
 }

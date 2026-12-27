@@ -1,17 +1,14 @@
 use std::fs;
-use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    Bounds, DisplayId, EntityInputHandler, Focusable, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, OperatingSystem, TestAppContext, VisualTestContext, WindowBounds,
-    WindowVisibility, point, px, size,
+    DisplayId, EntityInputHandler, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    OperatingSystem, TestAppContext, VisualTestContext, WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
 use nmd_app_core::HIDDEN_PUBLISHER_COALESCE_MS;
-use nmd_base::id::{ChatId, ProviderId, TranscriptItemId};
+use nmd_base::id::{ProviderId, TranscriptItemId};
 use nmd_chat::agent_client::{
     ClientEvent, PromptOutcome, PromptStopReason, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope,
@@ -24,6 +21,7 @@ use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, TurnOutcome,
     TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
+use nmd_protocol::fixtures::{assistant_msg_at, user_msg_at};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::{
     AppPreferencesPatch, LocalePreference, StatusBarItemId, ThemePreference,
@@ -36,12 +34,8 @@ use tokio::time::sleep;
 
 use super::super::test_support::{AppTestHarness, wait_until};
 use crate::app_runtime::AppRuntime;
-use crate::app_state::{ActiveSurface, detect_os_system_locale, parse_locale_tag};
-use crate::window::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
-    main_window_options_with_saved_bounds, resolve_window_bounds,
-};
+use crate::app_state::ActiveSurface;
+use crate::window::PersistedWindowBounds;
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 
@@ -186,406 +180,6 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
         sidebar_after > sidebar_before,
         "SidebarView should update its status dot for background chat phase changes"
     );
-}
-
-#[gpui::test]
-async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_complete(
-    cx: &mut TestAppContext,
-) {
-    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
-    use nmd_protocol::chat::TurnOutcome;
-
-    use crate::notifications::{DesktopNotification, DesktopNotificationType};
-
-    let mut h = AppTestHarness::builder().raw().mount(cx);
-    let store = h.store();
-
-    let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
-    let sink = Arc::clone(&captured);
-
-    let (ws_id, bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
-        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
-            sink.lock().push(note);
-        })));
-        store.set_window_visible(true, cx);
-        store.set_window_active(true, cx);
-
-        store.patch_preferences(
-            AppPreferencesPatch {
-                notify_on_approval: Some(true),
-                notify_on_turn_complete: Some(true),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-
-        let ws = store
-            .add_workspace(
-                "/tmp/notify-ws".to_string(),
-                Some("NotifyWS".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let bg = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Background Job".to_string()),
-                cx,
-            )
-            .expect("create bg chat");
-
-        let active = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Foreground Chat".to_string()),
-                cx,
-            )
-            .expect("create active chat");
-
-        (ws.id, bg, active)
-    });
-
-    h.visual_cx.run_until_parked();
-
-    let make_attention = |chat_id: &ChatId, chat_title: &str, ty: HostAttentionType| {
-        HostEvent::Attention(Box::new(HostAttentionEvent {
-            chat_id: chat_id.clone(),
-            workspace_id: ws_id.clone(),
-            chat_title: chat_title.to_string(),
-            ty,
-            title: chat_title.to_string(),
-            body: String::new(),
-            at_ms: 1,
-        }))
-    };
-
-    let make_settled = |chat_id: &ChatId, outcome: TurnOutcome| HostEvent::TurnSettled {
-        chat_id: chat_id.clone(),
-        workspace_id: ws_id.clone(),
-        outcome,
-        assistant_text: String::new(),
-        correlation_id: None,
-    };
-
-    // Foreground active chat in active window must stay silent.
-    store.update(h.visual_cx, |store, cx| {
-        store.handle_host_event(
-            make_attention(
-                &active_chat.chat_id,
-                "Foreground Chat",
-                HostAttentionType::TurnFinished,
-            ),
-            cx,
-        );
-
-        store.handle_host_event(
-            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
-            cx,
-        );
-    });
-
-    assert!(captured.lock().is_empty());
-
-    // Background chat waiting for approval must emit ApprovalNeeded.
-    store.update(h.visual_cx, |store, cx| {
-        store.handle_host_event(
-            make_attention(
-                &bg_chat.chat_id,
-                "Background Job",
-                HostAttentionType::ApprovalNeeded,
-            ),
-            cx,
-        );
-    });
-
-    {
-        let notes = captured.lock();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
-        assert!(notes[0].body.contains("Background Job"));
-    }
-
-    // Active chat finishing while the window is unfocused must emit TurnComplete once per turn
-    // (deduplicating paired Attention + TurnSettled) and mark unread.
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_active(false, cx);
-
-        store.handle_host_event(
-            make_attention(
-                &active_chat.chat_id,
-                "Foreground Chat",
-                HostAttentionType::TurnFinished,
-            ),
-            cx,
-        );
-
-        store.handle_host_event(
-            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
-            cx,
-        );
-
-        store.handle_host_event(
-            make_attention(
-                &bg_chat.chat_id,
-                "Background Job",
-                HostAttentionType::TurnFinished,
-            ),
-            cx,
-        );
-
-        store.handle_host_event(make_settled(&bg_chat.chat_id, TurnOutcome::Completed), cx);
-    });
-
-    {
-        let notes = captured.lock();
-        assert_eq!(notes.len(), 3);
-        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
-        assert!(notes[1].body.contains("Foreground Chat"));
-        assert_eq!(notes[2].ty, DesktopNotificationType::TurnComplete);
-        assert!(notes[2].body.contains("Background Job"));
-    }
-
-    let unread_of = |chat_id: &ChatId, cx: &VisualTestContext| {
-        store
-            .read_with(cx, |store, _| {
-                store
-                    .chats()
-                    .iter()
-                    .find(|chat| &chat.chat_id == chat_id)
-                    .map(|chat| chat.activity.has_unread)
-            })
-            .expect("chat exists")
-    };
-    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
-    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
-
-    // Regaining window focus must immediately clear unread on the active foreground tab and
-    // notify subscribers, while leaving background tabs unread until selected.
-    let notify_count = Arc::new(AtomicUsize::new(0));
-    let notify_counter = Arc::clone(&notify_count);
-
-    let _sub = h.visual_cx.update(|_, cx| {
-        cx.observe(&store, move |_, _| {
-            notify_counter.fetch_add(1, Ordering::SeqCst);
-        })
-    });
-
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_active(true, cx);
-    });
-    h.visual_cx.run_until_parked();
-    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
-    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
-    assert!(notify_count.load(Ordering::SeqCst) >= 1);
-
-    // If the window regains focus while on Feed, the workspace tab stays unread until returning to
-    // the Workspace surface.
-    store.update(h.visual_cx, |store, cx| {
-        store.set_surface(ActiveSurface::Feed, cx);
-        store.set_window_active(false, cx);
-        store.handle_host_event(
-            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
-            cx,
-        );
-        store.set_window_active(true, cx);
-    });
-
-    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
-    store.update(h.visual_cx, |store, cx| {
-        store.set_surface(ActiveSurface::Workspace, cx);
-    });
-    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
-
-    // Restoring from minimized must clear unread even if activation precedes visibility.
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_visible(false, cx);
-        store.set_window_active(false, cx);
-        store.handle_host_event(
-            make_settled(&active_chat.chat_id, TurnOutcome::Completed),
-            cx,
-        );
-        store.set_window_active(true, cx);
-    });
-
-    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_visible(true, cx);
-    });
-    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
-}
-
-#[gpui::test]
-async fn desktop_notifications_toggle_harness_output_preview_detail(cx: &mut TestAppContext) {
-    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
-
-    use crate::app_state::ChatActivitySummary;
-    use crate::notifications::{DesktopNotification, DesktopNotificationType};
-
-    let mut h = AppTestHarness::builder().raw().mount(cx);
-    let store = h.store();
-
-    let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
-    let sink = Arc::clone(&captured);
-
-    let (ws_id, bg_chat) = store.update(h.visual_cx, |store, cx| {
-        assert!(
-            store.preferences().notify_show_output_preview,
-            "notify_show_output_preview must default to true"
-        );
-        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
-            sink.lock().push(note);
-        })));
-        store.set_window_visible(true, cx);
-        store.set_window_active(true, cx);
-
-        store.patch_preferences(
-            AppPreferencesPatch {
-                notify_on_approval: Some(true),
-                notify_on_turn_complete: Some(true),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-
-        let ws = store
-            .add_workspace(
-                "/tmp/notify-preview-ws".to_string(),
-                Some("PreviewWS".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let bg = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Refactor Task".to_string()),
-                cx,
-            )
-            .expect("create bg chat");
-
-        let _active = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Foreground".to_string()),
-                cx,
-            )
-            .expect("create active chat");
-
-        (ws.id, bg)
-    });
-
-    let emit_attention = |ty: HostAttentionType, body: &str| {
-        HostEvent::Attention(Box::new(HostAttentionEvent {
-            chat_id: bg_chat.chat_id.clone(),
-            workspace_id: ws_id.clone(),
-            chat_title: "Refactor Task".to_string(),
-            ty,
-            title: "Refactor Task".to_string(),
-            body: body.to_string(),
-            at_ms: 1,
-        }))
-    };
-
-    // With notify_show_output_preview enabled (default), notifications show Harness output details.
-    store.update(h.visual_cx, |store, cx| {
-        store.sync_chat_activity(
-            &bg_chat.chat_id,
-            ChatActivitySummary {
-                latest_preview: Some("OK, all checks passed.".to_string()),
-                pending_blocker_title: Some("Run cargo test".to_string()),
-                ..ChatActivitySummary::default()
-            },
-            cx,
-        );
-
-        store.handle_host_event(
-            emit_attention(HostAttentionType::ApprovalNeeded, "Run cargo test"),
-            cx,
-        );
-        store.handle_host_event(
-            emit_attention(HostAttentionType::TurnFinished, "OK, all checks passed."),
-            cx,
-        );
-    });
-
-    {
-        let notes = captured.lock();
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
-        assert!(notes[0].title.contains("Refactor Task"));
-        assert_eq!(notes[0].body, "Run cargo test");
-        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
-        assert!(notes[1].title.contains("Refactor Task"));
-        assert_eq!(notes[1].body, "OK, all checks passed.");
-    }
-
-    captured.lock().clear();
-
-    // Disabling notify_show_output_preview hides Harness output and uses generic localized text.
-    store.update(h.visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
-                notify_show_output_preview: Some(false),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-
-        store.handle_host_event(
-            emit_attention(HostAttentionType::ApprovalNeeded, "Run cargo test"),
-            cx,
-        );
-        store.handle_host_event(
-            emit_attention(HostAttentionType::TurnFinished, "OK, all checks passed."),
-            cx,
-        );
-    });
-
-    {
-        let notes = captured.lock();
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
-        assert!(!notes[0].body.contains("Run cargo test"));
-        assert!(notes[0].body.contains("Refactor Task"));
-        assert_eq!(notes[1].ty, DesktopNotificationType::TurnComplete);
-        assert!(!notes[1].body.contains("OK, all checks passed."));
-        assert!(notes[1].body.contains("Refactor Task"));
-    }
-}
-
-#[gpui::test]
-fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
-    let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
-    let min_size = options.window_min_size.expect("min size configured");
-    let titlebar = options.titlebar.expect("titlebar configured");
-    let bounds = options
-        .window_bounds
-        .expect("window bounds configured")
-        .get_bounds();
-
-    assert_eq!(f32::from(bounds.size.width), DEFAULT_WINDOW_WIDTH);
-    assert_eq!(f32::from(bounds.size.height), DEFAULT_WINDOW_HEIGHT);
-    assert_eq!(f32::from(min_size.width), MIN_WINDOW_WIDTH);
-    assert_eq!(f32::from(min_size.height), MIN_WINDOW_HEIGHT);
-    assert_eq!(
-        titlebar.appears_transparent,
-        cfg!(any(target_os = "macos", target_os = "windows"))
-    );
-
-    if cfg!(target_os = "macos") {
-        let traffic_light = titlebar
-            .traffic_light_position
-            .expect("traffic light position configured on macOS");
-        assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
-        assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
-    } else {
-        assert!(titlebar.traffic_light_position.is_none());
-    }
 }
 
 #[gpui::test]
@@ -1605,64 +1199,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
 
 #[gpui::test]
 async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestAppContext) {
-    // 1. Window bounds resolution clamps minimums, preserves maximized state, and rejects off-screen rects.
-    let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
-    let fallback = Bounds::new(point(px(370.0), px(160.0)), size(px(1180.0), px(760.0)));
-
-    let restored = resolve_window_bounds(
-        Some(PersistedWindowBounds {
-            x: 120,
-            y: 80,
-            width: 1400,
-            height: 900,
-            maximized: true,
-        }),
-        &[display],
-        fallback,
-    );
-
-    assert_eq!(
-        restored,
-        WindowBounds::Maximized(Bounds::new(
-            point(px(120.0), px(80.0)),
-            size(px(1400.0), px(900.0)),
-        ))
-    );
-
-    let clamped = resolve_window_bounds(
-        Some(PersistedWindowBounds {
-            x: 40,
-            y: 40,
-            width: 300,
-            height: 200,
-            maximized: false,
-        }),
-        &[display],
-        fallback,
-    );
-
-    assert_eq!(
-        clamped,
-        WindowBounds::Windowed(Bounds::new(
-            point(px(40.0), px(40.0)),
-            size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
-        ))
-    );
-
-    let offscreen = resolve_window_bounds(
-        Some(PersistedWindowBounds {
-            x: 4200,
-            y: 120,
-            width: 1200,
-            height: 800,
-            maximized: false,
-        }),
-        &[display],
-        fallback,
-    );
-    assert_eq!(offscreen, WindowBounds::Windowed(fallback));
-
-    // 2. Persistent window bounds, "Don't ask again", and window close guard.
+    // Persistent window bounds, "Don't ask again", and window close guard.
     let mut h = AppTestHarness::disk(cx);
     let store = h.store();
     let overlays = h.overlays();
@@ -1756,129 +1293,6 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestAppContext) {
-    assert_eq!(parse_locale_tag("zh-CN"), ResolvedLocale::ZhCn);
-    assert_eq!(parse_locale_tag("zh_Hans_CN.UTF-8"), ResolvedLocale::ZhCn);
-    assert_eq!(parse_locale_tag("zh-TW"), ResolvedLocale::ZhCn);
-    assert_eq!(parse_locale_tag("zh"), ResolvedLocale::ZhCn);
-    assert_eq!(parse_locale_tag("en-US"), ResolvedLocale::En);
-    assert_eq!(parse_locale_tag("en_GB.UTF-8"), ResolvedLocale::En);
-    assert_eq!(parse_locale_tag("ja-JP"), ResolvedLocale::En);
-    assert_eq!(parse_locale_tag(""), ResolvedLocale::En);
-    let _os_locale = detect_os_system_locale();
-
-    let mut h = AppTestHarness::new(cx);
-    let store = h.store();
-    store.update(h.visual_cx, |s, cx| {
-        s.set_system_locale_for_test(ResolvedLocale::ZhCn, cx);
-    });
-    h.visual_cx.run_until_parked();
-    assert_eq!(
-        h.visual_cx.update(|_window, cx| cx.ui_locale()),
-        ResolvedLocale::ZhCn
-    );
-
-    store.update(h.visual_cx, |s, cx| {
-        s.update_prefs(|p| p.locale = Some(LocalePreference::En), cx);
-    });
-    h.visual_cx.run_until_parked();
-    assert_eq!(
-        h.visual_cx.update(|_window, cx| cx.ui_locale()),
-        ResolvedLocale::En
-    );
-
-    store.update(h.visual_cx, |s, cx| {
-        s.update_prefs(|p| p.locale = Some(LocalePreference::System), cx);
-    });
-    h.visual_cx.run_until_parked();
-    assert_eq!(
-        h.visual_cx.update(|_window, cx| cx.ui_locale()),
-        ResolvedLocale::ZhCn
-    );
-}
-
-#[gpui::test]
-async fn background_subagent_approval_notification_includes_subagent_label_prefix(
-    cx: &mut TestAppContext,
-) {
-    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
-
-    use crate::notifications::{DesktopNotification, DesktopNotificationType};
-
-    let mut h = AppTestHarness::new(cx);
-    let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
-    let sink = Arc::clone(&captured);
-    let store = h.store();
-
-    let (ws_id, bg_chat_id) = store.update(h.visual_cx, |store, cx| {
-        store.set_notification_sink_for_test(Some(Rc::new(move |note| {
-            sink.lock().push(note);
-        })));
-
-        let ws = store
-            .add_workspace(
-                "/tmp/notif-subagent".to_string(),
-                Some("Repo".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let chat_a = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Background Chat".to_string()),
-                cx,
-            )
-            .expect("chat a");
-
-        let _chat_b = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Foreground Chat".to_string()),
-                cx,
-            )
-            .expect("chat b");
-
-        (ws.id, chat_a.chat_id)
-    });
-
-    h.visual_cx.run_until_parked();
-
-    store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase_with_approval_subagent(
-            &bg_chat_id,
-            ChatPhase::AwaitingPermission,
-            Some("Codebase Explorer"),
-            cx,
-        );
-
-        store.handle_host_event(
-            HostEvent::Attention(Box::new(HostAttentionEvent {
-                chat_id: bg_chat_id.clone(),
-                workspace_id: ws_id,
-                chat_title: "Background Chat".to_string(),
-                ty: HostAttentionType::ApprovalNeeded,
-                title: "Background Chat · Approval needed".to_string(),
-                body: "Run grep".to_string(),
-                at_ms: 1,
-            })),
-            cx,
-        );
-    });
-
-    let notes = captured.lock().clone();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].ty, DesktopNotificationType::ApprovalNeeded);
-    assert!(
-        notes[0].body.starts_with("[Codebase Explorer] "),
-        "subagent approval notification body must include [subagent_label] prefix, got: {}",
-        notes[0].body
-    );
-}
-
-#[gpui::test]
 async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns(
     cx: &mut TestAppContext,
 ) {
@@ -1889,7 +1303,6 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
 
     let (_ws, chat) =
         h.create_workspace_and_chat(&dir_path, Some("Recency"), None, Some("Dynamic Timestamp"));
-    let chat_view = h.active_chat_view();
 
     let base_ts = chat.updated_at_ms;
     let t_user_1 = base_ts + 120_000;
@@ -1898,6 +1311,19 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     let t_user_2 = base_ts + 600_000;
     let t_reply_2 = base_ts + 605_000;
     let t_turn_2 = base_ts + 620_000;
+
+    let turn_status = |id: &str, turn: u32, started: u64, ended: u64| {
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            status: TurnOutcome::Completed,
+            started_at_ms: started,
+            ended_at_ms: ended,
+            duration_ms: ended - started,
+            plan: None,
+            created_at_ms: ended,
+        }))
+    };
 
     let read_sidebar_updated_at = |cx: &mut VisualTestContext| {
         store.read_with(cx, |s, _| {
@@ -1911,172 +1337,99 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
     };
 
     // Turn 1: user message -> assistant reply -> settled turn.
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 0,
-                to_revision: 1,
-                ops: vec![
-                    ViewOp::SpliceItems {
-                        from_index: 0,
-                        delete_count: 0,
-                        items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                            id: TranscriptItemId::from("u-1"),
-                            turn: 1,
-                            text: "First prompt".to_string(),
-                            attachments: Vec::new(),
-                            references: None,
-                            async_question_replies: None,
-                            created_at_ms: t_user_1,
-                        }))],
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_1)),
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
-                    },
-                ],
-            }],
-            cx,
-        );
-    });
+    h.apply_chat_patch(
+        &chat.chat_id,
+        0,
+        1,
+        vec![
+            ViewOp::SpliceItems {
+                from_index: 0,
+                delete_count: 0,
+                items: vec![user_msg_at("u-1", 1, "First prompt", t_user_1)],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_1)),
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            },
+        ],
+    );
 
-    h.visual_cx.run_until_parked();
     assert_eq!(read_sidebar_updated_at(h.visual_cx), t_user_1);
 
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 1,
-                to_revision: 2,
-                ops: vec![
-                    ViewOp::SpliceItems {
-                        from_index: 1,
-                        delete_count: 0,
-                        items: vec![
-                            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-                                id: TranscriptItemId::from("a-1"),
-                                turn: 1,
-                                text: "First reply".to_string(),
-                                images: None,
-                                async_questions: None,
-                                streaming: false,
-                                created_at_ms: t_reply_1,
-                            })),
-                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                                id: TranscriptItemId::from("ts-1"),
-                                turn: 1,
-                                status: TurnOutcome::Completed,
-                                started_at_ms: t_user_1,
-                                ended_at_ms: t_turn_1,
-                                duration_ms: t_turn_1 - t_user_1,
-                                plan: None,
-                                created_at_ms: t_turn_1,
-                            })),
-                        ],
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_1)),
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
-                    },
+    h.apply_chat_patch(
+        &chat.chat_id,
+        1,
+        2,
+        vec![
+            ViewOp::SpliceItems {
+                from_index: 1,
+                delete_count: 0,
+                items: vec![
+                    assistant_msg_at("a-1", 1, "First reply", false, t_reply_1),
+                    turn_status("ts-1", 1, t_user_1, t_turn_1),
                 ],
-            }],
-            cx,
-        );
-    });
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_1)),
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            },
+        ],
+    );
 
-    h.visual_cx.run_until_parked();
     assert_eq!(read_sidebar_updated_at(h.visual_cx), t_turn_1);
 
     // Turn 2: user follow-up -> streaming assistant reply -> settled turn.
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 2,
-                to_revision: 3,
-                ops: vec![
-                    ViewOp::SpliceItems {
-                        from_index: 3,
-                        delete_count: 0,
-                        items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
-                            id: TranscriptItemId::from("u-2"),
-                            turn: 2,
-                            text: "Second prompt".to_string(),
-                            attachments: Vec::new(),
-                            references: None,
-                            async_question_replies: None,
-                            created_at_ms: t_user_2,
-                        }))],
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_2)),
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
-                    },
-                ],
-            }],
-            cx,
-        );
-    });
+    h.apply_chat_patch(
+        &chat.chat_id,
+        2,
+        3,
+        vec![
+            ViewOp::SpliceItems {
+                from_index: 3,
+                delete_count: 0,
+                items: vec![user_msg_at("u-2", 2, "Second prompt", t_user_2)],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_2)),
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            },
+        ],
+    );
 
-    h.visual_cx.run_until_parked();
     assert_eq!(read_sidebar_updated_at(h.visual_cx), t_user_2);
 
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 3,
-                to_revision: 4,
-                ops: vec![ViewOp::SpliceItems {
-                    from_index: 4,
-                    delete_count: 0,
-                    items: vec![TranscriptItem::AssistantMessage(Box::new(
-                        AssistantMessageItem {
-                            id: TranscriptItemId::from("a-2"),
-                            turn: 2,
-                            text: "Streaming".to_string(),
-                            images: None,
-                            async_questions: None,
-                            streaming: true,
-                            created_at_ms: t_reply_2,
-                        },
-                    ))],
-                }],
-            }],
-            cx,
-        );
-    });
+    h.apply_chat_patch(
+        &chat.chat_id,
+        3,
+        4,
+        vec![ViewOp::SpliceItems {
+            from_index: 4,
+            delete_count: 0,
+            items: vec![assistant_msg_at("a-2", 2, "Streaming", true, t_reply_2)],
+        }],
+    );
 
-    h.visual_cx.run_until_parked();
     assert_eq!(read_sidebar_updated_at(h.visual_cx), t_reply_2);
     let sidebar_before_stream = h
         .view
         .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
 
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 4,
-                to_revision: 5,
-                ops: vec![ViewOp::AppendText {
-                    item_id: TranscriptItemId::from("a-2"),
-                    delta: " chunk".to_string(),
-                }],
-            }],
-            cx,
-        );
-    });
+    h.apply_chat_patch(
+        &chat.chat_id,
+        4,
+        5,
+        vec![ViewOp::AppendText {
+            item_id: TranscriptItemId::from("a-2"),
+            delta: " chunk".to_string(),
+        }],
+    );
 
-    h.visual_cx.run_until_parked();
     let sidebar_after_stream = h
         .view
         .read_with(h.visual_cx, |v, cx| v.sidebar_render_count(cx));
@@ -2085,44 +1438,29 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         "streaming AppendText chunks must not redraw SidebarView"
     );
 
-    chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
-                chat_id: chat.chat_id.clone(),
-                from_revision: 5,
-                to_revision: 6,
-                ops: vec![
-                    ViewOp::SetStreaming {
-                        item_id: TranscriptItemId::from("a-2"),
-                        streaming: false,
-                    },
-                    ViewOp::SpliceItems {
-                        from_index: 5,
-                        delete_count: 0,
-                        items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-                            id: TranscriptItemId::from("ts-2"),
-                            turn: 2,
-                            status: TurnOutcome::Completed,
-                            started_at_ms: t_user_2,
-                            ended_at_ms: t_turn_2,
-                            duration_ms: t_turn_2 - t_user_2,
-                            plan: None,
-                            created_at_ms: t_turn_2,
-                        }))],
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_2)),
-                    },
-                    ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
-                    },
-                ],
-            }],
-            cx,
-        );
-    });
+    h.apply_chat_patch(
+        &chat.chat_id,
+        5,
+        6,
+        vec![
+            ViewOp::SetStreaming {
+                item_id: TranscriptItemId::from("a-2"),
+                streaming: false,
+            },
+            ViewOp::SpliceItems {
+                from_index: 5,
+                delete_count: 0,
+                items: vec![turn_status("ts-2", 2, t_user_2, t_turn_2)],
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_2)),
+            },
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            },
+        ],
+    );
 
-    h.visual_cx.run_until_parked();
     assert_eq!(read_sidebar_updated_at(h.visual_cx), t_turn_2);
 
     // Relative-time timer refreshes SidebarView when the bucket boundary arrives.
@@ -2141,105 +1479,4 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         sidebar_after_tick > sidebar_before_tick,
         "SidebarView must redraw when the relative-time bucket rollover timer fires"
     );
-}
-
-#[gpui::test]
-async fn background_harness_error_marks_unread_and_clears_when_viewed(cx: &mut TestAppContext) {
-    use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
-
-    let mut h = AppTestHarness::builder().raw().mount(cx);
-    let store = h.store();
-
-    let (ws_id, bg_chat, active_chat) = store.update(h.visual_cx, |store, cx| {
-        store.set_window_visible(true, cx);
-        store.set_window_active(true, cx);
-
-        let ws = store
-            .add_workspace(
-                "/tmp/error-unread-ws".to_string(),
-                Some("ErrorUnreadWS".to_string()),
-                cx,
-            )
-            .expect("add workspace");
-
-        let bg = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Background Chat".to_string()),
-                cx,
-            )
-            .expect("create bg chat");
-
-        let active = store
-            .create_chat(
-                Some(ws.id.clone()),
-                None,
-                Some("Foreground Chat".to_string()),
-                cx,
-            )
-            .expect("create active chat");
-
-        (ws.id, bg, active)
-    });
-
-    h.visual_cx.run_until_parked();
-
-    let unread_of = |chat_id: &ChatId, cx: &VisualTestContext| {
-        store
-            .read_with(cx, |store, _| {
-                store
-                    .chats()
-                    .iter()
-                    .find(|chat| &chat.chat_id == chat_id)
-                    .map(|chat| chat.activity.has_unread)
-            })
-            .expect("chat exists")
-    };
-
-    let emit_failed = |chat_id: &ChatId, title: &str| {
-        HostEvent::Attention(Box::new(HostAttentionEvent {
-            chat_id: chat_id.clone(),
-            workspace_id: ws_id.clone(),
-            chat_title: title.to_string(),
-            ty: HostAttentionType::TurnFailed,
-            title: format!("{title} · Failed"),
-            body: "Harness error".to_string(),
-            at_ms: 1,
-        }))
-    };
-
-    // Foreground error while viewing the active tab stays read.
-    store.update(h.visual_cx, |store, cx| {
-        store.handle_host_event(emit_failed(&active_chat.chat_id, "Foreground Chat"), cx);
-    });
-    assert!(!unread_of(&active_chat.chat_id, h.visual_cx));
-
-    // Background chat error marks unread (blue dot) and clears when selected.
-    store.update(h.visual_cx, |store, cx| {
-        store.handle_host_event(emit_failed(&bg_chat.chat_id, "Background Chat"), cx);
-    });
-    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
-    store.update(h.visual_cx, |store, cx| {
-        store.select_chat(&bg_chat.chat_id, cx);
-    });
-    assert!(!unread_of(&bg_chat.chat_id, h.visual_cx));
-
-    // Error during startup on a background tab also marks unread.
-    store.update(h.visual_cx, |store, cx| {
-        store.handle_host_event(emit_failed(&active_chat.chat_id, "Foreground Chat"), cx);
-    });
-    assert!(unread_of(&active_chat.chat_id, h.visual_cx));
-
-    // Unfocused foreground tab error marks unread and clears on window focus.
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_active(false, cx);
-        store.handle_host_event(emit_failed(&bg_chat.chat_id, "Background Chat"), cx);
-    });
-
-    assert!(unread_of(&bg_chat.chat_id, h.visual_cx));
-    store.update(h.visual_cx, |store, cx| {
-        store.set_window_active(true, cx);
-    });
-    assert!(!unread_of(&bg_chat.chat_id, h.visual_cx));
 }

@@ -335,7 +335,22 @@ type DefaultTurnFn = Arc<dyn Fn(PromptSubmission) -> TurnScript + Send + Sync>;
 type SteerHandlerFn = Arc<dyn Fn(PromptSubmission) -> SteerOutcome + Send + Sync>;
 
 type ConfigOptionHandlerFn = Arc<
-    dyn Fn(String, String, &mut Vec<ChatConfigOption>) -> Result<Vec<ChatConfigOption>, ChatError>
+    dyn Fn(
+            String,
+            String,
+            &mut Vec<ChatConfigOption>,
+            Option<&mpsc::UnboundedSender<ClientEvent>>,
+        ) -> Result<Vec<ChatConfigOption>, ChatError>
+        + Send
+        + Sync,
+>;
+
+type ModeHandlerFn = Arc<
+    dyn Fn(
+            String,
+            &mut Vec<ChatConfigOption>,
+            Option<&mpsc::UnboundedSender<ClientEvent>>,
+        ) -> Result<(), ChatError>
         + Send
         + Sync,
 >;
@@ -352,7 +367,8 @@ type StopBgTaskHandlerFn =
 type LoadSubagentHistoryFn =
     Arc<dyn Fn(SubagentId) -> Result<Option<LoadedSubagentHistory>, ChatError> + Send + Sync>;
 
-type InitializeHandlerFn = Arc<dyn Fn() -> Result<InitializeOutcome, ChatError> + Send + Sync>;
+type InitializeHandlerFn =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<InitializeOutcome, ChatError>> + Send + Sync>;
 
 type OpenSessionHandlerFn =
     Arc<dyn Fn(OpenSessionRequest) -> Result<ChatSessionStart, ChatError> + Send + Sync>;
@@ -438,6 +454,7 @@ struct ScriptedAgentState {
     default_turn: Option<DefaultTurnFn>,
     initialize_handler: Option<InitializeHandlerFn>,
     steer_handler: Option<SteerHandlerFn>,
+    mode_handler: Option<ModeHandlerFn>,
     config_handler: Option<ConfigOptionHandlerFn>,
     rewind_handler: Option<RewindHandlerFn>,
     stop_subagent_handler: Option<StopSubagentHandlerFn>,
@@ -553,6 +570,7 @@ pub struct ScriptedAgentClientBuilder {
     default_turn: Option<DefaultTurnFn>,
     initialize_handler: Option<InitializeHandlerFn>,
     steer_handler: Option<SteerHandlerFn>,
+    mode_handler: Option<ModeHandlerFn>,
     config_handler: Option<ConfigOptionHandlerFn>,
     rewind_handler: Option<RewindHandlerFn>,
     stop_subagent_handler: Option<StopSubagentHandlerFn>,
@@ -577,6 +595,7 @@ impl Default for ScriptedAgentClientBuilder {
             default_turn: None,
             initialize_handler: None,
             steer_handler: None,
+            mode_handler: None,
             config_handler: None,
             rewind_handler: None,
             stop_subagent_handler: None,
@@ -634,12 +653,43 @@ impl ScriptedAgentClientBuilder {
         self
     }
 
+    pub fn on_set_mode<F>(mut self, f: F) -> Self
+    where
+        F: Fn(
+                String,
+                &mut Vec<ChatConfigOption>,
+                Option<&mpsc::UnboundedSender<ClientEvent>>,
+            ) -> Result<(), ChatError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.mode_handler = Some(Arc::new(f));
+        self
+    }
+
     pub fn on_set_config_option<F>(mut self, f: F) -> Self
     where
         F: Fn(
                 String,
                 String,
                 &mut Vec<ChatConfigOption>,
+            ) -> Result<Vec<ChatConfigOption>, ChatError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.config_handler = Some(Arc::new(move |id, val, opts, _tx| f(id, val, opts)));
+        self
+    }
+
+    pub fn on_set_config_option_with_events<F>(mut self, f: F) -> Self
+    where
+        F: Fn(
+                String,
+                String,
+                &mut Vec<ChatConfigOption>,
+                Option<&mpsc::UnboundedSender<ClientEvent>>,
             ) -> Result<Vec<ChatConfigOption>, ChatError>
             + Send
             + Sync
@@ -688,7 +738,19 @@ impl ScriptedAgentClientBuilder {
     where
         F: Fn() -> Result<InitializeOutcome, ChatError> + Send + Sync + 'static,
     {
-        self.initialize_handler = Some(Arc::new(f));
+        self.initialize_handler = Some(Arc::new(move || {
+            let result = f();
+            Box::pin(async move { result })
+        }));
+        self
+    }
+
+    pub fn on_initialize_async<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<InitializeOutcome, ChatError>> + Send + 'static,
+    {
+        self.initialize_handler = Some(Arc::new(move || Box::pin(f())));
         self
     }
 
@@ -713,6 +775,7 @@ impl ScriptedAgentClientBuilder {
             default_turn: self.default_turn,
             initialize_handler: self.initialize_handler,
             steer_handler: self.steer_handler,
+            mode_handler: self.mode_handler,
             config_handler: self.config_handler,
             rewind_handler: self.rewind_handler,
             stop_subagent_handler: self.stop_subagent_handler,
@@ -837,8 +900,7 @@ impl ScriptedAgentClient {
 impl TestAgentClient for ScriptedAgentClient {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>> {
         if let Some(handler) = &self.state.initialize_handler {
-            let result = handler();
-            return Box::pin(async move { result });
+            return handler();
         }
 
         let capabilities = self.state.capabilities.clone();
@@ -1042,8 +1104,17 @@ impl TestAgentClient for ScriptedAgentClient {
         _external_chat_id: ExternalChatId,
         mode_id: String,
     ) -> BoxFuture<'_, Result<(), ChatError>> {
-        self.state.modes.lock().push(mode_id);
-        Box::pin(async { Ok(()) })
+        self.state.modes.lock().push(mode_id.clone());
+
+        let result = if let Some(handler) = &self.state.mode_handler {
+            let mut options = self.state.config_options.lock();
+            let tx = self.state.event_tx.lock().clone();
+            handler(mode_id, &mut options, tx.as_ref())
+        } else {
+            Ok(())
+        };
+
+        Box::pin(async move { result })
     }
 
     fn set_config_option(
@@ -1061,7 +1132,8 @@ impl TestAgentClient for ScriptedAgentClient {
             let mut options = self.state.config_options.lock();
 
             if let Some(handler) = &self.state.config_handler {
-                handler(config_id, value, &mut options)
+                let tx = self.state.event_tx.lock().clone();
+                handler(config_id, value, &mut options, tx.as_ref())
             } else {
                 if let Some(opt) = options.iter_mut().find(|opt| opt.id == config_id) {
                     opt.current_value = value;

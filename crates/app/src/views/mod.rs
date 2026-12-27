@@ -52,7 +52,7 @@ mod workspace_history_dialog;
 mod workspace_view;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 

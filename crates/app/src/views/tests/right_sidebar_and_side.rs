@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use gpui::{
     Focusable, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, ScrollDelta,
@@ -18,10 +17,8 @@ use tempfile::TempDir;
 
 use super::super::INSET_MARGIN;
 use super::super::test_support::{
-    AppTestHarness, click_debug_no_park, init_test_app, mount_main_view, pump_until,
-    test_chat_record, test_workspace_config, wait_for_runtime,
+    AppTestHarness, pump_until, test_chat_record, test_workspace_config,
 };
-use crate::app_runtime::AppRuntime;
 use crate::app_state::{AuxTabId, RIGHT_PANEL_DEFAULT_RATIO};
 use crate::shortcuts::{
     ACTION_CHAT_FOCUS_OR_QUOTE_SIDE, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, find_shortcut_conflicts,
@@ -775,109 +772,69 @@ async fn side_chat_composer_centers_single_line_input_and_aligns_multiline_send_
 
 #[gpui::test]
 async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
     let ws_dir = TempDir::new().expect("workspace dir");
 
-    let bridge = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk bridge");
-    init_test_app(cx);
-    let (view, visual_cx) = mount_main_view(bridge.clone(), cx);
-    wait_for_runtime(&bridge, visual_cx).await;
-    let store = view.read_with(visual_cx, |v, _| v.state().clone());
+    let (temp_dir, main_chat_id, side_1_id, side_2_id) = {
+        let mut h = AppTestHarness::builder().disk_db().mount_ready(cx).await;
+        let (_ws, main_chat) =
+            h.create_workspace_and_chat(ws_dir.path(), Some("SideDraft"), None, Some("Main"));
 
-    let main_chat = store.update(visual_cx, |store, cx| {
-        let ws = store
-            .add_workspace(
-                ws_dir.path().to_string_lossy().to_string(),
-                Some("SideDraft".to_string()),
-                cx,
-            )
-            .expect("add workspace");
+        let side_1 = h.create_side_chat(&main_chat.chat_id, Some("Side 1")).await;
+        let right_sidebar = h.right_sidebar();
 
-        store
-            .create_chat(Some(ws.id), None, Some("Main".to_string()), cx)
-            .expect("main chat")
-    });
+        let side_1_input = right_sidebar.read_with(h.visual_cx, |panel, cx| {
+            panel
+                .active_side_chat_pane()
+                .expect("side 1 pane")
+                .read(cx)
+                .input_view()
+                .clone()
+        });
 
-    let side_1 = store
-        .update(visual_cx, |store, cx| {
-            store.create_side_chat(&main_chat.chat_id, Some("Side 1".to_string()), cx)
-        })
-        .await
-        .expect("create side 1");
+        side_1_input.update_in(h.visual_cx, |input, window, cx| {
+            input.set_text_and_emit("Side question draft", Some(window), cx);
+        });
 
-    visual_cx.run_until_parked();
-    let right_sidebar = view.read_with(visual_cx, |v, cx| {
-        v.workspace_view().read(cx).right_sidebar().clone()
-    });
+        let side_2 = h.create_side_chat(&main_chat.chat_id, Some("Side 2")).await;
 
-    let side_1_input = right_sidebar.read_with(visual_cx, |panel, cx| {
-        panel
-            .active_side_chat_pane()
-            .expect("side 1 pane")
-            .read(cx)
-            .input_view()
-            .clone()
-    });
+        let side_2_input = right_sidebar.read_with(h.visual_cx, |panel, cx| {
+            panel
+                .active_side_chat_pane()
+                .expect("side 2 pane")
+                .read(cx)
+                .input_view()
+                .clone()
+        });
 
-    side_1_input.update_in(visual_cx, |input, window, cx| {
-        input.set_text_and_emit("Side question draft", Some(window), cx);
-    });
+        side_2_input.update_in(h.visual_cx, |input, window, cx| {
+            input.set_text_and_emit("Promote me draft", Some(window), cx);
+        });
 
-    let side_2 = store
-        .update(visual_cx, |store, cx| {
-            store.create_side_chat(&main_chat.chat_id, Some("Side 2".to_string()), cx)
-        })
-        .await
-        .expect("create side 2");
-
-    visual_cx.run_until_parked();
-
-    let side_2_input = right_sidebar.read_with(visual_cx, |panel, cx| {
-        panel
-            .active_side_chat_pane()
-            .expect("side 2 pane")
-            .read(cx)
-            .input_view()
-            .clone()
-    });
-
-    side_2_input.update_in(visual_cx, |input, window, cx| {
-        input.set_text_and_emit("Promote me draft", Some(window), cx);
-    });
-
-    // Immediately flush without waiting for debounce and shut down SQLite cleanly.
-    view.update(visual_cx, |main_view, cx| {
-        main_view.flush_pending_drafts(cx);
-    });
-    bridge.shutdown().await;
+        let dir = h.shutdown_for_restart().await;
+        (dir, main_chat.chat_id, side_1.chat_id, side_2.chat_id)
+    };
 
     // Reopen from disk and verify both side-chat drafts recover when opened.
-    let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
-
-    let (reopened_view, reopened_cx) = mount_main_view(reopened.clone(), cx);
-    wait_for_runtime(&reopened, reopened_cx).await;
-    let reopened_store = reopened_view.read_with(reopened_cx, |v, _| v.state().clone());
-    reopened_store.update(reopened_cx, |store, cx| {
-        store.set_right_panel_open(&main_chat.chat_id, true, cx);
-    });
+    let mut h = AppTestHarness::builder()
+        .reopen_dir(temp_dir)
+        .mount_ready(cx)
+        .await;
+    let reopened_store = h.store();
+    h.update_store(|store, cx| store.set_right_panel_open(&main_chat_id, true, cx));
 
     assert!(
-        pump_until(reopened_cx, |vcx| {
-            reopened_store.read_with(vcx, |s, _| s.right_panel_state(&main_chat.chat_id).hydrated)
+        pump_until(h.visual_cx, |vcx| {
+            reopened_store.read_with(vcx, |s, _| s.right_panel_state(&main_chat_id).hydrated)
         })
         .await,
         "right panel side chats must hydrate from SQLite"
     );
 
-    reopened_store.update(reopened_cx, |store, cx| {
-        store.open_side_chat_tab(&main_chat.chat_id, &side_1.chat_id, cx);
-    });
-    reopened_cx.run_until_parked();
-    let reopened_sidebar = reopened_view.read_with(reopened_cx, |v, cx| {
-        v.workspace_view().read(cx).right_sidebar().clone()
-    });
+    h.update_store(|store, cx| store.open_side_chat_tab(&main_chat_id, &side_1_id, cx));
+    h.park();
+    let reopened_sidebar = h.right_sidebar();
 
-    let restored_side_1 = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
+    let restored_side_1 = reopened_sidebar.read_with(h.visual_cx, |panel, cx| {
         panel
             .active_side_chat_pane()
             .expect("restored side 1 pane")
@@ -890,12 +847,10 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     assert_eq!(restored_side_1, "Side question draft");
 
     // Reopen side_2, edit without waiting for debounce, and promote into a main chat tab.
-    reopened_store.update(reopened_cx, |store, cx| {
-        store.open_side_chat_tab(&main_chat.chat_id, &side_2.chat_id, cx);
-    });
-    reopened_cx.run_until_parked();
+    h.update_store(|store, cx| store.open_side_chat_tab(&main_chat_id, &side_2_id, cx));
+    h.park();
 
-    let reopened_side_2_input = reopened_sidebar.read_with(reopened_cx, |panel, cx| {
+    let reopened_side_2_input = reopened_sidebar.read_with(h.visual_cx, |panel, cx| {
         panel
             .active_side_chat_pane()
             .expect("restored side 2 pane")
@@ -905,51 +860,42 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
     });
 
     assert_eq!(
-        reopened_side_2_input.read_with(reopened_cx, |input, _| input.text().to_string()),
+        reopened_side_2_input.read_with(h.visual_cx, |input, _| input.text().to_string()),
         "Promote me draft"
     );
 
-    reopened_side_2_input.update_in(reopened_cx, |input, window, cx| {
+    reopened_side_2_input.update_in(h.visual_cx, |input, window, cx| {
         input.set_text_and_emit("Promote updated draft", Some(window), cx);
     });
-    reopened_cx
-        .background_executor
-        .advance_clock(Duration::from_millis(600));
-    let _ = reopened_cx.update(|window, cx| window.simulate_next_frame(cx));
-    reopened_cx.run_until_parked();
-    click_debug_no_park(reopened_cx, "side-chat-promote-btn");
+    let _ = h.step_frame(600);
+    h.click_no_park("side-chat-promote-btn");
 
     assert!(
-        pump_until(reopened_cx, |vcx| {
-            reopened_store.read_with(vcx, |s, _| s.active_chat_id() == Some(&side_2.chat_id))
+        pump_until(h.visual_cx, |vcx| {
+            reopened_store.read_with(vcx, |s, _| s.active_chat_id() == Some(&side_2_id))
         })
         .await,
         "promoted side chat must become the active main chat"
     );
 
-    reopened_cx.run_until_parked();
-    let reopened_composer = reopened_view.read_with(reopened_cx, |v, cx| {
-        v.workspace_view().read(cx).composer_view().clone()
-    });
+    h.park();
 
     assert_eq!(
-        reopened_composer.read_with(reopened_cx, |c, cx| c.draft_text(cx)),
+        h.draft_text(),
         "Promote updated draft",
         "promoting a side chat must hand off its latest unsent draft to the main composer"
     );
 
     // Deleting side_1 cleans up its persisted draft in SQLite.
-    reopened_store.update(reopened_cx, |store, cx| {
-        store.delete_side_chat(&main_chat.chat_id, &side_1.chat_id, cx);
-    });
-    reopened_cx.run_until_parked();
-    reopened.flush_db().await;
-    let side_1_id = side_1.chat_id.clone();
+    h.update_store(|store, cx| store.delete_side_chat(&main_chat_id, &side_1_id, cx));
+    h.park();
+    h.runtime.flush_db().await;
+    let deleted_side_1 = side_1_id.clone();
 
     assert!(
-        reopened
+        h.runtime
             .db()
-            .read(move |db| db.get_draft(&side_1_id))
+            .read(move |db| db.get_draft(&deleted_side_1))
             .await
             .expect("read deleted side chat draft")
             .is_none(),
