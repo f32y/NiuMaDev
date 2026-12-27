@@ -1799,6 +1799,8 @@ impl ChatRuntime {
     pub async fn shutdown(&self) {
         self.quota_service.shutdown();
         self.token_usage_service.shutdown();
+        drop(self.quota_actor_runner.lock().take());
+        drop(self.token_usage_actor_runner.lock().take());
         let chats: Vec<Arc<ActiveChat>> =
             self.active_chats.lock().drain().map(|(_, v)| v).collect();
 
@@ -1812,7 +1814,11 @@ impl ChatRuntime {
             factory.shutdown().await;
         }
 
-        self.shared_mcp_service.shutdown().await;
+        // Drop any unstarted runner before calling shutdown so we never await a reply from
+        // an actor that was never spawned (e.g. shutdown called before or on failed startup).
+        if self.shared_mcp_actor_runner.lock().take().is_none() {
+            self.shared_mcp_service.shutdown().await;
+        }
 
         if let Some(mcp_server) = self.mcp_server.get() {
             mcp_server.shutdown().await;
@@ -2745,5 +2751,29 @@ mod tests {
         );
 
         runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unstarted_runtime_shutdown_returns_immediately_without_hanging() {
+        use tokio::time::timeout;
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let runtime = ChatRuntime::new(ChatRuntimeConfig::new(
+            db,
+            blobs,
+            html_renders,
+            Arc::new(HarnessRegistry::from_harnesses(vec![Arc::new(
+                MockHarness::new(ProviderType::Claude),
+            )])),
+        ));
+
+        timeout(Duration::from_secs(2), runtime.shutdown())
+            .await
+            .expect("shutdown on unstarted ChatRuntime must not hang");
     }
 }
