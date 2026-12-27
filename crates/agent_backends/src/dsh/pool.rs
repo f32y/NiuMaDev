@@ -9,6 +9,7 @@ use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::backend_pool::{
     BootstrapFuture, BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol,
     PooledServer, ProtocolEventOutcome, RouteDispatcher, SessionRouteTable, SharedBackendPool,
+    SubscriberSenders, broadcast_subscribers,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
@@ -366,8 +367,6 @@ struct DshReady {
     rpc: Arc<DshRpcClient>,
 }
 
-type DshSubscribers = HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>;
-
 #[derive(Default)]
 struct DshRoutes {
     sessions: SessionRouteTable,
@@ -382,16 +381,6 @@ impl DshRoutes {
             self.projections_by_session = baseline.projections;
             self.jobs_by_session = baseline.jobs;
         }
-    }
-
-    fn subscriber_for<'a>(
-        &self,
-        subscribers: &'a DshSubscribers,
-        session_id: &str,
-    ) -> Option<&'a mpsc::UnboundedSender<DshServerMessage>> {
-        self.sessions
-            .resolve(session_id)
-            .and_then(|sub| subscribers.get(&sub))
     }
 }
 
@@ -413,12 +402,6 @@ fn live_or_baseline<V: Clone>(
         base.clone()
     } else {
         live.clone()
-    }
-}
-
-fn broadcast_dsh(subscribers: &DshSubscribers, mut make_msg: impl FnMut() -> DshServerMessage) {
-    for tx in subscribers.values() {
-        let _ = tx.send(make_msg());
     }
 }
 
@@ -687,7 +670,7 @@ impl MultiplexedProtocol for DshProtocol {
         running: &mut Self::Running,
         _ready: &mut Self::Ready,
         routes: &mut Self::Routes,
-        subscribers: &DshSubscribers,
+        subscribers: &SubscriberSenders<Self::Message>,
         event: Self::Event,
         dispatcher: &RouteDispatcher<Self>,
     ) -> ProtocolEventOutcome {
@@ -722,7 +705,7 @@ impl MultiplexedProtocol for DshProtocol {
         running: Option<&mut Self::Running>,
         ready: Option<&mut Self::Ready>,
         routes: &mut Self::Routes,
-        subscribers: &DshSubscribers,
+        subscribers: &SubscriberSenders<Self::Message>,
         cmd: Self::RouteCmd,
     ) -> bool {
         if let Some(running) = running {
@@ -766,7 +749,7 @@ impl MultiplexedProtocol for DshProtocol {
                 if let Some(ready) = ready {
                     ready.catalog.models = Some(fresh.clone());
                 }
-                broadcast_dsh(subscribers, || {
+                broadcast_subscribers(subscribers, || {
                     DshServerMessage::ModelCatalogUpdated(fresh.clone())
                 });
             }
@@ -774,7 +757,7 @@ impl MultiplexedProtocol for DshProtocol {
                 if let Some(ready) = ready {
                     ready.catalog.permissions = Some(fresh.clone());
                 }
-                broadcast_dsh(subscribers, || {
+                broadcast_subscribers(subscribers, || {
                     DshServerMessage::PermissionCatalogUpdated(fresh.clone())
                 });
             }
@@ -814,7 +797,7 @@ fn handle_events_frame(
     rpc: &Arc<DshRpcClient>,
     client_id: &str,
     routes: &mut DshRoutes,
-    subscribers: &DshSubscribers,
+    subscribers: &SubscriberSenders<DshServerMessage>,
     frame: Value,
     dispatcher: &RouteDispatcher<DshProtocol>,
 ) {
@@ -851,7 +834,7 @@ fn handle_events_frame(
                     );
                 }
                 "commands/change" => {
-                    broadcast_dsh(subscribers, || DshServerMessage::CommandsChanged)
+                    broadcast_subscribers(subscribers, || DshServerMessage::CommandsChanged);
                 }
                 "api-session/error" => {
                     if let Some(items) = args
@@ -859,7 +842,7 @@ fn handle_events_frame(
                             items.first().and_then(Value::as_str),
                             items.get(1).and_then(Value::as_str),
                         )
-                        && let Some(tx) = routes.subscriber_for(subscribers, sid)
+                        && let Some(tx) = routes.sessions.sender_for(subscribers, sid)
                     {
                         let _ = tx.send(DshServerMessage::SessionError {
                             session_id: sid.to_string(),
@@ -923,7 +906,7 @@ fn handle_events_frame(
 
 fn handle_control_frame(
     routes: &mut DshRoutes,
-    subscribers: &DshSubscribers,
+    subscribers: &SubscriberSenders<DshServerMessage>,
     frame: Value,
 ) -> bool {
     let Some(frame_type) = frame.get("type").and_then(Value::as_str) else {
@@ -945,11 +928,7 @@ fn handle_control_frame(
                 .jobs_by_session
                 .insert(session_id.to_string(), jobs.clone());
 
-            if let Some(tx) = routes
-                .sessions
-                .resolve_primary(session_id)
-                .and_then(|sub| subscribers.get(&sub))
-            {
+            if let Some(tx) = routes.sessions.primary_sender_for(subscribers, session_id) {
                 let _ = tx.send(DshServerMessage::JobsUpdated { jobs });
             }
 
@@ -984,7 +963,7 @@ fn handle_control_frame(
                 entry.insert(k.clone(), v.clone());
             }
 
-            if let Some(tx) = routes.subscriber_for(subscribers, session_id) {
+            if let Some(tx) = routes.sessions.sender_for(subscribers, session_id) {
                 for (key, value) in updates {
                     let _ = tx.send(DshServerMessage::ProjectionUpdated {
                         session_id: session_id.to_string(),
@@ -1009,13 +988,13 @@ fn handle_control_frame(
                 return false;
             }
 
-            if let Some(tx) = routes.subscriber_for(subscribers, session_id) {
+            if let Some(tx) = routes.sessions.sender_for(subscribers, session_id) {
                 let _ = tx.send(DshServerMessage::SessionStatusUpdated {
                     session_id: session_id.to_string(),
                     status,
                 });
             } else if status.eq_ignore_ascii_case("running") {
-                broadcast_dsh(subscribers, || DshServerMessage::SessionStatusUpdated {
+                broadcast_subscribers(subscribers, || DshServerMessage::SessionStatusUpdated {
                     session_id: session_id.to_string(),
                     status: status.clone(),
                 });

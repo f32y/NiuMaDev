@@ -8,6 +8,7 @@ use nmd_agent_core::agent_client::{
     SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, emit_transcript_event,
     extract_inline_image_from_block,
 };
+use nmd_agent_core::client_lifecycle::settle_disconnect;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction_async;
 use nmd_agent_core::json_serde::{
@@ -18,8 +19,8 @@ use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ContextUsage, SlashCommandType,
-    SubagentStatus, ToolCallStatus,
+    BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ContextUsage, SubagentStatus,
+    ToolCallStatus,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -31,17 +32,17 @@ use super::subagent::{
     handle_child_projection_update, is_dsh_subagent_tool_name, resolve_dsh_parent_subagent,
     schedule_subagent_discovery,
 };
-use super::{DshClientState, MAX_STREAMED_MESSAGE_SEQS};
+use super::{DshClientState, MAX_STREAMED_MESSAGE_SEQS, fetch_and_cache_dsh_commands};
 use crate::dsh::normalize::{
     DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
-    build_dsh_config_options, build_dsh_context_usage, build_dsh_user_question_outcome,
+    build_dsh_config_options, build_dsh_user_question_outcome,
     extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
     extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
-    is_dsh_auth_error, normalize_dsh_chat_session_stats, normalize_dsh_commands_and_skills,
-    normalize_dsh_context_composition, normalize_dsh_context_pressure, normalize_dsh_job_view,
-    normalize_dsh_session_stats_projection, normalize_dsh_todos_to_plan,
-    normalize_dsh_token_usage_breakdown, normalize_dsh_token_usage_projection,
-    normalize_dsh_tool_call, normalize_dsh_waterfall_request, resolve_effective_dsh_mode_id,
+    is_dsh_auth_error, normalize_dsh_chat_session_stats, normalize_dsh_context_composition,
+    normalize_dsh_context_pressure, normalize_dsh_job_view, normalize_dsh_session_stats_projection,
+    normalize_dsh_todos_to_plan, normalize_dsh_token_usage_breakdown,
+    normalize_dsh_token_usage_projection, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
+    resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::DshRpcError;
@@ -64,10 +65,10 @@ pub(super) fn spawn_server_message_pump(
                 } => {
                     let is_child = {
                         let guard = state.lock();
-                        if guard.closed {
+                        if guard.session.closed {
                             continue;
                         }
-                        guard.active_session_id.as_deref() != Some(session_id.as_str())
+                        guard.session.active_session_id.as_deref() != Some(session_id.as_str())
                     };
 
                     if is_child {
@@ -85,7 +86,7 @@ pub(super) fn spawn_server_message_pump(
                     let (config_changed, options, mode_id) = {
                         let mut guard = state.lock();
 
-                        if guard.closed {
+                        if guard.session.closed {
                             continue;
                         }
 
@@ -114,18 +115,7 @@ pub(super) fn spawn_server_message_pump(
                             let mut guard = state.lock();
                             guard.context_used_tokens = Some(pressure.used_tokens);
                             guard.context_window_tokens = Some(pressure.window_tokens);
-
-                            let merged = build_dsh_context_usage(
-                                guard.context_used_tokens,
-                                guard.context_window_tokens,
-                                guard.cumulative_usage,
-                            );
-
-                            if let Some(u) = merged {
-                                guard.last_turn_usage = Some(u);
-                            }
-
-                            merged
+                            guard.refresh_context_usage()
                         };
 
                         if let Some(usage) = usage {
@@ -145,18 +135,7 @@ pub(super) fn spawn_server_message_pump(
                             let usage = {
                                 let mut guard = state.lock();
                                 guard.cumulative_usage = Some(breakdown);
-
-                                let merged = build_dsh_context_usage(
-                                    guard.context_used_tokens,
-                                    guard.context_window_tokens,
-                                    guard.cumulative_usage,
-                                );
-
-                                if let Some(u) = merged {
-                                    guard.last_turn_usage = Some(u);
-                                }
-
-                                merged
+                                guard.refresh_context_usage()
                             };
 
                             if let Some(usage) = usage {
@@ -193,7 +172,7 @@ pub(super) fn spawn_server_message_pump(
                     let (is_main, is_known_child, parent_subagent_id) = {
                         let guard = state.lock();
                         let is_main =
-                            guard.active_session_id.as_deref() == Some(session_id.as_str());
+                            guard.session.active_session_id.as_deref() == Some(session_id.as_str());
                         let is_known_child = guard.child_sessions.contains_key(&session_id);
                         let parent = resolve_dsh_parent_subagent(&guard, &session_id);
                         (is_main, is_known_child, parent)
@@ -248,7 +227,7 @@ pub(super) fn spawn_server_message_pump(
                     let _ = events_tx.send(ClientEvent::ConfigOptionsUpdated(options));
                 }
                 DshServerMessage::CommandsChanged => {
-                    let sid = state.lock().active_session_id.clone();
+                    let sid = state.lock().session.active_session_id.clone();
 
                     if let Some(session_id) = sid {
                         let srv = Arc::clone(&server);
@@ -256,37 +235,8 @@ pub(super) fn spawn_server_message_pump(
                         let tx = events_tx.clone();
 
                         tokio::spawn(async move {
-                            let cmds_val = srv
-                                .call("commands/list", json!({ "agentId": session_id }))
-                                .await
-                                .ok();
-
-                            let skills_val = srv
-                                .call(
-                                    "skills/list",
-                                    json!({ "request": { "sessionId": session_id } }),
-                                )
-                                .await
-                                .ok();
-
-                            let commands = normalize_dsh_commands_and_skills(
-                                cmds_val.as_ref(),
-                                skills_val.as_ref(),
-                            );
-
-                            {
-                                let mut guard = st.lock();
-                                guard.registered_commands.clear();
-
-                                for cmd in &commands {
-                                    if cmd.command_type == SlashCommandType::Command {
-                                        guard
-                                            .registered_commands
-                                            .insert(cmd.name.to_ascii_lowercase());
-                                    }
-                                }
-                            }
-
+                            let commands =
+                                fetch_and_cache_dsh_commands(&srv, &st, &session_id).await;
                             let _ = tx.send(ClientEvent::CommandsUpdated(commands));
                         });
                     }
@@ -297,7 +247,7 @@ pub(super) fn spawn_server_message_pump(
                 } => {
                     let child_parent = {
                         let guard = state.lock();
-                        (guard.active_session_id.as_deref() != Some(session_id.as_str())
+                        (guard.session.active_session_id.as_deref() != Some(session_id.as_str())
                             && guard.child_sessions.contains_key(&session_id))
                         .then(|| resolve_dsh_parent_subagent(&guard, &session_id))
                     };
@@ -329,23 +279,11 @@ pub(super) fn spawn_server_message_pump(
                     );
                 }
                 DshServerMessage::WaterfallCancelled { event_id } => {
-                    state.lock().pending_waterfalls.cancel(&event_id);
+                    state.lock().session.pending_interactions.cancel(&event_id);
                 }
                 DshServerMessage::ServerClosed { reason } => {
-                    let (active_turn, should_emit) = {
-                        let mut guard = state.lock();
-                        guard.pending_waterfalls.cancel_all();
-                        (guard.active_turn.take(), !guard.closed)
-                    };
-
-                    if let Some(turn) = active_turn {
-                        turn.finish_error(ChatError::not_ready(reason.clone()));
-                    }
-
-                    if should_emit {
-                        let _ = events_tx.send(ClientEvent::Disconnected { reason });
-                    }
-
+                    let (active_turn, should_emit) = state.lock().session.prepare_disconnect();
+                    settle_disconnect(active_turn, should_emit, reason, &events_tx);
                     break;
                 }
             }
@@ -369,7 +307,7 @@ pub(super) fn handle_waterfall_request(
             .and_then(Value::as_str)
             .and_then(|cid| guard.tool_calls_by_id.get(cid).cloned());
         let subagent = (!agent_id.is_empty()
-            && guard.active_session_id.as_deref() != Some(agent_id))
+            && guard.session.active_session_id.as_deref() != Some(agent_id))
         .then(|| SubagentId::from(agent_id));
 
         (cached, subagent)
@@ -383,7 +321,7 @@ pub(super) fn handle_waterfall_request(
 
             bridge_cancellable_interaction_async(
                 state,
-                |guard| &mut guard.pending_waterfalls,
+                |guard| &mut guard.session.pending_interactions,
                 event_id,
                 events_tx,
                 |responder| ClientEvent::PermissionRequested { prompt, responder },
@@ -401,7 +339,7 @@ pub(super) fn handle_waterfall_request(
 
             bridge_cancellable_interaction_async(
                 state,
-                |guard| &mut guard.pending_waterfalls,
+                |guard| &mut guard.session.pending_interactions,
                 event_id,
                 events_tx,
                 |responder| ClientEvent::QuestionRequested { prompt, responder },
@@ -485,11 +423,7 @@ pub(super) fn apply_follow_snapshot(
             guard.cumulative_usage = Some(c);
         }
 
-        let usage = build_dsh_context_usage(
-            guard.context_used_tokens,
-            guard.context_window_tokens,
-            guard.cumulative_usage,
-        );
+        let usage = guard.refresh_context_usage();
 
         let composition = merged
             .get("contextBreakdown")
@@ -506,10 +440,6 @@ pub(super) fn apply_follow_snapshot(
             .and_then(normalize_dsh_session_stats_projection);
         let plan = merged.get("todos").map(normalize_dsh_todos_to_plan);
         let title = extract_dsh_session_title(&Value::Object(merged));
-
-        if let Some(u) = usage {
-            guard.last_turn_usage = Some(u);
-        }
 
         (
             title,
@@ -1072,7 +1002,7 @@ pub(super) fn handle_session_event(
             if let Some(turn_num) = data.and_then(|d| d.get("turn")).and_then(Value::as_i64) {
                 let mut guard = state.lock();
 
-                if let Some(meta) = guard.active_turn.meta_mut()
+                if let Some(meta) = guard.session.active_turn.meta_mut()
                     && meta.bound_turn.is_none()
                 {
                     meta.bound_turn = Some(turn_num);
@@ -1085,7 +1015,7 @@ pub(super) fn handle_session_event(
 
             let (finished, usage) = {
                 let mut guard = state.lock();
-                let matches_turn = guard.active_turn.meta().is_some_and(|meta| {
+                let matches_turn = guard.session.active_turn.meta().is_some_and(|meta| {
                     meta.bound_turn.is_none() || turn_num.is_none() || meta.bound_turn == turn_num
                 });
 
@@ -1093,9 +1023,9 @@ pub(super) fn handle_session_event(
                     return false;
                 }
 
-                guard.pending_waterfalls.cancel_all();
+                guard.session.pending_interactions.cancel_all();
 
-                (guard.active_turn.take(), guard.last_turn_usage)
+                (guard.session.active_turn.take(), guard.last_turn_usage)
             };
 
             if let Some(turn) = finished {
@@ -1223,7 +1153,7 @@ pub(super) fn handle_session_event(
 }
 
 pub(super) fn fail_active_turn(state: &Arc<Mutex<DshClientState>>, error: ChatError) {
-    if let Some(turn) = state.lock().active_turn.take() {
+    if let Some(turn) = state.lock().session.active_turn.take() {
         turn.finish_error(error);
     }
 }

@@ -15,6 +15,7 @@ pub mod agent_client;
 pub mod auth_errors;
 pub mod backend_pool;
 pub mod background_task_output;
+pub mod client_lifecycle;
 pub mod diff_builder;
 pub mod error;
 pub mod harness;

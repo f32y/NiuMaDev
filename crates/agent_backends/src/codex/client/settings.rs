@@ -78,16 +78,8 @@ impl CodexClient {
         let (roots, current_model, current_effort) = {
             let guard = self.state.lock();
 
-            let roots = if !guard.active_workspace_roots.is_empty() {
-                guard.active_workspace_roots.clone()
-            } else if !guard.active_cwd.is_empty() {
-                vec![guard.active_cwd.clone()]
-            } else {
-                Vec::new()
-            };
-
             (
-                roots,
+                guard.effective_workspace_roots(),
                 guard.config.current_model.clone(),
                 guard.config.current_effort.clone(),
             )
@@ -180,6 +172,7 @@ impl CodexClient {
             };
 
             let turn_id = guard
+                .session
                 .active_turn
                 .as_ref()
                 .and_then(|turn| turn.turn_id.clone());
@@ -239,6 +232,7 @@ impl CodexClient {
                 guard.config.current_model.clone(),
                 guard.config.mode_id.clone(),
                 guard
+                    .session
                     .active_turn
                     .as_ref()
                     .and_then(|turn| turn.turn_id.clone()),

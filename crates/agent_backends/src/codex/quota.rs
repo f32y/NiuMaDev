@@ -48,8 +48,7 @@ impl HarnessQuota for CodexQuota {
         ctx: QuotaProbeContext<'a>,
     ) -> BoxFuture<'a, Result<QuotaProbeOutcome, ChatError>> {
         Box::pin(async move {
-            let opts = &ctx.provider.options;
-            let launch = CodexConfigOps.build_launch_spec(opts);
+            let launch = CodexConfigOps.build_launch_spec(&ctx.provider.options);
 
             if LoginShellEnv::resolve_executable(&launch.command, &ctx.env.env).is_none() {
                 return Ok(QuotaProbeOutcome {
@@ -61,16 +60,11 @@ impl HarnessQuota for CodexQuota {
                 });
             }
 
-            let key = CodexPoolKey {
-                provider_id: ctx.provider.id.clone(),
-                binary_path: opts.command.clone(),
-                home_path: opts.config_dir.clone(),
-                allow_bypass_permissions: true,
-                extra_args: opts.args.clone(),
-                env_overrides: ctx.env.env_overrides.clone(),
-                unset_env: ctx.env.unset_env.clone(),
-                debug_log: opts.debug_log,
-            };
+            let key = CodexPoolKey::from_provider(
+                ctx.provider,
+                ctx.env.env_overrides.clone(),
+                ctx.env.unset_env.clone(),
+            );
 
             let (rate_limits, account) = self
                 .pool

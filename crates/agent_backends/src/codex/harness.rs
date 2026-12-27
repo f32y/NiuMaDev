@@ -60,18 +60,11 @@ fn codex_pool_key_from_request(request: &ClientSpawnRequest) -> Result<CodexPool
         ));
     }
 
-    let opts = &request.provider.options;
-
-    Ok(CodexPoolKey {
-        provider_id: request.provider.id.clone(),
-        binary_path: opts.command.clone(),
-        home_path: opts.config_dir.clone(),
-        allow_bypass_permissions: true,
-        extra_args: opts.args.clone(),
-        env_overrides: request.env_overrides.clone(),
-        unset_env: request.unset_env.clone(),
-        debug_log: opts.debug_log,
-    })
+    Ok(CodexPoolKey::from_provider(
+        &request.provider,
+        request.env_overrides.clone(),
+        request.unset_env.clone(),
+    ))
 }
 
 impl Harness for CodexHarness {

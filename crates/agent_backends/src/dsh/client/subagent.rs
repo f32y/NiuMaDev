@@ -50,7 +50,7 @@ pub(super) fn resolve_dsh_parent_subagent(
         .get(child_sid)
         .and_then(|child| child.parent_session_id.as_deref())?;
 
-    if guard.active_session_id.as_deref() == Some(parent_sid) {
+    if guard.session.active_session_id.as_deref() == Some(parent_sid) {
         None
     } else {
         Some(SubagentId::from(parent_sid))
@@ -65,7 +65,7 @@ pub(super) fn schedule_subagent_discovery(
 ) {
     let mut guard = state.lock();
 
-    if guard.closed || guard.active_session_id.is_none() {
+    if guard.session.closed || guard.session.active_session_id.is_none() {
         return;
     }
     if let Some(existing) = guard.discovery_task.take() {
@@ -81,10 +81,10 @@ pub(super) fn schedule_subagent_discovery(
 
         let root_session_id = {
             let guard = st.lock();
-            if guard.closed {
+            if guard.session.closed {
                 return;
             }
-            guard.active_session_id.clone()
+            guard.session.active_session_id.clone()
         };
 
         let Some(root_sid) = root_session_id else {
@@ -108,7 +108,7 @@ pub(super) fn schedule_subagent_discovery(
             let should_follow = {
                 let mut guard = st.lock();
 
-                if guard.closed {
+                if guard.session.closed {
                     return;
                 }
 
@@ -277,7 +277,7 @@ pub(super) fn spawn_child_follow_stream(
             .filter(|child| child.follow.is_some())
             .count();
 
-        if guard.closed
+        if guard.session.closed
             || guard
                 .child_sessions
                 .get(&child_session_id)
@@ -344,7 +344,7 @@ pub(super) fn spawn_child_follow_stream(
         let rejected_handle = {
             let mut guard = st.lock();
 
-            if guard.closed {
+            if guard.session.closed {
                 Some(stream_handle)
             } else if let Some(entry) = guard
                 .child_sessions
@@ -440,7 +440,7 @@ pub(super) fn spawn_child_follow_stream(
     let should_abort = {
         let mut guard = state.lock();
 
-        if guard.closed {
+        if guard.session.closed {
             true
         } else if let Some(entry) = guard
             .child_sessions
@@ -865,10 +865,12 @@ mod subagent_tests {
 
     #[test]
     fn session_event_context_compacted_emits_only_for_completed_status() {
+        let mut session = ClientSessionCore::new("DeepSeek Harness");
+        session.initialized = true;
+        session.active_session_id = Some("sess-1".to_string());
+
         let state = Arc::new(Mutex::new(DshClientState {
-            initialized: true,
-            closed: false,
-            active_session_id: Some("sess-1".to_string()),
+            session,
             config: DshConfigSnapshot {
                 catalog: None,
                 permission_catalog: None,
@@ -880,14 +882,12 @@ mod subagent_tests {
                 allow_bypass_permissions: false,
             },
             registered_commands: HashSet::new(),
-            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             context_used_tokens: None,
             context_window_tokens: None,
             cumulative_usage: None,
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
-            pending_waterfalls: PendingInteractionMap::new(),
             child_sessions: HashMap::new(),
             discovery_task: None,
         }));

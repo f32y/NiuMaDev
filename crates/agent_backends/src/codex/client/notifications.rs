@@ -7,6 +7,7 @@ use nmd_agent_core::agent_client::{
     SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, TurnCheckpointType,
     UrlDecision, emit_transcript_event, extract_inline_images_from_value, normalize_chat_title,
 };
+use nmd_agent_core::client_lifecycle::settle_disconnect;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
 use nmd_agent_core::json_rpc::{JsonRpcId, JsonRpcResponder};
@@ -153,21 +154,8 @@ pub(super) fn spawn_message_pump(
                 }
                 CodexServerMessage::ServerClosed { reason } => {
                     title_gen.close();
-
-                    let (active_turn, should_emit) = {
-                        let mut guard = state.lock();
-                        guard.pending_server_requests.cancel_all();
-                        (guard.active_turn.take(), !guard.closed)
-                    };
-
-                    if let Some(turn) = active_turn {
-                        turn.finish_error(ChatError::not_ready(reason.clone()));
-                    }
-
-                    if should_emit {
-                        let _ = events_tx.send(ClientEvent::Disconnected { reason });
-                    }
-
+                    let (active_turn, should_emit) = state.lock().session.prepare_disconnect();
+                    settle_disconnect(active_turn, should_emit, reason, &events_tx);
                     break;
                 }
             }
@@ -497,7 +485,7 @@ pub(super) fn resolve_child_parent_subagent(
         .get(child_thread_id)
         .and_then(|child| child.parent_thread_id.as_deref())?;
 
-    if guard.active_thread_id.as_deref() == Some(parent_tid) {
+    if guard.session.active_session_id.as_deref() == Some(parent_tid) {
         None
     } else {
         Some(SubagentId::from(parent_tid))
@@ -514,9 +502,10 @@ pub(super) fn handle_notification(
 ) {
     let (active_thread_id, is_child_thread) = {
         let guard = state.lock();
-        let is_child = incoming_thread_id
-            .is_some_and(|tid| !tid.is_empty() && guard.active_thread_id.as_deref() != Some(tid));
-        (guard.active_thread_id.clone(), is_child)
+        let is_child = incoming_thread_id.is_some_and(|tid| {
+            !tid.is_empty() && guard.session.active_session_id.as_deref() != Some(tid)
+        });
+        (guard.session.active_session_id.clone(), is_child)
     };
 
     if is_child_thread && let Some(child_tid) = incoming_thread_id {
@@ -580,27 +569,7 @@ pub(super) fn handle_notification(
             let interrupt_target = {
                 let mut guard = state.lock();
                 guard.last_compaction = None;
-
-                if let Some(turn) = guard.active_turn.as_mut() {
-                    if turn.meta.turn_id.is_none()
-                        && let Some(ref tid) = turn_id
-                    {
-                        turn.meta.turn_id = Some(tid.clone());
-                        let _ = turn.meta.turn_id_tx.send(Some(tid.clone()));
-                    }
-
-                    if turn.cancel_requested()
-                        && !turn.meta.interrupt_sent
-                        && let Some(tid) = turn.meta.turn_id.clone()
-                    {
-                        turn.meta.interrupt_sent = true;
-                        Some((turn.meta.thread_id.clone(), tid))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+                guard.bind_turn_id_and_take_interrupt(turn_id.as_deref(), false)
             };
 
             if let Some((thread_id, tid)) = interrupt_target {
@@ -661,7 +630,7 @@ pub(super) fn handle_notification(
         }
         "serverRequest/resolved" => {
             if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value) {
-                state.lock().pending_server_requests.cancel(&req_id);
+                state.lock().session.pending_interactions.cancel(&req_id);
             }
         }
         _ => {}
@@ -690,6 +659,7 @@ pub(super) fn emit_codex_compaction_once(
 
         let effective_turn = turn_id.or_else(|| {
             guard
+                .session
                 .active_turn
                 .meta()
                 .and_then(|meta| meta.turn_id.clone())
@@ -901,7 +871,7 @@ pub(super) fn handle_child_thread_notification(
         }
         "serverRequest/resolved" => {
             if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value) {
-                state.lock().pending_server_requests.cancel(&req_id);
+                state.lock().session.pending_interactions.cancel(&req_id);
             }
             None
         }
@@ -924,7 +894,7 @@ pub(super) fn handle_server_request(
 ) {
     let attributed_subagent = incoming_thread_id.and_then(|tid| {
         let guard = state.lock();
-        (!tid.is_empty() && guard.active_thread_id.as_deref() != Some(tid))
+        (!tid.is_empty() && guard.session.active_session_id.as_deref() != Some(tid))
             .then(|| SubagentId::from(tid))
     });
 
@@ -938,7 +908,7 @@ pub(super) fn handle_server_request(
 
             bridge_cancellable_interaction(
                 state,
-                |guard| &mut guard.pending_server_requests,
+                |guard| &mut guard.session.pending_interactions,
                 id,
                 events_tx,
                 |responder| ClientEvent::PermissionRequested { prompt, responder },
@@ -957,7 +927,7 @@ pub(super) fn handle_server_request(
 
             bridge_cancellable_interaction(
                 state,
-                |guard| &mut guard.pending_server_requests,
+                |guard| &mut guard.session.pending_interactions,
                 id,
                 events_tx,
                 |responder| ClientEvent::QuestionRequested { prompt, responder },
@@ -973,7 +943,7 @@ pub(super) fn handle_server_request(
 
             bridge_cancellable_interaction(
                 state,
-                |guard| &mut guard.pending_server_requests,
+                |guard| &mut guard.session.pending_interactions,
                 id,
                 events_tx,
                 |responder| ClientEvent::QuestionRequested { prompt, responder },
@@ -989,7 +959,7 @@ pub(super) fn handle_server_request(
 
             bridge_cancellable_interaction(
                 state,
-                |guard| &mut guard.pending_server_requests,
+                |guard| &mut guard.session.pending_interactions,
                 id,
                 events_tx,
                 |responder| ClientEvent::UrlRequested { prompt, responder },
@@ -1008,7 +978,7 @@ pub(super) fn handle_server_request(
 }
 
 pub(super) fn settle_turn_with_error(state: &Arc<Mutex<CodexClientState>>, message: &str) {
-    let Some(turn) = state.lock().active_turn.take() else {
+    let Some(turn) = state.lock().session.active_turn.take() else {
         return;
     };
 
@@ -1033,7 +1003,7 @@ pub(super) fn settle_turn_from_status(
 
     let (finished, usage) = {
         let mut guard = state.lock();
-        (guard.active_turn.take(), guard.last_turn_usage)
+        (guard.session.active_turn.take(), guard.last_turn_usage)
     };
 
     let Some(active) = finished else {
@@ -1124,10 +1094,12 @@ mod tests {
     use super::*;
 
     fn test_state() -> Arc<Mutex<CodexClientState>> {
+        let mut session = ClientSessionCore::new("Codex");
+        session.initialized = true;
+        session.active_session_id = Some("thread-1".to_string());
+
         Arc::new(Mutex::new(CodexClientState {
-            initialized: true,
-            closed: false,
-            active_thread_id: Some("thread-1".to_string()),
+            session,
             active_cwd: String::new(),
             active_workspace_roots: Vec::new(),
             config: CodexConfigSnapshot {
@@ -1138,7 +1110,6 @@ mod tests {
                 allow_bypass_permissions: false,
             },
             next_turn_seq: 0,
-            active_turn: ActiveTurnSlot::new(),
             last_turn_usage: None,
             last_compaction: None,
             streamed_agent_items: HashSet::new(),
@@ -1146,7 +1117,6 @@ mod tests {
             seen_async_question_items: HashSet::new(),
             command_output_tails: HashMap::new(),
             skills_by_name: Arc::new(HashMap::new()),
-            pending_server_requests: PendingInteractionMap::new(),
             child_threads: HashMap::new(),
             telemetry: None,
         }))

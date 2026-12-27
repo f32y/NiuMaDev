@@ -215,7 +215,7 @@ pub(super) fn handle_system_message(
                 let prev_model = guard.config.current_model.clone();
 
                 if let Some(ref sid) = dto.session_id {
-                    guard.session_id = sid.clone();
+                    guard.session.active_session_id = Some(sid.clone());
                 }
 
                 if let Some(ref model) = dto.model
@@ -254,7 +254,7 @@ pub(super) fn handle_system_message(
                     config_changed.then(|| build_claude_config_options(&guard.config)),
                     merged,
                     prev_model,
-                    guard.session_id.clone(),
+                    guard.session.active_session_id.clone().unwrap_or_default(),
                 )
             };
 
@@ -790,7 +790,7 @@ pub(super) fn handle_assistant_message(
             let mut guard = core.lock();
 
             tracing::warn!(
-                session_id = guard.session_id.as_str(),
+                session_id = guard.session.active_session_id().unwrap_or(""),
                 current_model = ?guard.config.current_model,
                 message_model = ?message_model,
                 error_code = err_str,
@@ -1169,7 +1169,7 @@ pub(super) fn handle_result_message(
 
         let auth_err = guard.stream_tracker.last_auth_error.clone();
         let assistant_err = guard.stream_tracker.last_assistant_error.clone();
-        let sid = guard.session_id.clone();
+        let sid = guard.session.active_session_id.clone().unwrap_or_default();
         let current_model = guard.config.current_model.clone();
 
         let stderr_tail = if is_error || subtype.starts_with("error") {
@@ -1187,7 +1187,7 @@ pub(super) fn handle_result_message(
 
         (
             usage,
-            guard.active_turn.take(),
+            guard.session.active_turn.take(),
             auth_err,
             assistant_err,
             sid,
@@ -1294,8 +1294,11 @@ mod error_dedup_tests {
     use super::*;
 
     fn test_core(session_id: &str) -> Arc<Mutex<ClaudeClientCore>> {
+        let mut session = ClientSessionCore::new("Claude");
+        session.active_session_id = (!session_id.is_empty()).then(|| session_id.to_string());
+
         Arc::new(Mutex::new(ClaudeClientCore {
-            session_id: session_id.to_string(),
+            session,
             transport: None,
             process: None,
             config: ClaudeConfigSnapshot {
@@ -1314,13 +1317,10 @@ mod error_dedup_tests {
             provider_id: None,
             scoped_limit_names: None,
             pending_control_requests: HashMap::new(),
-            incoming_control_cancels: PendingInteractionMap::new(),
-            active_turn: ActiveTurnSlot::new(),
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
             title_coordinator: TitleGenerationCoordinator::new(),
             context_composition_in_flight: false,
-            closed: false,
         }))
     }
 
@@ -1331,6 +1331,7 @@ mod error_dedup_tests {
 
         let mut done_rx = core
             .lock()
+            .session
             .active_turn
             .try_begin(ClaudeTurnMeta::default(), "busy")
             .expect("begin turn");

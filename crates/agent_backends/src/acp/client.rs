@@ -13,8 +13,8 @@ use agent_client_protocol::{
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, ClientIdentity,
     InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
-    OpenSessionRequest, OwnedProcessTree, PermissionDecision, ProcessOwnership, PromptOutcome,
-    PromptStopReason, PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
+    OpenSessionRequest, OwnedProcessTree, PermissionDecision, PromptOutcome, PromptStopReason,
+    PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
 use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::error::ChatError;
@@ -405,13 +405,6 @@ impl AcpClient {
         self.hook.dialect()
     }
 
-    async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
-        self.shared.lock().reset_for_session(session_id);
-        self.hook
-            .reset_for_session(session_id, capture_baseline)
-            .await;
-    }
-
     fn resolve_session_id(&self, external_chat_id: &ExternalChatId) -> String {
         self.shared
             .lock()
@@ -599,7 +592,8 @@ impl AgentClient for AcpClient {
                 self.map_additional_directories(&request.cwd, &request.additional_dirs);
             let mcp_servers = self.map_mcp_servers(&request.mcp_servers);
 
-            match request.mode {
+            let (external_chat_id, modes, raw_config_options, capture_baseline) = match request.mode
+            {
                 OpenSessionMode::Start => {
                     let req = acp::NewSessionRequest::new(PathBuf::from(&request.cwd))
                         .additional_directories(additional)
@@ -612,19 +606,12 @@ impl AgentClient for AcpClient {
                         .await
                         .map_err(map_acp_error)?;
 
-                    let config_options = normalize_session_setup_config(
-                        response.modes.as_ref(),
-                        response.config_options.as_deref(),
-                    );
-                    let session_id = response.session_id.to_string();
-                    self.record_session_and_capture_baseline(&session_id, false)
-                        .await;
-
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from(session_id),
-                        config_options,
-                        commands: Vec::new(),
-                    })
+                    (
+                        ExternalChatId::from(response.session_id.to_string()),
+                        response.modes,
+                        response.config_options,
+                        false,
+                    )
                 }
                 OpenSessionMode::Load(external_chat_id) => {
                     self.shared.lock().replaying = true;
@@ -649,18 +636,13 @@ impl AgentClient for AcpClient {
 
                     drop(replay_guard);
                     let response = result?;
-                    self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
-                        .await;
-                    let config_options = normalize_session_setup_config(
-                        response.modes.as_ref(),
-                        response.config_options.as_deref(),
-                    );
 
-                    Ok(ChatSessionStart {
+                    (
                         external_chat_id,
-                        config_options,
-                        commands: Vec::new(),
-                    })
+                        response.modes,
+                        response.config_options,
+                        true,
+                    )
                 }
                 OpenSessionMode::Resume(external_chat_id) => {
                     let req = acp::ResumeSessionRequest::new(
@@ -677,18 +659,12 @@ impl AgentClient for AcpClient {
                         .await
                         .map_err(map_acp_error)?;
 
-                    let config_options = normalize_session_setup_config(
-                        response.modes.as_ref(),
-                        response.config_options.as_deref(),
-                    );
-                    self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
-                        .await;
-
-                    Ok(ChatSessionStart {
+                    (
                         external_chat_id,
-                        config_options,
-                        commands: Vec::new(),
-                    })
+                        response.modes,
+                        response.config_options,
+                        true,
+                    )
                 }
                 OpenSessionMode::Fork(source_external_chat_id) => {
                     let req = acp::ForkSessionRequest::new(
@@ -705,21 +681,29 @@ impl AgentClient for AcpClient {
                         .await
                         .map_err(map_acp_error)?;
 
-                    let config_options = normalize_session_setup_config(
-                        response.modes.as_ref(),
-                        response.config_options.as_deref(),
-                    );
-                    let session_id = response.session_id.to_string();
-                    self.record_session_and_capture_baseline(&session_id, false)
-                        .await;
-
-                    Ok(ChatSessionStart {
-                        external_chat_id: ExternalChatId::from(session_id),
-                        config_options,
-                        commands: Vec::new(),
-                    })
+                    (
+                        ExternalChatId::from(response.session_id.to_string()),
+                        response.modes,
+                        response.config_options,
+                        false,
+                    )
                 }
-            }
+            };
+
+            let config_options =
+                normalize_session_setup_config(modes.as_ref(), raw_config_options.as_deref());
+            self.shared
+                .lock()
+                .reset_for_session(external_chat_id.as_str());
+            self.hook
+                .reset_for_session(external_chat_id.as_str(), capture_baseline)
+                .await;
+
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options,
+                commands: Vec::new(),
+            })
         })
     }
 
@@ -916,10 +900,7 @@ impl AgentClient for AcpClient {
             .process
             .as_ref()
             .and_then(ManagedProcess::process_tracker)
-            .map(|tracker| OwnedProcessTree {
-                tracker,
-                ownership: ProcessOwnership::Exclusive,
-            })
+            .map(OwnedProcessTree::exclusive)
             .into_iter()
             .collect()
     }

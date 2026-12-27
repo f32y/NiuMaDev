@@ -6,6 +6,7 @@ use std::sync::Arc;
 use nmd_agent_core::agent_client::{
     ClientEvent, PermissionDecision, QuestionDecision, UrlDecision,
 };
+use nmd_agent_core::client_lifecycle::settle_disconnect;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
 use nmd_agent_core::json_serde::{default_on_error, parse_map_ref, parse_value_ref};
@@ -220,8 +221,10 @@ pub(super) fn handle_control_cancel_request(core: &Arc<Mutex<ClaudeClientCore>>,
     let Some(request_id) = message.get("request_id").and_then(Value::as_str) else {
         return;
     };
+
     core.lock()
-        .incoming_control_cancels
+        .session
+        .pending_interactions
         .cancel(&request_id.to_string());
 }
 
@@ -304,7 +307,7 @@ pub(super) fn handle_can_use_tool_request(
 
         bridge_cancellable_interaction(
             core,
-            |guard| &mut guard.incoming_control_cancels,
+            |guard| &mut guard.session.pending_interactions,
             request_id,
             events_tx,
             |responder| ClientEvent::QuestionRequested { prompt, responder },
@@ -335,7 +338,7 @@ pub(super) fn handle_can_use_tool_request(
 
     bridge_cancellable_interaction(
         core,
-        |guard| &mut guard.incoming_control_cancels,
+        |guard| &mut guard.session.pending_interactions,
         request_id,
         events_tx,
         |responder| ClientEvent::PermissionRequested { prompt, responder },
@@ -375,7 +378,7 @@ pub(super) fn handle_elicitation_control_request(
 
             bridge_cancellable_interaction(
                 core,
-                |guard| &mut guard.incoming_control_cancels,
+                |guard| &mut guard.session.pending_interactions,
                 request_id,
                 events_tx,
                 |responder| ClientEvent::QuestionRequested { prompt, responder },
@@ -396,7 +399,7 @@ pub(super) fn handle_elicitation_control_request(
 
             bridge_cancellable_interaction(
                 core,
-                |guard| &mut guard.incoming_control_cancels,
+                |guard| &mut guard.session.pending_interactions,
                 request_id,
                 events_tx,
                 |responder| ClientEvent::UrlRequested { prompt, responder },
@@ -432,24 +435,35 @@ pub(super) fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payl
     let _ = transport.enqueue_line(&encoded);
 }
 
-pub(super) fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
-    let (waiters, active_turn) = {
+pub(super) fn settle_claude_disconnect(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    reason: String,
+    events_tx: Option<&mpsc::UnboundedSender<ClientEvent>>,
+) {
+    let (waiters, mut active_turn, should_emit) = {
         let mut guard = core.lock();
-        guard.incoming_control_cancels.cancel_all();
+        let (active_turn, should_emit) = guard.session.prepare_disconnect();
+
         (
             mem::take(&mut guard.pending_control_requests),
-            guard.active_turn.take(),
+            active_turn,
+            should_emit,
         )
     };
 
     for (_, waiter) in waiters {
-        let _ = waiter.send(Err(ChatError::not_ready(reason)));
+        let _ = waiter.send(Err(ChatError::not_ready(&reason)));
     }
 
-    if let Some(mut turn) = active_turn {
-        if let Some(token) = turn.meta.write_cancel.take() {
-            let _ = token.cancel();
-        }
+    if let Some(turn) = active_turn.as_mut()
+        && let Some(token) = turn.meta.write_cancel.take()
+    {
+        let _ = token.cancel();
+    }
+
+    if let Some(tx) = events_tx {
+        settle_disconnect(active_turn, should_emit, reason, tx);
+    } else if let Some(turn) = active_turn {
         turn.finish_error(ChatError::not_ready(reason));
     }
 }

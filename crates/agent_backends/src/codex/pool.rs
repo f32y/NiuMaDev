@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +7,7 @@ use nmd_agent_core::agent_client::{BoxFuture, ClientIdentity};
 use nmd_agent_core::backend_pool::{
     BootstrapFuture, BootstrapOutcome, HasProviderId, MultiplexedBackendHost, MultiplexedProtocol,
     PooledServer, ProtocolEventOutcome, RouteDispatcher, SessionRouteTable, SharedBackendPool,
+    SubscriberSenders, broadcast_subscribers,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_rpc::{
@@ -19,6 +20,7 @@ use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTr
 use nmd_base::id::ProviderId;
 use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::LoginShellEnv;
+use nmd_storage::provider::ProviderConfig;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -44,6 +46,27 @@ pub struct CodexPoolKey {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub debug_log: bool,
+}
+
+impl CodexPoolKey {
+    pub(crate) fn from_provider(
+        provider: &ProviderConfig,
+        env_overrides: BTreeMap<String, String>,
+        unset_env: Vec<String>,
+    ) -> Self {
+        let opts = &provider.options;
+
+        Self {
+            provider_id: provider.id.clone(),
+            binary_path: opts.command.clone(),
+            home_path: opts.config_dir.clone(),
+            allow_bypass_permissions: true,
+            extra_args: opts.args.clone(),
+            env_overrides,
+            unset_env,
+            debug_log: opts.debug_log,
+        }
+    }
 }
 
 impl HasProviderId for CodexPoolKey {
@@ -441,7 +464,7 @@ impl MultiplexedProtocol for CodexProtocol {
         _running: &mut Self::Running,
         _ready: &mut Self::Ready,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &SubscriberSenders<Self::Message>,
         event: Self::Event,
         _dispatcher: &RouteDispatcher<Self>,
     ) -> ProtocolEventOutcome {
@@ -474,13 +497,11 @@ impl MultiplexedProtocol for CodexProtocol {
                         });
                     }
                 } else if method == "error" {
-                    for tx in subscribers.values() {
-                        let _ = tx.send(CodexServerMessage::Notification {
-                            method: method.clone(),
-                            params: params.clone(),
-                            thread_id: None,
-                        });
-                    }
+                    broadcast_subscribers(subscribers, || CodexServerMessage::Notification {
+                        method: method.clone(),
+                        params: params.clone(),
+                        thread_id: None,
+                    });
                 }
 
                 ProtocolEventOutcome::Continue {
@@ -527,7 +548,7 @@ impl MultiplexedProtocol for CodexProtocol {
         _running: Option<&mut Self::Running>,
         _ready: Option<&mut Self::Ready>,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &SubscriberSenders<Self::Message>,
         cmd: Self::RouteCmd,
     ) -> bool {
         match cmd {

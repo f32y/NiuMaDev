@@ -917,6 +917,30 @@ pub struct OwnedProcessTree {
     pub ownership: ProcessOwnership,
 }
 
+impl OwnedProcessTree {
+    pub fn exclusive(tracker: ProcessTracker) -> Self {
+        Self {
+            tracker,
+            ownership: ProcessOwnership::Exclusive,
+        }
+    }
+
+    pub fn shared_pool<T>(
+        tracker: ProcessTracker,
+        prefix: &str,
+        owner: &Arc<T>,
+        label: &str,
+    ) -> Self {
+        Self {
+            tracker,
+            ownership: ProcessOwnership::SharedPool {
+                pool_key: format!("{prefix}:{:p}", Arc::as_ptr(owner)),
+                label: label.to_string(),
+            },
+        }
+    }
+}
+
 /// Unified async interface implemented by ACP, Claude, Codex, and DSH provider clients.
 pub trait AgentClient: Send + Sync {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, ChatError>>;

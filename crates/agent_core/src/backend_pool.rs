@@ -172,6 +172,36 @@ impl SessionRouteTable {
         self.primary.clear();
         self.children.clear();
     }
+
+    pub fn sender_for<'a, M>(
+        &self,
+        subscribers: &'a SubscriberSenders<M>,
+        id: &str,
+    ) -> Option<&'a mpsc::UnboundedSender<M>> {
+        self.resolve(id).and_then(|sub| subscribers.get(&sub))
+    }
+
+    pub fn primary_sender_for<'a, M>(
+        &self,
+        subscribers: &'a SubscriberSenders<M>,
+        id: &str,
+    ) -> Option<&'a mpsc::UnboundedSender<M>> {
+        self.resolve_primary(id)
+            .and_then(|sub| subscribers.get(&sub))
+    }
+}
+
+/// Active subscriber channels owned by [`MultiplexedBackendHost`].
+pub type SubscriberSenders<M> = HashMap<u64, mpsc::UnboundedSender<M>>;
+
+/// Broadcasts a freshly constructed message to every attached subscriber.
+pub fn broadcast_subscribers<M>(
+    subscribers: &SubscriberSenders<M>,
+    mut make_msg: impl FnMut() -> M,
+) {
+    for tx in subscribers.values() {
+        let _ = tx.send(make_msg());
+    }
 }
 
 /// Outcome of connecting and handshaking a shared multiplexed backend process.
@@ -254,7 +284,7 @@ pub trait MultiplexedProtocol: Send + Sync + Sized + 'static {
         running: &mut Self::Running,
         ready: &mut Self::Ready,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &SubscriberSenders<Self::Message>,
         event: Self::Event,
         dispatcher: &RouteDispatcher<Self>,
     ) -> ProtocolEventOutcome;
@@ -265,7 +295,7 @@ pub trait MultiplexedProtocol: Send + Sync + Sized + 'static {
         running: Option<&mut Self::Running>,
         ready: Option<&mut Self::Ready>,
         routes: &mut Self::Routes,
-        subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+        subscribers: &SubscriberSenders<Self::Message>,
         cmd: Self::RouteCmd,
     ) -> bool;
 
@@ -471,7 +501,7 @@ async fn run_host_actor<P: MultiplexedProtocol>(
     let idle_duration = P::idle_shutdown(&config);
     let dispatcher = RouteDispatcher { cmd_tx };
     let mut phase: ActorPhase<P> = ActorPhase::Idle;
-    let mut subscribers: HashMap<u64, mpsc::UnboundedSender<P::Message>> = HashMap::new();
+    let mut subscribers: SubscriberSenders<P::Message> = HashMap::new();
     let mut routes = P::Routes::default();
     let mut idle_timer: Option<Pin<Box<Sleep>>> = None;
 
@@ -616,9 +646,10 @@ async fn run_host_actor<P: MultiplexedProtocol>(
                         let prev = mem::replace(&mut phase, ActorPhase::Disposed);
                         P::clear_routes_on_teardown(&mut routes, true);
 
-                        for (_, tx) in subscribers.drain() {
-                            let _ = tx.send(P::make_closed_message(P::SHUTDOWN_MESSAGE.to_string()));
-                        }
+                        broadcast_subscribers(&subscribers, || {
+                            P::make_closed_message(P::SHUTDOWN_MESSAGE.to_string())
+                        });
+                        subscribers.clear();
 
                         subscriber_count.store(0, Ordering::Release);
                         publish_snapshot(&phase, &routes, &status_tx);
@@ -739,9 +770,9 @@ async fn run_host_actor<P: MultiplexedProtocol>(
                                 publish_snapshot(&phase, &routes, &status_tx);
                                 P::teardown(running).await;
 
-                                for tx in subscribers.values() {
-                                    let _ = tx.send(P::make_closed_message(reason.clone()));
-                                }
+                                broadcast_subscribers(&subscribers, || {
+                                    P::make_closed_message(reason.clone())
+                                });
                             }
                         }
                     }
@@ -953,7 +984,7 @@ mod tests {
             _running: &mut Self::Running,
             _ready: &mut Self::Ready,
             _routes: &mut Self::Routes,
-            _subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+            _subscribers: &SubscriberSenders<Self::Message>,
             _event: Self::Event,
             _dispatcher: &RouteDispatcher<Self>,
         ) -> ProtocolEventOutcome {
@@ -966,7 +997,7 @@ mod tests {
             _running: Option<&mut Self::Running>,
             _ready: Option<&mut Self::Ready>,
             _routes: &mut Self::Routes,
-            _subscribers: &HashMap<u64, mpsc::UnboundedSender<Self::Message>>,
+            _subscribers: &SubscriberSenders<Self::Message>,
             _cmd: Self::RouteCmd,
         ) -> bool {
             false
@@ -1032,5 +1063,36 @@ mod tests {
         assert!(t3.await.unwrap().is_err());
         sleep(Duration::from_millis(20)).await;
         assert_eq!(teardown_calls.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn route_table_and_broadcast_deliver_to_primary_child_and_all_subscribers() {
+        let mut subs: SubscriberSenders<String> = HashMap::new();
+        let mut routes = SessionRouteTable::default();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+
+        subs.insert(1, tx1);
+        subs.insert(2, tx2);
+
+        routes.register_primary("main-1".to_string(), 1);
+        routes.register_child("child-1".to_string(), 1);
+
+        let _ = routes
+            .sender_for(&subs, "child-1")
+            .expect("child sender")
+            .send("to-child".to_string());
+        assert_eq!(rx1.try_recv().as_deref(), Ok("to-child"));
+
+        assert!(routes.primary_sender_for(&subs, "child-1").is_none());
+        let _ = routes
+            .primary_sender_for(&subs, "main-1")
+            .expect("primary sender")
+            .send("to-main".to_string());
+        assert_eq!(rx1.try_recv().as_deref(), Ok("to-main"));
+
+        broadcast_subscribers(&subs, || "all".to_string());
+        assert_eq!(rx1.try_recv().as_deref(), Ok("all"));
+        assert_eq!(rx2.try_recv().as_deref(), Ok("all"));
     }
 }

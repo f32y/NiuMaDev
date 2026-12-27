@@ -15,17 +15,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_core::active_turn::ActiveTurnSlot;
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
-    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
-    ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest, normalize_chat_title,
-    provisional_title_from_prompt, sanitize_additional_dirs,
+    OwnedProcessTree, PromptOutcome, PromptStopReason, PromptSubmission, ProviderTelemetryHandle,
+    RewindChatOutcome, RewindChatRequest, normalize_chat_title, provisional_title_from_prompt,
+    sanitize_additional_dirs,
 };
+use nmd_agent_core::client_lifecycle::ClientSessionCore;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::QuotaProbeOutcome;
-use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
 use nmd_agent_core::stdio_transport::{
     StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
@@ -48,7 +47,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use self::connector::{ProcessClaudeConnector, summarize_claude_account_for_log};
-use self::control::{fail_pending_state, send_claude_control_request};
+use self::control::{send_claude_control_request, settle_claude_disconnect};
 use self::incoming::handle_incoming_message;
 use crate::claude::descriptor::claude_capabilities;
 use crate::claude::normalize::{
@@ -114,7 +113,7 @@ impl StreamTrackerState {
 }
 
 struct ClaudeClientCore {
-    session_id: String,
+    session: ClientSessionCore<ClaudeTurnMeta, String>,
     transport: Option<Arc<StdioLineTransport>>,
     process: Option<ManagedProcess>,
     config: ClaudeConfigSnapshot,
@@ -125,13 +124,10 @@ struct ClaudeClientCore {
     provider_id: Option<ProviderId>,
     scoped_limit_names: Option<ScopedLimitNameCache>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
-    incoming_control_cancels: PendingInteractionMap<String>,
-    active_turn: ActiveTurnSlot<ClaudeTurnMeta>,
     stream_tracker: StreamTrackerState,
     subagents: ClaudeSubagentTracker,
     title_coordinator: TitleGenerationCoordinator,
     context_composition_in_flight: bool,
-    closed: bool,
 }
 
 fn spawn_refresh_context_composition(
@@ -144,7 +140,8 @@ fn spawn_refresh_context_composition(
 
     {
         let mut guard = core.lock();
-        if guard.closed || guard.transport.is_none() || guard.context_composition_in_flight {
+        if guard.session.closed || guard.transport.is_none() || guard.context_composition_in_flight
+        {
             return;
         }
         guard.context_composition_in_flight = true;
@@ -173,7 +170,7 @@ fn spawn_refresh_context_composition(
             let mut guard = core.lock();
             guard.context_composition_in_flight = false;
 
-            if guard.closed {
+            if guard.session.closed {
                 return;
             }
 
@@ -218,29 +215,7 @@ pub struct ClaudeClient {
 
 impl ClaudeClient {
     pub fn new(launch: ClaudeLaunchConfig) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
-        Self::new_with_telemetry(launch, None)
-    }
-
-    pub fn new_with_telemetry(
-        launch: ClaudeLaunchConfig,
-        telemetry: Option<ProviderTelemetryHandle>,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
-        let allow_bypass = launch.allow_bypass_permissions;
-        let extra_args = launch.extra_args.clone();
-        let config_dir = launch.config_dir.clone();
-        let env_overrides = launch.env_overrides.clone();
-        let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(ProcessClaudeConnector { launch });
-
-        Self::with_connector_and_env(
-            connector,
-            allow_bypass,
-            extra_args,
-            config_dir,
-            env_overrides,
-            telemetry,
-            None,
-            None,
-        )
+        Self::from_launch(launch, None, None, None)
     }
 
     pub(crate) fn new_with_quota_state(
@@ -249,6 +224,20 @@ impl ClaudeClient {
         provider_id: ProviderId,
         scoped_limit_names: ScopedLimitNameCache,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        Self::from_launch(
+            launch,
+            telemetry,
+            Some(provider_id),
+            Some(scoped_limit_names),
+        )
+    }
+
+    fn from_launch(
+        launch: ClaudeLaunchConfig,
+        telemetry: Option<ProviderTelemetryHandle>,
+        provider_id: Option<ProviderId>,
+        scoped_limit_names: Option<ScopedLimitNameCache>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
         let allow_bypass = launch.allow_bypass_permissions;
         let extra_args = launch.extra_args.clone();
         let config_dir = launch.config_dir.clone();
@@ -262,8 +251,8 @@ impl ClaudeClient {
             config_dir,
             env_overrides,
             telemetry,
-            Some(provider_id),
-            Some(scoped_limit_names),
+            provider_id,
+            scoped_limit_names,
         )
     }
 
@@ -299,7 +288,7 @@ impl ClaudeClient {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
 
         let core = Arc::new(Mutex::new(ClaudeClientCore {
-            session_id: String::new(),
+            session: ClientSessionCore::new("Claude"),
             transport: None,
             process: None,
             config: ClaudeConfigSnapshot {
@@ -318,13 +307,10 @@ impl ClaudeClient {
             provider_id,
             scoped_limit_names,
             pending_control_requests: HashMap::new(),
-            incoming_control_cancels: PendingInteractionMap::new(),
-            active_turn: ActiveTurnSlot::new(),
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
             title_coordinator: TitleGenerationCoordinator::new(),
             context_composition_in_flight: false,
-            closed: false,
         }));
 
         let client = Arc::new(Self {
@@ -355,10 +341,7 @@ impl ClaudeClient {
     ) -> Result<ChatSessionStart, ChatError> {
         let (permission_mode, allow_bypass) = {
             let core = self.core.lock();
-
-            if core.closed {
-                return Err(ChatError::not_ready("Claude client is closed"));
-            }
+            core.session.require_open()?;
 
             (
                 core.config.permission_mode.clone(),
@@ -478,16 +461,14 @@ impl ClaudeClient {
                 .and_then(Value::as_str)
                 .filter(|val| !val.trim().is_empty())
             {
-                core.session_id = init_sid.to_string();
+                core.session.active_session_id = Some(init_sid.to_string());
             }
 
-            let resolved_sid = if core.session_id.is_empty() {
-                let generated = Uuid::new_v4().to_string();
-                core.session_id = generated.clone();
-                generated
-            } else {
-                core.session_id.clone()
-            };
+            let resolved_sid = core
+                .session
+                .active_session_id
+                .get_or_insert_with(|| Uuid::new_v4().to_string())
+                .clone();
 
             let options = build_claude_config_options(&core.config);
             let known_commands = core.known_commands.clone();
@@ -533,9 +514,9 @@ impl ClaudeClient {
         let (epoch, session_id, current_model) = {
             let mut core = self.core.lock();
 
-            if core.closed || core.transport.is_none() {
+            if core.session.closed || core.transport.is_none() {
                 tracing::debug!(
-                    closed = core.closed,
+                    closed = core.session.closed,
                     has_transport = core.transport.is_some(),
                     in_flight = core.title_coordinator.is_in_flight(),
                     "skipping Claude generate_session_title"
@@ -546,7 +527,7 @@ impl ClaudeClient {
 
             let Some(ticket) = core.title_coordinator.try_begin() else {
                 tracing::debug!(
-                    closed = core.closed,
+                    closed = core.session.closed,
                     has_transport = core.transport.is_some(),
                     in_flight = core.title_coordinator.is_in_flight(),
                     "skipping Claude generate_session_title"
@@ -557,7 +538,7 @@ impl ClaudeClient {
 
             (
                 ticket.epoch,
-                core.session_id.clone(),
+                core.session.active_session_id.clone().unwrap_or_default(),
                 core.config.current_model.clone(),
             )
         };
@@ -578,7 +559,7 @@ impl ClaudeClient {
 
             let still_valid = {
                 let mut guard = core.lock();
-                !guard.closed && guard.title_coordinator.finish(epoch)
+                !guard.session.closed && guard.title_coordinator.finish(epoch)
             };
 
             if !still_valid {
@@ -639,7 +620,7 @@ impl ClaudeClient {
 
             let can_persist = {
                 let guard = core.lock();
-                !guard.closed
+                !guard.session.closed
                     && guard.transport.is_some()
                     && guard.title_coordinator.is_current(epoch)
             };
@@ -692,13 +673,7 @@ impl ClaudeClient {
                     StdioIncoming::Closed { error } => {
                         let reason =
                             error.unwrap_or_else(|| "Claude CLI process exited".to_string());
-                        fail_pending_state(&core, &reason);
-                        let is_closed = core.lock().closed;
-
-                        if !is_closed {
-                            let _ = events_tx.send(ClientEvent::Disconnected { reason });
-                        }
-
+                        settle_claude_disconnect(&core, reason, Some(&events_tx));
                         break;
                     }
                 }
@@ -710,7 +685,7 @@ impl ClaudeClient {
     async fn read_claude_usage(&self) -> Result<Option<ClaudeUsageProbeData>, ChatError> {
         let account = {
             let core = self.core.lock();
-            if core.closed || core.transport.is_none() {
+            if core.session.closed || core.transport.is_none() {
                 return Ok(None);
             }
             core.account.clone()
@@ -760,7 +735,7 @@ impl AgentClient for ClaudeClient {
             match request.mode {
                 OpenSessionMode::Start => {
                     let session_id = Uuid::new_v4().to_string();
-                    self.core.lock().session_id = session_id.clone();
+                    self.core.lock().session.active_session_id = Some(session_id.clone());
 
                     self.start_session_process(
                         ClaudeStartMode::New {
@@ -775,7 +750,8 @@ impl AgentClient for ClaudeClient {
                 OpenSessionMode::Load(external_chat_id)
                 | OpenSessionMode::Resume(external_chat_id) => {
                     let sid = external_chat_id.as_str().to_string();
-                    self.core.lock().session_id = sid.clone();
+                    self.core.lock().session.active_session_id =
+                        (!sid.is_empty()).then(|| sid.clone());
 
                     self.start_session_process(
                         ClaudeStartMode::Resume { session_id: &sid },
@@ -786,7 +762,7 @@ impl AgentClient for ClaudeClient {
                     .await
                 }
                 OpenSessionMode::Fork(source_external_chat_id) => {
-                    self.core.lock().session_id.clear();
+                    self.core.lock().session.active_session_id = None;
 
                     self.start_session_process(
                         ClaudeStartMode::Fork {
@@ -817,22 +793,16 @@ impl AgentClient for ClaudeClient {
         Box::pin(async move {
             let (transport, session_id, current_model, permission_mode, current_effort) = {
                 let core = self.core.lock();
+                core.session.require_open()?;
 
-                if core.closed {
-                    return Err(ChatError::not_ready("Claude client is closed"));
-                }
-                if core.active_turn.is_active() {
+                if core.session.active_turn.is_active() {
                     return Err(ChatError::busy("A Claude prompt turn is already active"));
                 }
                 let Some(transport) = core.transport.clone() else {
                     return Err(ChatError::not_ready("Claude process is not running"));
                 };
 
-                let sid = if core.session_id.is_empty() {
-                    external_chat_id.as_str().to_string()
-                } else {
-                    core.session_id.clone()
-                };
+                let sid = core.session.resolve_session_id(&external_chat_id);
 
                 (
                     transport,
@@ -859,12 +829,12 @@ impl AgentClient for ClaudeClient {
             let turn_waiter = {
                 let mut core = self.core.lock();
 
-                if core.closed {
+                if let Err(err) = core.session.require_open() {
                     let _ = ticket.cancel_token.cancel();
-                    return Err(ChatError::not_ready("Claude client is closed"));
+                    return Err(err);
                 }
 
-                let waiter = match core.active_turn.try_begin(
+                let waiter = match core.session.active_turn.try_begin(
                     ClaudeTurnMeta {
                         write_cancel: Some(ticket.cancel_token.clone()),
                     },
@@ -891,6 +861,7 @@ impl AgentClient for ClaudeClient {
                 let was_cancelled = self
                     .core
                     .lock()
+                    .session
                     .active_turn
                     .take()
                     .is_some_and(|turn| turn.cancel_requested())
@@ -908,7 +879,7 @@ impl AgentClient for ClaudeClient {
 
             {
                 let mut core = self.core.lock();
-                if let Some(meta) = core.active_turn.meta_mut() {
+                if let Some(meta) = core.session.active_turn.meta_mut() {
                     meta.write_cancel = None;
                 }
             }
@@ -932,8 +903,8 @@ impl AgentClient for ClaudeClient {
         Box::pin(async move {
             let write_cancel = {
                 let mut core = self.core.lock();
-                core.incoming_control_cancels.cancel_all();
-                let Some(turn) = core.active_turn.request_cancel() else {
+                core.session.pending_interactions.cancel_all();
+                let Some(turn) = core.session.active_turn.request_cancel() else {
                     return Ok(());
                 };
                 turn.meta.write_cancel.take()
@@ -985,7 +956,10 @@ impl AgentClient for ClaudeClient {
 
                     let (session_id, previous_model) = {
                         let core = self.core.lock();
-                        (core.session_id.clone(), core.config.current_model.clone())
+                        (
+                            core.session.active_session_id.clone().unwrap_or_default(),
+                            core.config.current_model.clone(),
+                        )
                     };
 
                     tracing::debug!(
@@ -1096,11 +1070,9 @@ impl AgentClient for ClaudeClient {
 
             {
                 let core = self.core.lock();
+                core.session.require_open()?;
 
-                if core.closed {
-                    return Err(ChatError::not_ready("Claude client is closed"));
-                }
-                if core.active_turn.is_active() {
+                if core.session.active_turn.is_active() {
                     return Err(ChatError::busy("Cannot rewind while a turn is running"));
                 }
             }
@@ -1156,7 +1128,7 @@ impl AgentClient for ClaudeClient {
             if request.scope.includes_conversation() {
                 let started = if request.target_turn <= 1 {
                     let session_id = Uuid::new_v4().to_string();
-                    self.core.lock().session_id = session_id.clone();
+                    self.core.lock().session.active_session_id = Some(session_id.clone());
 
                     self.start_session_process(
                         ClaudeStartMode::New {
@@ -1179,7 +1151,7 @@ impl AgentClient for ClaudeClient {
                             )
                         })?;
 
-                    self.core.lock().session_id.clear();
+                    self.core.lock().session.active_session_id = None;
 
                     self.start_session_process(
                         ClaudeStartMode::ResumeAt {
@@ -1214,7 +1186,7 @@ impl AgentClient for ClaudeClient {
 
             {
                 let core = self.core.lock();
-                if core.closed || core.transport.is_none() {
+                if core.session.closed || core.transport.is_none() {
                     return Ok(SubagentStopOutcome::NotRunning);
                 }
             }
@@ -1252,15 +1224,11 @@ impl AgentClient for ClaudeClient {
         let config_dir = self.config_dir.clone();
         let env_overrides = self.env_overrides.clone();
 
-        let session_id = {
-            let sid = self.core.lock().session_id.clone();
-
-            if sid.is_empty() {
-                external_chat_id.as_str().to_string()
-            } else {
-                sid
-            }
-        };
+        let session_id = self
+            .core
+            .lock()
+            .session
+            .resolve_session_id(&external_chat_id);
 
         Box::pin(async move {
             let loaded = spawn_blocking(move || {
@@ -1293,7 +1261,7 @@ impl AgentClient for ClaudeClient {
             {
                 let mut core = self.core.lock();
                 core.title_coordinator.cancel();
-                if core.closed || core.transport.is_none() {
+                if core.session.closed || core.transport.is_none() {
                     return;
                 }
             }
@@ -1355,10 +1323,7 @@ impl AgentClient for ClaudeClient {
             .process
             .as_ref()
             .and_then(ManagedProcess::process_tracker)
-            .map(|tracker| OwnedProcessTree {
-                tracker,
-                ownership: ProcessOwnership::Exclusive,
-            })
+            .map(OwnedProcessTree::exclusive)
             .into_iter()
             .collect()
     }
@@ -1367,12 +1332,18 @@ impl AgentClient for ClaudeClient {
         Box::pin(async move {
             let (transport, process) = {
                 let mut core = self.core.lock();
-                core.closed = true;
+
+                if core.session.closed {
+                    return;
+                }
+
+                core.session.closed = true;
                 core.title_coordinator.close();
+
                 (core.transport.take(), core.process.take())
             };
 
-            fail_pending_state(&self.core, "Claude client closed");
+            settle_claude_disconnect(&self.core, "Claude client closed".to_string(), None);
             let pump = self.pump_task.lock().take();
 
             if let Some(handle) = pump {
