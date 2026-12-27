@@ -267,6 +267,7 @@ pub(super) struct TranscriptStore {
     pub(super) item_versions: Vec<u64>,
     pub(super) next_item_version: u64,
     pub(super) pending_user_messages: Vec<UserMessageItem>,
+    pub(super) pending_user_min_seqs: Vec<usize>,
     pub(super) pending_status_label: Option<SharedString>,
     pub(super) optimistic_turn_started_at_ms: Option<u64>,
     pub(super) optimistic_previous_phase: Option<ChatPhase>,
@@ -284,6 +285,7 @@ impl TranscriptStore {
             item_versions: Vec::new(),
             next_item_version: 0,
             pending_user_messages: Vec::new(),
+            pending_user_min_seqs: Vec::new(),
             pending_status_label: None,
             optimistic_turn_started_at_ms: None,
             optimistic_previous_phase: None,
@@ -322,14 +324,77 @@ impl TranscriptStore {
         self.attention_subagents = self.window.slots().attention_subagent_ids();
     }
 
-    pub(super) fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {
+    pub(super) fn push_pending_user_message(&mut self, item: UserMessageItem, min_abs_seq: usize) {
+        self.pending_user_messages.push(item);
+        self.pending_user_min_seqs.push(min_abs_seq);
+    }
+
+    pub(super) fn remove_pending_user_by_id(&mut self, item_id: &TranscriptItemId) -> bool {
+        let before = self.pending_user_messages.len();
+        let mut idx = 0;
+
+        while idx < self.pending_user_messages.len() {
+            if &self.pending_user_messages[idx].id == item_id {
+                self.pending_user_messages.remove(idx);
+                self.pending_user_min_seqs.remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+
+        self.pending_user_messages.len() != before
+    }
+
+    /// Acknowledges at most one optimistic user message whose recorded submission baseline
+    /// `min_abs_seq` is at or before `arrived_abs_seq`, advancing remaining entries past
+    /// `arrived_abs_seq` so one message cannot acknowledge duplicate submissions.
+    pub(super) fn clear_acknowledged_pending_at(
+        &mut self,
+        arrived_abs_seq: usize,
+        arrived_user_text: &str,
+    ) {
+        let arrived_trimmed = arrived_user_text.trim();
+
         if let Some(pos) = self
             .pending_user_messages
             .iter()
-            .position(|pending| pending.text.trim() == arrived_user_text.trim())
+            .zip(self.pending_user_min_seqs.iter())
+            .position(|(pending, &min_seq)| {
+                arrived_abs_seq >= min_seq && pending.text.trim() == arrived_trimmed
+            })
         {
             self.pending_user_messages.remove(pos);
+            self.pending_user_min_seqs.remove(pos);
             self.pending_status_label = None;
+
+            let next_min = arrived_abs_seq.saturating_add(1);
+
+            for min_seq in &mut self.pending_user_min_seqs {
+                *min_seq = (*min_seq).max(next_min);
+            }
+        }
+    }
+
+    /// Reconciles pending optimistic user messages against all user items currently in the window.
+    pub(super) fn acknowledge_pending_from_window(&mut self) {
+        if self.pending_user_messages.is_empty() {
+            return;
+        }
+
+        let start_index = self.window.cursor().start_index;
+        let mut arrived = Vec::new();
+
+        for (local_idx, item) in self.window.items().iter().enumerate() {
+            if let TranscriptItem::UserMessage(user) = item {
+                arrived.push((start_index.saturating_add(local_idx), user.text.clone()));
+            }
+        }
+
+        for (abs_seq, text) in arrived {
+            if self.pending_user_messages.is_empty() {
+                break;
+            }
+            self.clear_acknowledged_pending_at(abs_seq, &text);
         }
     }
 

@@ -17,7 +17,9 @@ use nmd_protocol::chat::{
 use nmd_ui::CollapsibleMotion;
 use parking_lot::Mutex;
 
-use super::common::{ChatViewHarness, assistant_item, tool_item, turn_status_span, user_item};
+use super::common::{
+    ChatViewHarness, assistant_item, thought_item, tool_item, turn_status_span, user_item,
+};
 
 #[gpui::test]
 async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestAppContext) {
@@ -1451,6 +1453,143 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
         assert_eq!(
             user_rows,
             vec![("u1", "First message"), ("u2", "Third message")]
+        );
+    });
+}
+
+#[gpui::test]
+async fn optimistic_user_message_acknowledges_past_four_items_and_ignores_prior_identical_text(
+    cx: &mut TestAppContext,
+) {
+    let mut h = ChatViewHarness::mount(cx, "chat-optimistic-resync", "NiuMaDev");
+
+    // Verify acknowledgement still matches when a Ready snapshot contains 5 items after the user
+    // message (exceeding a fixed trailing-4 scan window).
+    h.update(|pane, cx| {
+        pane.push_optimistic_user_message(
+            "Deploy build".to_string(),
+            Some("Working...".into()),
+            cx,
+        );
+    });
+
+    let turn_one_items = vec![
+        user_item("u1", 1, "Deploy build", 1_750_000_000_000),
+        thought_item("th1", 1, "Checking build", false, 1_750_000_000_100),
+        tool_item(
+            "t1",
+            1,
+            ToolCallType::Read,
+            ToolCallStatus::Completed,
+            "Read Cargo.toml",
+            None,
+            1_750_000_000_200,
+        ),
+        tool_item(
+            "t2",
+            1,
+            ToolCallType::Execute,
+            ToolCallStatus::Completed,
+            "cargo test",
+            None,
+            1_750_000_000_300,
+        ),
+        tool_item(
+            "t3",
+            1,
+            ToolCallType::Execute,
+            ToolCallStatus::Completed,
+            "cargo build",
+            None,
+            1_750_000_000_400,
+        ),
+        assistant_item("a1", 1, "Deployed.", false, 1_750_000_000_500),
+    ];
+
+    h.apply_items(turn_one_items.clone(), ChatPhase::Ready);
+
+    h.read(|pane| {
+        let user_texts: Vec<&str> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some(user.text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(user_texts, vec!["Deploy build"]);
+        assert!(
+            !pane.is_turn_active(),
+            "turn must not remain stuck active once user message was acknowledged past 4 trailing items"
+        );
+    });
+
+    // Re-submitting identical text must keep the new optimistic bubble when a resync snapshot
+    // only contains the older turn at an earlier sequence number.
+    h.update(|pane, cx| {
+        pane.push_optimistic_user_message(
+            "Deploy build".to_string(),
+            Some("Working...".into()),
+            cx,
+        );
+    });
+
+    h.apply_items(turn_one_items, ChatPhase::Ready);
+
+    h.read(|pane| {
+        let user_texts: Vec<&str> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some(user.text.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            user_texts,
+            vec!["Deploy build", "Deploy build"],
+            "prior identical user message at an older sequence must not falsely acknowledge a new optimistic submission"
+        );
+    });
+
+    // Committing the second turn at abs_seq = 6 acknowledges the queued optimistic entry.
+    let chat_id = h.chat_id.clone();
+
+    h.update(|pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id,
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 6,
+                        delete_count: 0,
+                        items: vec![user_item("u2", 2, "Deploy build", 1_750_000_001_000)],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    h.read(|pane| {
+        let user_rows: Vec<(&str, &str)> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some((user.item_id.as_str(), user.text.as_ref())),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            user_rows,
+            vec![("u1", "Deploy build"), ("u2", "Deploy build")]
         );
     });
 }

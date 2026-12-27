@@ -526,15 +526,20 @@ impl ChatView {
             .last()
             .map_or(1, |item| item.turn().saturating_add(1));
 
-        self.transcript.pending_user_messages.push(UserMessageItem {
-            id: id.clone(),
-            turn: next_turn,
-            text,
-            attachments,
-            references: (!references.is_empty()).then_some(references),
-            async_question_replies: None,
-            created_at_ms: created_at,
-        });
+        let baseline_total_items = self.transcript.window.total_items();
+
+        self.transcript.push_pending_user_message(
+            UserMessageItem {
+                id: id.clone(),
+                turn: next_turn,
+                text,
+                attachments,
+                references: (!references.is_empty()).then_some(references),
+                async_question_replies: None,
+                created_at_ms: created_at,
+            },
+            baseline_total_items,
+        );
 
         self.transcript.pending_status_label = status_label;
         self.transcript.optimistic_turn_started_at_ms = Some(created_at);
@@ -574,10 +579,7 @@ impl ChatView {
         item_id: &TranscriptItemId,
         cx: &mut Context<Self>,
     ) {
-        let before = self.transcript.pending_user_messages.len();
-        self.transcript
-            .pending_user_messages
-            .retain(|item| &item.id != item_id);
+        let removed = self.transcript.remove_pending_user_by_id(item_id);
         let cleared_status = self.transcript.pending_status_label.take().is_some();
 
         if self.transcript.pending_user_messages.is_empty() {
@@ -595,7 +597,7 @@ impl ChatView {
 
         self.sync_elapsed_ticker(cx);
 
-        if self.transcript.pending_user_messages.len() != before || cleared_status {
+        if removed || cleared_status {
             let update = self.reconcile_rows_and_schedule(false, cx);
             self.apply_list_update(update, false);
             self.rebuild_minimap_turns(cx);
@@ -1052,24 +1054,7 @@ impl ChatView {
             }
         }
 
-        if !self.transcript.pending_user_messages.is_empty() {
-            let recent_texts: Vec<String> = self
-                .transcript
-                .window
-                .items()
-                .iter()
-                .rev()
-                .take(4)
-                .filter_map(|item| match item {
-                    TranscriptItem::UserMessage(user) => Some(user.text.clone()),
-                    _ => None,
-                })
-                .collect();
-
-            for text in recent_texts {
-                self.transcript.clear_acknowledged_pending(&text);
-            }
-        }
+        self.transcript.acknowledge_pending_from_window();
 
         if !matches!(
             self.transcript.window.slots().phase,
@@ -1346,8 +1331,16 @@ impl ChatView {
         }
 
         if let Some(text) = ack_user_text {
-            self.transcript.clear_acknowledged_pending(&text);
+            let abs_seq = self
+                .transcript
+                .window
+                .cursor()
+                .start_index
+                .saturating_add(idx);
+            self.transcript
+                .clear_acknowledged_pending_at(abs_seq, &text);
         }
+
         if let Some(id) = invalidate_assistant {
             self.invalidate_assistant_parse_item(&id);
         }
@@ -1387,8 +1380,6 @@ impl ChatView {
         self.transcript.grouper.clear_background_parse_state();
         self.stream.clear_fades();
 
-        let mut ack_texts = Vec::new();
-
         for item in self.transcript.window.items() {
             effects.bump_activity(transcript_item_activity_at_ms(item));
 
@@ -1398,11 +1389,8 @@ impl ChatView {
                     self.transcript.pending_status_label = None;
                     self.transcript.optimistic_turn_started_at_ms = None;
                 }
-                TranscriptItem::UserMessage(user) => {
+                TranscriptItem::UserMessage(_) => {
                     effects.user_message_arrived = true;
-                    if !self.transcript.pending_user_messages.is_empty() {
-                        ack_texts.push(user.text.clone());
-                    }
                 }
                 TranscriptItem::AssistantMessage(msg) => {
                     self.transcript.pending_status_label = None;
@@ -1437,9 +1425,7 @@ impl ChatView {
             }
         }
 
-        for text in ack_texts {
-            self.transcript.clear_acknowledged_pending(&text);
-        }
+        self.transcript.acknowledge_pending_from_window();
     }
 
     fn consume_changed_slots(
