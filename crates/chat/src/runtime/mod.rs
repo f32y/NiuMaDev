@@ -582,7 +582,10 @@ impl ChatRuntime {
         harness.runtime().discover_models(request).await
     }
 
-    pub(super) async fn invalidate_pools_only(&self, provider_id: Option<&ProviderId>) {
+    /// Invalidates cached pooled backend processes for one provider or all providers when `None`.
+    ///
+    /// Quota cache invalidation is owned separately by [`ProviderQuotaService`].
+    pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
         if TokioHandle::try_current().is_err()
             && let Some(handle) = self.resolve_tokio_handle()
         {

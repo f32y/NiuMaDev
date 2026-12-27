@@ -1078,7 +1078,7 @@ impl ChatRuntime {
         };
 
         if !has_other_live_provider_chat {
-            self.invalidate_pools_only(Some(&provider_id)).await;
+            self.invalidate_provider_pools(Some(&provider_id)).await;
         }
 
         match self.resume_chat_locked(request).await {

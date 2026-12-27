@@ -361,23 +361,17 @@ impl ChatRuntime {
             .db
             .write(move |db| db.save_global_env_with_secrets(&submitted_vec, &cipher, now))
             .await?;
+
         self.invalidate_provider_pools(None).await;
 
-        Ok(redacted)
-    }
-
-    pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
-        self.invalidate_pools_only(provider_id).await;
-        self.harnesses.invalidate_quota_caches(provider_id);
-
-        if let Some(pid) = provider_id {
-            self.quota_service.invalidate_provider(pid.clone());
-        } else if let Ok(all) = self.list_providers().await {
+        if let Ok(all) = self.list_providers().await {
             for p in &all {
                 self.quota_service.invalidate_provider(p.id.clone());
             }
             self.quota_service.sync_providers(all);
         }
+
+        Ok(redacted)
     }
 
     async fn read_provider_secrets(
