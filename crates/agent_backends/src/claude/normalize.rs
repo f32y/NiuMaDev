@@ -29,10 +29,10 @@ use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
-    ContextComposition, ContextSegment, ContextUsage, ContextUsageScope, PermissionPrompt,
-    PlanStep, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage, SlashCommand,
-    SlashCommandType, TokenUsageBreakdown, ToolDiff,
+    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigOptionPresentation,
+    ConfigSelectOption, ContextComposition, ContextSegment, ContextUsage, ContextUsageScope,
+    PermissionPrompt, PlanStep, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
+    SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolDiff,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_storage::mcp::McpServerConfig;
@@ -258,7 +258,10 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
                 option_type: ChatConfigOptionType::Boolean,
                 current_value: snapshot.thinking_enabled.to_string(),
                 options: Vec::new(),
-                presentation: None,
+                presentation: Some(ConfigOptionPresentation {
+                    show_in_summary_pill: false,
+                    hide_summary_when_default: false,
+                }),
             });
         }
     }

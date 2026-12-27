@@ -6,9 +6,18 @@ pub use pool::{
 };
 pub use pool::{CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 
+pub(crate) use harness::CodexHarness;
+
 #[doc(hidden)]
 pub mod normalize;
 
+pub(crate) mod archive;
 pub(crate) mod client;
+pub(crate) mod config;
+pub(crate) mod descriptor;
+pub(crate) mod harness;
 pub(crate) mod pool;
+pub(crate) mod probe;
+pub(crate) mod quota;
 pub(crate) mod title;
+pub(crate) mod workspace;

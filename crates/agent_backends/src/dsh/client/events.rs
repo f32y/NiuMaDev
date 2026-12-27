@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
     ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason, QuestionDecision,
-    SubagentDelta, ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
-    emit_transcript_event, extract_inline_image_from_block,
+    SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, emit_transcript_event,
+    extract_inline_image_from_block,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction_async;
@@ -1008,7 +1008,7 @@ pub(super) fn dsh_tool_call_started_event(parsed: ParsedDshToolCall) -> Transcri
         status: ToolCallStatus::InProgress,
         locations: parsed.locations,
         input_text: parsed.input_text,
-        normalized: ToolCallNormalizedMeta::default(),
+        normalized: parsed.normalized,
     }
 }
 

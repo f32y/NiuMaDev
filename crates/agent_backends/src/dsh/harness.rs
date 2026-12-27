@@ -1,0 +1,190 @@
+//! `Harness` and `HarnessRuntime` implementation for DeepSeek Harness (DSH).
+
+use std::sync::Arc;
+
+use nmd_agent_core::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
+use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::{
+    ClientSpawnRequest, Harness, HarnessCapabilities, HarnessConfigOps, HarnessDescriptor,
+    HarnessProbe, HarnessRuntime, HarnessTemplate,
+};
+use nmd_base::id::ProviderId;
+use nmd_protocol::provider::{DiscoveredProviderModel, HarnessType};
+use nmd_storage::provider::HarnessOptions;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use super::client::DshClient;
+use super::config::DshConfigOps;
+use super::descriptor::{DSH_DESCRIPTOR, DSH_TEMPLATES, dsh_capabilities};
+use super::normalize::{
+    DshCustomEndpointPatch, build_dsh_custom_endpoint_patch,
+    compute_dsh_custom_endpoint_fingerprint, compute_dsh_mcp_fingerprint,
+    dsh_catalog_to_discovered,
+};
+use super::pool::{DshPoolKey, DshProcessPool, DshServerConnector, ProcessDshConnector};
+use super::probe::DshProbe;
+use crate::shared::probe_helpers::MODEL_DISCOVERY_TIMEOUT;
+
+pub(crate) struct DshHarness {
+    pool: Arc<DshProcessPool>,
+}
+
+impl DshHarness {
+    pub(crate) fn new() -> Self {
+        Self::with_connector(Arc::new(ProcessDshConnector))
+    }
+
+    pub(crate) fn with_connector(connector: Arc<dyn DshServerConnector>) -> Self {
+        Self {
+            pool: DshProcessPool::new(connector),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_pool(pool: Arc<DshProcessPool>) -> Self {
+        Self { pool }
+    }
+}
+
+fn build_dsh_pool_key(
+    request: &ClientSpawnRequest,
+) -> Result<(DshPoolKey, Option<DshCustomEndpointPatch>), ChatError> {
+    if request.provider.ty() != HarnessType::Dsh {
+        return Err(ChatError::invalid_request(
+            "Expected DeepSeek provider options",
+        ));
+    }
+
+    let opts = &request.provider.options;
+    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
+
+    let custom_endpoint = build_dsh_custom_endpoint_patch(
+        &request.provider,
+        &request.env_overrides,
+        &request.discovered_models,
+    );
+    let custom_endpoint_fingerprint =
+        compute_dsh_custom_endpoint_fingerprint(custom_endpoint.as_ref());
+
+    let key = DshPoolKey {
+        provider_id: request.provider.id.clone(),
+        binary_path: opts.command.clone(),
+        home_path: opts.config_dir.clone(),
+        allow_bypass_permissions: true,
+        extra_args: opts.args.clone(),
+        env_overrides: request.env_overrides.clone(),
+        unset_env: request.unset_env.clone(),
+        mcp_fingerprint,
+        custom_endpoint_fingerprint,
+        debug_log: opts.debug_log,
+    };
+
+    Ok((key, custom_endpoint))
+}
+
+impl Harness for DshHarness {
+    fn ty(&self) -> HarnessType {
+        HarnessType::Dsh
+    }
+
+    fn descriptor(&self) -> &'static HarnessDescriptor {
+        &DSH_DESCRIPTOR
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        dsh_capabilities()
+    }
+
+    fn templates(&self) -> &'static [HarnessTemplate] {
+        DSH_TEMPLATES
+    }
+
+    fn default_options(&self, _preset: Option<&str>) -> HarnessOptions {
+        HarnessOptions::default_for(HarnessType::Dsh)
+    }
+
+    fn config_ops(&self) -> &dyn HarnessConfigOps {
+        &DshConfigOps
+    }
+
+    fn runtime(&self) -> &dyn HarnessRuntime {
+        self
+    }
+
+    fn probe(&self) -> &dyn HarnessProbe {
+        &DshProbe
+    }
+}
+
+impl HarnessRuntime for DshHarness {
+    fn spawn_client(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<'_, Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>>
+    {
+        Box::pin(async move {
+            let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
+
+            let server = self.pool.acquire_with_options(
+                key,
+                request.mcp_servers,
+                custom_endpoint,
+                request.debug_log_path,
+            );
+            let (client, events_rx) = DshClient::new(server);
+            Ok((client as SharedAgentClient, events_rx))
+        })
+    }
+
+    fn discover_models(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
+        Box::pin(async move {
+            let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
+
+            let server = self.pool.acquire_with_options(
+                key,
+                request.mcp_servers,
+                custom_endpoint,
+                request.debug_log_path,
+            );
+
+            let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
+                .await
+                .map_err(|_| ChatError::internal("Timed out discovering DeepSeek models"))??;
+
+            Ok(catalog
+                .models
+                .as_ref()
+                .map(dsh_catalog_to_discovered)
+                .unwrap_or_default())
+        })
+    }
+
+    fn on_external_models_discovered<'a>(
+        &'a self,
+        provider_id: &'a ProviderId,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.pool.invalidate(Some(provider_id)).await;
+        })
+    }
+
+    fn shared_mcp_grant_scope(&self, provider_id: &ProviderId) -> Option<String> {
+        Some(format!("dsh:{}", provider_id.as_str()))
+    }
+
+    fn invalidate_pool<'a>(&'a self, provider_id: Option<&'a ProviderId>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.pool.invalidate(provider_id).await;
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.pool.shutdown().await;
+        })
+    }
+}

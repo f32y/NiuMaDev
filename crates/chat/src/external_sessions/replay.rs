@@ -258,6 +258,7 @@ mod tests {
     use std::slice;
 
     use nmd_agent_backends::session_logs::{ExternalPreviewCollector, LogToolResult};
+    use nmd_agent_core::agent_client::ToolCallNormalizedMeta;
     use nmd_base::id::ExternalChatId;
     use nmd_protocol::chat::{NoticeLevel, ToolCallType, ToolDiff};
     use nmd_protocol::workspace::{ExternalChatPreviewRole, ExternalChatSource};
@@ -323,6 +324,7 @@ mod tests {
                     tool_type: ToolCallType::Read,
                     locations: Vec::new(),
                     input_text: None,
+                    normalized: ToolCallNormalizedMeta::default(),
                     timestamp_ms: Some(102),
                 },
                 LogRecord::ToolResult(Box::new(LogToolResult {

@@ -69,8 +69,13 @@ pub trait HarnessConfigOps: Send + Sync {
     /// Builds the process executable and prefix arguments for spawning or previewing a provider.
     fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec;
 
-    /// Resolves per-provider session behavior policy (including runtime option overrides).
+    /// Resolves per-provider session behavior policy (static runtime capabilities for the session).
     fn resolve_session_policy(&self, options: &HarnessOptions) -> ClientSessionPolicy;
+
+    /// Returns whether persisted provider options enable auto-allowing MCP tool calls while in Auto mode.
+    fn auto_allow_mcp_in_auto_mode(&self, _options: &HarnessOptions) -> bool {
+        false
+    }
 
     /// Applies the harness's optional config/home directory override into an environment map.
     fn apply_dir_env(&self, env: &mut BTreeMap<String, String>, options: &HarnessOptions);
@@ -95,8 +100,9 @@ pub trait HarnessConfigOps: Send + Sync {
         None
     }
 
-    /// Returns extra Unix directories that should be appended to fallback `PATH` lookups.
-    fn extra_path_search_dirs(&self, _home: &Path) -> Vec<PathBuf> {
+    /// Returns extra Unix directories that should be appended to fallback `PATH` lookups
+    /// for the given login-shell `home` and `platform` tag (`"macos"`, `"linux"`, etc.).
+    fn extra_path_search_dirs(&self, _home: &Path, _platform: &str) -> Vec<PathBuf> {
         Vec::new()
     }
 

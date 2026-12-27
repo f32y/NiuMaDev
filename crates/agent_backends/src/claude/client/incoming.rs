@@ -11,11 +11,13 @@ use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
     lenient_bool, lenient_opt_u64, lossy_vec, non_empty_trimmed, parse_value_ref,
 };
+use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
+use nmd_chat_core::extract_tool_input_summary;
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, SlashCommandType,
-    TokenUsageBreakdown, ToolCallStatus,
+    TokenUsageBreakdown, ToolCallStatus, ToolCallType,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -35,7 +37,9 @@ use crate::claude::normalize::{
     parse_claude_token_usage_breakdown, parse_commands_list, parse_commands_list_with_kind,
     replace_claude_commands, update_claude_breakdown_output,
 };
+use crate::claude::quota::normalize_claude_live_quota_update;
 use crate::claude::subagent_tracker::{ChildStreamState, ParentRoute, TaskSystemDecision};
+use crate::shared::acp_transport::extract_previewable_image_locations;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -135,17 +139,36 @@ pub(super) fn handle_incoming_message(
         "user" => handle_user_message(core, events_tx, &message),
         "result" => handle_result_message(core, events_tx, &message),
         "rate_limit_event" => {
-            if let Some(rate_limit_info) = message.get("rate_limit_info").cloned() {
-                let (account, telemetry) = {
+            if let Some(rate_limit_info) = message.get("rate_limit_info") {
+                let (account, telemetry, resolved_scoped) = {
                     let guard = core.lock();
-                    (guard.account.clone(), guard.telemetry.clone())
+
+                    let scoped = guard.scoped_limit_names.as_ref().map(|cache| {
+                        guard
+                            .provider_id
+                            .as_ref()
+                            .and_then(|id| cache.read().get(id).cloned())
+                            .unwrap_or_default()
+                    });
+
+                    (guard.account.clone(), guard.telemetry.clone(), scoped)
                 };
 
                 if let Some(telemetry) = telemetry {
-                    telemetry.record_live_rate_limit(LiveRateLimitEvent::Claude {
-                        rate_limit_info,
-                        account,
-                    });
+                    if let Some(scoped_names) = resolved_scoped {
+                        if let Some(update) = normalize_claude_live_quota_update(
+                            rate_limit_info,
+                            account.as_ref(),
+                            &scoped_names,
+                        ) {
+                            telemetry.record_live_quota(update);
+                        }
+                    } else {
+                        telemetry.record_live_rate_limit(LiveRateLimitEvent::Claude {
+                            rate_limit_info: rate_limit_info.clone(),
+                            account,
+                        });
+                    }
                 }
             }
         }
@@ -634,6 +657,8 @@ pub(super) fn handle_stream_event(
                             .insert(tool_id.clone());
                     }
 
+                    let mcp_target = extract_mcp_target_from_tool_and_input(tool_name, None);
+
                     emit_transcript_event(
                         events_tx,
                         &target,
@@ -645,7 +670,8 @@ pub(super) fn handle_stream_event(
                             status: ToolCallStatus::InProgress,
                             locations: Vec::new(),
                             input_text: None,
-                            normalized: ToolCallNormalizedMeta::default(),
+                            normalized: ToolCallNormalizedMeta::default()
+                                .with_mcp_target(mcp_target),
                         },
                     );
                 }
@@ -932,6 +958,18 @@ pub(super) fn handle_assistant_message(
                 let input_text = extract_claude_tool_input_text(tool_name, input);
                 let locations = extract_claude_tool_locations(input);
                 let tool_kind = classify_claude_tool_kind(tool_name);
+                let input_summary = extract_tool_input_summary(input, tool_kind);
+                let mcp_target = extract_mcp_target_from_tool_and_input(tool_name, input);
+
+                let local_image_paths = if tool_kind == ToolCallType::Read
+                    || matches!(
+                        tool_name.to_ascii_lowercase().as_str(),
+                        "read" | "read_file" | "read_image" | "view_image"
+                    ) {
+                    extract_previewable_image_locations(&locations).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
 
                 let already_announced = {
                     let mut guard = core.lock();
@@ -958,6 +996,9 @@ pub(super) fn handle_assistant_message(
                         tool_type: Some(tool_kind),
                         locations,
                         input_text,
+                        input_summary,
+                        local_image_paths,
+                        mcp_target,
                         ..ToolCallUpdateData::default()
                     })
                 } else {
@@ -969,7 +1010,10 @@ pub(super) fn handle_assistant_message(
                         status: ToolCallStatus::InProgress,
                         locations,
                         input_text,
-                        normalized: ToolCallNormalizedMeta::default(),
+                        normalized: ToolCallNormalizedMeta::default()
+                            .with_input_summary(input_summary)
+                            .with_local_image_paths(local_image_paths)
+                            .with_mcp_target(mcp_target),
                     }
                 };
 
@@ -1271,6 +1315,8 @@ mod error_dedup_tests {
             known_commands: Vec::new(),
             account: None,
             telemetry: None,
+            provider_id: None,
+            scoped_limit_names: None,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: ActiveTurnSlot::new(),
@@ -1777,47 +1823,95 @@ mod error_dedup_tests {
 
     #[test]
     fn rate_limit_event_routes_directly_to_telemetry_sink_without_emitting_client_event() {
+        use nmd_agent_core::agent_client::{
+            LiveRateLimitEvent, ProviderTelemetryHandle, ProviderTelemetrySink,
+        };
+        use nmd_agent_core::harness::NormalizedQuotaUpdate;
         use nmd_base::id::ProviderId;
+        use parking_lot::RwLock;
 
-        use nmd_agent_core::agent_client::{ProviderTelemetryHandle, ProviderTelemetrySink};
+        use crate::claude::quota::ClaudeScopedLimitNames;
 
         struct RecordingSink {
-            recorded: Mutex<Vec<(ProviderId, LiveRateLimitEvent)>>,
+            normalized: Mutex<Vec<(ProviderId, NormalizedQuotaUpdate)>>,
+            raw: Mutex<Vec<(ProviderId, LiveRateLimitEvent)>>,
         }
 
         impl ProviderTelemetrySink for RecordingSink {
             fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
-                self.recorded.lock().push((provider_id, event));
+                self.raw.lock().push((provider_id, event));
+            }
+
+            fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
+                self.normalized.lock().push((provider_id, update));
             }
         }
 
         let sink = Arc::new(RecordingSink {
-            recorded: Mutex::new(Vec::new()),
+            normalized: Mutex::new(Vec::new()),
+            raw: Mutex::new(Vec::new()),
         });
+        let provider_id = ProviderId::from("prov-claude");
         let core = test_core("claude-rate-limit");
         core.lock().telemetry = Some(ProviderTelemetryHandle::new(
-            ProviderId::from("prov-claude"),
+            provider_id.clone(),
             Arc::clone(&sink) as Arc<dyn ProviderTelemetrySink>,
         ));
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        // Without an injected scoped-limit cache, forward raw live rate-limit events.
+        handle_incoming_message(
+            &core,
+            &events_tx,
+            json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "rate_limit_type": "seven_day_overage_included",
+                    "utilization": 0.5,
+                    "resets_at": 1_800_000_000_u64
+                }
+            }),
+        );
+
+        assert!(events_rx.try_recv().is_err());
+        assert_eq!(sink.raw.lock().len(), 1);
+        assert!(sink.normalized.lock().is_empty());
+
+        // With an injected scoped-limit cache, normalize model-scoped events into live quota updates.
+        let mut cache_map = HashMap::new();
+
+        cache_map.insert(
+            provider_id.clone(),
+            ClaudeScopedLimitNames {
+                overage_included: Some("Fable".to_string()),
+            },
+        );
+
+        {
+            let mut guard = core.lock();
+            guard.provider_id = Some(provider_id.clone());
+            guard.scoped_limit_names = Some(Arc::new(RwLock::new(cache_map)));
+        }
 
         handle_incoming_message(
             &core,
             &events_tx,
             json!({
                 "type": "rate_limit_event",
-                "rate_limit_info": { "status": "allowed" }
+                "rate_limit_info": {
+                    "rate_limit_type": "seven_day_overage_included",
+                    "utilization": 0.42,
+                    "resets_at": 1_800_000_000_u64
+                }
             }),
         );
 
         assert!(events_rx.try_recv().is_err());
-        let recorded = sink.recorded.lock();
+        let recorded = sink.normalized.lock();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0.as_str(), "prov-claude");
-        assert!(matches!(
-            &recorded[0].1,
-            LiveRateLimitEvent::Claude { rate_limit_info, .. }
-                if rate_limit_info.get("status").and_then(Value::as_str) == Some("allowed")
-        ));
+        assert_eq!(recorded[0].1.windows.len(), 1);
+        assert_eq!(recorded[0].1.windows[0].id, "seven_day_fable");
+        assert_eq!(recorded[0].1.windows[0].label, "Weekly · Fable");
     }
 }

@@ -4758,7 +4758,9 @@ name = "nmd_agent_backends"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.23.1",
  "bytes",
+ "chrono",
  "futures",
  "gpui_tokio",
  "hex",
@@ -4772,6 +4774,7 @@ dependencies = [
  "nmd_storage",
  "parking_lot 0.13.0",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -4779,6 +4782,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "url",
  "uuid",

@@ -1,21 +1,20 @@
-//! Dialect plugin specialization for ACP agents (Antigravity, OpenCode, and generic ACP).
+//! ACP dialect helpers and legacy dialect dispatch wrapper.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nmd_agent_core::agent_client::{BoxFuture, ClientEvent, LoadedSubagentHistory};
-use nmd_agent_core::error::ChatError;
+use nmd_agent_core::agent_client::{ClientEvent, ClientSessionPolicy};
 use nmd_agent_core::time::now_ms;
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{BackgroundTask, BackgroundTaskStatus, BackgroundTaskType};
-use nmd_protocol::provider::ProviderType;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use crate::acp::normalize::normalize_session_update_params;
 use crate::acp::subagent_dialects::normalize_opencode_child_update;
 use crate::antigravity::AntigravityDialectPlugin;
+use crate::shared::acp_transport::AcpDialectHook;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcpDialect {
@@ -24,105 +23,38 @@ pub enum AcpDialect {
     Generic,
 }
 
-#[derive(Default)]
-pub(crate) struct DialectUpdateOutcome {
-    pub(crate) before: Vec<ClientEvent>,
-    pub(crate) after: Vec<ClientEvent>,
-    pub(crate) subagent_events: Vec<ClientEvent>,
-    pub(crate) should_scan_brain: bool,
-}
-
-/// Provider-specific dialect hooks plugged into [`crate::acp::AcpClient`] so the core ACP
-/// transport and RPC lifecycle remain dialect-agnostic.
-pub(crate) trait AcpDialectPlugin: Send + Sync {
-    #[cfg(any(test, feature = "test-support"))]
-    fn dialect(&self) -> AcpDialect;
-
-    fn provider_type(&self) -> ProviderType {
-        ProviderType::Acp
-    }
-
-    fn initialize_meta(&self) -> Option<Map<String, Value>> {
-        None
-    }
-
-    fn reset_for_session(&self, _session_id: &str, _capture_baseline: bool) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-
-    fn on_replay_finished(&self) {}
-
-    fn observe_session_update(
-        &self,
-        _update: &Map<String, Value>,
-        _normalized: &[ClientEvent],
-        _replaying: bool,
-    ) -> DialectUpdateOutcome {
-        DialectUpdateOutcome::default()
-    }
-
-    fn trigger_background_scan(
-        &self,
-        _session_id: String,
-        _events_tx: mpsc::UnboundedSender<ClientEvent>,
-    ) {
-    }
-
-    fn handle_custom_notification(
-        &self,
-        _method: &str,
-        _params: &Value,
-        _events_tx: &mpsc::UnboundedSender<ClientEvent>,
-    ) -> bool {
-        false
-    }
-
-    fn on_live_title_emitted(&self, _title: &str) {}
-
-    fn on_prompt_finished<'a>(
-        &'a self,
-        _session_id: &'a str,
-        _events_tx: &'a mpsc::UnboundedSender<ClientEvent>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-
-    fn poll_background_work<'a>(
-        &'a self,
-        _session_id: &'a str,
-        _events_tx: &'a mpsc::UnboundedSender<ClientEvent>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-
-    fn load_subagent_history(
-        &self,
-        _parent_session_id: String,
-        _subagent_id: SubagentId,
-    ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, ChatError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn close(&self) {}
-}
-
-pub(crate) fn create_dialect_plugin(
+pub(crate) fn create_dialect_hook(
     dialect: AcpDialect,
     env_overrides: &BTreeMap<String, String>,
-) -> Arc<dyn AcpDialectPlugin> {
+) -> Arc<dyn AcpDialectHook> {
     match dialect {
-        AcpDialect::Antigravity => Arc::new(AntigravityDialectPlugin::new(env_overrides)),
-        AcpDialect::OpenCode => Arc::new(OpenCodeDialectPlugin),
-        AcpDialect::Generic => Arc::new(GenericAcpDialectPlugin),
+        AcpDialect::Antigravity => Arc::new(AntigravityDialectPlugin::new(env_overrides, None)),
+        AcpDialect::OpenCode => Arc::new(OpenCodeAcpHook),
+        AcpDialect::Generic => Arc::new(GenericAcpHook),
     }
 }
 
-struct GenericAcpDialectPlugin;
+pub(crate) fn acp_default_session_policy() -> ClientSessionPolicy {
+    ClientSessionPolicy {
+        auto_allows_mcp_in_auto_mode: false,
+        supports_reactive_background_activity: false,
+        supports_client_side_full_access_overlay: true,
+        force_refresh_unsettled_subagents_on_open: false,
+        awaits_background_work_after_turn: false,
+        cancel_turn_stops_only_non_background_work: true,
+    }
+}
 
-impl AcpDialectPlugin for GenericAcpDialectPlugin {
+pub(crate) struct GenericAcpHook;
+
+impl AcpDialectHook for GenericAcpHook {
     #[cfg(any(test, feature = "test-support"))]
     fn dialect(&self) -> AcpDialect {
         AcpDialect::Generic
+    }
+
+    fn session_policy(&self) -> ClientSessionPolicy {
+        acp_default_session_policy()
     }
 
     fn handle_custom_notification(
@@ -135,12 +67,16 @@ impl AcpDialectPlugin for GenericAcpDialectPlugin {
     }
 }
 
-struct OpenCodeDialectPlugin;
+pub(crate) struct OpenCodeAcpHook;
 
-impl AcpDialectPlugin for OpenCodeDialectPlugin {
+impl AcpDialectHook for OpenCodeAcpHook {
     #[cfg(any(test, feature = "test-support"))]
     fn dialect(&self) -> AcpDialect {
         AcpDialect::OpenCode
+    }
+
+    fn session_policy(&self) -> ClientSessionPolicy {
+        acp_default_session_policy()
     }
 
     fn initialize_meta(&self) -> Option<Map<String, Value>> {
@@ -162,7 +98,7 @@ impl AcpDialectPlugin for OpenCodeDialectPlugin {
     }
 }
 
-fn handle_child_update_notification(
+pub(crate) fn handle_child_update_notification(
     method: &str,
     params: &Value,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,

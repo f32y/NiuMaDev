@@ -25,18 +25,21 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::QuotaProbeOutcome;
 use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
 use nmd_agent_core::stdio_transport::{
     StdioIncoming, StdioLineTransport, WriteCancelOutcome, WriteCancelToken,
 };
+use nmd_agent_core::time::now_ms;
 use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
-use nmd_base::id::{ExternalChatId, SubagentId};
+use nmd_base::id::{ExternalChatId, ProviderId, SubagentId};
 use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown, is_thought_level_option_id,
 };
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
+use nmd_protocol::quota::ProviderQuotaSource;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -55,6 +58,9 @@ use crate::claude::normalize::{
     claude_models_to_discovered, is_valid_effort_level, map_ui_mode_to_claude,
     merge_claude_commands, parse_claude_context_composition, parse_commands_list,
     parse_commands_list_with_kind, parse_discovered_models,
+};
+use crate::claude::quota::{
+    ScopedLimitNameCache, normalize_claude_usage_response, update_scoped_limit_name_cache,
 };
 use crate::claude::subagent_tracker::{
     ChildStreamState, ClaudeSubagentTracker, is_provisional_subagent_id,
@@ -115,6 +121,8 @@ struct ClaudeClientCore {
     known_commands: Vec<SlashCommand>,
     account: Option<Value>,
     telemetry: Option<ProviderTelemetryHandle>,
+    provider_id: Option<ProviderId>,
+    scoped_limit_names: Option<ScopedLimitNameCache>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, ChatError>>>,
     incoming_control_cancels: PendingInteractionMap<String>,
     active_turn: ActiveTurnSlot<ClaudeTurnMeta>,
@@ -229,6 +237,32 @@ impl ClaudeClient {
             config_dir,
             env_overrides,
             telemetry,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn new_with_quota_state(
+        launch: ClaudeLaunchConfig,
+        telemetry: Option<ProviderTelemetryHandle>,
+        provider_id: ProviderId,
+        scoped_limit_names: ScopedLimitNameCache,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        let allow_bypass = launch.allow_bypass_permissions;
+        let extra_args = launch.extra_args.clone();
+        let config_dir = launch.config_dir.clone();
+        let env_overrides = launch.env_overrides.clone();
+        let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(ProcessClaudeConnector { launch });
+
+        Self::with_connector_and_env(
+            connector,
+            allow_bypass,
+            extra_args,
+            config_dir,
+            env_overrides,
+            telemetry,
+            Some(provider_id),
+            Some(scoped_limit_names),
         )
     }
 
@@ -245,9 +279,12 @@ impl ClaudeClient {
             None,
             BTreeMap::new(),
             None,
+            None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_connector_and_env(
         connector: Arc<dyn ClaudeStreamConnector>,
         allow_bypass_permissions: bool,
@@ -255,6 +292,8 @@ impl ClaudeClient {
         config_dir: Option<String>,
         env_overrides: BTreeMap<String, String>,
         telemetry: Option<ProviderTelemetryHandle>,
+        provider_id: Option<ProviderId>,
+        scoped_limit_names: Option<ScopedLimitNameCache>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
 
@@ -275,6 +314,8 @@ impl ClaudeClient {
             known_commands: Vec::new(),
             account: None,
             telemetry,
+            provider_id,
+            scoped_limit_names,
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: ActiveTurnSlot::new(),
@@ -1248,6 +1289,42 @@ impl AgentClient for ClaudeClient {
                     "Claude rename_session declined or unavailable"
                 );
             }
+        })
+    }
+
+    fn probe_live_quota(&self) -> BoxFuture<'_, Option<QuotaProbeOutcome>> {
+        Box::pin(async move {
+            let data = self.read_claude_usage().await.ok().flatten()?;
+
+            let (provider_id, scoped_cache) = {
+                let core = self.core.lock();
+
+                (
+                    core.provider_id
+                        .clone()
+                        .unwrap_or_else(|| ProviderId::from("claude")),
+                    core.scoped_limit_names.clone(),
+                )
+            };
+
+            let (snapshot, scoped) = normalize_claude_usage_response(
+                provider_id.clone(),
+                data.response.as_ref(),
+                data.account.as_ref(),
+                now_ms(),
+                ProviderQuotaSource::Sdk,
+            );
+
+            if let Some(cache) = scoped_cache {
+                update_scoped_limit_name_cache(
+                    &cache,
+                    &provider_id,
+                    data.response.is_some(),
+                    scoped,
+                );
+            }
+
+            Some(QuotaProbeOutcome { snapshot })
         })
     }
 

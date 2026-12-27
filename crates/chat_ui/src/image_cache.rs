@@ -7,6 +7,8 @@
 //! `Arc<RenderImage>` handles are queued and dropped via `cx.drop_image(...)` so Metal sprite
 //! atlas textures never leak.
 
+pub use nmd_base::path::is_previewable_image_path;
+
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -1094,31 +1096,6 @@ pub(crate) fn attach_image_context_menu<E: InteractiveElement>(
             );
         },
     )
-}
-
-/// Returns true when `raw_path` ends with a locally previewable image extension.
-pub fn is_previewable_image_path(raw_path: &str) -> bool {
-    let trimmed = strip_query_and_fragment(raw_path.trim());
-
-    !trimmed.is_empty()
-        && Path::new(trimmed)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png"
-                        | "jpg"
-                        | "jpeg"
-                        | "webp"
-                        | "gif"
-                        | "bmp"
-                        | "ico"
-                        | "tif"
-                        | "tiff"
-                        | "svg"
-                )
-            })
 }
 
 /// Resolves a local image path (relative or absolute) into a gallery item for preview.

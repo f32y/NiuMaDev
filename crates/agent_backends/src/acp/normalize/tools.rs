@@ -15,8 +15,10 @@ use nmd_agent_core::normalize_common::{normalize_text_diff_entry, truncate_chars
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
-use nmd_chat_core::{extract_focus_label_from_value, normalize_focus_label_text};
-use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
+use nmd_chat_core::{
+    extract_focus_label_from_value, extract_tool_input_summary, normalize_focus_label_text,
+};
+use nmd_protocol::chat::{McpToolTarget, ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -25,7 +27,8 @@ use super::{
     MAX_TOOL_OUTPUT_CHARS, TRUNCATED_OUTPUT_PREFIX, extract_content_block_text,
     extract_update_steps_input,
 };
-use crate::acp::subagent_dialects::extract_meta_subagent_delta;
+use crate::acp::presets::cognition::extract_meta_subagent_delta;
+use crate::shared::acp_transport::extract_previewable_image_locations;
 
 pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallType {
     raw.map(ToolCallType::parse).unwrap_or(ToolCallType::Other)
@@ -202,6 +205,14 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
     let status = normalize_tool_status(dto.status.as_deref());
     let locations = normalize_tool_locations(update.get("locations"));
 
+    let normalized_meta = build_acp_tool_normalized_meta(
+        update,
+        Some(name.as_str()),
+        Some(title.as_str()),
+        Some(tool_kind),
+        &locations,
+    );
+
     let mut events = vec![ClientEvent::main_transcript(
         TranscriptEvent::ToolCallStarted {
             tool_call_id: ToolCallId::from(tool_call_id),
@@ -211,7 +222,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
             status,
             locations: locations.clone(),
             input_text: input_text.clone(),
-            normalized: ToolCallNormalizedMeta::default(),
+            normalized: normalized_meta.clone(),
         },
     )];
 
@@ -237,7 +248,11 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
                 input_text,
                 output_text: extracted.output_text,
                 exit_code: extracted.exit_code,
-                ..ToolCallUpdateData::default()
+                input_summary: normalized_meta.input_summary,
+                local_image_paths: normalized_meta.local_image_paths,
+                mcp_target: normalized_meta.mcp_target,
+                is_internal_progress: normalized_meta.is_internal_progress,
+                focus_label: normalized_meta.focus_label,
             }),
         ));
     }
@@ -264,6 +279,16 @@ pub(super) fn normalize_tool_call_update(
     let (title, input_text) =
         resolve_acp_tool_title_and_input(update, name.as_deref(), dto.title.as_deref(), tool_kind);
 
+    let locations = normalize_tool_locations(update.get("locations"));
+
+    let normalized_meta = build_acp_tool_normalized_meta(
+        update,
+        name.as_deref(),
+        title.as_deref(),
+        tool_kind,
+        &locations,
+    );
+
     Some(ToolCallUpdateData {
         tool_call_id: ToolCallId::from(tool_call_id),
         name,
@@ -273,14 +298,64 @@ pub(super) fn normalize_tool_call_update(
             .status
             .as_deref()
             .map(|raw| normalize_tool_status(Some(raw))),
-        locations: normalize_tool_locations(update.get("locations")),
+        locations,
         diffs: extracted.diffs,
         images: extracted.images,
         input_text,
         output_text: extracted.output_text,
         exit_code: extracted.exit_code,
-        ..ToolCallUpdateData::default()
+        input_summary: normalized_meta.input_summary,
+        local_image_paths: normalized_meta.local_image_paths,
+        mcp_target: normalized_meta.mcp_target,
+        is_internal_progress: normalized_meta.is_internal_progress,
+        focus_label: normalized_meta.focus_label,
     })
+}
+
+fn build_acp_tool_normalized_meta(
+    update: &Map<String, Value>,
+    name: Option<&str>,
+    title: Option<&str>,
+    tool_kind: Option<ToolCallType>,
+    locations: &[ToolLocation],
+) -> ToolCallNormalizedMeta {
+    let is_update_focus = name.is_some_and(|n| n.eq_ignore_ascii_case("update_focus"));
+    let is_internal_progress =
+        is_update_focus || name.is_some_and(|n| n.eq_ignore_ascii_case("update_steps"));
+
+    let focus_label = if is_update_focus {
+        title.and_then(normalize_focus_label_text)
+    } else {
+        None
+    };
+
+    let mcp_target: Option<McpToolTarget> = extract_mcp_target_from_acp_fields(Some(update), None);
+
+    let is_image_reader = tool_kind == Some(ToolCallType::Read)
+        || name.is_some_and(|n| {
+            matches!(
+                n.to_ascii_lowercase().as_str(),
+                "view_image" | "read_image" | "read_file" | "read" | "view_file" | "read_media"
+            )
+        });
+
+    let local_image_paths = if is_image_reader {
+        extract_previewable_image_locations(locations).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let raw_input = update.get("rawInput").or_else(|| update.get("args"));
+    let input_summary =
+        extract_tool_input_summary(raw_input, tool_kind.unwrap_or(ToolCallType::Other));
+
+    ToolCallNormalizedMeta {
+        input_summary,
+        local_image_paths,
+        mcp_target,
+        is_internal_progress: is_internal_progress.then_some(true),
+        focus_label,
+    }
 }
 
 pub(super) fn is_generic_acp_command_title(title: &str) -> bool {

@@ -213,6 +213,33 @@ pub fn local_path_to_file_uri(path: &str) -> String {
     }
 }
 
+/// Returns true when `raw_path` ends with a locally previewable image extension, ignoring any
+/// trailing `?query` or `#fragment`.
+pub fn is_previewable_image_path(raw_path: &str) -> bool {
+    let trimmed = raw_path.trim();
+    let without_suffix = &trimmed[..trimmed.find(['?', '#']).unwrap_or(trimmed.len())];
+
+    !without_suffix.is_empty()
+        && Path::new(without_suffix)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "webp"
+                        | "gif"
+                        | "bmp"
+                        | "ico"
+                        | "tif"
+                        | "tiff"
+                        | "svg"
+                )
+            })
+}
+
 /// Returns the workspace-relative forward-slash path when `path` resides inside `workspace_root`,
 /// normalizing `file://` URIs, Windows verbatim and `/C:/...` prefixes, separators, and drive case.
 pub fn relative_path_within_root(path: &str, workspace_root: &str) -> Option<String> {

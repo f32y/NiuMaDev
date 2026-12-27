@@ -17,7 +17,10 @@ use nmd_protocol::chat::{NoticeLevel, NoticeType, ToolCallStatus};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto};
+use super::{
+    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto,
+    build_session_log_tool_meta,
+};
 use crate::claude::normalize::{extract_claude_tool_output, is_claude_subagent_tool_name};
 
 /// Selects between main external session transcripts and sidechain subagent transcripts.
@@ -505,13 +508,28 @@ fn decode_claude_assistant(
                     state.tool_names_by_id.insert(call_id.clone(), name.clone());
                 }
 
+                let title = format_claude_tool_title(&name, input);
+                let tool_type = classify_claude_tool_kind(&name);
+                let locations = extract_claude_tool_locations(input);
+                let input_text = extract_claude_tool_input_text(&name, input);
+
+                let normalized = build_session_log_tool_meta(
+                    &name,
+                    &title,
+                    tool_type,
+                    &locations,
+                    input,
+                    input_text.as_deref(),
+                );
+
                 out.push(LogRecord::ToolCall {
                     channel: LogChannel::Primary,
                     call_id,
-                    title: format_claude_tool_title(&name, input),
-                    tool_type: classify_claude_tool_kind(&name),
-                    locations: extract_claude_tool_locations(input),
-                    input_text: extract_claude_tool_input_text(&name, input),
+                    title,
+                    tool_type,
+                    locations,
+                    input_text,
+                    normalized,
                     name,
                     timestamp_ms,
                 });

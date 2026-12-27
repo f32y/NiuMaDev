@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::MAX_RAW_INPUT_PREVIEW_CHARS;
 use super::tools::normalize_tool_kind;
-use crate::acp::subagent_dialects::extract_meta_subagent_id;
+use crate::acp::presets::cognition::extract_meta_subagent_id;
 
 pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> PermissionPrompt {
     let raw_tool = serde_json::to_value(&request.tool_call).unwrap_or(Value::Null);

@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_core::agent_client::{BoxFuture, ClientEvent, LoadedSubagentHistory, SubagentDelta};
+use nmd_agent_core::agent_client::{
+    BoxFuture, ClientEvent, ClientSessionPolicy, LoadedSubagentHistory, SubagentDelta,
+    TranscriptEvent,
+};
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
-use nmd_protocol::provider::ProviderType;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -20,6 +22,7 @@ use tokio::time::sleep;
 use super::background_tasks::{
     AntigravityBackgroundTaskObserver, read_antigravity_session_notification_texts,
 };
+use super::descriptor::antigravity_capabilities;
 use super::subagent_loader::{
     AntigravitySubagentObserver, discover_antigravity_brain_subagent_ids,
     discover_antigravity_brain_subagents, load_antigravity_subagent_history,
@@ -27,7 +30,7 @@ use super::subagent_loader::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::acp::dialect::AcpDialect;
-use crate::acp::dialect::{AcpDialectPlugin, DialectUpdateOutcome};
+use crate::shared::acp_transport::{AcpDialectHook, AcpHookUpdateOutcome};
 
 const ANTIGRAVITY_TITLE_POLL_DELAYS_MS: &[u64] = &[2_000, 3_000];
 
@@ -56,13 +59,19 @@ impl Drop for BrainScanGuard {
 
 pub(crate) struct AntigravityDialectPlugin {
     roots: Arc<[PathBuf]>,
+    session_policy: ClientSessionPolicy,
     state: Arc<Mutex<AntigravityDialectState>>,
 }
 
 impl AntigravityDialectPlugin {
-    pub(crate) fn new(env_overrides: &BTreeMap<String, String>) -> Self {
+    pub(crate) fn new(
+        env_overrides: &BTreeMap<String, String>,
+        session_policy: Option<ClientSessionPolicy>,
+    ) -> Self {
         Self {
             roots: Arc::from(resolve_antigravity_roots(env_overrides)),
+            session_policy: session_policy
+                .unwrap_or_else(|| antigravity_capabilities().default_session_policy),
             state: Arc::new(Mutex::new(AntigravityDialectState::default())),
         }
     }
@@ -181,14 +190,14 @@ impl AntigravityDialectPlugin {
     }
 }
 
-impl AcpDialectPlugin for AntigravityDialectPlugin {
+impl AcpDialectHook for AntigravityDialectPlugin {
     #[cfg(any(test, feature = "test-support"))]
     fn dialect(&self) -> AcpDialect {
         AcpDialect::Antigravity
     }
 
-    fn provider_type(&self) -> ProviderType {
-        ProviderType::Antigravity
+    fn session_policy(&self) -> ClientSessionPolicy {
+        self.session_policy
     }
 
     fn reset_for_session(&self, session_id: &str, capture_baseline: bool) -> BoxFuture<'_, ()> {
@@ -230,15 +239,35 @@ impl AcpDialectPlugin for AntigravityDialectPlugin {
     fn observe_session_update(
         &self,
         update: &Map<String, Value>,
-        normalized: &[ClientEvent],
+        normalized: &mut [ClientEvent],
         replaying: bool,
-    ) -> DialectUpdateOutcome {
+    ) -> AcpHookUpdateOutcome {
         let mut state = self.state.lock();
 
-        let (before, after) = state
+        let (before, mut after) = state
             .background_observer
             .observe_session_update(update, normalized, replaying);
         let observed = state.subagent_observer.observe_session_update(update);
+
+        if !replaying {
+            for event in normalized.iter() {
+                let focus = match event {
+                    ClientEvent::Transcript {
+                        event: TranscriptEvent::ToolCallStarted { normalized, .. },
+                        ..
+                    } => normalized.focus_label.clone(),
+                    ClientEvent::Transcript {
+                        event: TranscriptEvent::ToolCallUpdated(data),
+                        ..
+                    } => data.focus_label.clone(),
+                    _ => None,
+                };
+
+                if let Some(label) = focus {
+                    after.push(ClientEvent::TurnFocusUpdated { label: Some(label) });
+                }
+            }
+        }
 
         for event in &observed.events {
             if let ClientEvent::SubagentUpserted(delta) = event {
@@ -254,11 +283,11 @@ impl AcpDialectPlugin for AntigravityDialectPlugin {
             state.had_live_subagent_activity = true;
         }
 
-        DialectUpdateOutcome {
+        AcpHookUpdateOutcome {
             before,
             after,
             subagent_events: observed.events,
-            should_scan_brain: observed.should_scan_brain,
+            should_trigger_background_scan: observed.should_scan_brain,
         }
     }
 

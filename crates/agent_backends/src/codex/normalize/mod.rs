@@ -28,12 +28,15 @@ use nmd_agent_core::normalize_common::{
     contains_any_ascii_ci, normalize_plan_steps, truncate_chars, truncate_single_line,
 };
 use nmd_base::id::ToolCallId;
+use nmd_chat_core::{extract_tool_input_summary, summarize_tool_input_text};
 use nmd_protocol::chat::{
-    ContextUsage, ContextUsageScope, PlanStep, ScopedTokenUsage, TokenUsageBreakdown,
-    ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
+    ContextUsage, ContextUsageScope, McpToolTarget, PlanStep, ScopedTokenUsage,
+    TokenUsageBreakdown, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType, ToolLocation,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+use crate::shared::acp_transport::extract_previewable_image_locations;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
@@ -267,6 +270,9 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 truncate_single_line(command.unwrap_or("shell command"), 80)
             );
 
+            let input_summary =
+                command.and_then(|cmd| summarize_tool_input_text(cmd, ToolCallType::Execute));
+
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "commandExecution".to_string(),
@@ -275,7 +281,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
-                normalized: ToolCallNormalizedMeta::default(),
+                normalized: ToolCallNormalizedMeta::default().with_input_summary(input_summary),
             })
         }
         "fileChange" => {
@@ -308,6 +314,10 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 formatted.title
             };
 
+            let mcp_target = McpToolTarget::new(server, Some(tool.to_string()));
+            let input_summary =
+                extract_tool_input_summary(item.get("arguments"), ToolCallType::Other);
+
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: qualified,
@@ -316,7 +326,9 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: formatted.input_text,
-                normalized: ToolCallNormalizedMeta::default(),
+                normalized: ToolCallNormalizedMeta::default()
+                    .with_input_summary(input_summary)
+                    .with_mcp_target(mcp_target),
             })
         }
         "webSearch" => {
@@ -328,6 +340,10 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 format!("Search: {}", truncate_single_line(query, 80))
             };
 
+            let input_summary = (!query.is_empty())
+                .then(|| summarize_tool_input_text(query, ToolCallType::Fetch))
+                .flatten();
+
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "webSearch".to_string(),
@@ -336,11 +352,23 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: None,
-                normalized: ToolCallNormalizedMeta::default(),
+                normalized: ToolCallNormalizedMeta::default().with_input_summary(input_summary),
             })
         }
         "imageView" => {
             let path = dto.path.as_deref().unwrap_or("");
+
+            let locations = if path.is_empty() {
+                Vec::new()
+            } else {
+                vec![ToolLocation {
+                    path: path.to_string(),
+                    line: None,
+                }]
+            };
+
+            let local_image_paths =
+                extract_previewable_image_locations(&locations).unwrap_or_default();
 
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
@@ -348,16 +376,10 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 title: format!("View {path}"),
                 tool_kind: ToolCallType::Read,
                 status: ToolCallStatus::InProgress,
-                locations: if path.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![ToolLocation {
-                        path: path.to_string(),
-                        line: None,
-                    }]
-                },
+                locations,
                 input_text: None,
-                normalized: ToolCallNormalizedMeta::default(),
+                normalized: ToolCallNormalizedMeta::default()
+                    .with_local_image_paths(local_image_paths),
             })
         }
         _ => None,
@@ -423,6 +445,8 @@ pub fn normalize_codex_item_completed_event(
                     .and_then(|res| res.get("content")),
             );
 
+            let mcp_target = McpToolTarget::new(server, Some(tool.to_string()));
+
             Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(qualified),
@@ -435,6 +459,7 @@ pub fn normalize_codex_item_completed_event(
                 input_text: formatted.input_text,
                 output_text,
                 exit_code: None,
+                mcp_target,
                 ..ToolCallUpdateData::default()
             }))
         }
@@ -476,6 +501,9 @@ pub fn normalize_codex_item_completed_event(
                 })
                 .unwrap_or_default();
 
+            let local_image_paths =
+                extract_previewable_image_locations(&locations).unwrap_or_default();
+
             Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(item_type),
@@ -488,6 +516,7 @@ pub fn normalize_codex_item_completed_event(
                 input_text: None,
                 output_text: None,
                 exit_code: None,
+                local_image_paths,
                 ..ToolCallUpdateData::default()
             }))
         }

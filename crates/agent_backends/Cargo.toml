@@ -17,7 +17,9 @@ test-support = ["nmd_agent_core/test-support"]
 
 [dependencies]
 agent-client-protocol.workspace = true
+base64.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 futures.workspace = true
 gpui_tokio.workspace = true
 hex.workspace = true
@@ -31,15 +33,18 @@ nmd_protocol.workspace = true
 nmd_storage.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+nmd_storage = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

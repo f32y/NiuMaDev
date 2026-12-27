@@ -355,9 +355,8 @@ pub fn ensure_npx_yes_arg(args: &[String]) -> Vec<String> {
     out
 }
 
-/// Parses a DSH command string (such as `npx @deepseek-ai/dsh@0.2.2-rc.5`, `dsh`, or a script
-/// path) into executable plus leading arguments while preserving unquoted paths with spaces.
-pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
+/// Pure string-only variant of [`parse_dsh_command_line`] performing zero filesystem I/O.
+pub fn parse_dsh_command_line_pure(raw_command: &str) -> ParsedDshCommandLine {
     let trimmed = raw_command.trim();
 
     if trimmed.is_empty() {
@@ -365,13 +364,6 @@ pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
             executable: String::new(),
             prefix_args: Vec::new(),
             is_npx: false,
-        };
-    }
-    if Path::new(trimmed).exists() {
-        return ParsedDshCommandLine {
-            executable: trimmed.to_string(),
-            prefix_args: Vec::new(),
-            is_npx: is_npx_executable_name(trimmed),
         };
     }
 
@@ -410,6 +402,22 @@ pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
         prefix_args: rest.to_vec(),
         is_npx: is_npx_executable_name(first),
     }
+}
+
+/// Parses a DSH command string (such as `npx @deepseek-ai/dsh@0.2.2-rc.5`, `dsh`, or a script
+/// path) into executable plus leading arguments while preserving unquoted paths with spaces.
+pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
+    let trimmed = raw_command.trim();
+
+    if !trimmed.is_empty() && Path::new(trimmed).exists() {
+        return ParsedDshCommandLine {
+            executable: trimmed.to_string(),
+            prefix_args: Vec::new(),
+            is_npx: is_npx_executable_name(trimmed),
+        };
+    }
+
+    parse_dsh_command_line_pure(trimmed)
 }
 
 fn parse_version_from_package_spec(spec: &str) -> Option<String> {

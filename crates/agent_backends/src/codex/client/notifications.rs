@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LiveRateLimitEvent, PermissionDecision, PromptOutcome, PromptStopReason,
-    QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
-    TurnCheckpointType, UrlDecision, emit_transcript_event, extract_inline_images_from_value,
-    normalize_chat_title,
+    ClientEvent, PermissionDecision, PromptOutcome, PromptStopReason, QuestionDecision,
+    SubagentDelta, ToolCallUpdateData, TranscriptEvent, TranscriptTarget, TurnCheckpointType,
+    UrlDecision, emit_transcript_event, extract_inline_images_from_value, normalize_chat_title,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::bridge_cancellable_interaction;
@@ -35,6 +34,7 @@ use crate::codex::normalize::{
     normalize_codex_plan_steps, normalize_codex_server_request, parse_codex_async_question_message,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
+use crate::codex::quota::normalize_codex_live_quota_update;
 use crate::codex::title::CodexTitleGenerator;
 
 #[derive(Default, Deserialize)]
@@ -537,14 +537,16 @@ pub(super) fn handle_notification(
 
     match method {
         "account/rateLimits/updated" => {
-            if let Some(rate_limits) = params.get("rateLimits").cloned()
+            if let Some(rate_limits) = params.get("rateLimits")
                 && let Some(telemetry) = state.lock().telemetry.clone()
             {
                 let account = server.cached_account();
-                telemetry.record_live_rate_limit(LiveRateLimitEvent::Codex {
-                    rate_limits,
-                    account,
-                });
+
+                if let Some(update) =
+                    normalize_codex_live_quota_update(rate_limits, account.as_ref())
+                {
+                    telemetry.record_live_quota(update);
+                }
             }
         }
         "thread/compacted" => {

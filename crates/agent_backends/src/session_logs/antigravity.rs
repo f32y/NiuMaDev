@@ -245,10 +245,12 @@ fn decode_main_body(
         }
 
         for (call_id, name, args) in collect_tool_calls(record, true) {
+            let normalized_args = args.map(|val| normalize_ag_tool_args(&val));
+
             out.push(LogRecord::inferred_tool_call(
                 call_id,
                 name,
-                args.as_ref(),
+                normalized_args.as_ref(),
                 timestamp_ms,
             ));
         }

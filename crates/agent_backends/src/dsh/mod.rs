@@ -12,9 +12,15 @@ pub use transport::{
     exchange_dsh_launch_token, parse_http_url,
 };
 
+pub(crate) use harness::DshHarness;
+
 #[doc(hidden)]
 pub mod normalize;
 
 pub(crate) mod client;
+pub(crate) mod config;
+pub(crate) mod descriptor;
+pub(crate) mod harness;
 pub(crate) mod pool;
+pub(crate) mod probe;
 pub(crate) mod transport;

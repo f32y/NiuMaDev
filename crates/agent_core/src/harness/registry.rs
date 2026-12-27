@@ -202,11 +202,11 @@ impl HarnessRegistry {
     }
 
     /// Collects deduplicated extra Unix fallback `PATH` directories declared across all harnesses.
-    pub fn collect_extra_path_search_dirs(&self, home: &Path) -> Vec<PathBuf> {
+    pub fn collect_extra_path_search_dirs(&self, home: &Path, platform: &str) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
 
         for harness in &self.ordered {
-            for dir in harness.config_ops().extra_path_search_dirs(home) {
+            for dir in harness.config_ops().extra_path_search_dirs(home, platform) {
                 if !dirs.contains(&dir) {
                     dirs.push(dir);
                 }

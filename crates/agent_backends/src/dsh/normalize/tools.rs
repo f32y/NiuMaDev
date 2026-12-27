@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
+use nmd_agent_core::agent_client::{
+    InlineImageSource, ToolCallNormalizedMeta, extract_inline_image_from_block,
+};
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_u32, lossy_vec, non_empty_trimmed, parse_map_ref,
     parse_value_ref,
@@ -14,11 +16,13 @@ use nmd_agent_core::normalize_common::{
     classify_common_tool_name, normalize_text_diff_entry, truncate_single_line,
 };
 use nmd_base::format::collapse_whitespace;
+use nmd_chat_core::extract_tool_input_summary;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::MAX_TOOL_OUTPUT_CHARS;
+use crate::shared::acp_transport::extract_previewable_image_locations;
 
 #[derive(Clone, Debug)]
 pub struct ParsedDshToolCall {
@@ -28,6 +32,7 @@ pub struct ParsedDshToolCall {
     pub tool_type: ToolCallType,
     pub locations: Vec<ToolLocation>,
     pub input_text: Option<String>,
+    pub normalized: ToolCallNormalizedMeta,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +138,19 @@ pub fn normalize_dsh_tool_call(
     let args_val = args.as_ref().map(|obj| Value::Object(obj.clone()));
     let title = format_dsh_tool_title(name, &lower, tool_kind, args.as_ref(), raw_path);
     let input_text = extract_dsh_tool_input_text(name, &lower, args_val.as_ref());
+    let mcp_target = extract_mcp_target_from_tool_and_input(name, args_val.as_ref());
+
+    let local_image_paths = if tool_kind == ToolCallType::Read
+        || matches!(
+            lower.as_str(),
+            "read_image" | "view_image" | "read_file" | "read"
+        ) {
+        extract_previewable_image_locations(&locations).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let input_summary = extract_tool_input_summary(args_val.as_ref(), tool_kind);
 
     ParsedDshToolCall {
         call_id: call_id.to_string(),
@@ -141,6 +159,13 @@ pub fn normalize_dsh_tool_call(
         tool_type: tool_kind,
         locations,
         input_text,
+        normalized: ToolCallNormalizedMeta {
+            input_summary,
+            local_image_paths,
+            mcp_target,
+            is_internal_progress: None,
+            focus_label: None,
+        },
     }
 }
 

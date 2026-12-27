@@ -427,7 +427,7 @@ impl HarnessConfigOps for MockHarness {
         self.custom_api_spec
     }
 
-    fn extra_path_search_dirs(&self, _home: &Path) -> Vec<PathBuf> {
+    fn extra_path_search_dirs(&self, _home: &Path, _platform: &str) -> Vec<PathBuf> {
         self.extra_path_search_dirs.clone()
     }
 

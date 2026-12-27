@@ -17,6 +17,7 @@ use super::{
     CodexErrorFieldDto, CodexTokenUsagePayloadDto, MAX_RAW_INPUT_PREVIEW_CHARS,
     normalize_codex_item_completed_event, normalize_codex_item_started_event,
 };
+use crate::codex::config::decode_codex_async_question_replies;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -355,10 +356,16 @@ pub fn normalize_codex_thread_read_history(
                         let images = extract_inline_images_from_value(item.get("content"));
 
                         if !text.is_empty() || !images.is_empty() {
+                            let async_question_replies = if images.is_empty() {
+                                decode_codex_async_question_replies(&text)
+                            } else {
+                                None
+                            };
+
                             events.push(TranscriptEvent::UserMessage {
                                 text,
                                 images,
-                                async_question_replies: None,
+                                async_question_replies,
                                 created_at_ms: None,
                             });
                         }

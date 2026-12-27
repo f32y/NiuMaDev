@@ -15,7 +15,6 @@ use nmd_agent_core::agent_client::{
     PromptStopReason, PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
 use nmd_agent_core::auth_errors::is_common_auth_error;
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction};
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
@@ -32,7 +31,7 @@ use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::dialect::{
-    AcpDialect, AcpDialectPlugin, create_dialect_plugin, normalize_summary_only_acp_background_task,
+    AcpDialect, create_dialect_hook, normalize_summary_only_acp_background_task,
 };
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
@@ -41,6 +40,7 @@ use crate::acp::normalize::{
     normalize_elicitation_request, normalize_permission_request, normalize_session_setup_config,
     normalize_session_update_params,
 };
+use crate::shared::acp_transport::{AcpDialectHook, AcpTransportLaunch};
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 
@@ -102,13 +102,13 @@ struct AcpRuntimeState {
 
 struct ReplayResetGuard<'a> {
     shared: &'a Mutex<AcpSharedState>,
-    dialect: &'a dyn AcpDialectPlugin,
+    hook: &'a dyn AcpDialectHook,
 }
 
 impl Drop for ReplayResetGuard<'_> {
     fn drop(&mut self) {
         self.shared.lock().replaying = false;
-        self.dialect.on_replay_finished();
+        self.hook.on_replay_finished();
     }
 }
 
@@ -117,7 +117,7 @@ impl Drop for ReplayResetGuard<'_> {
 pub struct AcpClient {
     connection: ConnectionTo<Agent>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
-    dialect: Arc<dyn AcpDialectPlugin>,
+    hook: Arc<dyn AcpDialectHook>,
     client_identity: ClientIdentity,
     mcp_bridge_binary: Option<String>,
     shared: Arc<Mutex<AcpSharedState>>,
@@ -128,8 +128,25 @@ impl AcpClient {
     pub async fn spawn(
         config: AcpLaunchConfig,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
-        let env_overrides = config.env_overrides.clone();
+        let hook = create_dialect_hook(config.dialect, &config.env_overrides);
 
+        Self::spawn_with_hook(AcpTransportLaunch {
+            command: config.command,
+            args: config.args,
+            cwd: config.cwd,
+            env_overrides: config.env_overrides,
+            unset_env: config.unset_env,
+            client_identity: config.client_identity,
+            mcp_bridge_binary: config.mcp_bridge_binary,
+            debug_log_path: config.debug_log_path,
+            hook,
+        })
+        .await
+    }
+
+    pub(crate) async fn spawn_with_hook(
+        config: AcpTransportLaunch,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
         let spec = ProcessLaunchSpec::resolve_cli(
             &config.command,
             config.args,
@@ -141,18 +158,15 @@ impl AcpClient {
         .await;
         let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
 
-        let (client, events_rx) = Self::connect_streams_inner(
+        Self::connect_streams_inner(
             stdout,
             stdin,
-            config.dialect,
+            config.hook,
             config.client_identity,
             config.mcp_bridge_binary,
-            env_overrides,
             Some(process),
         )
-        .await?;
-
-        Ok((client, events_rx))
+        .await
     }
 
     /// Connects an `AcpClient` over arbitrary async byte streams (useful for tests or proxied transports).
@@ -167,13 +181,27 @@ impl AcpClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let hook = create_dialect_hook(dialect, &BTreeMap::new());
+        Self::connect_streams_with_hook(incoming, outgoing, hook, mcp_bridge_binary).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn connect_streams_with_hook<R, W>(
+        incoming: R,
+        outgoing: W,
+        hook: Arc<dyn AcpDialectHook>,
+        mcp_bridge_binary: Option<String>,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         Self::connect_streams_inner(
             incoming,
             outgoing,
-            dialect,
+            hook,
             ClientIdentity::default(),
             mcp_bridge_binary,
-            BTreeMap::new(),
             None,
         )
         .await
@@ -182,10 +210,9 @@ impl AcpClient {
     async fn connect_streams_inner<R, W>(
         incoming: R,
         outgoing: W,
-        dialect: AcpDialect,
+        hook: Arc<dyn AcpDialectHook>,
         client_identity: ClientIdentity,
         mcp_bridge_binary: Option<String>,
-        env_overrides: BTreeMap<String, String>,
         process: Option<ManagedProcess>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError>
     where
@@ -209,8 +236,7 @@ impl AcpClient {
         let elicit_shared = Arc::clone(&shared);
         let notif_shared = Arc::clone(&shared);
         let close_shared = Arc::clone(&shared);
-        let plugin = create_dialect_plugin(dialect, &env_overrides);
-        let notif_plugin = Arc::clone(&plugin);
+        let notif_hook = Arc::clone(&hook);
         let client_name = client_identity.name.clone();
 
         let driver_task = tokio::spawn(async move {
@@ -308,7 +334,7 @@ impl AcpClient {
                         let should_scan = handle_untyped_notification(
                             &notification.method,
                             &notification.params,
-                            notif_plugin.as_ref(),
+                            notif_hook.as_ref(),
                             &notif_shared,
                             &notif_tx,
                         );
@@ -316,7 +342,7 @@ impl AcpClient {
                         if should_scan
                             && let Some(sid) = notif_shared.lock().active_session_id.clone()
                         {
-                            notif_plugin.trigger_background_scan(sid, notif_tx.clone());
+                            notif_hook.trigger_background_scan(sid, notif_tx.clone());
                         }
 
                         Ok(())
@@ -355,7 +381,7 @@ impl AcpClient {
             Arc::new(Self {
                 connection,
                 events_tx: client_events_tx,
-                dialect: plugin,
+                hook,
                 client_identity,
                 mcp_bridge_binary,
                 shared,
@@ -372,12 +398,12 @@ impl AcpClient {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn dialect(&self) -> AcpDialect {
-        self.dialect.dialect()
+        self.hook.dialect()
     }
 
     async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
         self.shared.lock().reset_for_session(session_id);
-        self.dialect
+        self.hook
             .reset_for_session(session_id, capture_baseline)
             .await;
     }
@@ -511,7 +537,7 @@ impl AgentClient for AcpClient {
                     self.client_identity.version.clone(),
                 ));
 
-            if let Some(meta) = self.dialect.initialize_meta() {
+            if let Some(meta) = self.hook.initialize_meta() {
                 request = request.meta(meta);
             }
 
@@ -536,9 +562,7 @@ impl AgentClient for AcpClient {
                 supports_rewind_conversation: false,
                 supports_rewind_files: false,
                 steering_mode: Some(SteeringMode::CancelRestart),
-                session_policy: Some(
-                    driver_for_kind(self.dialect.provider_type()).default_session_policy(),
-                ),
+                session_policy: Some(self.hook.session_policy()),
             };
 
             {
@@ -602,7 +626,7 @@ impl AgentClient for AcpClient {
                     self.shared.lock().replaying = true;
                     let replay_guard = ReplayResetGuard {
                         shared: &self.shared,
-                        dialect: self.dialect.as_ref(),
+                        hook: self.hook.as_ref(),
                     };
 
                     let req = acp::LoadSessionRequest::new(
@@ -784,7 +808,7 @@ impl AgentClient for AcpClient {
             }
 
             let session_id = self.resolve_session_id(&external_chat_id);
-            self.dialect
+            self.hook
                 .on_prompt_finished(&session_id, &self.events_tx)
                 .await;
 
@@ -869,14 +893,14 @@ impl AgentClient for AcpClient {
         subagent_id: SubagentId,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, ChatError>> {
         let parent_session_id = self.resolve_session_id(&external_chat_id);
-        self.dialect
+        self.hook
             .load_subagent_history(parent_session_id, subagent_id)
     }
 
     fn poll_background_work(&self, external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let session_id = self.resolve_session_id(&external_chat_id);
-            self.dialect
+            self.hook
                 .poll_background_work(&session_id, &self.events_tx)
                 .await;
         })
@@ -899,7 +923,7 @@ impl AgentClient for AcpClient {
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.shared.lock().clear_on_close();
-            self.dialect.close();
+            self.hook.close();
 
             let process = {
                 let mut runtime = self.runtime.lock();
@@ -924,7 +948,7 @@ impl AgentClient for AcpClient {
 fn handle_untyped_notification(
     method: &str,
     params: &Value,
-    dialect: &dyn AcpDialectPlugin,
+    hook: &dyn AcpDialectHook,
     shared: &Mutex<AcpSharedState>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
@@ -942,7 +966,7 @@ fn handle_untyped_notification(
                 return false;
             }
 
-            let normalized = normalize_session_update_params(params);
+            let mut normalized = normalize_session_update_params(params);
 
             let is_replay = {
                 let mut state = shared.lock();
@@ -959,12 +983,12 @@ fn handle_untyped_notification(
                     title: Some(title), ..
                 } = event
                 {
-                    dialect.on_live_title_emitted(title);
+                    hook.on_live_title_emitted(title);
                 }
             }
 
             let outcome = if let Some(update) = params.get("update").and_then(Value::as_object) {
-                dialect.observe_session_update(update, &normalized, is_replay)
+                hook.observe_session_update(update, &mut normalized, is_replay)
             } else {
                 Default::default()
             };
@@ -985,7 +1009,7 @@ fn handle_untyped_notification(
                 let _ = events_tx.send(event);
             }
 
-            outcome.should_scan_brain
+            outcome.should_trigger_background_scan
         }
         "elicitation/complete" => {
             if let Some(elicitation_id) = params
@@ -1001,7 +1025,7 @@ fn handle_untyped_notification(
             false
         }
         _ => {
-            dialect.handle_custom_notification(method, params, events_tx);
+            hook.handle_custom_notification(method, params, events_tx);
             false
         }
     }
@@ -1042,8 +1066,8 @@ mod tests {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let shared = Mutex::new(AcpSharedState::default());
-        let generic_plugin = create_dialect_plugin(AcpDialect::Generic, &BTreeMap::new());
-        let opencode_plugin = create_dialect_plugin(AcpDialect::OpenCode, &BTreeMap::new());
+        let generic_plugin = create_dialect_hook(AcpDialect::Generic, &BTreeMap::new());
+        let opencode_plugin = create_dialect_hook(AcpDialect::OpenCode, &BTreeMap::new());
 
         handle_untyped_notification(
             "elicitation/complete",

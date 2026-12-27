@@ -304,7 +304,7 @@ mod tests {
         );
 
         assert_eq!(
-            registry.collect_extra_path_search_dirs(Path::new("/home/dev")),
+            registry.collect_extra_path_search_dirs(Path::new("/home/dev"), "macos"),
             vec![
                 PathBuf::from("/shared/bin"),
                 PathBuf::from("/alpha/bin"),

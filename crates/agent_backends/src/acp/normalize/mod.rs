@@ -26,8 +26,8 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::normalize_common::normalize_plan_steps;
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
-    ContextUsage, PlanStep, PlanStepStatus, SlashCommand,
+    ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigOptionPresentation,
+    ConfigSelectOption, ContextUsage, PlanStep, PlanStepStatus, SlashCommand,
 };
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
@@ -515,6 +515,25 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
                 }
             }
 
+            let presentation = if option_type == ChatConfigOptionType::Boolean
+                && id.eq_ignore_ascii_case("thinking")
+            {
+                Some(ConfigOptionPresentation {
+                    show_in_summary_pill: false,
+                    hide_summary_when_default: false,
+                })
+            } else if option_type == ChatConfigOptionType::Select
+                && (id.eq_ignore_ascii_case("service_tier")
+                    || id.eq_ignore_ascii_case("servicetier"))
+            {
+                Some(ConfigOptionPresentation {
+                    show_in_summary_pill: true,
+                    hide_summary_when_default: true,
+                })
+            } else {
+                None
+            };
+
             Some(ChatConfigOption {
                 id,
                 name,
@@ -524,7 +543,7 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
                 option_type,
                 current_value,
                 options: choices,
-                presentation: None,
+                presentation,
             })
         })
         .collect()

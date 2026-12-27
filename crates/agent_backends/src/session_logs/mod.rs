@@ -10,11 +10,16 @@ use nmd_agent_core::agent_client::{
     ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_agent_core::json_serde as js;
+use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::normalize_common::{
     extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title, truncate_chars,
 };
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_chat_core::{
+    extract_focus_label_from_value, extract_tool_input_summary, normalize_focus_label_text,
+    summarize_tool_input_text,
+};
 use nmd_protocol::chat::{
     AsyncQuestionAttachment, NoticeLevel, NoticeType, ToolCallStatus, ToolCallType, ToolDiff,
     ToolLocation,
@@ -24,6 +29,8 @@ use nmd_protocol::workspace::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::shared::acp_transport::extract_previewable_image_locations;
 
 const MAX_PREVIEW_MESSAGE_CHARS: usize = 4_000;
 
@@ -111,6 +118,7 @@ pub enum LogRecord {
         tool_type: ToolCallType,
         locations: Vec<ToolLocation>,
         input_text: Option<String>,
+        normalized: ToolCallNormalizedMeta,
         timestamp_ms: Option<u64>,
     },
     ToolResult(Box<LogToolResult>),
@@ -156,15 +164,33 @@ impl LogRecord {
         args: Option<&Value>,
         timestamp_ms: Option<u64>,
     ) -> Self {
-        let (tool_type, title) = infer_tool_kind_and_title(&name, args);
+        let (tool_type, mut title) = infer_tool_kind_and_title(&name, args);
+        let locations = extract_tool_locations(args);
+        let input_text = extract_tool_input_text(&name, args);
+
+        if name.eq_ignore_ascii_case("update_focus")
+            && let Some(label) = extract_focus_label_from_value(args)
+        {
+            title = label;
+        }
+
+        let normalized = build_session_log_tool_meta(
+            &name,
+            &title,
+            tool_type,
+            &locations,
+            args,
+            input_text.as_deref(),
+        );
 
         Self::ToolCall {
             channel: LogChannel::Primary,
             call_id,
             title,
             tool_type,
-            locations: extract_tool_locations(args),
-            input_text: extract_tool_input_text(&name, args),
+            locations,
+            input_text,
+            normalized,
             name,
             timestamp_ms,
         }
@@ -574,6 +600,7 @@ pub fn log_record_to_transcript_events(
             tool_type,
             locations,
             input_text,
+            normalized,
             timestamp_ms,
             ..
         } => {
@@ -586,7 +613,7 @@ pub fn log_record_to_transcript_events(
                     status: options.initial_tool_status,
                     locations,
                     input_text,
-                    normalized: ToolCallNormalizedMeta::default(),
+                    normalized,
                 },
                 timestamp_ms,
             ));
@@ -623,6 +650,71 @@ pub fn log_record_to_transcript_events(
             out.push((TranscriptEvent::Notice { level, message }, timestamp_ms));
         }
         _ => {}
+    }
+}
+
+pub(crate) fn build_session_log_tool_meta(
+    name: &str,
+    title: &str,
+    tool_type: ToolCallType,
+    locations: &[ToolLocation],
+    raw_input: Option<&Value>,
+    input_text: Option<&str>,
+) -> ToolCallNormalizedMeta {
+    let is_update_focus = name.eq_ignore_ascii_case("update_focus");
+    let is_internal_progress = is_update_focus || name.eq_ignore_ascii_case("update_steps");
+
+    let focus_label = if is_update_focus {
+        extract_focus_label_from_value(raw_input)
+            .or_else(|| normalize_focus_label_text(title))
+            .or_else(|| {
+                input_text.and_then(|raw| {
+                    serde_json::from_str::<Value>(raw)
+                        .ok()
+                        .and_then(|val| extract_focus_label_from_value(Some(&val)))
+                        .or_else(|| normalize_focus_label_text(raw))
+                })
+            })
+    } else {
+        None
+    };
+
+    let parsed_input = if raw_input.is_some() {
+        None
+    } else {
+        input_text.and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+    };
+
+    let effective_input = raw_input.or(parsed_input.as_ref());
+    let mcp_target = extract_mcp_target_from_tool_and_input(name, effective_input);
+
+    let is_image_reader = tool_type == ToolCallType::Read
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "view_image"
+                | "read_image"
+                | "read_file"
+                | "read"
+                | "view_file"
+                | "read_media"
+                | "imageview"
+        );
+
+    let local_image_paths = if is_image_reader {
+        extract_previewable_image_locations(locations).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let input_summary = extract_tool_input_summary(effective_input, tool_type)
+        .or_else(|| input_text.and_then(|raw| summarize_tool_input_text(raw, tool_type)));
+
+    ToolCallNormalizedMeta {
+        input_summary,
+        local_image_paths,
+        mcp_target,
+        is_internal_progress: is_internal_progress.then_some(true),
+        focus_label,
     }
 }
 
