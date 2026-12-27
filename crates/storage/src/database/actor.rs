@@ -934,7 +934,7 @@ mod tests {
             let counter = Arc::clone(&executed);
             db.write_coalesced(CoalesceKey::AppState("coalesce_counter"), move |tx| {
                 counter.fetch_add(1, Ordering::Relaxed);
-                tx.set_app_state_raw("coalesce_counter", &serde_json::json!(idx), idx)
+                tx.set_app_state_json("coalesce_counter", &serde_json::json!(idx), idx)
             });
         }
 
@@ -943,7 +943,7 @@ mod tests {
         for idx in 0..20_u64 {
             let key = CoalesceKey::ChatDraft(draft_chat.clone());
             db.write_coalesced(key, move |tx| {
-                tx.set_app_state_raw("draft_seq", &serde_json::json!(idx), idx)
+                tx.set_app_state_json("draft_seq", &serde_json::json!(idx), idx)
             });
         }
 

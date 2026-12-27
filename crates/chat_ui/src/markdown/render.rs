@@ -2561,7 +2561,7 @@ mod tests {
     ) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Dark);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
             clear_math_cache(cx);
         });
 

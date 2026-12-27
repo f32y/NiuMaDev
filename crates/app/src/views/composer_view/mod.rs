@@ -1539,7 +1539,7 @@ impl ComposerView {
             .update(cx, |picker, cx| picker.sync(model, extras, refreshing, cx));
     }
 
-    fn is_running(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         self.session.phase.can_cancel()
     }
 
@@ -1629,10 +1629,6 @@ impl ComposerView {
 
         self.model_picker
             .update(cx, |p, cx| p.toggle_open(window, cx))
-    }
-
-    pub fn is_running_turn(&self) -> bool {
-        self.is_running()
     }
 
     fn close_dropdown(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {

@@ -25,6 +25,7 @@ use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
+    sort_quota_windows,
 };
 use nmd_storage::provider::ProviderConfig;
 use parking_lot::RwLock;
@@ -34,9 +35,7 @@ use tokio::time::timeout;
 
 use super::client::send_ephemeral_control_request;
 use super::config::ClaudeConfigOps;
-use crate::shared::quota_helpers::{
-    clamp_used_percent, finalize_quota_windows, not_installed_quota_snapshot,
-};
+use crate::shared::quota_helpers::{clamp_used_percent, not_installed_quota_snapshot};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
 const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
@@ -557,7 +556,7 @@ pub(crate) fn normalize_claude_usage_response(
         .spend
         .and_then(RawSpend::into_extra_usage)
         .or_else(|| rate_limits.extra_usage.map(RawExtraUsage::into_extra_usage));
-    finalize_quota_windows(&mut windows);
+    sort_quota_windows(&mut windows);
     let has_data = !windows.is_empty()
         || extra_usage
             .as_ref()

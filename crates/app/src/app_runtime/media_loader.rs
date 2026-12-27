@@ -8,10 +8,11 @@ use std::{fs, result};
 use anyhow::Result;
 use gpui::App;
 use gpui_tokio::Tokio;
+use nmd_base::path::is_network_or_device_path;
 use nmd_chat_ui::{
     HtmlDocumentLoader, ImageByteLoader, ImageSourceRef, LoadedImageBytes,
     MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, detect_media_type_from_bytes_and_path,
-    is_blocked_network_or_device_path, local_file_stamp_from_metadata,
+    local_file_stamp_from_metadata,
 };
 use nmd_platform::path::expand_leading_tilde;
 use nmd_protocol::chat::BlobRef;
@@ -48,7 +49,7 @@ impl AppRuntime {
                 })
             }
             ImageSourceRef::LocalFile { path } => {
-                if is_blocked_network_or_device_path(path.as_ref()) {
+                if is_network_or_device_path(path.as_ref()) {
                     return Err("Network or device image paths are not allowed".to_string());
                 }
                 read_local_image_file(&expand_leading_tilde(path.as_ref()))
@@ -205,7 +206,7 @@ pub(super) fn fetch_remote_image_bytes(
 
 /// Reads a bounded local image file off the UI thread for `nmd_chat_ui::ImageByteLoader`.
 pub(super) fn read_local_image_file(path: &Path) -> result::Result<LoadedImageBytes, String> {
-    if path.to_str().is_some_and(is_blocked_network_or_device_path) {
+    if path.to_str().is_some_and(is_network_or_device_path) {
         return Err("Network or device image paths are not allowed".to_string());
     }
 

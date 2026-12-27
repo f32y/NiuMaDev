@@ -59,7 +59,7 @@ async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut
             let ws_view = main_view.workspace_view().read(cx);
 
             let chat_renders = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat view")
                 .read(cx)
                 .render_count();
@@ -85,7 +85,7 @@ async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut
             let ws_view = main_view.workspace_view().read(cx);
 
             let chat_renders = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat view")
                 .read(cx)
                 .render_count();
@@ -767,7 +767,7 @@ async fn find_in_chat_shortcut_does_not_intercept_terminal_focus(cx: &mut TestAp
             let ws_view = v.workspace_view().read(cx);
 
             (
-                ws_view.active_chat_view().expect("active chat view"),
+                ws_view.active_chat_pane().expect("active chat view"),
                 ws_view.composer_focus_handle(cx),
                 terminal_pane.read(cx).focus_handle(cx),
             )

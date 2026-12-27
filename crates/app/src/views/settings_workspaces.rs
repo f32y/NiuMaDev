@@ -71,7 +71,9 @@ impl WorkspacesSettingsPanel {
 
         let rename_sub = cx.subscribe(&rename_input, |this, _input, event, cx| match event {
             TextInputEvent::Submit(_) => this.commit_rename(cx),
-            TextInputEvent::Escape => this.cancel_rename(cx),
+            TextInputEvent::Escape => {
+                let _ = this.dismiss_active_submodal(cx);
+            }
             TextInputEvent::Changed(_) => {}
         });
 
@@ -205,10 +207,6 @@ impl WorkspacesSettingsPanel {
         let focus_handle = self.rename_input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
         cx.notify();
-    }
-
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
-        self.dismiss_active_submodal(cx);
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
@@ -432,7 +430,7 @@ impl WorkspacesSettingsPanel {
                         .size(UiSize::Sm)
                         .ghost()
                         .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.cancel_rename(cx);
+                            this.dismiss_active_submodal(cx);
                         })),
                 )
                 .into_any_element()

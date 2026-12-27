@@ -31,7 +31,7 @@ pub use self::legacy_compat::{
 };
 pub use self::preview::{
     OUTLINE_PREVIEW_MAX_CHARS, build_conversation_outline_entries, format_assistant_reply_preview,
-    format_user_message_preview, format_user_message_preview_with_replies, truncate_preview_text,
+    format_user_message_preview, format_user_message_preview_with_replies,
 };
 pub use self::question_form::{
     OTHER_OPTION_SENTINEL, QuestionFieldError, QuestionFieldInput, QuestionFieldValidationResult,

@@ -1,7 +1,7 @@
 pub use self::actor::{CoalesceKey, Database};
 pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_HISTORY_RETENTION};
 pub use self::recap::RecapBackfillProgress;
-pub use self::workspaces::{TemporaryWorkspacePurge, normalize_workspace_path_key};
+pub use self::workspaces::TemporaryWorkspacePurge;
 
 pub(crate) use self::query_helpers::RowCursor;
 pub(crate) use self::remote::{RemoteHostConfigPayload, StoredWtCertPayload};

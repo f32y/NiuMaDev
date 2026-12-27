@@ -23,14 +23,14 @@ use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowType,
+    ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowType, sort_quota_windows,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::config::AntigravityConfigOps;
 use crate::shared::quota_helpers::{
-    finalize_quota_windows, not_installed_quota_snapshot, remaining_fraction_to_used_percent,
+    not_installed_quota_snapshot, remaining_fraction_to_used_percent,
 };
 
 const ANTIGRAVITY_PRINT_TIMEOUT_SECONDS: u64 = 20;
@@ -421,7 +421,7 @@ pub(crate) fn normalize_antigravity_usage_response(
         }
     }
 
-    finalize_quota_windows(&mut windows);
+    sort_quota_windows(&mut windows);
 
     if windows.is_empty() {
         let reason = if is_common_auth_error(&detail) {

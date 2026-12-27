@@ -11,9 +11,9 @@ use nmd_agent_core::mcp_approvals::{
     MCP_WRAPPER_TOOLS, extract_mcp_input_summary_and_text, extract_mcp_server_and_tool_from_object,
     extract_shell_command_input, format_mcp_tool_display, parse_mcp_tool_name,
 };
-use nmd_agent_core::normalize_common::{normalize_text_diff_entry, truncate_chars};
+use nmd_agent_core::normalize_common::normalize_text_diff_entry;
 use nmd_agent_core::utils::extract_str_any;
-use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
+use nmd_base::format::{collapse_whitespace, truncate_chars_bounded, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::{
@@ -647,7 +647,10 @@ pub(super) fn extract_tool_output(
     let output_text = if parts.is_empty() {
         None
     } else {
-        Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS))
+        Some(truncate_chars_plain(
+            &parts.join("\n"),
+            MAX_TOOL_OUTPUT_CHARS,
+        ))
     };
 
     ExtractedToolOutput {

@@ -20,9 +20,10 @@ use nmd_agent_core::normalize_common::{
     encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
     extract_tool_locations_from_object, iter_enabled_mcp_servers, mcp_transport_to_json_object,
     normalize_plan_steps, options_from_presets, parse_labeled_question_options,
-    standard_permission_options, truncate_chars, truncate_single_line,
+    standard_permission_options,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
 use nmd_base::utils::normalize_supported_image_media_type as normalize_anthropic_image_media_type;
 use nmd_protocol::chat::{
@@ -100,7 +101,7 @@ pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> Strin
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|val| !val.is_empty())
-            .map(|val| format!("Bash: {}", truncate_single_line(val, 80)))
+            .map(|val| format!("Bash: {}", collapse_whitespace_truncated(val, 80)))
             .unwrap_or_else(|| tool_name.to_string()),
         "read" | "edit" | "write" | "multiedit" => obj
             .get("file_path")
@@ -504,7 +505,10 @@ pub fn extract_claude_tool_output(
             .collect();
 
         if !parts.is_empty() {
-            output_text = Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS));
+            output_text = Some(truncate_chars_plain(
+                &parts.join("\n"),
+                MAX_TOOL_OUTPUT_CHARS,
+            ));
         }
     }
 
@@ -788,7 +792,7 @@ pub fn build_claude_permission_prompt(
     } else {
         let formatted = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
         let trimmed = formatted.trim();
-        (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
+        (!trimmed.is_empty()).then(|| truncate_chars_plain(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
     };
 
     let mcp_target = extract_mcp_target_from_tool_and_input(tool_name, Some(input));
@@ -1128,7 +1132,7 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
     match content {
         Some(Value::String(text)) => {
             let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_TOOL_OUTPUT_CHARS))
+            (!trimmed.is_empty()).then(|| truncate_chars_plain(trimmed, MAX_TOOL_OUTPUT_CHARS))
         }
         Some(Value::Array(entries)) => {
             let mut parts = Vec::new();
@@ -1146,7 +1150,10 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
             if parts.is_empty() {
                 None
             } else {
-                Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS))
+                Some(truncate_chars_plain(
+                    &parts.join("\n"),
+                    MAX_TOOL_OUTPUT_CHARS,
+                ))
             }
         }
         _ => None,

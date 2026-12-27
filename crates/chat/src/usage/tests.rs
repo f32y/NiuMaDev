@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::utils::parse_embedded_json_object;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_MAX_RECENT_SESSIONS, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
     TokenUsageUnavailableReason,
@@ -16,7 +17,7 @@ use tokio::sync::Notify;
 
 use super::ccusage::{
     apply_ccusage_env, build_ccusage_args, compute_since_date, format_iso_date,
-    normalize_ccusage_response, parse_ccusage_json,
+    normalize_ccusage_response,
 };
 use super::service::{
     RefreshTokenUsageOptions, ResolvedTokenUsageContext, TokenUsageProbeBackend, TokenUsageService,
@@ -89,13 +90,14 @@ fn apply_env_sets_silent_npx_overrides() {
 #[test]
 fn parse_ccusage_json_skips_npx_banners_and_trailing_lines() {
     let noisy = "npm warn exec The following package was not found\n{\"daily\":[],\"totals\":{}}\n";
-    let parsed = parse_ccusage_json(noisy).expect("should extract embedded JSON object");
+    let parsed = parse_embedded_json_object(noisy).expect("should extract embedded JSON object");
     assert!(parsed.contains_key("daily"));
     let trailing_line = "some warning {not json}\n{\"daily\":[]}";
-    let parsed2 = parse_ccusage_json(trailing_line).expect("should scan JSON line from bottom");
+    let parsed2 =
+        parse_embedded_json_object(trailing_line).expect("should scan JSON line from bottom");
     assert!(parsed2.contains_key("daily"));
 
-    assert!(parse_ccusage_json("   \n  ").is_none());
+    assert!(parse_embedded_json_object("   \n  ").is_none());
 }
 
 #[test]

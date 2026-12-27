@@ -194,7 +194,7 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
         app_state::probe_platform_default_fonts_async(cx);
-        nmd_i18n::UiLocale::init(cx, detect_os_system_locale());
+        nmd_i18n::UiLocale::set(cx, detect_os_system_locale());
         app_state::sync_ui_labels(cx);
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);

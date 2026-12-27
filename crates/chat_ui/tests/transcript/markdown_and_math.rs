@@ -551,7 +551,7 @@ fn markdown_table_column_resize_persists_across_virtualized_scroll_and_single_co
         );
 
         items.push(assistant_item(
-            &format!("a-fill-{idx}"),
+            format!("a-fill-{idx}"),
             idx,
             &body,
             false,

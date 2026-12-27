@@ -360,19 +360,7 @@ impl SessionMetricsTracker {
         MetricsUpdate::EmitNow(Some(snapshot))
     }
 
-    pub fn record_model_text_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
-        self.record_token_delta(text, timestamp_ms)
-    }
-
-    pub fn record_thought_text_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
-        self.record_token_delta(text, timestamp_ms)
-    }
-
-    pub fn record_tool_input_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
-        self.record_token_delta(text, timestamp_ms)
-    }
-
-    fn record_token_delta(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
+    pub fn record_token_delta(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
         let Some(active) = self.active_turn.as_mut() else {
             return MetricsUpdate::None;
         };
@@ -923,7 +911,7 @@ mod tests {
         assert_eq!(start_snap.tokens_per_sec, None);
 
         // First text chunk arrives at +500ms -> immediate TTFT emission, no estimated tok/s.
-        let first = tracker.record_model_text_chunk("Hello world!!", 1_500);
+        let first = tracker.record_token_delta("Hello world!!", 1_500);
 
         let MetricsUpdate::EmitNow(Some(first_snap)) = first else {
             panic!("expected immediate first-token snapshot");
@@ -936,7 +924,7 @@ mod tests {
 
         // Subsequent streaming chunks do not emit estimated rates or trigger redraws.
         assert_eq!(
-            tracker.record_model_text_chunk(" more streaming text here", 2_000),
+            tracker.record_token_delta(" more streaming text here", 2_000),
             MetricsUpdate::None
         );
 
@@ -979,11 +967,11 @@ mod tests {
 
         // Second generation step lasts 1_000ms (22_500 -> 23_500).
         assert_eq!(
-            tracker.record_model_text_chunk("Final answer", 22_500),
+            tracker.record_token_delta("Final answer", 22_500),
             MetricsUpdate::None
         );
         assert_eq!(
-            tracker.record_model_text_chunk(" complete.", 23_500),
+            tracker.record_token_delta(" complete.", 23_500),
             MetricsUpdate::None
         );
 
@@ -1026,7 +1014,7 @@ mod tests {
 
         // Turn 1: Step 1 (1_000 input / 500 cached, 60 tok in 2_000ms) + Step 2 (2_000 input / 1_900 cached, 40 tok in 1_000ms).
         let _ = tracker.begin_turn(1, 0);
-        let _ = tracker.record_model_text_chunk("Step 1", 500);
+        let _ = tracker.record_token_delta("Step 1", 500);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1041,7 +1029,7 @@ mod tests {
         );
 
         // Tool runs 2_500..5_000, Step 2 starts streaming at 5_500 (500ms prefill TTFT excluded).
-        let _ = tracker.record_model_text_chunk("Step 2", 5_500);
+        let _ = tracker.record_token_delta("Step 2", 5_500);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1082,7 +1070,7 @@ mod tests {
         assert_eq!(turn2_start.generation_ms, Some(3_000));
 
         // Turn 2: 3_000 input / 3_000 cached, 200 tok in 2_000ms.
-        let _ = tracker.record_model_text_chunk("Turn 2", 10_400);
+        let _ = tracker.record_token_delta("Turn 2", 10_400);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1118,7 +1106,7 @@ mod tests {
         let restored = parse_cached_turn_metrics(&meta).expect("persisted metrics");
         let mut resumed = SessionMetricsTracker::new(Some(restored));
         let _ = resumed.begin_turn(3, 20_000);
-        let _ = resumed.record_model_text_chunk("Turn 3", 20_200);
+        let _ = resumed.record_token_delta("Turn 3", 20_200);
 
         let _ = resumed.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1150,7 +1138,7 @@ mod tests {
     fn error_turn_without_signal_restores_previous_settled_metrics_and_roundtrips_meta() {
         let mut tracker = SessionMetricsTracker::new(None);
         let _ = tracker.begin_turn(1, 100);
-        let _ = tracker.record_model_text_chunk("Hello world", 300);
+        let _ = tracker.record_token_delta("Hello world", 300);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1204,8 +1192,8 @@ mod tests {
 
         // content_block_start(tool_use) + input_json_delta stream from 1_000..6_000.
         let _ = tracker.record_tool_call_activity(1_000);
-        let _ = tracker.record_tool_input_chunk("{\"path\":\"a.rs\"}", 3_000);
-        let _ = tracker.record_tool_input_chunk("}", 6_000);
+        let _ = tracker.record_token_delta("{\"path\":\"a.rs\"}", 3_000);
+        let _ = tracker.record_token_delta("}", 6_000);
 
         // assistant message for msg_1 settles step 1 (decode_ms = 6_000 - 1_000 = 5_000ms).
         let _ = tracker.record_usage_sample(
@@ -1239,7 +1227,7 @@ mod tests {
             16_200,
         );
 
-        let _ = tracker.record_model_text_chunk("Saved.", 16_500);
+        let _ = tracker.record_token_delta("Saved.", 16_500);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1285,7 +1273,7 @@ mod tests {
     fn cumulative_output_tokens_accumulate_across_session_with_exact_deltas() {
         let mut tracker = SessionMetricsTracker::new(None);
         let _ = tracker.begin_turn(1, 1_000);
-        let _ = tracker.record_model_text_chunk("Turn one", 1_200);
+        let _ = tracker.record_token_delta("Turn one", 1_200);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1300,7 +1288,7 @@ mod tests {
         let _ = tracker.settle_turn(TurnOutcome::Completed, 2_200);
 
         let _ = tracker.begin_turn(2, 5_000);
-        let _ = tracker.record_model_text_chunk("Turn two", 5_200);
+        let _ = tracker.record_token_delta("Turn two", 5_200);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1330,9 +1318,9 @@ mod tests {
         let mut tracker = SessionMetricsTracker::new(None);
         let _ = tracker.begin_turn(4, 1_000);
         // First token arrives after 9.02s TTFT; decode spans 10_020..10_740 = 720ms.
-        let _ = tracker.record_thought_text_chunk("Short thought summary.", 10_020);
-        let _ = tracker.record_model_text_chunk("Concise answer to the follow-up.", 10_300);
-        let _ = tracker.record_model_text_chunk(" Done.", 10_740);
+        let _ = tracker.record_token_delta("Short thought summary.", 10_020);
+        let _ = tracker.record_token_delta("Concise answer to the follow-up.", 10_300);
+        let _ = tracker.record_token_delta(" Done.", 10_740);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1367,13 +1355,13 @@ mod tests {
         let thought_chunk = "abcd".repeat(20);
 
         for idx in 0..10u64 {
-            let _ = tracker.record_thought_text_chunk(&thought_chunk, 1_500 + idx * 250);
+            let _ = tracker.record_token_delta(&thought_chunk, 1_500 + idx * 250);
         }
 
         let reply_chunk = "abcd".repeat(25);
 
-        let _ = tracker.record_model_text_chunk(&reply_chunk, 4_000);
-        let _ = tracker.record_model_text_chunk(&reply_chunk, 4_500);
+        let _ = tracker.record_token_delta(&reply_chunk, 4_000);
+        let _ = tracker.record_token_delta(&reply_chunk, 4_500);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1415,7 +1403,7 @@ mod tests {
             MetricsUpdate::None
         );
 
-        let _ = tracker.record_model_text_chunk("Follow-up reply", 1_500);
+        let _ = tracker.record_token_delta("Follow-up reply", 1_500);
 
         let _ = tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1441,7 +1429,7 @@ mod tests {
         // without fabricating an estimated rate.
         let mut unkeyed_tracker = SessionMetricsTracker::new(None);
         let _ = unkeyed_tracker.begin_turn(8, 1_000);
-        let _ = unkeyed_tracker.record_model_text_chunk("Short resumed reply.", 1_500);
+        let _ = unkeyed_tracker.record_token_delta("Short resumed reply.", 1_500);
 
         let _ = unkeyed_tracker.record_usage_sample(
             &TurnUsageMetricsSample {
@@ -1465,7 +1453,7 @@ mod tests {
 
         // Next turn subtracts the anchored 4,500 baseline for exact delta.
         let _ = unkeyed_tracker.begin_turn(9, 5_000);
-        let _ = unkeyed_tracker.record_model_text_chunk("Next reply text.", 5_500);
+        let _ = unkeyed_tracker.record_token_delta("Next reply text.", 5_500);
 
         let _ = unkeyed_tracker.record_usage_sample(
             &TurnUsageMetricsSample {

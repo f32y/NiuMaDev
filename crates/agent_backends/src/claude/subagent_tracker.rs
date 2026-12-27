@@ -6,10 +6,10 @@ use nmd_agent_core::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, TranscriptEvent,
 };
 use nmd_agent_core::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
-use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::provider_env::get_env_value;
 use nmd_agent_core::time::parse_timestamp_ms;
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_from_lookup};
 use nmd_protocol::chat::SubagentStatus;
@@ -474,7 +474,7 @@ impl ClaudeSubagentTracker {
                 None,
                 summary_text
                     .or_else(|| extract_str_any(msg, &["result"]))
-                    .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS)),
+                    .map(|text| truncate_chars_plain(&text, MAX_RESULT_PREVIEW_CHARS)),
                 None,
             ),
             "task_progress" => (
@@ -486,7 +486,7 @@ impl ClaudeSubagentTracker {
                     .map(|summary| {
                         (
                             last_tool_name.unwrap_or_else(|| "tool".to_string()),
-                            truncate_chars(&summary, MAX_OPERATION_SUMMARY_CHARS),
+                            truncate_chars_plain(&summary, MAX_OPERATION_SUMMARY_CHARS),
                         )
                     }),
             ),
@@ -609,7 +609,7 @@ impl ClaudeSubagentTracker {
             base.with_background(true).with_can_stop(can_stop_bg)
         } else {
             let output_text = extract_subagent_result_text(content, tool_use_result)
-                .map(|text| truncate_chars(&text, MAX_RESULT_PREVIEW_CHARS));
+                .map(|text| truncate_chars_plain(&text, MAX_RESULT_PREVIEW_CHARS));
 
             if is_error {
                 base.settle(SubagentStatus::Failed, now)

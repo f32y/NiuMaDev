@@ -6,7 +6,6 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     Styled, div, px,
 };
-use nmd_base::url::is_safe_http_url as is_safe_base_http_url;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{UrlDecision, UrlPrompt};
 use nmd_ui::{ActiveTheme, Button, Disableable, IconName, StyledExt, UiSize, blend_hsla};
@@ -124,8 +123,4 @@ pub fn render_url_card(
         )
         .child(footer)
         .into_any_element()
-}
-
-pub fn is_safe_http_url(url: &str) -> bool {
-    is_safe_base_http_url(url)
 }

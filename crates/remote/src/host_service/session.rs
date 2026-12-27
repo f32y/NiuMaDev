@@ -24,9 +24,7 @@ use tracing::{debug, info, warn};
 use super::config::sanitize_device_name;
 use super::rpc::RpcSessionState;
 use super::{ConnectedClient, RemoteHostService, now_ms};
-use crate::ws_channel::{
-    ChannelInbound, EncryptedChannel, HostSocket, spawn_host_encrypted_channel,
-};
+use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
 
 impl RemoteHostService {
     pub(super) async fn handle_incoming_socket(
@@ -283,7 +281,7 @@ impl RemoteHostService {
             return;
         };
 
-        let (channel, mut rx) = spawn_host_encrypted_channel(sock, transport);
+        let (channel, mut rx) = spawn_encrypted_socket(sock, transport);
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let device_id = paired.device_id;
 

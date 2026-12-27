@@ -326,7 +326,7 @@ async fn send_encrypted_packets(
 }
 
 #[cfg(any(feature = "client", feature = "host"))]
-fn spawn_encrypted_socket(
+pub(crate) fn spawn_encrypted_socket(
     mut sock: RawTransportSocket,
     transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
@@ -489,15 +489,6 @@ pub fn spawn_encrypted_channel(
     transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
     spawn_encrypted_socket(RawTransportSocket::Ws(Box::new(ws)), transport)
-}
-
-/// Spawns encrypted reader/writer tasks over any handshaken host socket (WS or WebTransport).
-#[cfg(feature = "host")]
-pub fn spawn_host_encrypted_channel(
-    sock: HostSocket,
-    transport: NoiseTransport,
-) -> (EncryptedChannel, EncryptedChannelRx) {
-    spawn_encrypted_socket(sock, transport)
 }
 
 pub async fn send_ws_close(

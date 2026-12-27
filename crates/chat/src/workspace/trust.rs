@@ -78,7 +78,7 @@ pub fn should_pre_trust_workspace(
 /// Rejects filesystem roots, user home directories, and any ancestor of a home directory
 /// so agents inheriting folder trust down the tree cannot silently trust the whole machine.
 pub fn is_too_broad_to_pre_trust(folder_path: &str, home_paths: &[PathBuf]) -> bool {
-    let raw_key = normalize_comparison_key(folder_path);
+    let raw_key = normalize_path_for_compare(folder_path);
 
     if raw_key.is_empty() || is_filesystem_root(&raw_key) {
         return true;
@@ -94,12 +94,12 @@ pub fn is_too_broad_to_pre_trust(folder_path: &str, home_paths: &[PathBuf]) -> b
         }
 
         for form in collect_path_forms(&home_str) {
-            home_keys.insert(normalize_comparison_key(&form));
+            home_keys.insert(normalize_path_for_compare(&form));
         }
     }
 
     for form in collect_path_forms(folder_path) {
-        let key = normalize_comparison_key(&form);
+        let key = normalize_path_for_compare(&form);
 
         if key.is_empty() || is_filesystem_root(&key) {
             return true;
@@ -136,7 +136,7 @@ pub fn partition_workspace_trust_dirs(
             continue;
         }
 
-        let dedup_key = normalize_comparison_key(trimmed);
+        let dedup_key = normalize_path_for_compare(trimmed);
 
         if !seen.insert(dedup_key) {
             continue;
@@ -612,7 +612,7 @@ fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> 
     ];
 
     for path in candidates.into_iter().flatten() {
-        let key = normalize_comparison_key(&path.to_string_lossy());
+        let key = normalize_path_for_compare(&path.to_string_lossy());
         if seen.insert(key) {
             homes.push(path);
         }
@@ -655,7 +655,7 @@ fn should_probe_filesystem_path(raw_path: &str) -> bool {
     if is_unc_path(raw_path) {
         return false;
     }
-    let key = normalize_comparison_key(raw_path);
+    let key = normalize_path_for_compare(raw_path);
     !key.is_empty() && !key.starts_with("//") && !is_filesystem_root(&key)
 }
 
@@ -743,10 +743,6 @@ fn clean_posix_path(path: &Path) -> String {
     strip_windows_verbatim_prefix(&out.to_string_lossy()).replace('\\', "/")
 }
 
-fn normalize_comparison_key(raw: &str) -> String {
-    normalize_path_for_compare(raw)
-}
-
 fn is_filesystem_root(key: &str) -> bool {
     if key == "/" {
         return true;
@@ -805,6 +801,7 @@ mod path_normalization_tests {
         HarnessRegistry, HarnessWorkspaceIntegration, MockHarness, TrustWriteOutcome,
     };
     use nmd_base::id::WorkspaceId;
+    use nmd_platform::path::normalize_path_for_compare;
     use nmd_protocol::provider::ProviderType;
     use nmd_protocol::trust::{
         RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
@@ -815,8 +812,7 @@ mod path_normalization_tests {
 
     use super::{
         WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, collect_path_forms,
-        is_unc_path, normalize_comparison_key, prepare_workspace_pre_trust,
-        strip_windows_verbatim_prefix,
+        is_unc_path, prepare_workspace_pre_trust, strip_windows_verbatim_prefix,
     };
 
     struct SkippingWorkspace;
@@ -854,12 +850,12 @@ mod path_normalization_tests {
         assert!(!is_unc_path(r"C:\Projects\Demo"));
 
         assert_eq!(
-            normalize_comparison_key(r"\\?\C:\Projects\Demo"),
-            normalize_comparison_key(r"C:\Projects\Demo")
+            normalize_path_for_compare(r"\\?\C:\Projects\Demo"),
+            normalize_path_for_compare(r"C:\Projects\Demo")
         );
         assert_eq!(
-            normalize_comparison_key(r"\\?\UNC\fileserver\share\repo"),
-            normalize_comparison_key(r"\\fileserver\share\repo")
+            normalize_path_for_compare(r"\\?\UNC\fileserver\share\repo"),
+            normalize_path_for_compare(r"\\fileserver\share\repo")
         );
 
         let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");

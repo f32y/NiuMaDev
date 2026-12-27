@@ -7,10 +7,10 @@ use nmd_agent_core::json_serde::{lenient_opt_bool, lossy_vec, parse_map_ref, par
 use nmd_agent_core::normalize_common::{
     ParsedMcpElicitation, build_question_field, encode_mcp_elicitation_question_response,
     encode_mcp_elicitation_url_response, parse_labeled_question_options,
-    parse_mcp_elicitation_request, standard_permission_options, truncate_chars,
-    truncate_single_line,
+    parse_mcp_elicitation_request, standard_permission_options,
 };
 use nmd_agent_core::utils::extract_str_any;
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{build_async_question_prompt, parse_async_question_reply_message};
 use nmd_protocol::chat::{
@@ -208,15 +208,15 @@ pub fn normalize_codex_server_request(
                     .unwrap_or("Execute shell command");
 
                 (
-                    format!("Run {}", truncate_single_line(command, 80)),
+                    format!("Run {}", collapse_whitespace_truncated(command, 80)),
                     ToolCallType::Execute,
-                    Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
+                    Some(truncate_chars_plain(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
                 )
             } else {
                 let reason = dto.reason.as_deref().unwrap_or("Apply file edits");
 
                 (
-                    truncate_chars(reason, 80),
+                    truncate_chars_plain(reason, 80),
                     ToolCallType::Edit,
                     dto.grant_root,
                 )
@@ -267,12 +267,12 @@ pub fn normalize_codex_server_request(
             let prompt = PermissionPrompt {
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(item_id),
-                title: truncate_chars(reason, 80),
+                title: truncate_chars_plain(reason, 80),
                 tool_type: ToolCallType::Other,
                 is_question: false,
                 raw_input_preview: serde_json::to_string_pretty(&requested_permissions)
                     .ok()
-                    .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS)),
+                    .map(|val| truncate_chars_plain(&val, MAX_RAW_INPUT_PREVIEW_CHARS)),
                 options: standard_permission_options(
                     ("allow_turn", "Allow for turn"),
                     Some(("allow_session", "Allow for session")),
@@ -428,14 +428,6 @@ fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedSe
     }
 }
 
-/// Builds an async `QuestionPrompt` associated with a Codex `agentMessage` item ID.
-pub fn build_codex_async_question_prompt(
-    message_id: &str,
-    questions: Vec<QuestionField>,
-) -> QuestionPrompt {
-    build_async_question_prompt(message_id, questions)
-}
-
 /// Extracts `(message_id, text, QuestionPrompt)` from a Codex `agentMessage` item with
 /// `delivery: "async"` and non-empty `questions`.
 pub fn parse_codex_async_question_message(
@@ -451,7 +443,7 @@ pub fn parse_codex_async_question_message(
     let fields = parse_codex_async_question_fields(raw_questions)?;
     let text = extract_str_any(item, &["text"])
         .unwrap_or_else(|| format_codex_async_question_fields_text(&fields));
-    let prompt = build_codex_async_question_prompt(&message_id, fields);
+    let prompt = build_async_question_prompt(&message_id, fields);
     Some((message_id, text, prompt))
 }
 

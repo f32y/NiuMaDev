@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_core::agent_client::ClientEvent;
+use nmd_agent_core::agent_client::{ClientEvent, provisional_title_from_prompt};
 use nmd_agent_core::title_coordinator::TitleGenerationCoordinator;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -109,7 +109,7 @@ impl CodexTitleGenerator {
         model: Option<String>,
         prompt: String,
     ) {
-        let Some(provisional_title) = TitleGenerationCoordinator::provisional_title(&prompt) else {
+        let Some(provisional_title) = provisional_title_from_prompt(&prompt) else {
             return;
         };
 

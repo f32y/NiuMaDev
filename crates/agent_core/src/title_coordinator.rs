@@ -3,7 +3,7 @@
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::agent_client::{normalize_chat_title, provisional_title_from_prompt};
+use crate::agent_client::normalize_chat_title;
 
 /// Ticket returned when a title generation or reconciliation run starts under a monotonic epoch.
 pub struct TitleGenerationTicket {
@@ -26,12 +26,6 @@ pub struct TitleGenerationCoordinator {
 impl TitleGenerationCoordinator {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Derives a normalized provisional fallback title from `raw_prompt`, returning `None` when
-    /// the prompt is empty or unsuitable for automatic naming.
-    pub fn provisional_title(raw_prompt: &str) -> Option<String> {
-        provisional_title_from_prompt(raw_prompt)
     }
 
     /// Normalizes a generated title candidate or falls back to `provisional` when absent or empty.
@@ -180,6 +174,7 @@ impl TitleGenerationCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_client::provisional_title_from_prompt;
 
     #[test]
     fn cancel_on_rename_invalidates_in_flight_epoch_and_notifies_waiter() {
@@ -226,7 +221,7 @@ mod tests {
 
     #[test]
     fn resolves_generated_title_or_provisional_fallback() {
-        let fallback = TitleGenerationCoordinator::provisional_title("  Fix login flow  ");
+        let fallback = provisional_title_from_prompt("  Fix login flow  ");
         assert_eq!(fallback.as_deref(), Some("Fix login flow"));
 
         assert_eq!(

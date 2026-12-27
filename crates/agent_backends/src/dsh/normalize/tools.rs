@@ -12,10 +12,8 @@ use nmd_agent_core::json_serde::{
 use nmd_agent_core::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
-use nmd_agent_core::normalize_common::{
-    classify_common_tool_name, normalize_text_diff_entry, truncate_single_line,
-};
-use nmd_base::format::collapse_whitespace;
+use nmd_agent_core::normalize_common::{classify_common_tool_name, normalize_text_diff_entry};
+use nmd_base::format::{collapse_whitespace, collapse_whitespace_truncated};
 use nmd_chat_core::extract_tool_input_summary;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde::Deserialize;
@@ -362,7 +360,7 @@ pub(super) fn format_dsh_tool_title(
             return desc;
         }
         if let Some(cmd) = dto.command.as_deref() {
-            return truncate_single_line(cmd, 100);
+            return collapse_whitespace_truncated(cmd, 100);
         }
     }
 

@@ -6,10 +6,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, AppContext, Context, SharedString};
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::{
     PagePrependRequest, PatchApplyResult, PrependOutcome, PrependRejectReason, SlotKind,
-    WindowItemEdit, WindowPatchDelta, truncate_preview_text,
+    WindowItemEdit, WindowPatchDelta,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
@@ -374,7 +375,7 @@ impl ChatView {
                 PreparedRow::AssistantMarkdown(a) if a.turn == turn => a.preview_text.as_deref(),
                 _ => None,
             })?;
-        let truncated = truncate_preview_text(preview, 120);
+        let truncated = truncate_chars_plain(preview, 120);
         (!truncated.is_empty()).then(|| SharedString::from(truncated))
     }
 
@@ -2259,7 +2260,7 @@ mod tests {
     fn init_env(cx: &mut TestAppContext) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
         });
     }
 

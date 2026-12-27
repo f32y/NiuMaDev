@@ -27,7 +27,7 @@ use nmd_ui::{
 use crate::image_cache::{
     DecodedImageAsset, ImageByteLoader, ImageGalleryItem, ImageLightboxRequest,
     decode_image_for_lightbox, default_image_save_dir, load_gpui_image_for_clipboard,
-    load_raw_image_bytes_for_export, sanitize_filename_component, spawn_copy_image_to_clipboard,
+    load_raw_image_bytes, sanitize_filename_component, spawn_copy_image_to_clipboard,
     spawn_save_image_with_prompt, suggested_image_filename,
 };
 use crate::mermaid::{
@@ -626,7 +626,7 @@ impl ImageLightboxView {
         spawn_save_image_with_prompt(
             move || default_image_save_dir(&source_for_dir, None),
             name,
-            move || load_raw_image_bytes_for_export(&item.source, loader.as_ref()).map(|r| r.bytes),
+            move || load_raw_image_bytes(&item.source, loader.as_ref()).map(|r| r.bytes),
             on_done,
             cx,
         );

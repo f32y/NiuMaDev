@@ -14,7 +14,7 @@ pub use self::question_state::{
     QuestionDraftState, QuestionFieldValidation, QuestionInputCallbackEvent,
     effective_choice_options,
 };
-pub use self::url_card::{is_safe_http_url, render_url_card};
+pub use self::url_card::render_url_card;
 pub use self::workspace_trust::{
     TrustModalHandlers, WorkspaceTrustModalData, render_workspace_trust_modal,
 };

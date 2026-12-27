@@ -90,7 +90,7 @@ impl AppState {
             .find_map(|panel| panel.side_chat(side_chat_id))
     }
 
-    fn apply_right_panel_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+    pub fn set_right_panel_ratio_live(&mut self, ratio: f32, cx: &mut Context<Self>) {
         let next = RightPanelSizing::Ratio(clamp_right_panel_ratio(ratio));
 
         if !self.rp.sizing.approx_eq(next) {
@@ -98,10 +98,6 @@ impl AppState {
             bump(&mut self.revs.right_panel_width);
             self.notify_if_visible(cx);
         }
-    }
-
-    pub fn set_right_panel_ratio_live(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        self.apply_right_panel_ratio(ratio, cx);
     }
 
     pub fn commit_right_panel_ratio(
@@ -120,7 +116,7 @@ impl AppState {
             ..DesktopUiStatePatch::default()
         });
 
-        self.apply_right_panel_ratio(clamped, cx);
+        self.set_right_panel_ratio_live(clamped, cx);
     }
 
     fn update_right_panel_flags(

@@ -282,23 +282,24 @@ impl DbWrite<'_> {
         })
     }
 
-    #[doc(hidden)]
-    pub fn set_app_state_raw(
-        &mut self,
-        key: &str,
-        value: &Value,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        self.write_app_state_value(key, value, updated_at_ms)
-    }
-
     pub fn set_app_state_json<T: Serialize + ?Sized>(
         &mut self,
         key: &str,
         value: &T,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        self.write_app_state_value(key, value, updated_at_ms)
+        let value_json = serde_json::to_string(value)?;
+
+        let mut statement = self.raw().prepare_cached(
+            "INSERT INTO app_state (key, value_json, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at_ms = excluded.updated_at_ms",
+        )?;
+        statement.execute(params![key, value_json, u64_to_i64(updated_at_ms)])?;
+
+        Ok(())
     }
 
     pub fn update_app_state_json<T, F>(
@@ -315,7 +316,7 @@ impl DbWrite<'_> {
         self.transaction(|tx| {
             let mut value = tx.read().get_app_state_merged(key, fallback)?;
             mutate(&mut value);
-            tx.write_app_state_value(key, &value, updated_at_ms)?;
+            tx.set_app_state_json(key, &value, updated_at_ms)?;
             Ok(value)
         })
     }
@@ -325,7 +326,7 @@ impl DbWrite<'_> {
         preferences: &AppPreferences,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        self.write_app_state_value(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
+        self.set_app_state_json(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
     }
 
     pub fn patch_preferences(
@@ -346,27 +347,7 @@ impl DbWrite<'_> {
         approvals: &PersistedMcpApprovals,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        self.write_app_state_value(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
-    }
-
-    pub(super) fn write_app_state_value<T: Serialize + ?Sized>(
-        &mut self,
-        key: &str,
-        value: &T,
-        updated_at_ms: u64,
-    ) -> Result<(), StorageError> {
-        let value_json = serde_json::to_string(value)?;
-
-        let mut statement = self.raw().prepare_cached(
-            "INSERT INTO app_state (key, value_json, updated_at_ms)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET
-               value_json = excluded.value_json,
-               updated_at_ms = excluded.updated_at_ms",
-        )?;
-        statement.execute(params![key, value_json, u64_to_i64(updated_at_ms)])?;
-
-        Ok(())
+        self.set_app_state_json(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
     }
 }
 

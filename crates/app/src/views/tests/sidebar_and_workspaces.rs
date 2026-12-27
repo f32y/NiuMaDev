@@ -437,7 +437,7 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         h.view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
-                .active_chat_view()
+                .active_chat_pane()
                 .is_some_and(|chat| {
                     chat.read(cx)
                         .rows()
@@ -1677,7 +1677,7 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
         view.read_with(vcx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat pane mounted");
 
             (

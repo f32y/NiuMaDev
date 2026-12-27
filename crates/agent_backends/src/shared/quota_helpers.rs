@@ -2,9 +2,7 @@
 
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::HarnessType;
-use nmd_protocol::quota::{
-    ProviderQuotaSnapshot, ProviderQuotaUnavailableReason, QuotaWindow, sort_quota_windows,
-};
+use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaUnavailableReason};
 
 /// Clamps a raw utilization percentage into `0.0..=100.0`, mapping non-finite values to `0.0`.
 pub(crate) fn clamp_used_percent(raw: f64) -> f64 {
@@ -22,11 +20,6 @@ pub(crate) fn remaining_fraction_to_used_percent(remaining_fraction: f64) -> f64
     }
 
     clamp_used_percent((1.0 - remaining_fraction.clamp(0.0, 1.0)) * 100.0)
-}
-
-/// Sorts quota windows into canonical group/kind order.
-pub(crate) fn finalize_quota_windows(windows: &mut [QuotaWindow]) {
-    sort_quota_windows(windows);
 }
 
 /// Builds a standardized `NotInstalled` unavailable quota snapshot.

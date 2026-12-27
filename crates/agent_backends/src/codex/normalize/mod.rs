@@ -21,9 +21,9 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
 use nmd_agent_core::normalize_common::{
-    DEFAULT_FULL_ACCESS_MODE_ID, contains_any_ascii_ci, normalize_plan_steps, truncate_chars,
-    truncate_single_line,
+    DEFAULT_FULL_ACCESS_MODE_ID, contains_any_ascii_ci, normalize_plan_steps,
 };
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{extract_tool_input_summary, summarize_tool_input_text};
 use nmd_protocol::chat::{
@@ -268,7 +268,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
             let command = dto.command.as_deref();
             let title = format!(
                 "Run {}",
-                truncate_single_line(command.unwrap_or("shell command"), 80)
+                collapse_whitespace_truncated(command.unwrap_or("shell command"), 80)
             );
 
             let input_summary =
@@ -281,7 +281,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_kind: ToolCallType::Execute,
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
-                input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
+                input_text: command.map(|cmd| truncate_chars_plain(cmd, 4_096)),
                 normalized: ToolCallNormalizedMeta::default().with_input_summary(input_summary),
             })
         }
@@ -338,7 +338,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
             let title = if query.is_empty() {
                 "Web search".to_string()
             } else {
-                format!("Search: {}", truncate_single_line(query, 80))
+                format!("Search: {}", collapse_whitespace_truncated(query, 80))
             };
 
             let input_summary = (!query.is_empty())
@@ -401,7 +401,7 @@ pub fn normalize_codex_item_completed_event(
                 .aggregated_output
                 .as_deref()
                 .filter(|val| !val.is_empty())
-                .map(|val| truncate_chars(val, MAX_TOOL_OUTPUT_CHARS))
+                .map(|val| truncate_chars_plain(val, MAX_TOOL_OUTPUT_CHARS))
                 .or(buffered_command_output);
 
             Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -579,7 +579,7 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
         .and_then(parse_value_ref::<CodexErrorFieldDto>)
         .and_then(CodexErrorFieldDto::into_message)
     {
-        return Some(truncate_chars(&err_msg, MAX_TOOL_OUTPUT_CHARS));
+        return Some(truncate_chars_plain(&err_msg, MAX_TOOL_OUTPUT_CHARS));
     }
 
     let result_obj = result.and_then(Value::as_object)?;
@@ -592,7 +592,10 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
             .collect();
 
         if !parts.is_empty() {
-            return Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS));
+            return Some(truncate_chars_plain(
+                &parts.join("\n"),
+                MAX_TOOL_OUTPUT_CHARS,
+            ));
         }
     }
 
@@ -600,7 +603,7 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
         .get("structuredContent")
         .filter(|val| !val.is_null())
         .and_then(|val| serde_json::to_string(val).ok())
-        .map(|text| truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS))
+        .map(|text| truncate_chars_plain(&text, MAX_TOOL_OUTPUT_CHARS))
 }
 
 #[cfg(test)]

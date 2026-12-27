@@ -706,10 +706,6 @@ impl InlineBuilder {
             inline_maths,
         }
     }
-
-    fn finish(mut self) -> StyledSpans {
-        self.take_spans()
-    }
 }
 
 fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
@@ -1077,14 +1073,14 @@ fn finalize_container_frame(
     closed_code: bool,
 ) {
     match frame {
-        ContainerFrame::Heading { level, inline } => {
-            let spans = inline.finish();
+        ContainerFrame::Heading { level, mut inline } => {
+            let spans = inline.take_spans();
             if !spans.is_empty() {
                 push_block(stack, MarkdownBlock::Heading { level, spans });
             }
         }
-        ContainerFrame::Paragraph(inline) => {
-            let spans = inline.finish();
+        ContainerFrame::Paragraph(mut inline) => {
+            let spans = inline.take_spans();
             if !spans.is_empty() {
                 push_block(stack, MarkdownBlock::Paragraph(spans));
             }
@@ -1120,13 +1116,13 @@ fn finalize_container_frame(
         }
         ContainerFrame::ListItem {
             checked,
-            inline,
+            mut inline,
             children,
         } => {
             if let Some(ContainerFrame::List { items, .. }) = stack.last_mut() {
                 items.push(ListItemBlock {
                     checked,
-                    spans: inline.finish(),
+                    spans: inline.take_spans(),
                     children,
                 });
             }
@@ -1354,9 +1350,9 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         current_cell,
                         ..
                     }) = stack.last_mut()
-                        && let Some(cell) = current_cell.take()
+                        && let Some(mut cell) = current_cell.take()
                     {
-                        current_row.push(cell.finish());
+                        current_row.push(cell.take_spans());
                     }
                 }
                 TagEnd::TableHead => {

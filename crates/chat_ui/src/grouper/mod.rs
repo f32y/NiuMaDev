@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::SharedString;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, AnsweredAsyncQuestionIndex, AnsweredAsyncQuestionKey,
@@ -29,7 +30,6 @@ use nmd_chat_core::{
     async_question_answers_to_reply_entries, extract_thought_headline,
     format_assistant_reply_preview, parse_answered_async_question_key,
     parse_async_question_reply_message, parse_user_message_async_question_replies,
-    truncate_preview_text,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAnswer, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem,
@@ -215,7 +215,7 @@ fn advance_prefix_preview(prefix: &mut AssistantStreamPrefix, newly_closed: &str
     prefix.preview_raw.push_str(&chunk_preview);
 
     if prefix.preview_raw.chars().count() > OUTLINE_PREVIEW_MAX_CHARS {
-        let truncated = truncate_preview_text(&prefix.preview_raw, OUTLINE_PREVIEW_MAX_CHARS);
+        let truncated = truncate_chars_plain(&prefix.preview_raw, OUTLINE_PREVIEW_MAX_CHARS);
         prefix.preview_raw = truncated.clone();
         prefix.saturated_preview = Some(SharedString::from(truncated));
         prefix.preview_saturated = true;
@@ -238,7 +238,7 @@ fn compose_preview_with_tail(prefix: &AssistantStreamPrefix, tail: &str) -> Opti
         (false, Some(tail_str)) => Cow::Owned(format!("{} {tail_str}", prefix.preview_raw)),
     };
 
-    Some(SharedString::from(truncate_preview_text(
+    Some(SharedString::from(truncate_chars_plain(
         &raw,
         OUTLINE_PREVIEW_MAX_CHARS,
     )))

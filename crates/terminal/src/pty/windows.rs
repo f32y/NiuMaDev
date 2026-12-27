@@ -144,10 +144,6 @@ struct Conpty {
 unsafe impl Send for Conpty {}
 
 impl Conpty {
-    fn close(mut self) -> impl Future<Output = ()> + Send + use<> {
-        self.begin_close()
-    }
-
     fn begin_close(&mut self) -> impl Future<Output = ()> + Send + use<> {
         let handle = mem::replace(&mut self.handle, 0);
         let close = self.api.close;
@@ -265,7 +261,7 @@ impl AsyncPty for WindowsPty {
     fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         ready!(self.poll_resize_completion(cx))?;
         self.console = match mem::replace(&mut self.console, Console::Closed) {
-            Console::Owned(backend) => Console::Closing(Box::pin(backend.close())),
+            Console::Owned(mut backend) => Console::Closing(Box::pin(backend.begin_close())),
             other => other,
         };
 

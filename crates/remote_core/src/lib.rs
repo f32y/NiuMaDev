@@ -25,7 +25,6 @@ pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{
     PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceType, build_noise_prologue, negotiate_preface,
 };
-pub use crate::protocol::normalize_provider_logo_key;
 pub use crate::push::{
     MAX_SEALED_PUSH_B64_LEN, build_bounded_push_payload, derive_collapse_id, open_push_payload,
     seal_push_payload,

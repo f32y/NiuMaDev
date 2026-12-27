@@ -59,6 +59,7 @@ use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_platform::fonts::probe_installed_font_families;
+use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::BotCatalogSnapshot;
 use nmd_protocol::chat::{StoredComposerDraft, TurnOutcome};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
@@ -89,8 +90,7 @@ use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
 use self::models::count_closable_workspace_tabs;
 use self::models::{
     FallbackActiveTarget, apply_workspace_tab_order, clamp_terminal_drawer_height,
-    hydrate_right_panel_sizing, normalize_workspace_path_key, partition_pinned_first,
-    resolve_fallback_active_target,
+    hydrate_right_panel_sizing, partition_pinned_first, resolve_fallback_active_target,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
@@ -1216,12 +1216,12 @@ impl AppState {
         path: &Path,
         cx: &mut Context<Self>,
     ) -> Result<WorkspaceConfig> {
-        let key = normalize_workspace_path_key(&path.to_string_lossy());
+        let key = normalize_path_for_compare(&path.to_string_lossy());
 
         if let Some(existing) = self
             .workspaces
             .iter()
-            .find(|ws| normalize_workspace_path_key(&ws.root_path) == key)
+            .find(|ws| normalize_path_for_compare(&ws.root_path) == key)
             .cloned()
         {
             self.select_workspace(&existing.id, cx);
@@ -1275,12 +1275,12 @@ impl AppState {
             bail!("workspace path must not be empty");
         }
 
-        let target_key = normalize_workspace_path_key(&trimmed_path);
+        let target_key = normalize_path_for_compare(&trimmed_path);
 
         if let Some(idx) = self
             .workspaces
             .iter()
-            .position(|ws| normalize_workspace_path_key(&ws.root_path) == target_key)
+            .position(|ws| normalize_path_for_compare(&ws.root_path) == target_key)
         {
             let promoted = !temporary && self.workspaces[idx].temporary;
 
@@ -1315,7 +1315,7 @@ impl AppState {
         let (workspace, restored) = if let Some(idx) = self
             .removed_workspaces
             .iter()
-            .position(|ws| normalize_workspace_path_key(&ws.root_path) == target_key)
+            .position(|ws| normalize_path_for_compare(&ws.root_path) == target_key)
         {
             let mut ws = self.removed_workspaces.remove(idx);
 

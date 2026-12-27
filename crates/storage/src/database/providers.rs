@@ -294,7 +294,7 @@ impl DbWrite<'_> {
         env: &[ProviderEnvVar],
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        self.write_app_state_value(GLOBAL_ENV_STATE_KEY, env, updated_at_ms)
+        self.set_app_state_json(GLOBAL_ENV_STATE_KEY, env, updated_at_ms)
     }
 
     /// Sanitizes and saves a provider alongside its encrypted sensitive env vars and custom API

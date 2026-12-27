@@ -11,11 +11,29 @@ enum PushKeys {
     }
 
     static func rawKey(for host: String) -> Data? {
-        read(host)
+        guard let group else { return nil }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: host,
+            kSecAttrAccessGroup as String: group,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+
+        var result: CFTypeRef?
+
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let key = result as? Data,
+              key.count == 32
+        else { return nil }
+
+        return key
     }
 
     static func key(for host: String) -> String? {
-        if let existing = read(host) {
+        if let existing = rawKey(for: host) {
             return existing.base64EncodedString()
         }
 
@@ -49,27 +67,5 @@ enum PushKeys {
             kSecAttrAccessGroup as String: group,
         ]
         SecItemDelete(query as CFDictionary)
-    }
-
-    private static func read(_ host: String) -> Data? {
-        guard let group else { return nil }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host,
-            kSecAttrAccessGroup as String: group,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-
-        var result: CFTypeRef?
-
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let key = result as? Data,
-              key.count == 32
-        else { return nil }
-
-        return key
     }
 }

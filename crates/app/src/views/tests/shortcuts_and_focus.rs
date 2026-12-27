@@ -314,7 +314,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
     assert!(
         pump_until(h.visual_cx, |vcx| {
             workspace_view
-                .read_with(vcx, |ws, _| ws.active_chat_view())
+                .read_with(vcx, |ws, _| ws.active_chat_pane())
                 .is_some_and(|pane| pane.read_with(vcx, |p, _| p.items().len() == 100))
         })
         .await,

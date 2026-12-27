@@ -183,11 +183,6 @@ impl TurnDiffAccumulator<ToolDiff, ()> {
             .collect()
     }
 
-    /// Consumes the accumulator into per-file diff entries.
-    pub fn into_file_entries(mut self) -> Vec<TurnDiffFileEntry> {
-        self.drain_file_entries()
-    }
-
     /// Drains all latest per-file diffs and computes the turn rollup totals.
     pub fn drain_rollup(&mut self) -> TurnDiffRollupSummary {
         let files = self.drain_file_entries();
@@ -207,11 +202,6 @@ impl TurnDiffAccumulator<ToolDiff, ()> {
             total_deleted,
             partial,
         }
-    }
-
-    /// Consumes the accumulator into a turn diff rollup summary.
-    pub fn into_rollup(mut self) -> TurnDiffRollupSummary {
-        self.drain_rollup()
     }
 }
 
@@ -1084,7 +1074,7 @@ mod tests {
         };
 
         acc.extend_diffs(&[first_edit, second_file, latest_edit.clone()]);
-        let rollup = acc.into_rollup();
+        let rollup = acc.drain_rollup();
 
         assert_eq!(rollup.files.len(), 2);
         assert_eq!(rollup.files[0].path, "src/lib.rs");

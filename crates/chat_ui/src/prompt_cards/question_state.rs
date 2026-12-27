@@ -8,8 +8,7 @@ use gpui::{
 };
 use nmd_chat_core::question_form::{
     OTHER_OPTION_SENTINEL as CORE_OTHER_OPTION_SENTINEL, QuestionFieldError, QuestionFieldInput,
-    QuestionFormState, default_field_input,
-    parse_boolean_option_id as core_parse_boolean_option_id, validate_question_field,
+    QuestionFormState, default_field_input, parse_boolean_option_id, validate_question_field,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
@@ -618,10 +617,6 @@ pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<Question
     }
 }
 
-pub(super) fn parse_boolean_option_id(option_id: &str, option_index: usize) -> bool {
-    core_parse_boolean_option_id(option_id, option_index)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -658,7 +653,7 @@ mod tests {
     fn init_env(cx: &mut TestAppContext) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
         });
     }
 

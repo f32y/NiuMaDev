@@ -43,9 +43,7 @@ pub use crate::diff_stats::{
     compute_tool_diff_summary, diff_cache_stats,
 };
 pub use crate::diff_summary::format_exact_timestamp;
-pub use crate::diff_theme::{
-    ActiveDiffTheme, DiffPalette, DiffThemeColors, ThemeDiffSpec, resolve_diff_colors,
-};
+pub use crate::diff_theme::{ActiveDiffTheme, DiffPalette, DiffThemeColors, ThemeDiffSpec};
 pub use crate::external_sync_banner::{
     ExternalSyncActionFn, ExternalSyncBannerHandlers, format_byte_delta,
     render_external_sync_banner,
@@ -80,7 +78,7 @@ pub use crate::image_cache::{
     ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, LocalFileStamp,
     MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, clear_image_cache,
     detect_media_type_from_bytes_and_path, image_cache_memory_bytes,
-    is_blocked_network_or_device_path, local_file_stamp_from_metadata, probe_local_file_stamp,
+    local_file_stamp_from_metadata, probe_local_file_stamp,
 };
 pub use crate::input_history::{
     HistoryStepDown, HistoryStepUp, InputHistoryNavigator, MAX_PROMPT_HISTORY_ENTRIES,
@@ -116,8 +114,8 @@ pub use crate::prompt_cards::{
     QuestionInputCallbackEvent, StepSelectFn, SubagentOpenFn, TrustApproveFn, TrustModalHandlers,
     TrustSelectFileFn, UrlRespondFn, WindowActionFn, WorkspaceTrustModalData,
     effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
-    is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
-    render_question_card, render_url_card, render_workspace_trust_modal,
+    render_auth_required_card, render_permission_card, render_plan_bar, render_question_card,
+    render_url_card, render_workspace_trust_modal,
 };
 pub use crate::queued_prompts_panel::{
     QueuedPromptsPanel, QueuedPromptsPanelEvent, VISIBLE_QUEUE_ROWS, is_queued_item_expandable,

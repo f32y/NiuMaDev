@@ -328,11 +328,6 @@ impl WorkspaceHistoryDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn match_count(&self, cx: &App) -> usize {
-        self.visible_record_count(cx)
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_query_for_test(
         &mut self,
         query: impl Into<String>,

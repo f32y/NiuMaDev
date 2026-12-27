@@ -36,10 +36,6 @@ const REPO_SCRIPT_TRUST_COLUMNS_ALIASED: &str = "t.workspace_id, t.target_key, t
 const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
 
-pub fn normalize_workspace_path_key(raw: &str) -> String {
-    normalize_path_for_compare(raw)
-}
-
 fn next_active_sort_order(conn: &Connection) -> Result<i64, StorageError> {
     query_scalar(
         conn,
@@ -199,7 +195,7 @@ impl DbWrite<'_> {
             None => next_active_sort_order(self.raw())?,
         };
 
-        let root_path_key = normalize_workspace_path_key(&stored.root_path);
+        let root_path_key = normalize_path_for_compare(&stored.root_path);
         let payload_json = serde_json::to_string(&stored)?;
 
         exec_cached(
@@ -393,7 +389,7 @@ impl DbWrite<'_> {
             };
 
             let next_sort_order = next_active_sort_order(tx.raw())?;
-            let root_path_key = normalize_workspace_path_key(&workspace.root_path);
+            let root_path_key = normalize_path_for_compare(&workspace.root_path);
             existing.name = workspace.name.clone();
             existing.root_path = workspace.root_path.clone();
             existing.temporary = workspace.temporary;

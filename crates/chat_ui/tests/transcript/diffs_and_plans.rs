@@ -301,16 +301,16 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
 
     for turn in 1..=10u32 {
         items.push(user_item(
-            &format!("u-{turn}"),
+            format!("u-{turn}"),
             turn,
-            &format!("History prompt {turn}"),
+            format!("History prompt {turn}"),
             1000 + u64::from(turn) * 100,
         ));
 
         items.push(assistant_item(
-            &format!("a-{turn}"),
+            format!("a-{turn}"),
             turn,
-            &format!("History reply {turn}\n\nParagraph two for spacing.\n\nParagraph three."),
+            format!("History reply {turn}\n\nParagraph two for spacing.\n\nParagraph three."),
             false,
             1050 + u64::from(turn) * 100,
         ));

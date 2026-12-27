@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
+use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::fold_optional_freeform_fields;
 use nmd_protocol::chat::{
@@ -445,17 +445,6 @@ pub fn parse_mcp_elicitation_request(obj: &Map<String, Value>) -> ParsedMcpElici
         subagent_id: None,
         subagent_label: None,
     })
-}
-
-/// Truncates `text` to at most `max_chars` Unicode scalar values without splitting UTF-8 code points.
-pub fn truncate_chars(text: &str, max_chars: usize) -> String {
-    truncate_chars_plain(text, max_chars)
-}
-
-/// Collapses contiguous whitespace (including newlines) into single spaces and truncates to
-/// `max_chars` Unicode scalar values for single-line tool titles and labels.
-pub fn truncate_single_line(text: &str, max_chars: usize) -> String {
-    collapse_whitespace_truncated(text, max_chars)
 }
 
 /// Validates that `url` uses `http://` or `https://` and extracts a non-empty host suitable
@@ -1098,12 +1087,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn truncate_chars_preserves_multibyte_boundaries() {
-        assert_eq!(truncate_chars("你好世界", 2), "你好");
-        assert_eq!(truncate_chars("abc", 5), "abc");
-    }
 
     #[test]
     fn validate_http_url_host_accepts_http_and_rejects_other_schemes() {

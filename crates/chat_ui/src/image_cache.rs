@@ -284,19 +284,12 @@ fn probe_local_file_stamp_str(path: &str) -> Option<LocalFileStamp> {
     if trimmed.is_empty()
         || trimmed.starts_with("~/")
         || trimmed.starts_with("~\\")
-        || is_blocked_network_or_device_path(trimmed)
+        || is_network_or_device_path(trimmed)
     {
         return None;
     }
 
     probe_local_file_stamp(Path::new(trimmed))
-}
-
-/// Rejects Windows UNC network shares (`\\host\share`, `//host/share`) and Win32 device paths
-/// (`\\?\`, `\\.\`) so Markdown images cannot trigger implicit SMB/NTLM network connections or
-/// device reads.
-pub fn is_blocked_network_or_device_path(raw: &str) -> bool {
-    is_network_or_device_path(raw)
 }
 
 /// Payload emitted when the user clicks an image in the transcript to open the lightbox.
@@ -910,14 +903,6 @@ pub fn load_gpui_image_for_clipboard(
     Ok(GpuiImage::from_bytes(format, loaded.bytes))
 }
 
-/// Loads raw image bytes for exporting or saving to disk off the UI thread.
-pub fn load_raw_image_bytes_for_export(
-    source: &ImageSourceRef,
-    loader: Option<&ImageByteLoader>,
-) -> Result<LoadedImageBytes, String> {
-    load_raw_image_bytes(source, loader)
-}
-
 /// Replaces invalid path characters so `raw` is safe as a single filename component.
 pub(crate) fn sanitize_filename_component(raw: &str, fallback: &str) -> String {
     let clean: String = raw
@@ -1191,7 +1176,7 @@ fn classify_markdown_image_src_with_home_prehashed(
 
     if starts_with_ignore_ascii_case(trimmed, "file://") {
         let file_path = parse_file_uri_to_local_path(strip_query_and_fragment(trimmed))?;
-        return (!is_blocked_network_or_device_path(&file_path)).then(|| {
+        return (!is_network_or_device_path(&file_path)).then(|| {
             MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
                 path: SharedString::from(file_path),
             })
@@ -1202,7 +1187,7 @@ fn classify_markdown_image_src_with_home_prehashed(
 
     if clean.is_empty()
         || clean == "~"
-        || is_blocked_network_or_device_path(clean)
+        || is_network_or_device_path(clean)
         || has_non_drive_uri_scheme(clean)
     {
         return None;
@@ -1282,7 +1267,8 @@ fn load_and_decode_image_with_stamp(
     LoadDecodeResult::Decoded { entry, file_stamp }
 }
 
-fn load_raw_image_bytes(
+/// Loads raw image bytes off the UI thread.
+pub fn load_raw_image_bytes(
     source: &ImageSourceRef,
     loader: Option<&ImageByteLoader>,
 ) -> Result<LoadedImageBytes, String> {
@@ -2317,14 +2303,12 @@ mod tests {
             ("//server/share/pic.png", Some("/repo")),
             (r"\\?\C:\Projects\Demo\pic.png", None),
         ] {
-            assert!(is_blocked_network_or_device_path(path));
+            assert!(is_network_or_device_path(path));
             assert_eq!(classify_markdown_image_src(path, root), None);
         }
 
-        assert!(!is_blocked_network_or_device_path(
-            r"C:\Projects\Demo\pic.png"
-        ));
-        assert!(!is_blocked_network_or_device_path("/repo/pic.png"));
+        assert!(!is_network_or_device_path(r"C:\Projects\Demo\pic.png"));
+        assert!(!is_network_or_device_path("/repo/pic.png"));
     }
 
     #[test]

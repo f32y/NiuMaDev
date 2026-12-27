@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::{ResolvedLocale, tr};
+use nmd_protocol::brand_catalog::format_brand_display_name;
 use nmd_protocol::token_usage::{TokenUsageSessionEntry, format_compact_token_count};
 use nmd_ui::{
     ActiveTheme, AnalyticsTableCard, ProviderIcon, ProviderLogo, RankedBarRow, RankedBreakdownCard,
@@ -12,7 +13,7 @@ use nmd_ui::{
 };
 
 use crate::views::token_stats_helpers::{
-    TokenModelSummaryRow, format_agent_display_name, format_session_timestamp, format_usd_cost,
+    TokenModelSummaryRow, format_session_timestamp, format_usd_cost,
 };
 
 const MAX_MODEL_ROWS: usize = 8;
@@ -192,7 +193,7 @@ pub(super) fn render_recent_sessions_table(
                             div()
                                 .truncate()
                                 .text_color(theme.fg_primary)
-                                .child(format_agent_display_name(&session.agent)),
+                                .child(format_brand_display_name(&session.agent)),
                         ),
                 )
                 .child(model_cell)

@@ -6,8 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
-use nmd_agent_core::normalize_common::{extract_xml_tag, truncate_chars};
+use nmd_agent_core::normalize_common::extract_xml_tag;
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_base::format::truncate_chars_plain;
 use nmd_protocol::chat::ToolCallStatus;
 use serde::Deserialize;
 use serde_json::Value;
@@ -317,7 +318,7 @@ fn decode_subagent_body(
 
         if let Some((call_id, name)) = paired {
             let output_text = extract_ag_generic_output(record)
-                .map(|val| truncate_chars(&val, MAX_SUBAGENT_TOOL_OUTPUT_CHARS));
+                .map(|val| truncate_chars_plain(&val, MAX_SUBAGENT_TOOL_OUTPUT_CHARS));
 
             out.push(LogRecord::ToolResult(Box::new(LogToolResult {
                 call_id,

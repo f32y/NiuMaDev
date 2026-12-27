@@ -1,4 +1,3 @@
-use std::mem::MaybeUninit;
 use std::{ptr, result};
 
 use libghostty_vt_sys::Result as VtResultCode;
@@ -8,18 +7,13 @@ pub type VtResult<T> = result::Result<T, VtError>;
 
 pub(super) const NULL_OUT_WRITTEN: *mut usize = ptr::null_mut();
 
-#[inline]
-pub(super) const fn uninit<T>() -> MaybeUninit<T> {
-    MaybeUninit::uninit()
-}
-
 /// Calls a `ghostty_*_get(handle, key, *mut c_void)` FFI getter.
 ///
 /// - `vt_get!(func, handle, key => T)` writes into fresh storage and returns `VtResult<T>`.
 /// - `vt_get!(func, handle, key, &mut slot)` writes into an existing slot and returns `VtResult<()>`.
 macro_rules! vt_get {
     ($func:path, $handle:expr, $key:expr => $ty:ty) => {{
-        let mut out = $crate::ghostty::error::uninit::<$ty>();
+        let mut out = ::std::mem::MaybeUninit::<$ty>::uninit();
         $crate::ghostty::error::VtError::from_code(unsafe {
             $func($handle, $key, out.as_mut_ptr().cast())
         })
@@ -52,7 +46,7 @@ macro_rules! vt_set {
 /// Calls a `ghostty_*_get_multi(handle, count, keys, values, NULL)` FFI batch getter.
 macro_rules! vt_get_multi {
     ($func:path, $handle:expr, $( $var:ident : $ty:ty = $key:expr ),+ $(,)?) => {{
-        $( let mut $var = $crate::ghostty::error::uninit::<$ty>(); )+
+        $( let mut $var = ::std::mem::MaybeUninit::<$ty>::uninit(); )+
         let keys = [ $( $key ),+ ];
         let mut vals = [ $( $var.as_mut_ptr().cast() ),+ ];
         $crate::ghostty::error::VtError::from_code(unsafe {

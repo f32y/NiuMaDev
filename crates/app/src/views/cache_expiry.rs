@@ -68,7 +68,7 @@ mod tests {
     #[gpui::test]
     fn cache_duration_formatters_render_localized_units(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
             assert_eq!(format_cache_minutes_label(5, cx).as_ref(), "5m");
             assert_eq!(format_cache_minutes_label(60, cx).as_ref(), "1h");
             assert_eq!(format_cache_minutes_label(90, cx).as_ref(), "1h 30m");

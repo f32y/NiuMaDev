@@ -799,10 +799,6 @@ impl ChatRuntime {
         self.shared_mcp_service.set_idle_shutdown(policy);
     }
 
-    fn invalidate_shared_mcp_server(&self, server_id: &McpServerId) {
-        self.shared_mcp_service.invalidate_server(server_id);
-    }
-
     fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
         TokioHandle::try_current()
             .ok()
@@ -1092,7 +1088,7 @@ impl ChatRuntime {
         server: McpServerConfig,
         mode: CommitMode,
     ) -> WriteCommit<()> {
-        self.invalidate_shared_mcp_server(&server.id);
+        self.shared_mcp_service.invalidate_server(&server.id);
         let cipher = Arc::clone(&self.cipher);
 
         self.commit_write(
@@ -1107,7 +1103,7 @@ impl ChatRuntime {
         server_id: &McpServerId,
         mode: CommitMode,
     ) -> WriteCommit<()> {
-        self.invalidate_shared_mcp_server(server_id);
+        self.shared_mcp_service.invalidate_server(server_id);
         let server_id = server_id.clone();
 
         self.commit_write(
@@ -1134,7 +1130,7 @@ impl ChatRuntime {
 
         if report.updated_count > 0 {
             for srv in &report.servers {
-                self.invalidate_shared_mcp_server(&srv.id);
+                self.shared_mcp_service.invalidate_server(&srv.id);
             }
         }
 

@@ -89,11 +89,6 @@ pub(crate) struct TokenStatsViewModel {
     pub(crate) recent_sessions: Vec<TokenUsageSessionEntry>,
 }
 
-/// Maps a ccusage agent slug into a human-friendly display name via `nmd_protocol::brand_catalog`.
-pub(crate) fn format_agent_display_name(agent: &str) -> String {
-    format_brand_display_name(agent)
-}
-
 /// Formats a USD cost with 2 decimal places (or 3 for sub-cent non-zero amounts).
 pub(crate) fn format_usd_cost(cost: f64) -> String {
     let safe = if cost.is_finite() && cost > 0.0 {
@@ -346,7 +341,7 @@ pub(crate) fn build_token_stats_view_model(
             };
 
             TokenAgentSummaryRow {
-                label: format_agent_display_name(&agg.agent),
+                label: format_brand_display_name(&agg.agent),
                 agent: agg.agent,
                 total_tokens: agg.total_tokens,
                 input_tokens: agg.input_tokens,
@@ -606,9 +601,9 @@ mod tests {
         assert_eq!(format_integer_tokens(0), "0");
         assert_eq!(format_integer_tokens(999), "999");
         assert_eq!(format_integer_tokens(1_234_567), "1,234,567");
-        assert_eq!(format_agent_display_name("claude"), "Claude Code");
-        assert_eq!(format_agent_display_name("dsh"), "DeepSeek Harness");
-        assert_eq!(format_agent_display_name("custom"), "Custom");
+        assert_eq!(format_brand_display_name("claude"), "Claude Code");
+        assert_eq!(format_brand_display_name("dsh"), "DeepSeek Harness");
+        assert_eq!(format_brand_display_name("custom"), "Custom");
     }
 
     #[test]

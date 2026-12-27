@@ -15,6 +15,7 @@ use gpui::{
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat_ui::{ProviderLogo, format_exact_timestamp};
 use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::brand_catalog::format_brand_display_name;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_DEFAULT_RANGE_DAYS, TokenUsageStatus, format_compact_token_count,
 };
@@ -38,7 +39,7 @@ use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::observe_section_revisions;
 use crate::views::token_stats_helpers::{
-    TokenStatsViewModel, build_token_stats_view_model, format_agent_display_name, format_usd_cost,
+    TokenStatsViewModel, build_token_stats_view_model, format_usd_cost,
 };
 
 const RANGE_DAY_OPTIONS: [u32; 4] = [1, 7, 30, 42];
@@ -210,7 +211,7 @@ impl Render for TokenStatsSettingsPanel {
             let logo = ProviderLogo::from_icon_key(agent);
             agent_values.push(agent.clone());
             agent_options.push(
-                SelectOption::new(format_agent_display_name(agent))
+                SelectOption::new(format_brand_display_name(agent))
                     .leading_svg_path(ProviderLogo::asset_path_or_fallback(logo)),
             );
         }

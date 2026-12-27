@@ -21,7 +21,7 @@ use nmd_agent_core::agent_client::{
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
     OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
     ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest, normalize_chat_title,
-    sanitize_additional_dirs,
+    provisional_title_from_prompt, sanitize_additional_dirs,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::QuotaProbeOutcome;
@@ -528,7 +528,7 @@ impl ClaudeClient {
             return;
         }
 
-        let provisional_title = TitleGenerationCoordinator::provisional_title(&raw_prompt);
+        let provisional_title = provisional_title_from_prompt(&raw_prompt);
 
         let (epoch, session_id, current_model) = {
             let mut core = self.core.lock();

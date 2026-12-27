@@ -12,6 +12,7 @@ use nmd_base::url::sanitize_external_http_url;
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_chat_core::question_form::{OTHER_OPTION_SENTINEL, QuestionFormState};
 use nmd_html_render::{HTML_RENDER_DOCUMENT_CSP, inject_csp_meta_into_html};
+use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, QuestionField, is_client_mcp_approval_option_id,
 };
@@ -30,8 +31,8 @@ use nmd_remote_core::{
     PatchApplyOutcome, PrependOutcome, PushRegistrationPlanInput, TranscriptStreamKey,
     TransportConstants, allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
     compute_push_registration_fingerprint, decode_public_key_b64, dial_error_priority,
-    encode_public_key_b64, format_grouped_device_id, merge_host_hello_endpoints,
-    normalize_provider_logo_key, open_push_payload, render_chat_payload_json, seal_push_payload,
+    encode_public_key_b64, format_grouped_device_id, merge_host_hello_endpoints, open_push_payload,
+    render_chat_payload_json, seal_push_payload,
 };
 use serde::de::value::{Error as DeValueError, StrDeserializer};
 use serde::{Deserialize, Serialize};
@@ -1106,7 +1107,7 @@ pub fn is_inline_sigil_boundary_wasm(text: &str) -> bool {
 /// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
 #[wasm_bindgen(js_name = normalizeProviderLogoKey)]
 pub fn normalize_provider_logo_key_wasm(raw: &str) -> Option<String> {
-    normalize_provider_logo_key(raw).map(str::to_string)
+    resolve_icon_key(raw).map(str::to_string)
 }
 
 #[cfg(test)]

@@ -895,7 +895,7 @@ mod tests {
     ) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
         });
         let row_count = ASYNC_SELECTION_EXTRACT_ROW_THRESHOLD + 16;
         let snapshot = snapshot_with_user_messages(row_count);

@@ -18,7 +18,6 @@ use nmd_agent_core::jsonl::{
 };
 use nmd_agent_core::transcript_reducer::TranscriptReducer;
 use nmd_agent_core::view_publisher::ViewPublisherConfig;
-use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{normalize_path_for_compare, resolve_home_dir};
@@ -95,11 +94,6 @@ pub(crate) fn file_uri_to_local_path(uri: &str) -> Option<String> {
     }
 
     Some(decoded)
-}
-
-/// Collapses whitespace and truncates `raw` to a bounded single-line display string.
-pub(crate) fn single_line_truncate(raw: &str, max_chars: usize) -> String {
-    collapse_whitespace_truncated(raw, max_chars)
 }
 
 /// Returns the filename stem of `path` as a fallback identifier.

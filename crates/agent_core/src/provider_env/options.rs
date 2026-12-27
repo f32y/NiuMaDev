@@ -222,26 +222,6 @@ pub fn resolve_effective_thought_option(
     )
 }
 
-/// Resolves a model's effective thought-level selector, restricting `Inherit` lookups strictly
-/// to discovered catalog choices when `strict_discovered_only` is true (custom endpoints).
-pub fn resolve_effective_thought_option_with_policy(
-    model_slug: &str,
-    native_option: Option<&ChatConfigOption>,
-    discovered_models: &[DiscoveredProviderModel],
-    provider_settings: Option<&ProviderModelSettings>,
-    preferred_value: Option<&str>,
-    strict_discovered_only: bool,
-) -> Option<ChatConfigOption> {
-    resolve_effective_thought_option_inner(
-        model_slug,
-        native_option,
-        discovered_models,
-        provider_settings,
-        preferred_value,
-        strict_discovered_only,
-    )
-}
-
 /// Finds the first non-empty thought-level select descriptor in an option descriptor slice.
 pub fn find_thought_option_in_descriptors(
     options: &[ModelOptionDescriptor],
@@ -332,7 +312,9 @@ pub fn resolve_provider_thought_level(
     Some((thought_id, desired, current_value))
 }
 
-fn resolve_effective_thought_option_inner(
+/// Resolves a model's effective thought-level selector, restricting `Inherit` lookups strictly
+/// to discovered catalog choices when `strict_discovered_only` is true (custom endpoints).
+pub fn resolve_effective_thought_option_with_policy(
     model_slug: &str,
     native_option: Option<&ChatConfigOption>,
     discovered_models: &[DiscoveredProviderModel],
@@ -788,7 +770,7 @@ pub fn apply_provider_model_curation_with_ops(
             .map(|opt| opt.current_value.as_str())
             .filter(|val| !val.trim().is_empty());
 
-        let resolved = resolve_effective_thought_option_inner(
+        let resolved = resolve_effective_thought_option_with_policy(
             model_slug,
             native_thought.as_ref(),
             discovered_models,
@@ -927,7 +909,7 @@ pub fn build_prestart_config_options_with_ops(
         let template_thought =
             template_options.and_then(|opts| opts.iter().find(|opt| opt.is_thought_level()));
 
-        if let Some(thought_opt) = resolve_effective_thought_option_inner(
+        if let Some(thought_opt) = resolve_effective_thought_option_with_policy(
             &resolved_model_slug,
             template_thought,
             discovered_models,

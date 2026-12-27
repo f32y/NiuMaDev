@@ -167,17 +167,13 @@ pub fn resolve_cwd_with_fallback(
         }
     }
 
-    if let Some(home) = home_directory()
+    if let Some(home) = resolve_home_dir()
         && home.is_dir()
     {
         return Some(home);
     }
 
     env::current_dir().ok()
-}
-
-pub(crate) fn home_directory() -> Option<PathBuf> {
-    resolve_home_dir()
 }
 
 #[cfg(test)]

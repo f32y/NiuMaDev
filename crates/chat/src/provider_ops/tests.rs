@@ -120,10 +120,6 @@ fn sample_claude_provider() -> ProviderConfig {
     cfg
 }
 
-fn api_cfg(endpoint: &str, key: &str) -> ProviderApiConfig {
-    ProviderApiConfig::with_plaintext_key(endpoint, key)
-}
-
 fn env_var(id: &str, name: &str, value: &str) -> ProviderEnvVar {
     ProviderEnvVar {
         id: id.to_string(),
@@ -1002,12 +998,21 @@ fn provider_has_custom_endpoint_honors_custom_api_and_env_precedence() {
         ("default", claude_case(None, &[]), false),
         (
             "key only",
-            claude_case(Some(api_cfg("   ", "sk-ant-key")), &[]),
+            claude_case(
+                Some(ProviderApiConfig::with_plaintext_key("   ", "sk-ant-key")),
+                &[],
+            ),
             false,
         ),
         (
             "endpoint only",
-            claude_case(Some(api_cfg("https://proxy.example.com", "")), &[]),
+            claude_case(
+                Some(ProviderApiConfig::with_plaintext_key(
+                    "https://proxy.example.com",
+                    "",
+                )),
+                &[],
+            ),
             true,
         ),
         (

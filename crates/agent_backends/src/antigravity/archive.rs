@@ -17,6 +17,7 @@ use nmd_agent_core::jsonl::{
 };
 use nmd_agent_core::provider_env::EffectiveProviderEnv;
 use nmd_agent_core::time::parse_rfc3339_ms;
+use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::chat::TranscriptItem;
@@ -35,8 +36,7 @@ use crate::session_logs::antigravity::{
 use crate::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, ResolvedScanRoot, file_uri_to_local_path, hydrate_external_file,
-    preview_external_file, push_scan_root, scan_external_summary, single_line_truncate,
-    sort_and_truncate_files,
+    preview_external_file, push_scan_root, scan_external_summary, sort_and_truncate_files,
 };
 
 const MAX_HISTORY_INDEX_LINES: usize = 5_000;
@@ -326,7 +326,7 @@ impl AntigravityCwdIndex {
             }
 
             if let Some(title) = summary.title.as_deref() {
-                let clean = single_line_truncate(title, 120);
+                let clean = collapse_whitespace_truncated(title, 120);
                 if !clean.is_empty() {
                     meta.title = Some(clean);
                 }
@@ -418,8 +418,8 @@ impl AntigravityCwdIndex {
                 continue;
             }
 
-            let clean_title = single_line_truncate(&row.title, 120);
-            let clean_preview = single_line_truncate(&row.preview, 180);
+            let clean_title = collapse_whitespace_truncated(&row.title, 120);
+            let clean_preview = collapse_whitespace_truncated(&row.preview, 180);
             let resolved_cwd = parse_workspace_uris_json(&row.workspace_uris);
 
             if !clean_title.is_empty() || resolved_cwd.is_some() {
@@ -439,7 +439,7 @@ impl AntigravityCwdIndex {
             let title = if !clean_title.is_empty() {
                 clean_title
             } else if !clean_preview.is_empty() {
-                single_line_truncate(&row.preview, 120)
+                collapse_whitespace_truncated(&row.preview, 120)
             } else {
                 "Antigravity Session".to_string()
             };
@@ -920,5 +920,5 @@ fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptIte
 }
 
 fn normalize_prompt_key(raw: &str) -> String {
-    single_line_truncate(raw, 240).to_lowercase()
+    collapse_whitespace_truncated(raw, 240).to_lowercase()
 }

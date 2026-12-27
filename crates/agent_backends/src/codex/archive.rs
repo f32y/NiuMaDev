@@ -11,6 +11,7 @@ use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::{
     FileWatermark, JsonlScanPass, for_each_jsonl_value, watermark_from_metadata,
 };
+use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::id::{ExternalChatId, ProviderId};
 use nmd_protocol::chat::TranscriptItem;
 use nmd_protocol::provider::HarnessType;
@@ -26,8 +27,7 @@ use crate::session_logs::codex::{codex_line_may_match_summary, decode_codex_reco
 use crate::session_logs::{DecodeDetail, LogRecord, SessionMetaAcc};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
-    resolve_provider_scan_roots, scan_external_summary, single_line_truncate,
-    sort_and_truncate_files,
+    resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,
 };
 
 const MAX_SCAN_DEPTH: usize = 4;
@@ -190,7 +190,7 @@ pub(crate) fn load_codex_session_index(root: &Path) -> HashMap<String, String> {
             && let Some(id) = entry.id
             && let Some(raw_title) = entry.title
         {
-            let clean = single_line_truncate(&raw_title, 120);
+            let clean = collapse_whitespace_truncated(&raw_title, 120);
             if !clean.is_empty() {
                 titles.insert(id, clean);
             }
@@ -294,7 +294,7 @@ pub(crate) fn preview_codex_file(
             .or_else(|| {
                 active
                     .first_user_message()
-                    .map(|text| single_line_truncate(text, 120))
+                    .map(|text| collapse_whitespace_truncated(text, 120))
             })
             .unwrap_or_else(|| "Codex Session".to_string());
 

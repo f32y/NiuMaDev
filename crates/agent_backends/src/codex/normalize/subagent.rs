@@ -6,8 +6,8 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::json_serde::{
     default_on_error, lossy_vec, non_empty_trimmed, parse_map_ref, parse_value_ref,
 };
-use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde::Deserialize;
@@ -192,10 +192,6 @@ pub fn is_codex_subagent_item_type(item_type: &str) -> bool {
     matches!(item_type, "collabAgentToolCall" | "subAgentActivity")
 }
 
-pub fn map_codex_subagent_status(raw: &str) -> Option<SubagentStatus> {
-    SubagentStatus::parse_known(raw)
-}
-
 pub fn normalize_codex_collab_subagent_deltas(
     item: &Map<String, Value>,
     phase_completed: bool,
@@ -241,7 +237,7 @@ pub fn normalize_codex_collab_subagent_deltas(
     }
 
     let item_effort = dto.reasoning_effort.or(dto.effort);
-    let item_status = dto.status.as_deref().and_then(map_codex_subagent_status);
+    let item_status = dto.status.as_deref().and_then(SubagentStatus::parse_known);
     let is_reopen = matches!(tool_name, "sendInput" | "resumeAgent");
     let is_close = tool_name == "closeAgent";
     let is_spawn = tool_name == "spawnAgent";
@@ -254,7 +250,10 @@ pub fn normalize_codex_collab_subagent_deltas(
                 .and_then(|map| map.get(&tid))
                 .and_then(parse_value_ref::<CodexCollabAgentStateDto>)
                 .unwrap_or_default();
-            let state_status = state.status.as_deref().and_then(map_codex_subagent_status);
+            let state_status = state
+                .status
+                .as_deref()
+                .and_then(SubagentStatus::parse_known);
 
             let status = if is_close && phase_completed {
                 Some(SubagentStatus::Stopped)
@@ -274,11 +273,11 @@ pub fn normalize_codex_collab_subagent_deltas(
 
             let state_message = state
                 .message
-                .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
+                .map(|val| truncate_chars_plain(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
             let state_error = state
                 .error
                 .and_then(CodexErrorFieldDto::into_message)
-                .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
+                .map(|val| truncate_chars_plain(&val, MAX_RAW_INPUT_PREVIEW_CHARS));
 
             let agent_type = state
                 .agent_role
@@ -417,7 +416,7 @@ pub fn normalize_codex_thread_read_history(
             .with_effort(effort)
             .with_last_message(
                 last_assistant_text
-                    .map(|text| truncate_chars(text.trim(), MAX_RAW_INPUT_PREVIEW_CHARS)),
+                    .map(|text| truncate_chars_plain(text.trim(), MAX_RAW_INPUT_PREVIEW_CHARS)),
             )
             .with_has_transcript(true),
     );

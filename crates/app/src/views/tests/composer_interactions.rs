@@ -930,13 +930,13 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
 
     assert!(
         pump_until(h.visual_cx, |vcx| {
-            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+            resume_dialog.read_with(vcx, |d, cx| d.visible_record_count(cx) == 1)
         })
         .await,
         "resume dialog should load closed conversation asynchronously"
     );
     assert_eq!(
-        resume_dialog.read_with(h.visual_cx, |d, cx| d.match_count(cx)),
+        resume_dialog.read_with(h.visual_cx, |d, cx| d.visible_record_count(cx)),
         1
     );
 
@@ -1062,7 +1062,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
 
     assert!(
         pump_until(h.visual_cx, |vcx| {
-            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+            resume_dialog.read_with(vcx, |d, cx| d.visible_record_count(cx) == 1)
         })
         .await,
         "resume dialog must list Saved Middle Target"
@@ -1116,7 +1116,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
 
     assert!(
         pump_until(h.visual_cx, |vcx| {
-            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+            resume_dialog.read_with(vcx, |d, cx| d.visible_record_count(cx) == 1)
         })
         .await,
         "resume dialog must list Second Saved History"
@@ -1155,7 +1155,7 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
 
     assert!(
         pump_until(h.visual_cx, |vcx| {
-            resume_dialog.read_with(vcx, |d, cx| d.match_count(cx) == 1)
+            resume_dialog.read_with(vcx, |d, cx| d.visible_record_count(cx) == 1)
         })
         .await,
         "resume dialog must list Bottom Open Chat"
@@ -1831,7 +1831,7 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
         view.read_with(vcx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat pane mounted");
 
             (

@@ -1,4 +1,7 @@
-pub(super) use nmd_protocol::fixtures::TINY_PNG;
+pub(super) use nmd_protocol::fixtures::{
+    TINY_PNG, assistant_msg_at as assistant_item, html_tool_call_at as html_tool_item,
+    thought_msg_at as thought_item, tool_call_at as tool_item, user_msg_at as user_item,
+};
 
 use std::collections::HashSet;
 use std::io::Cursor;
@@ -13,13 +16,9 @@ use nmd_base::id::ChatId;
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{
-    ChatPatch, ChatPhase, ChatSnapshot, HtmlRenderRef, ToolCallStatus, ToolCallType, ToolDiff,
-    TranscriptItem, TurnOutcome, ViewCursor, ViewOp, ViewSlots,
+    ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, TurnOutcome, ViewCursor, ViewOp, ViewSlots,
 };
-use nmd_protocol::fixtures::{
-    assistant_msg_at, html_tool_call_at, thought_msg_at, tool_call_at,
-    turn_status_span as protocol_turn_status_span, user_msg_at,
-};
+use nmd_protocol::fixtures::turn_status_span as protocol_turn_status_span;
 use nmd_protocol::state::ChatWidthPreference;
 use parking_lot::Mutex;
 
@@ -240,42 +239,6 @@ pub(super) fn make_png(w: u32, h: u32) -> Vec<u8> {
     out.into_inner()
 }
 
-pub(super) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
-    user_msg_at(id, turn, text, ts)
-}
-
-pub(super) fn assistant_item(
-    id: &str,
-    turn: u32,
-    text: &str,
-    streaming: bool,
-    ts: u64,
-) -> TranscriptItem {
-    assistant_msg_at(id, turn, text, streaming, ts)
-}
-
-pub(super) fn thought_item(
-    id: &str,
-    turn: u32,
-    text: &str,
-    streaming: bool,
-    ts: u64,
-) -> TranscriptItem {
-    thought_msg_at(id, turn, text, streaming, ts)
-}
-
-pub(super) fn tool_item(
-    id: &str,
-    turn: u32,
-    ty: ToolCallType,
-    status: ToolCallStatus,
-    title: &str,
-    diffs: Option<Vec<ToolDiff>>,
-    ts: u64,
-) -> TranscriptItem {
-    tool_call_at(id, turn, ty, status, title, diffs, ts)
-}
-
 pub(super) fn turn_status_span(
     id: &str,
     turn: u32,
@@ -289,7 +252,7 @@ pub(super) fn turn_status_span(
 pub(super) fn init_chat_ui_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         nmd_ui::init(cx, WindowAppearance::Light);
-        UiLocale::init(cx, ResolvedLocale::En);
+        UiLocale::set(cx, ResolvedLocale::En);
     });
 }
 
@@ -308,16 +271,4 @@ pub(super) fn turn_status_item(
     ts: u64,
 ) -> TranscriptItem {
     protocol_turn_status_span(id, turn, status, ts.saturating_sub(1_000), ts, None)
-}
-
-pub(super) fn html_tool_item(
-    id: &str,
-    turn: u32,
-    status: ToolCallStatus,
-    name: &str,
-    html_render: Option<HtmlRenderRef>,
-    output_text: Option<String>,
-    ts: u64,
-) -> TranscriptItem {
-    html_tool_call_at(id, turn, status, name, html_render, output_text, ts)
 }

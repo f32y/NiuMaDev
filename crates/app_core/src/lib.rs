@@ -43,10 +43,10 @@ pub use self::shell_models::{
     clamp_terminal_drawer_height, count_closable_workspace_tabs, count_hibernatable_workspace_tabs,
     effective_coalesce_ms, evaluate_desktop_attention, format_relative_time,
     hydrate_right_panel_sizing, is_chat_busy, next_relative_time_refresh_delay_ms,
-    normalize_workspace_path_key, parse_chat_tab_order_key, partition_pinned_first,
-    publisher_coalesce_ms_for_display, relative_time_bucket, resolve_fallback_active_target,
-    resolve_right_panel_split_bounds, resolve_workspace_tab_slots, resolve_workspace_tabs,
-    right_panel_bps_to_ratio, right_panel_ratio_to_bps, terminal_tab_order_key,
+    parse_chat_tab_order_key, partition_pinned_first, publisher_coalesce_ms_for_display,
+    relative_time_bucket, resolve_fallback_active_target, resolve_right_panel_split_bounds,
+    resolve_workspace_tab_slots, resolve_workspace_tabs, right_panel_bps_to_ratio,
+    right_panel_ratio_to_bps, terminal_tab_order_key,
 };
 pub use self::status_bar::{
     StatusBarDropTarget, StatusBarLane, apply_status_bar_drop, is_noop_status_bar_drop,

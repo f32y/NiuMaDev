@@ -221,7 +221,7 @@ fn partial_window_subagent_delta_preserves_unloaded_prefix_rows() {
             false,
         );
 
-        let mut tracker = PersistenceTracker::new_clean();
+        let mut tracker = PersistenceTracker::default();
 
         // Push a new item at abs_seq 5 and force a rewrite of the loaded window.
         let seq5 = window.push_item(assistant_msg_at("s5", 3, "five", false, 15));

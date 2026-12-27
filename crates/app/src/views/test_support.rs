@@ -406,7 +406,7 @@ impl<'a> AppTestHarness<'a> {
         self.view.read_with(self.visual_cx, |view, cx| {
             view.workspace_view()
                 .read(cx)
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat view")
         })
     }
@@ -822,7 +822,7 @@ pub(super) fn init_test_app(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_tokio::init(cx);
         nmd_ui::init(cx, WindowAppearance::Light);
-        nmd_i18n::UiLocale::init(cx, ResolvedLocale::En);
+        nmd_i18n::UiLocale::set(cx, ResolvedLocale::En);
         sync_ui_labels(cx);
     });
 }

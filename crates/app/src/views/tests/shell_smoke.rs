@@ -128,7 +128,7 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
         h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat pane mounted");
 
             (
@@ -154,7 +154,7 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
         h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
             let chat_view = ws_view
-                .active_chat_view()
+                .active_chat_pane()
                 .expect("active chat pane mounted");
 
             (

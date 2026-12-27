@@ -64,8 +64,9 @@ pub(crate) fn load_linux_key(
     decode_hex_secret_key(&text)
 }
 
+/// Loads a 32-byte generic password from the iOS Keychain.
 #[cfg(target_os = "ios")]
-pub(crate) fn load_ios_key(service: &str, account: &str) -> Option<[u8; SECRET_KEY_BYTES]> {
+pub fn load_ios_keychain_key(service: &str, account: &str) -> Option<[u8; SECRET_KEY_BYTES]> {
     use security_framework::passwords::get_generic_password;
 
     get_generic_password(service, account)
@@ -73,8 +74,9 @@ pub(crate) fn load_ios_key(service: &str, account: &str) -> Option<[u8; SECRET_K
         .and_then(|bytes| <[u8; SECRET_KEY_BYTES]>::try_from(bytes).ok())
 }
 
+/// Stores a 32-byte generic password in the iOS Keychain.
 #[cfg(target_os = "ios")]
-pub(crate) fn store_ios_key(service: &str, account: &str, key: &[u8; SECRET_KEY_BYTES]) -> bool {
+pub fn store_ios_keychain_key(service: &str, account: &str, key: &[u8; SECRET_KEY_BYTES]) -> bool {
     use security_framework::passwords::set_generic_password;
 
     set_generic_password(service, account, key).is_ok()

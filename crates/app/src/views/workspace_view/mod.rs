@@ -1278,7 +1278,7 @@ impl WorkspaceView {
                 self.chat_states
                     .get(chat_id)
                     .is_some_and(|s| s.pending_trust_check.is_some())
-                    || self.composer.read(cx).is_running_turn()
+                    || self.composer.read(cx).is_running()
                     || self.last_slice.active_chat.as_ref().is_some_and(|c| {
                         &c.chat_id == chat_id && !c.hibernated && c.phase.can_cancel()
                     })
@@ -1485,11 +1485,6 @@ impl WorkspaceView {
             labels,
             cx,
         ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_chat_view(&self) -> Option<Entity<ChatView>> {
-        self.active_chat_pane()
     }
 
     #[cfg(test)]

@@ -7,9 +7,9 @@ use nmd_agent_core::agent_client::{
     ClientEvent, InlineImageSource, LoadedSubagentHistory, SubagentDelta, TranscriptEvent,
     TranscriptTarget, emit_transcript_event, extract_inline_image_from_block,
 };
-use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use parking_lot::Mutex;
@@ -553,7 +553,7 @@ pub(super) fn handle_child_session_event(
                         });
 
                 let last_message = (!text_parts.is_empty())
-                    .then(|| truncate_chars(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
+                    .then(|| truncate_chars_plain(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
 
                 if tokens.is_some() || last_message.is_some() {
                     let _ = events_tx.send(ClientEvent::SubagentUpserted(
@@ -695,7 +695,8 @@ pub(super) fn normalize_dsh_subagent_history(
             .with_model(model_sel.as_ref().map(|sel| sel.model.clone()))
             .with_effort(model_sel.and_then(|sel| sel.reasoning_effort))
             .with_last_message(
-                last_assistant_text.map(|text| truncate_chars(text.trim(), MAX_DSH_SUMMARY_CHARS)),
+                last_assistant_text
+                    .map(|text| truncate_chars_plain(text.trim(), MAX_DSH_SUMMARY_CHARS)),
             )
             .with_has_transcript(true),
     );

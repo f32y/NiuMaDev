@@ -10,6 +10,7 @@ use gpui::{
     svg,
 };
 use nmd_base::url::sanitize_external_http_url;
+use nmd_chat_core::parse_boolean_option_id;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{
@@ -21,7 +22,6 @@ use nmd_ui::{
 
 use super::question_state::{
     QuestionDraftState, QuestionFieldDraft, QuestionFieldValidation, effective_choice_options,
-    parse_boolean_option_id,
 };
 use super::{
     ChoicePickFn, CollapsedToggleFn, CopyCodeFn, OTHER_OPTION_SENTINEL, PlanHeightChangeFn,

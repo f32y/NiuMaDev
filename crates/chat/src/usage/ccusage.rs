@@ -562,11 +562,6 @@ fn select_bounded_recent_sessions(
     selected
 }
 
-/// Extracts the JSON object emitted by `ccusage`, tolerating leading `npx` banners or warnings.
-pub fn parse_ccusage_json(stdout: &str) -> Option<Map<String, Value>> {
-    parse_embedded_json_object(stdout)
-}
-
 /// Normalizes a parsed `ccusage` JSON object into a `TokenUsageSnapshot`.
 pub fn normalize_ccusage_response(
     payload: Option<&Map<String, Value>>,
@@ -716,7 +711,7 @@ pub async fn probe_ccusage_token_usage(
             let args = build_ccusage_args(since_date_obj, &timezone, include_sessions, offline_npx);
             let output =
                 run_ccusage_command(executable, args, &cwd, &env, timeout_duration).await?;
-            let payload = parse_ccusage_json(&output.stdout);
+            let payload = parse_embedded_json_object(&output.stdout);
 
             if payload.is_none() {
                 let stderr_trim = output.stderr.trim();

@@ -49,10 +49,6 @@ fn test_provider(
     }
 }
 
-fn api_cfg(endpoint: &str, key: &str) -> ProviderApiConfig {
-    ProviderApiConfig::with_plaintext_key(endpoint, key)
-}
-
 fn env_var(id: &str, name: &str, value: &str, unset: Option<bool>) -> ProviderEnvVar {
     ProviderEnvVar {
         id: id.to_string(),
@@ -363,7 +359,10 @@ fn custom_api_env_launch_specs_and_previews_cover_all_five_harnesses() {
         false,
         1,
         HarnessOptions {
-            custom_api: Some(api_cfg("https://claude-gw.example", "sk-ant-gw")),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://claude-gw.example",
+                "sk-ant-gw",
+            )),
             ..HarnessOptions::default_for(HarnessType::Claude)
         },
     );
@@ -376,7 +375,10 @@ fn custom_api_env_launch_specs_and_previews_cover_all_five_harnesses() {
         false,
         3,
         HarnessOptions {
-            custom_api: Some(api_cfg("https://ds-gw.example", "sk-ds-gw")),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://ds-gw.example",
+                "sk-ds-gw",
+            )),
             ..HarnessOptions::default_for(HarnessType::Dsh)
         },
     );
@@ -437,7 +439,10 @@ fn custom_api_env_launch_specs_and_previews_cover_all_five_harnesses() {
         false,
         0,
         HarnessOptions {
-            custom_api: Some(api_cfg("https://agy-gw.example", "sk-agy")),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://agy-gw.example",
+                "sk-agy",
+            )),
             ..HarnessOptions::default_for(HarnessType::Antigravity)
         },
     );
@@ -683,7 +688,10 @@ fn custom_endpoint_detection_curation_dsh_prefix_strip_and_runtime_equality() {
         false,
         1,
         HarnessOptions {
-            custom_api: Some(api_cfg("https://proxy.example/v1", "sk-test")),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://proxy.example/v1",
+                "sk-test",
+            )),
             ..HarnessOptions::default_for(HarnessType::Codex)
         },
     );
@@ -713,7 +721,10 @@ fn custom_endpoint_detection_curation_dsh_prefix_strip_and_runtime_equality() {
         false,
         2,
         HarnessOptions {
-            custom_api: Some(api_cfg("https://ds.example/v1", "sk-ds")),
+            custom_api: Some(ProviderApiConfig::with_plaintext_key(
+                "https://ds.example/v1",
+                "sk-ds",
+            )),
             ..HarnessOptions::default_for(HarnessType::Dsh)
         },
     );

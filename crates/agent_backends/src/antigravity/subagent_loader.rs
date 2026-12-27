@@ -8,10 +8,10 @@ use nmd_agent_core::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, normalize_chat_title,
 };
 use nmd_agent_core::jsonl::{for_each_jsonl_line, for_each_jsonl_tail_line, parse_jsonl_bytes};
-use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::{now_ms, parse_timestamp_ms};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::FieldPatch;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
@@ -537,9 +537,9 @@ fn parse_antigravity_descriptor(
     .or_else(|| is_terminal.then(now_ms));
 
     let error = extract_str_any(obj, &["error", "errorMessage"])
-        .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
+        .map(|val| truncate_chars_plain(&val, MAX_PREVIEW_CHARS));
     let last_message = extract_str_any(obj, &["lastMessage", "summary", "finalMessage"])
-        .map(|val| truncate_chars(&val, MAX_PREVIEW_CHARS));
+        .map(|val| truncate_chars_plain(&val, MAX_PREVIEW_CHARS));
 
     Some(
         SubagentDelta::new(id)
@@ -635,7 +635,7 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
     if delta.last_message.is_none() {
         delta.last_message = last_text
             .or(last_send_msg)
-            .map(|text| truncate_chars(text.trim(), MAX_PREVIEW_CHARS));
+            .map(|text| truncate_chars_plain(text.trim(), MAX_PREVIEW_CHARS));
     }
 
     if matches!(delta.status, Some(SubagentStatus::Idle) | None) {

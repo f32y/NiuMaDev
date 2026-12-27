@@ -11,10 +11,6 @@ pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 const MAX_PREVIEW_SCAN_BYTES: usize = 16 * 1024;
 const MAX_PREVIEW_SCAN_LINES: usize = 256;
 
-pub fn truncate_preview_text(text: &str, max_chars: usize) -> String {
-    truncate_chars_plain(text, max_chars)
-}
-
 fn strip_markdown_prefix(line: &str) -> &str {
     let trimmed = line.trim_start();
 
@@ -206,7 +202,7 @@ pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Optio
         return None;
     }
 
-    let compact = truncate_preview_text(&lines.join(" "), max_chars);
+    let compact = truncate_chars_plain(&lines.join(" "), max_chars);
 
     if compact.is_empty() {
         None
@@ -278,7 +274,7 @@ pub fn format_user_message_preview_with_replies(
             joined
         };
 
-        return truncate_preview_text(&label, max_chars);
+        return truncate_chars_plain(&label, max_chars);
     }
 
     if attachment_count == 1 {

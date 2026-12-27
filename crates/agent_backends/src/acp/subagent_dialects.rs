@@ -1,7 +1,7 @@
 use nmd_agent_core::agent_client::{ClientEvent, SubagentDelta, TranscriptTarget};
-use nmd_agent_core::normalize_common::truncate_chars;
 use nmd_agent_core::time::now_ms;
 use nmd_agent_core::utils::extract_str_any;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
@@ -128,11 +128,11 @@ pub fn normalize_generic_acp_subagent_update(
                 update,
                 &["lastMessage", "last_message", "summary", "result"],
             )
-            .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS)),
+            .map(|val| truncate_chars_plain(&val, MAX_SUMMARY_CHARS)),
         )
         .with_error(
             extract_str_any(update, &["error", "errorMessage", "error_message"])
-                .map(|val| truncate_chars(&val, MAX_SUMMARY_CHARS)),
+                .map(|val| truncate_chars_plain(&val, MAX_SUMMARY_CHARS)),
         )
         .with_has_transcript(has_transcript)
         .with_initial_prompt(extract_str_any(
@@ -169,7 +169,7 @@ pub fn normalize_generic_acp_subagent_update(
         if let Some((tool_name, summary)) = operation {
             delta = delta.with_tool_operation(
                 tool_name,
-                Some(truncate_chars(&summary, MAX_OPERATION_CHARS)),
+                Some(truncate_chars_plain(&summary, MAX_OPERATION_CHARS)),
             );
         }
     }

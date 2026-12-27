@@ -1605,7 +1605,7 @@ mod tests {
     async fn hovering_and_moving_pointer_within_same_turn_does_not_panic(cx: &mut TestAppContext) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
         });
         let (minimap, visual_cx) = cx.add_window_view(|_, cx| MinimapView::new(cx));
 

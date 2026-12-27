@@ -197,7 +197,7 @@ fn file_manager_labels_match_target_os_across_locales() {
 #[gpui::test]
 fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        UiLocale::init(cx, ResolvedLocale::En);
+        UiLocale::set(cx, ResolvedLocale::En);
 
         assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "New Chat");
         assert_eq!(

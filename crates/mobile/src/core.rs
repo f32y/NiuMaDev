@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
+use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
@@ -22,8 +23,7 @@ use nmd_remote_core::sync::{
 };
 use nmd_remote_core::{
     DeviceKey, candidate_push_relay_urls as core_candidate_push_relay_urls,
-    compute_push_registration_fingerprint, format_grouped_device_id,
-    normalize_provider_logo_key as core_normalize_provider_logo_key, open_push_payload,
+    compute_push_registration_fingerprint, format_grouped_device_id, open_push_payload,
     plan_push_registration, push_retry_delay_ms as core_push_retry_delay_ms,
 };
 use parking_lot::Mutex;
@@ -1121,7 +1121,7 @@ pub fn is_inline_sigil_boundary(text: String) -> bool {
 /// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
 #[uniffi::export]
 pub fn normalize_provider_logo_key(raw: String) -> Option<String> {
-    core_normalize_provider_logo_key(&raw).map(str::to_string)
+    resolve_icon_key(&raw).map(str::to_string)
 }
 
 #[cfg(test)]

@@ -9,7 +9,6 @@ use nmd_base::id::{
     WorkspaceId,
 };
 use nmd_base::{FieldPatch, define_patch};
-use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatFeedBucket, ChatPhase, PermissionDecision, StoredComposerDraft,
@@ -1252,10 +1251,6 @@ pub struct PersistedAppState {
     pub preferences: AppPreferences,
     pub desktop_ui: DesktopUiState,
     pub drafts: BTreeMap<ChatId, StoredComposerDraft>,
-}
-
-pub fn normalize_workspace_path_key(raw: &str) -> String {
-    normalize_path_for_compare(raw)
 }
 
 #[cfg(test)]

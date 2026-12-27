@@ -1,3 +1,7 @@
+pub(crate) use nmd_protocol::fixtures::{
+    assistant_msg_at as assistant_item, tool_call_at as tool_item, user_msg_at as user_item,
+};
+
 use std::rc::Rc;
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -15,8 +19,8 @@ use nmd_protocol::chat::{
     ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnOutcome, UserMessageItem,
 };
 use nmd_protocol::fixtures::{
-    assistant_msg_at, html_tool_call_at, question_field_text, thought_msg_at, tool_call,
-    tool_call_at, turn_status_span as protocol_turn_status_span, user_msg_at,
+    html_tool_call_at, question_field_text, thought_msg_at, tool_call, tool_call_at,
+    turn_status_span as protocol_turn_status_span,
 };
 
 use super::{
@@ -26,32 +30,6 @@ use super::{
 };
 use crate::diff_stats::compute_tool_diff_summary;
 use crate::markdown::MarkdownBlock;
-
-pub(crate) fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
-    user_msg_at(id, turn, text, ts)
-}
-
-pub(crate) fn assistant_item(
-    id: &str,
-    turn: u32,
-    text: &str,
-    streaming: bool,
-    ts: u64,
-) -> TranscriptItem {
-    assistant_msg_at(id, turn, text, streaming, ts)
-}
-
-pub(crate) fn tool_item(
-    id: &str,
-    turn: u32,
-    ty: ToolCallType,
-    status: ToolCallStatus,
-    title: &str,
-    diffs: Option<Vec<ToolDiff>>,
-    ts: u64,
-) -> TranscriptItem {
-    tool_call_at(id, turn, ty, status, title, diffs, ts)
-}
 
 fn done_tool(id: &str, turn: u32, ty: ToolCallType, title: &str, ts: u64) -> TranscriptItem {
     tool_call_at(id, turn, ty, ToolCallStatus::Completed, title, None, ts)
@@ -968,7 +946,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
         ),
     ] {
         let base_ts = u64::from(turn) * 1_000;
-        items.push(user_item(&format!("u{turn}"), turn, prompt, base_ts));
+        items.push(user_item(format!("u{turn}"), turn, prompt, base_ts));
 
         items.push(done_tool(
             &format!("t{turn}"),
@@ -980,7 +958,7 @@ fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persi
 
         if let Some(text) = reply {
             items.push(assistant_item(
-                &format!("a{turn}"),
+                format!("a{turn}"),
                 turn,
                 text,
                 false,

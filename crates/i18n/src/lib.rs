@@ -159,10 +159,6 @@ impl ActiveLocale for App {
 
 #[cfg(feature = "gpui")]
 impl UiLocale {
-    pub fn init(cx: &mut App, locale: ResolvedLocale) {
-        Self::set(cx, locale);
-    }
-
     pub fn set(cx: &mut App, locale: ResolvedLocale) {
         set_process_locale(locale);
         cx.set_global(Self(locale));

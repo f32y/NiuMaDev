@@ -17,7 +17,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tracing::info;
 
-use crate::pty::{AsyncPty, PtySize, PtySpawnOptions, home_directory};
+use crate::pty::{AsyncPty, PtySize, PtySpawnOptions};
 
 const TERM_PROGRAM_NAME: &str = "NiuMaDev";
 
@@ -580,7 +580,7 @@ fn terminfo_exists(terminfo: &str) -> bool {
         if check_path(Path::new(&dir)) {
             return true;
         }
-    } else if let Some(home) = home_directory()
+    } else if let Some(home) = resolve_home_dir()
         && check_path(&home.join(".terminfo"))
     {
         return true;

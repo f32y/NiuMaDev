@@ -147,25 +147,6 @@ pub enum PushRegistrationPlan {
     NoOp,
 }
 
-impl PushRegistrationPlan {
-    /// Decides whether a host needs `Register`, `Unregister`, or `NoOp`.
-    pub fn decide(
-        desired_fingerprint: Option<&str>,
-        last_registered_fingerprint: Option<&str>,
-        is_online: bool,
-        next_retry_at_ms: Option<u64>,
-        now_ms: u64,
-    ) -> Self {
-        plan_push_registration(
-            desired_fingerprint,
-            last_registered_fingerprint,
-            is_online,
-            next_retry_at_ms,
-            now_ms,
-        )
-    }
-}
-
 /// Pure planner deciding whether a host needs `Register`, `Unregister`, or `NoOp`.
 pub fn plan_push_registration(
     desired_fingerprint: Option<&str>,
@@ -480,21 +461,21 @@ mod tests {
     fn plan_push_registration_handles_register_unregister_backoff_and_offline() {
         // Offline host never triggers RPCs.
         assert_eq!(
-            PushRegistrationPlan::decide(Some("fp1"), None, false, None, 1_000),
+            plan_push_registration(Some("fp1"), None, false, None, 1_000),
             PushRegistrationPlan::NoOp
         );
         assert_eq!(
-            PushRegistrationPlan::decide(None, Some("fp1"), false, None, 1_000),
+            plan_push_registration(None, Some("fp1"), false, None, 1_000),
             PushRegistrationPlan::NoOp
         );
 
         // Active backoff suppresses retry until deadline.
         assert_eq!(
-            PushRegistrationPlan::decide(Some("fp1"), None, true, Some(5_000), 4_999),
+            plan_push_registration(Some("fp1"), None, true, Some(5_000), 4_999),
             PushRegistrationPlan::NoOp
         );
         assert_eq!(
-            PushRegistrationPlan::decide(Some("fp1"), None, true, Some(5_000), 5_000),
+            plan_push_registration(Some("fp1"), None, true, Some(5_000), 5_000),
             PushRegistrationPlan::Register {
                 fingerprint: "fp1".to_string(),
             }
@@ -502,11 +483,11 @@ mod tests {
 
         // Matching fingerprint is a no-op; changed fingerprint re-registers.
         assert_eq!(
-            PushRegistrationPlan::decide(Some("fp1"), Some("fp1"), true, None, 5_000),
+            plan_push_registration(Some("fp1"), Some("fp1"), true, None, 5_000),
             PushRegistrationPlan::NoOp
         );
         assert_eq!(
-            PushRegistrationPlan::decide(Some("fp2"), Some("fp1"), true, None, 5_000),
+            plan_push_registration(Some("fp2"), Some("fp1"), true, None, 5_000),
             PushRegistrationPlan::Register {
                 fingerprint: "fp2".to_string(),
             }
@@ -514,11 +495,11 @@ mod tests {
 
         // Clearing desired state unregisters only when previously registered.
         assert_eq!(
-            PushRegistrationPlan::decide(None, Some("fp1"), true, None, 5_000),
+            plan_push_registration(None, Some("fp1"), true, None, 5_000),
             PushRegistrationPlan::Unregister
         );
         assert_eq!(
-            PushRegistrationPlan::decide(None, None, true, None, 5_000),
+            plan_push_registration(None, None, true, None, 5_000),
             PushRegistrationPlan::NoOp
         );
 

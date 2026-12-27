@@ -131,14 +131,14 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
 
     for turn in 1..=25u32 {
         items.push(user_item(
-            &format!("u-{turn}"),
+            format!("u-{turn}"),
             turn,
             "Scrollable user turn prompt",
             u64::from(turn) * 1000,
         ));
 
         items.push(assistant_item(
-            &format!("a-{turn}"),
+            format!("a-{turn}"),
             turn,
             "Scrollable assistant reply paragraph with enough vertical height to overflow viewport.",
             false,
@@ -1107,14 +1107,14 @@ async fn chat_view_scrolling_away_and_back_to_bottom_never_retriggers_streaming_
 
     for turn in 1..=25u32 {
         items.push(user_item(
-            &format!("u-{turn}"),
+            format!("u-{turn}"),
             turn,
             "Long conversation prompt to force virtualized scrolling past overdraw",
             u64::from(turn) * 1000,
         ));
 
         items.push(assistant_item(
-            &format!("a-{turn}"),
+            format!("a-{turn}"),
             turn,
             "Historical assistant response with enough height to push the tail well past overdraw.",
             false,
@@ -1234,14 +1234,14 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
 
     for turn in 1..=25u32 {
         items.push(user_item(
-            &format!("u-{turn}"),
+            format!("u-{turn}"),
             turn,
             "Long conversation prompt to make the transcript scrollable",
             u64::from(turn) * 1000,
         ));
 
         items.push(assistant_item(
-            &format!("a-{turn}"),
+            format!("a-{turn}"),
             turn,
             "Assistant response with enough vertical content to exceed one viewport.",
             false,

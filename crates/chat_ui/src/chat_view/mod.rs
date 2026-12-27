@@ -21,11 +21,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
     canvas, div, list, px,
 };
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_base::now_ms;
-use nmd_chat_core::{
-    TranscriptStreamKey, TranscriptWindow, format_assistant_reply_preview, truncate_preview_text,
-};
+use nmd_chat_core::{TranscriptStreamKey, TranscriptWindow, format_assistant_reply_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
@@ -55,9 +54,8 @@ use crate::html_frame::{HtmlDocumentLoader, release_owner_html_previews, sync_ht
 use crate::image_cache::{
     ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
     ImageLightboxRequest, ImageSourceRef, default_image_save_dir, flush_pending_image_gpu_drops,
-    load_gpui_image_for_clipboard, load_raw_image_bytes_for_export,
-    resolve_local_image_gallery_item, spawn_copy_image_to_clipboard, spawn_save_image_with_prompt,
-    suggested_image_filename,
+    load_gpui_image_for_clipboard, load_raw_image_bytes, resolve_local_image_gallery_item,
+    spawn_copy_image_to_clipboard, spawn_save_image_with_prompt, suggested_image_filename,
 };
 use crate::markdown::TableColWidths;
 use crate::math::flush_pending_math_gpu_drops;
@@ -1381,7 +1379,7 @@ impl ChatView {
         spawn_save_image_with_prompt(
             move || default_image_save_dir(&source_for_dir, workspace_root.as_deref()),
             suggested_name,
-            move || load_raw_image_bytes_for_export(&source, loader.as_ref()).map(|res| res.bytes),
+            move || load_raw_image_bytes(&source, loader.as_ref()).map(|res| res.bytes),
             |_view, outcome, cx| match outcome {
                 Ok(Some(filename)) => cx.emit(ChatViewEvent::ImageActionNotice(
                     ImageActionNotice::Saved(filename),
@@ -1432,7 +1430,7 @@ impl ChatView {
             if let PreparedRow::AssistantMarkdown(assistant) = row.as_ref()
                 && let Some(preview) = assistant.preview_text.as_deref()
             {
-                let compact = truncate_preview_text(preview, 200);
+                let compact = truncate_chars_plain(preview, 200);
                 if !compact.is_empty() {
                     return Some(compact);
                 }

@@ -18,6 +18,7 @@ use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
     ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
+    sort_quota_windows,
 };
 use serde::Deserialize;
 use serde::de::Deserializer;
@@ -25,9 +26,7 @@ use serde_json::Value;
 
 use super::config::CodexConfigOps;
 use super::pool::{CodexPoolKey, CodexProcessPool};
-use crate::shared::quota_helpers::{
-    clamp_used_percent, finalize_quota_windows, not_installed_quota_snapshot,
-};
+use crate::shared::quota_helpers::{clamp_used_percent, not_installed_quota_snapshot};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
 const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
@@ -269,7 +268,7 @@ impl RawCodexRateLimitSnapshot {
             windows.push(window);
         }
 
-        finalize_quota_windows(&mut windows);
+        sort_quota_windows(&mut windows);
 
         windows
     }

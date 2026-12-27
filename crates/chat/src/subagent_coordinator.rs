@@ -3,10 +3,9 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
-use nmd_chat_core::{
-    InitialTranscriptWindow, PersistencePlan, TranscriptStreamKey, truncate_preview_text,
-};
+use nmd_chat_core::{InitialTranscriptWindow, PersistencePlan, TranscriptStreamKey};
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
@@ -419,7 +418,7 @@ impl SubagentCoordinator {
                     && let Some(text) = stream.reducer.latest_assistant_text()
                 {
                     entry.summary.last_message =
-                        Some(truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS));
+                        Some(truncate_chars_plain(&text, MAX_SUBAGENT_PREVIEW_CHARS));
                 }
 
                 sync_stream_slots(stream, &entry.summary);
@@ -466,7 +465,7 @@ impl SubagentCoordinator {
                 },
                 last_message: delta
                     .last_message
-                    .map(|text| truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS)),
+                    .map(|text| truncate_chars_plain(&text, MAX_SUBAGENT_PREVIEW_CHARS)),
                 error: delta.error.filter(|val| !val.trim().is_empty()),
                 is_background: delta.is_background.unwrap_or(false),
                 can_stop: if status.is_terminal() {
@@ -576,7 +575,7 @@ impl SubagentCoordinator {
                 }
 
                 if let Some(text) = outcome.latest_assistant_text {
-                    let preview = truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS);
+                    let preview = truncate_chars_plain(&text, MAX_SUBAGENT_PREVIEW_CHARS);
 
                     if !preview.trim().is_empty()
                         && entry.summary.last_message.as_deref() != Some(preview.as_str())
@@ -962,7 +961,7 @@ impl SubagentCoordinator {
                     && let Some(text) = rebuilt.latest_assistant_text()
                 {
                     entry.summary.last_message =
-                        Some(truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS));
+                        Some(truncate_chars_plain(&text, MAX_SUBAGENT_PREVIEW_CHARS));
                     entry.dirty_meta = true;
                     summary_changed = true;
                 }
@@ -1086,7 +1085,7 @@ impl SubagentCoordinator {
                     && let Some(text) = stream.reducer.latest_assistant_text()
                 {
                     entry.summary.last_message =
-                        Some(truncate_preview_text(&text, MAX_SUBAGENT_PREVIEW_CHARS));
+                        Some(truncate_chars_plain(&text, MAX_SUBAGENT_PREVIEW_CHARS));
                 }
 
                 sync_stream_slots(stream, &entry.summary);
@@ -1813,7 +1812,7 @@ fn merge_delta_into_summary(
     if let Some(last_msg) = delta.last_message.as_deref()
         && !last_msg.trim().is_empty()
     {
-        summary.last_message = Some(truncate_preview_text(last_msg, MAX_SUBAGENT_PREVIEW_CHARS));
+        summary.last_message = Some(truncate_chars_plain(last_msg, MAX_SUBAGENT_PREVIEW_CHARS));
     }
 
     if let Some(err) = delta.error.as_deref()

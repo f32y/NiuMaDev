@@ -1063,7 +1063,7 @@ fn main() {
         .with_assets(GalleryAssets)
         .run(|cx: &mut App| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
             cx.set_smooth_wheel_scrolling(true);
 
             let window_bounds = WindowBounds::Windowed(bounds(

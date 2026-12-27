@@ -399,7 +399,7 @@ fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
         raw.as_object_mut()
             .unwrap()
             .insert("fontSize".to_string(), json!("not-a-number"));
-        db.set_app_state_raw("preferences", &raw, 101)?;
+        db.set_app_state_json("preferences", &raw, 101)?;
         let recovered = db.read().get_preferences()?;
 
         // Corrupted field falls back to default while other user settings survive intact.

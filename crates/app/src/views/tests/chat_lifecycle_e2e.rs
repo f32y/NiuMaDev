@@ -786,7 +786,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         view.read_with(visual_cx, |v, cx| {
             v.workspace_view()
                 .read(cx)
-                .active_chat_view()
+                .active_chat_pane()
                 .is_some_and(|pane| pane.read(cx).items().len() >= 2)
         })
     })
@@ -823,7 +823,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
-                    .active_chat_view()
+                    .active_chat_pane()
                     .is_some_and(|pane| pane.read(cx).items().len() >= 2)
             })
         })
@@ -834,7 +834,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let loaded_count = view.read_with(visual_cx, |v, cx| {
         v.workspace_view()
             .read(cx)
-            .active_chat_view()
+            .active_chat_pane()
             .expect("chat view mounted immediately")
             .read(cx)
             .items()
@@ -879,7 +879,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         view.read_with(visual_cx, |v, cx| {
             v.workspace_view()
                 .read(cx)
-                .active_chat_view()
+                .active_chat_pane()
                 .is_some_and(|pane| pane.read(cx).items().len() >= 4)
         })
     })
@@ -894,7 +894,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     let final_items = view.read_with(visual_cx, |v, cx| {
         v.workspace_view()
             .read(cx)
-            .active_chat_view()
+            .active_chat_pane()
             .expect("active chat view")
             .read(cx)
             .items()
@@ -939,7 +939,7 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
     let (user_texts, phase_after_submit, trust_modal_open_yet, remaining_draft) =
         h.view.read_with(h.visual_cx, |v, cx| {
             let ws_view = v.workspace_view().read(cx);
-            let chat_view = ws_view.active_chat_view().expect("active chat view");
+            let chat_view = ws_view.active_chat_pane().expect("active chat view");
 
             let texts: Vec<String> = chat_view
                 .read(cx)
@@ -1320,7 +1320,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             h.view.read_with(vcx, |v, cx| {
                 v.workspace_view()
                     .read(cx)
-                    .active_chat_view()
+                    .active_chat_pane()
                     .is_some_and(|pane| {
                         pane.read(cx).rows().iter().any(|row| {
                             matches!(
@@ -1530,7 +1530,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         let texts: Vec<String> = h.view.read_with(vcx, |v, cx| {
             v.workspace_view()
                 .read(cx)
-                .active_chat_view()
+                .active_chat_pane()
                 .map(|chat_view| {
                     chat_view
                         .read(cx)

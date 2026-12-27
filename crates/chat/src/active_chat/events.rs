@@ -258,10 +258,7 @@ fn dispatch_client_event(
             );
         }
         ClientEvent::ToolInputDelta { delta } => {
-            let metrics_update = sup
-                .turn
-                .metrics_tracker
-                .record_tool_input_chunk(&delta, now);
+            let metrics_update = sup.turn.metrics_tracker.record_token_delta(&delta, now);
             apply_metrics_update(sup, metrics_update, &mut effects.flush_immediately);
         }
         ClientEvent::ContextCompacted { message } => {
@@ -326,7 +323,7 @@ fn apply_transcript_event(
         TranscriptEvent::AssistantTextDelta(delta) => {
             effects.reactive_settle_action =
                 sup.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            let metrics_update = sup.turn.metrics_tracker.record_model_text_chunk(delta, now);
+            let metrics_update = sup.turn.metrics_tracker.record_token_delta(delta, now);
             apply_metrics_update(sup, metrics_update, &mut effects.flush_immediately);
         }
         TranscriptEvent::AssistantImage(_) => {
@@ -336,10 +333,7 @@ fn apply_transcript_event(
         TranscriptEvent::ThoughtTextDelta(delta) => {
             effects.reactive_settle_action =
                 sup.note_reactive_model_activity(now, &mut effects.flush_immediately);
-            let metrics_update = sup
-                .turn
-                .metrics_tracker
-                .record_thought_text_chunk(delta, now);
+            let metrics_update = sup.turn.metrics_tracker.record_token_delta(delta, now);
             apply_metrics_update(sup, metrics_update, &mut effects.flush_immediately);
         }
         TranscriptEvent::ToolCallStarted { .. } => {

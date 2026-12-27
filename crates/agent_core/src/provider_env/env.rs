@@ -271,16 +271,6 @@ impl EffectiveProviderEnv {
         }
     }
 
-    /// Applies resolved environment entries onto `(overrides, unset_set)` using runtime
-    /// precedence, unset, and case-sensitivity rules.
-    pub fn apply_resolved_entries(
-        entries: &[ResolvedEnvVar],
-        overrides: &mut BTreeMap<String, String>,
-        unset_set: &mut BTreeSet<String>,
-    ) {
-        apply_resolved_env_entries(entries, overrides, unset_set);
-    }
-
     /// Resolves the final effective non-empty value for `key` across ordered `ProviderEnvVar`
     /// layers, honoring `enabled`, `unset`, last-match-wins, and platform key matching.
     pub fn resolve_env_value_in_layers<'a>(

@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_agent_core::normalize_common::{
-    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
-};
+use nmd_agent_core::normalize_common::{parse_json_schema_form_fields, validate_http_url_host};
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     McpPermissionTarget, PermissionOption, PermissionOptionType, PermissionPrompt, QuestionPrompt,
@@ -53,7 +52,7 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         if trimmed.is_empty() {
             None
         } else {
-            Some(truncate_chars(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
+            Some(truncate_chars_plain(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
         }
     });
 

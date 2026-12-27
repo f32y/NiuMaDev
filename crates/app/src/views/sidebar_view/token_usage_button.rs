@@ -13,6 +13,7 @@ use gpui::{
     div, px,
 };
 use nmd_i18n::{UiLocale, tr};
+use nmd_protocol::brand_catalog::format_brand_display_name;
 use nmd_protocol::token_usage::{
     TokenUsageAgentBreakdown, TokenUsageModelBreakdown, TokenUsageSnapshot, TokenUsageStatus,
     format_compact_token_count,
@@ -27,7 +28,7 @@ use nmd_ui::{
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::token_stats_helpers::{
-    format_agent_display_name, format_integer_tokens, format_usd_cost, get_today_day_entry,
+    format_integer_tokens, format_usd_cost, get_today_day_entry,
 };
 
 const POPOVER_WIDTH_PX: f32 = 296.0;
@@ -326,7 +327,7 @@ impl SidebarTokenUsageButton {
                                         div()
                                             .truncate()
                                             .text_color(theme.fg_primary)
-                                            .child(format_agent_display_name(&entry.agent)),
+                                            .child(format_brand_display_name(&entry.agent)),
                                     ),
                             )
                             .child(

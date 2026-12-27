@@ -12,9 +12,11 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use nmd_agent_core::normalize_common::{
-    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title, truncate_chars,
+    extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
 };
-use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_ascii_ellipsis};
+use nmd_base::format::{
+    collapse_whitespace_truncated, truncate_chars_ascii_ellipsis, truncate_chars_plain,
+};
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_chat_core::{
     extract_focus_label_from_value, extract_tool_input_summary, normalize_focus_label_text,
@@ -785,7 +787,7 @@ impl SubagentHistorySink {
         let last_msg = self
             .last_assistant_text
             .or(self.last_send_message)
-            .map(|text| truncate_chars(text.trim(), max_preview_chars));
+            .map(|text| truncate_chars_plain(text.trim(), max_preview_chars));
 
         let summary_patch = base_descriptor
             .or_else(|| {

@@ -36,10 +36,6 @@ pub struct PersistenceTracker {
 }
 
 impl PersistenceTracker {
-    pub fn new_clean() -> Self {
-        Self::default()
-    }
-
     pub fn new_dirty_full() -> Self {
         Self {
             rewrite_loaded_window: true,
@@ -56,7 +52,7 @@ impl PersistenceTracker {
             InitialTranscriptWindow::Empty
             | InitialTranscriptWindow::CompleteUnpersisted(_)
             | InitialTranscriptWindow::PersistedComplete(_)
-            | InitialTranscriptWindow::PersistedTail { .. } => Self::new_clean(),
+            | InitialTranscriptWindow::PersistedTail { .. } => Self::default(),
         }
     }
 
@@ -222,7 +218,7 @@ mod tests {
             false,
         );
 
-        let mut tracker = PersistenceTracker::new_clean();
+        let mut tracker = PersistenceTracker::default();
         assert!(!tracker.has_pending_changes());
         assert!(tracker.take_plan(&window).is_no_change());
 
@@ -355,7 +351,7 @@ mod tests {
             false,
         );
 
-        let mut tracker = PersistenceTracker::new_clean();
+        let mut tracker = PersistenceTracker::default();
         tracker.mark_rewrite_loaded_window();
         window.truncate_from_abs(4);
         tracker.mark_truncate(4);

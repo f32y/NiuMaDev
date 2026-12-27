@@ -9,7 +9,6 @@ use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_base::utils::{FieldPatch, is_false};
-use nmd_protocol::brand_catalog;
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
@@ -38,13 +37,6 @@ pub fn is_valid_remote_device_id(value: &str) -> bool {
                 b'0'..=b'9' | b'a'..=b'h' | b'j' | b'k' | b'm' | b'n' | b'p'..=b't' | b'v'..=b'z'
             )
         })
-}
-
-/// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
-///
-/// Backed by the shared compile-time [`brand_catalog`].
-pub fn normalize_provider_logo_key(raw: &str) -> Option<&'static str> {
-    brand_catalog::resolve_icon_key(raw)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -888,43 +880,31 @@ pub enum RemoteControlMessage {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_provider_logo_key;
+    use nmd_protocol::brand_catalog::resolve_icon_key;
 
     #[test]
     fn normalizes_canonical_and_display_provider_logo_keys() {
-        assert_eq!(
-            normalize_provider_logo_key("antigravity"),
-            Some("antigravity")
-        );
-        assert_eq!(normalize_provider_logo_key("AGY"), Some("antigravity"));
-        assert_eq!(
-            normalize_provider_logo_key("claude-code"),
-            Some("claudecode")
-        );
-        assert_eq!(
-            normalize_provider_logo_key("Claude Code (Work)"),
-            Some("claudecode")
-        );
-        assert_eq!(normalize_provider_logo_key("codex"), Some("codex"));
-        assert_eq!(normalize_provider_logo_key("OpenAI CLI"), Some("codex"));
-        assert_eq!(normalize_provider_logo_key("dsh"), Some("deepseek"));
-        assert_eq!(normalize_provider_logo_key("DeepSeek"), Some("deepseek"));
-        assert_eq!(normalize_provider_logo_key("gemini-cli"), Some("geminicli"));
-        assert_eq!(
-            normalize_provider_logo_key("GitHub Copilot"),
-            Some("githubcopilot")
-        );
-        assert_eq!(normalize_provider_logo_key("opencode"), Some("opencode"));
-        assert_eq!(normalize_provider_logo_key("cursor"), Some("cursor"));
-        assert_eq!(normalize_provider_logo_key("kiro"), Some("kiro"));
-        assert_eq!(normalize_provider_logo_key("goose"), Some("goose"));
-        assert_eq!(normalize_provider_logo_key("amp"), Some("amp"));
-        assert_eq!(normalize_provider_logo_key("amp-cli"), Some("amp"));
-        assert_eq!(normalize_provider_logo_key("example"), None);
-        assert_eq!(normalize_provider_logo_key("cline"), Some("cline"));
-        assert_eq!(normalize_provider_logo_key("roo-code"), Some("roocode"));
-        assert_eq!(normalize_provider_logo_key("windsurf"), Some("windsurf"));
-        assert_eq!(normalize_provider_logo_key("  "), None);
-        assert_eq!(normalize_provider_logo_key("unknown-agent"), None);
+        assert_eq!(resolve_icon_key("antigravity"), Some("antigravity"));
+        assert_eq!(resolve_icon_key("AGY"), Some("antigravity"));
+        assert_eq!(resolve_icon_key("claude-code"), Some("claudecode"));
+        assert_eq!(resolve_icon_key("Claude Code (Work)"), Some("claudecode"));
+        assert_eq!(resolve_icon_key("codex"), Some("codex"));
+        assert_eq!(resolve_icon_key("OpenAI CLI"), Some("codex"));
+        assert_eq!(resolve_icon_key("dsh"), Some("deepseek"));
+        assert_eq!(resolve_icon_key("DeepSeek"), Some("deepseek"));
+        assert_eq!(resolve_icon_key("gemini-cli"), Some("geminicli"));
+        assert_eq!(resolve_icon_key("GitHub Copilot"), Some("githubcopilot"));
+        assert_eq!(resolve_icon_key("opencode"), Some("opencode"));
+        assert_eq!(resolve_icon_key("cursor"), Some("cursor"));
+        assert_eq!(resolve_icon_key("kiro"), Some("kiro"));
+        assert_eq!(resolve_icon_key("goose"), Some("goose"));
+        assert_eq!(resolve_icon_key("amp"), Some("amp"));
+        assert_eq!(resolve_icon_key("amp-cli"), Some("amp"));
+        assert_eq!(resolve_icon_key("example"), None);
+        assert_eq!(resolve_icon_key("cline"), Some("cline"));
+        assert_eq!(resolve_icon_key("roo-code"), Some("roocode"));
+        assert_eq!(resolve_icon_key("windsurf"), Some("windsurf"));
+        assert_eq!(resolve_icon_key("  "), None);
+        assert_eq!(resolve_icon_key("unknown-agent"), None);
     }
 }

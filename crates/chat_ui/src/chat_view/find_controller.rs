@@ -861,7 +861,7 @@ mod tests {
     fn init_env(cx: &mut TestAppContext) {
         cx.update(|cx| {
             nmd_ui::init(cx, WindowAppearance::Light);
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
         });
     }
 

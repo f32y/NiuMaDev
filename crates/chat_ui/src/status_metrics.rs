@@ -310,7 +310,7 @@ mod tests {
     #[gpui::test]
     fn status_bar_display_models_render_placeholders_pulse_and_tooltips(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            UiLocale::init(cx, ResolvedLocale::En);
+            UiLocale::set(cx, ResolvedLocale::En);
             let waiting = format_ttft_display(None, ChatPhase::Prompting, cx);
             assert_eq!(waiting.label.as_ref(), "TTFT --");
             assert!(waiting.is_placeholder);
