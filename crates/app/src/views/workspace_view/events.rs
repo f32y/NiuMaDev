@@ -411,7 +411,7 @@ impl WorkspaceView {
             return;
         }
 
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
         let target_chat = chat_id.clone();
 
         self.earlier_find_task = Some(cx.spawn(async move |_, cx| {
@@ -419,8 +419,10 @@ impl WorkspaceView {
                 .timer(Duration::from_millis(80))
                 .await;
 
-            if let Ok(summary) = bridge
-                .find_earlier_chat_matches(&target_chat, before, &query_owned, case_sensitive)
+            let before_seq = i64::try_from(before).unwrap_or(i64::MAX);
+
+            if let Ok(summary) = db
+                .find_earlier_in_chat(target_chat, before_seq, query_owned.clone(), case_sensitive)
                 .await
             {
                 let _ = pane_weak.update(cx, |p, cx| {
@@ -463,8 +465,16 @@ impl WorkspaceView {
 
         let task = cx.spawn(async move |this, cx| {
             let result = async {
+                let before_seq = i64::try_from(before).unwrap_or(i64::MAX);
+
                 let summary = bridge
-                    .find_earlier_chat_matches(&target_chat, before, &query_owned, case_sensitive)
+                    .db()
+                    .find_earlier_in_chat(
+                        target_chat.clone(),
+                        before_seq,
+                        query_owned.clone(),
+                        case_sensitive,
+                    )
                     .await?;
 
                 let Some(seq) = summary.latest_matching_seq.filter(|&seq| seq >= 0) else {
@@ -965,7 +975,11 @@ impl WorkspaceView {
                             .map(|o| o.current_value.trim().to_string())
                             .filter(|v| !v.is_empty())
                     {
-                        bridge.record_manual_thought_level(&chat.provider_id, &model, value);
+                        bridge.chat_runtime_ref().thought_level_memory().lock().set(
+                            &chat.provider_id,
+                            &model,
+                            value,
+                        );
                     }
 
                     bridge.queue_pending_config_option(

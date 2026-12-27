@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use anyhow::Context as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -31,7 +32,7 @@ use super::{
     bot_card, bot_card_section, bot_empty_state, bot_labeled_field, bot_new_toggle_button,
     bot_open_chat_button, observe_active_bot_store, spawn_bot_mutation,
 };
-use crate::app_runtime::now_ms;
+use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
 use crate::views::settings_helpers::OverlayToastExt;
@@ -674,7 +675,9 @@ impl BotAutomationsTab {
             .update(cx, |input, cx| input.clear(window, cx));
         cx.notify();
 
-        let fut = runtime.create_bot_automation(request, cx);
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.create_automation(request).await
+        });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -707,14 +710,20 @@ impl BotAutomationsTab {
             enabled: Some(enabled),
             missed_run_grace_ms: None,
         };
-        let fut = runtime.update_bot_automation(request, cx);
+
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.update_automation(request).await
+        });
 
         spawn_bot_mutation(&self.overlays, fut, None, |_this, _res, _cx| {}, cx);
     }
 
     fn run_automation_now(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
-        let runtime = self.store.read(cx).runtime().clone();
-        let fut = runtime.run_bot_automation_now(automation_id, cx);
+        let scheduler = self.store.read(cx).runtime().automation_scheduler();
+        let fut = call_tokio(cx, "run bot automation now task failed", async move {
+            let scheduler = scheduler.context("Automation scheduler is still starting")?;
+            Ok(scheduler.run_now(automation_id).await?)
+        });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -727,7 +736,9 @@ impl BotAutomationsTab {
 
     fn delete_automation(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
         let runtime = self.store.read(cx).runtime().clone();
-        let fut = runtime.delete_bot_automation(automation_id, cx);
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.delete_automation(automation_id).await
+        });
 
         spawn_bot_mutation(
             &self.overlays,

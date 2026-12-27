@@ -15,6 +15,8 @@ use gpui::{Context, Task};
 use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::release_chat_html_previews;
 use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::workspace::ChatType;
+use nmd_storage::records::ChatListFilter;
 
 use super::models::{
     ChatSummary, DesktopUiStatePatch, RightPanelSizing, clamp_right_panel_ratio,
@@ -235,11 +237,24 @@ impl AppState {
         }
 
         panel.loading = true;
-        let bridge = self.runtime.clone();
+        let db = self.runtime.db().clone();
         let parent_id = parent_chat_id.clone();
 
         cx.spawn(async move |this, cx| {
-            let loaded = bridge.list_side_chats_for_parent(&parent_id).await;
+            let _ = db.flush().await;
+            let query_id = parent_id.clone();
+
+            let loaded = db
+                .read(move |db| {
+                    db.list_chats(&ChatListFilter {
+                        workspace_id: None,
+                        include_archived: false,
+                        chat_type: Some(ChatType::Side),
+                        parent_chat_id: Some(query_id),
+                        ..ChatListFilter::default()
+                    })
+                })
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 let Ok(records) = loaded else {

@@ -472,9 +472,10 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
 
     codex_provider.options.config_dir = custom_codex_home.to_string_lossy().to_string();
 
+    let bg = h.visual_cx.background_executor.clone();
     let prepared = h
         .runtime
-        .prepare_workspace_trust(&ws, &codex_provider, true)
+        .prepare_workspace_trust(ws, codex_provider, true, &bg)
         .await;
     assert!(matches!(
         prepared,
@@ -1390,7 +1391,7 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
     h.submit_prompt("Follow-up question");
 
     let title_updated = pump_until_async(h.visual_cx, 80, 12, || {
-        let db = h.runtime.db_for_test();
+        let db = h.runtime.db().clone();
         let check_id = chat_id.clone();
 
         async move {
@@ -1518,7 +1519,7 @@ async fn sidebar_tabs_omit_active_time_for_terminals_empty_chats_and_resets(
     });
 
     h.runtime
-        .db_for_test()
+        .db()
         .write({
             let chat_id = empty_chat.chat_id.clone();
 

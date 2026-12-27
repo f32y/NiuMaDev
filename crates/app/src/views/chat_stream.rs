@@ -265,7 +265,7 @@ impl ChatStreamAttachment {
 
         let task = cx.spawn(async move |this, cx| {
             let mut patches_rx = match attach_fut.await {
-                Ok(AttachedChat::Live {
+                Ok(AttachedChat {
                     prepared_snapshot,
                     patches_rx,
                 }) => {
@@ -366,7 +366,7 @@ impl ChatStreamAttachment {
                         }
                     }
                     RecoveredChatStream::Snapshot(attached) => {
-                        let AttachedChat::Live {
+                        let AttachedChat {
                             prepared_snapshot,
                             patches_rx: next_rx,
                         } = *attached;

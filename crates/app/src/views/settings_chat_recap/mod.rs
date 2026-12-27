@@ -174,7 +174,7 @@ impl ChatRecapSettingsPanel {
         };
 
         let seq = self.request_seq.next();
-        let runtime = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
         self.backfill_poll_task = None;
 
         // Avoid speculative pre-query redraws when refreshing existing data or polling backfill;
@@ -188,7 +188,7 @@ impl ChatRecapSettingsPanel {
         }
 
         cx.spawn(async move |this, cx| {
-            let result = runtime.query_chat_recap(query).await;
+            let result = db.query_chat_recap(query).await;
 
             let _ = this.update(cx, |this, cx| {
                 if !this.active || !this.request_seq.is_current(seq) {

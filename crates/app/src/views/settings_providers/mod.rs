@@ -10,6 +10,7 @@ mod models_section;
 mod wizard_modal;
 
 use std::fmt::Display;
+use std::sync::Arc;
 
 use gpui::{
     App, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString, Subscription,
@@ -44,6 +45,7 @@ use super::settings_helpers::{
     OverlayToastExt, observe_section_entity_revisions, observe_section_revisions, pick_single_path,
     probe_provider_and_warm_models, rounded_text_input, search_text_input,
 };
+use crate::app_runtime::bridge_tokio;
 use crate::app_state::{AppState, ProviderModelNotice};
 
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_SUBMODAL;
@@ -514,19 +516,24 @@ impl ProvidersSettingsPanel {
 
         self.probing_all = true;
         cx.notify();
-        let bridge = self.store.read(cx).runtime().clone();
+        let rt = Arc::clone(self.store.read(cx).runtime().chat_runtime_ref());
         let store = self.store.clone();
         let panel_weak = cx.entity().downgrade();
 
-        bridge.probe_all_providers(cx, move |snapshots, async_cx| {
-            store.update(async_cx, |store, cx| {
-                store.apply_provider_statuses(snapshots, cx);
-            });
-            let _ = panel_weak.update(async_cx, |panel, cx| {
-                panel.probing_all = false;
-                cx.notify();
-            });
-        });
+        bridge_tokio(
+            cx,
+            async move { rt.probe_all_providers().await.unwrap_or_default() },
+            Result::unwrap_or_default,
+            move |snapshots, async_cx| {
+                store.update(async_cx, |store, cx| {
+                    store.apply_provider_statuses(snapshots, cx);
+                });
+                let _ = panel_weak.update(async_cx, |panel, cx| {
+                    panel.probing_all = false;
+                    cx.notify();
+                });
+            },
+        );
     }
 
     fn verify_current_draft(&mut self, cx: &mut Context<Self>) {
@@ -659,72 +666,85 @@ impl ProvidersSettingsPanel {
             store.set_provider_model_notice(provider_id.clone(), None, cx);
         });
 
-        bridge.refresh_provider_models_for_draft(draft_config, cx, move |outcome, async_cx| {
-            match outcome {
-                Ok(result) => {
-                    let count = result.models.len();
-                    let is_fallback = result.source == ModelDiscoverySource::HarnessCliFallback;
+        bridge.bridge_ready_runtime(
+            cx,
+            "Model discovery failed",
+            || Err("Runtime is still starting".to_string()),
+            move |rt| async move { rt.refresh_provider_models_for_draft(&draft_config).await },
+            move |outcome, async_cx| {
+                match outcome {
+                    Ok(result) => {
+                        let count = result.models.len();
+                        let is_fallback = result.source == ModelDiscoverySource::HarnessCliFallback;
 
-                    let notice = is_fallback.then(|| {
-                        ProviderModelNotice::FallbackWarning(
-                            result
-                                .endpoint_error
-                                .unwrap_or_else(|| "Unsupported model list endpoint".to_string()),
-                        )
-                    });
-
-                    store.update(async_cx, |store, cx| {
-                        store.complete_provider_models_refresh(
-                            target_id.clone(),
-                            Some(result.models),
-                            notice,
-                            cx,
-                        );
-                    });
-
-                    overlays.update(async_cx, |overlays, cx| {
-                        let (tone, title) = if is_fallback {
-                            (
-                                ToastTone::Warning,
-                                tr!(cx, "providers_page.toast_models_fallback", count = count),
+                        let notice = is_fallback.then(|| {
+                            ProviderModelNotice::FallbackWarning(
+                                result.endpoint_error.unwrap_or_else(|| {
+                                    "Unsupported model list endpoint".to_string()
+                                }),
                             )
-                        } else if count > 0 {
-                            (
-                                ToastTone::Success,
-                                tr!(cx, "providers_page.toast_models_updated", count = count),
-                            )
-                        } else {
-                            (
-                                ToastTone::Info,
-                                tr!(cx, "providers_page.toast_models_empty"),
-                            )
-                        };
+                        });
 
-                        overlays.push_toast(tone, title, None, cx);
-                    });
-                }
-                Err(error) => {
-                    let notice = Some(ProviderModelNotice::FetchError(error.clone()));
-                    store.update(async_cx, |store, cx| {
-                        store.complete_provider_models_refresh(target_id.clone(), None, notice, cx);
-                    });
-                    overlays.update(async_cx, |overlays, cx| {
-                        let title = tr!(cx, "providers_page.toast_models_failed");
-                        overlays.push_toast(ToastTone::Error, title, Some(error.into()), cx);
-                    });
-                }
-            }
+                        store.update(async_cx, |store, cx| {
+                            store.complete_provider_models_refresh(
+                                target_id.clone(),
+                                Some(result.models),
+                                notice,
+                                cx,
+                            );
+                        });
 
-            let _ = panel_weak.update(async_cx, |panel, cx| {
-                if let Some(draft) = &mut panel.provider_draft
-                    && draft.base.id == target_id
-                    && draft.refreshing_models
-                {
-                    draft.refreshing_models = false;
-                    cx.notify();
+                        overlays.update(async_cx, |overlays, cx| {
+                            let (tone, title) = if is_fallback {
+                                (
+                                    ToastTone::Warning,
+                                    tr!(cx, "providers_page.toast_models_fallback", count = count),
+                                )
+                            } else if count > 0 {
+                                (
+                                    ToastTone::Success,
+                                    tr!(cx, "providers_page.toast_models_updated", count = count),
+                                )
+                            } else {
+                                (
+                                    ToastTone::Info,
+                                    tr!(cx, "providers_page.toast_models_empty"),
+                                )
+                            };
+
+                            overlays.push_toast(tone, title, None, cx);
+                        });
+                    }
+                    Err(error) => {
+                        let notice = Some(ProviderModelNotice::FetchError(error.clone()));
+
+                        store.update(async_cx, |store, cx| {
+                            store.complete_provider_models_refresh(
+                                target_id.clone(),
+                                None,
+                                notice,
+                                cx,
+                            );
+                        });
+
+                        overlays.update(async_cx, |overlays, cx| {
+                            let title = tr!(cx, "providers_page.toast_models_failed");
+                            overlays.push_toast(ToastTone::Error, title, Some(error.into()), cx);
+                        });
+                    }
                 }
-            });
-        });
+
+                let _ = panel_weak.update(async_cx, |panel, cx| {
+                    if let Some(draft) = &mut panel.provider_draft
+                        && draft.base.id == target_id
+                        && draft.refreshing_models
+                    {
+                        draft.refreshing_models = false;
+                        cx.notify();
+                    }
+                });
+            },
+        );
     }
 
     fn persist_provider_config_in_app(

@@ -264,16 +264,6 @@ impl AppRuntime {
         );
     }
 
-    /// Returns the number of deleted external session tombstones recorded in SQLite.
-    pub async fn deleted_tombstone_count(&self) -> u64 {
-        let _ = self.inner.db.flush().await;
-        self.inner
-            .db
-            .read(|db| db.count_deleted_tombstones())
-            .await
-            .unwrap_or(0)
-    }
-
     fn collect_starting_or_locally_active_chats<'a>(
         &self,
         chat_ids: impl IntoIterator<Item = &'a ChatId>,

@@ -183,18 +183,18 @@ impl MemoryDiagnosticsPanel {
     }
 
     fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
         self.spawn_maintenance(
-            async move { bridge.clear_transcript_cache().await },
+            async move { db.write(|db| db.clear_transcript_cache()).await },
             |cleared, cx| tr!(cx, "settings.cleared_transcript_cache", count = cleared),
             cx,
         );
     }
 
     fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
         self.spawn_maintenance(
-            async move { bridge.clear_deleted_tombstones().await },
+            async move { db.write(|db| db.clear_deleted_tombstones()).await },
             |cleared, cx| tr!(cx, "settings.cleared_tombstones", count = cleared),
             cx,
         );
@@ -205,7 +205,7 @@ impl MemoryDiagnosticsPanel {
         let bg = cx.background_executor().clone();
 
         self.spawn_maintenance(
-            async move { bridge.prune_orphan_blobs_on(&bg).await },
+            async move { bridge.prune_orphan_blobs(&bg).await },
             |result, cx| {
                 let freed = format_iec_bytes(result.freed_bytes);
 

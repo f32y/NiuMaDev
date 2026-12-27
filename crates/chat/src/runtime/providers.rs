@@ -26,7 +26,9 @@ use crate::model_discovery::{
     EndpointModelFetchError, fetch_models_from_endpoint, resolve_endpoint_target,
 };
 use crate::provider_ops::{
-    EffectiveProviderEnv, extract_discovered_models_from_config_options, sanitize_endpoint_for_log,
+    EffectiveProviderEnv, OnboardingHarnessCandidate,
+    detect_onboarding_harnesses as run_detect_onboarding_harnesses,
+    extract_discovered_models_from_config_options, sanitize_endpoint_for_log,
     verify_provider_draft as run_verify_provider_draft, verify_provider_draft_with_base_env,
 };
 use crate::quota::{ProviderQuotaService, is_subscription_quota_provider_in_registry};
@@ -37,6 +39,13 @@ type LoadedProviderContext = (
     ResolvedProviderSecrets,
     Vec<ResolvedEnvVar>,
     Option<Vec<DiscoveredProviderModel>>,
+);
+
+type AllProvidersWithSecrets = (
+    Vec<ProviderConfig>,
+    Vec<ResolvedEnvVar>,
+    BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    BTreeMap<ProviderId, ResolvedProviderSecrets>,
 );
 
 impl ChatRuntime {
@@ -451,15 +460,24 @@ impl ChatRuntime {
         Ok(snapshot)
     }
 
-    pub async fn probe_all_providers(&self) -> Result<Vec<ProviderStatusSnapshot>, ChatError> {
+    async fn read_all_providers_with_secrets(
+        &self,
+        include_model_caches: bool,
+    ) -> Result<AllProvidersWithSecrets, ChatError> {
         let cipher = Arc::clone(&self.cipher);
 
-        let (providers, global_env, mut model_caches, secrets_by_provider) = self
+        Ok(self
             .db
             .read(move |db| {
                 let providers = db.list_providers()?;
                 let global_env = db.resolve_global_env(&cipher)?;
-                let model_caches = db.list_provider_model_caches()?;
+
+                let model_caches = if include_model_caches {
+                    db.list_provider_model_caches()?
+                } else {
+                    BTreeMap::new()
+                };
+
                 let mut secrets_by_provider = BTreeMap::new();
 
                 for provider in &providers {
@@ -469,7 +487,27 @@ impl ChatRuntime {
 
                 Ok((providers, global_env, model_caches, secrets_by_provider))
             })
-            .await?;
+            .await?)
+    }
+
+    pub async fn detect_onboarding_harnesses(
+        &self,
+    ) -> Result<Vec<OnboardingHarnessCandidate>, ChatError> {
+        let (providers, global_env, _, secrets_by_provider) =
+            self.read_all_providers_with_secrets(false).await?;
+
+        Ok(run_detect_onboarding_harnesses(
+            Arc::clone(&self.harnesses),
+            providers,
+            secrets_by_provider,
+            global_env,
+        )
+        .await)
+    }
+
+    pub async fn probe_all_providers(&self) -> Result<Vec<ProviderStatusSnapshot>, ChatError> {
+        let (providers, global_env, mut model_caches, secrets_by_provider) =
+            self.read_all_providers_with_secrets(true).await?;
 
         let base_env = Arc::new(LoginShellEnv::resolve_async().await);
         let global_env = Arc::new(global_env);
@@ -692,12 +730,21 @@ impl ChatRuntime {
         }
     }
 
+    /// Resolves effective provider environment overrides and unset keys using stored secrets and
+    /// global environment entries.
+    pub async fn resolve_effective_provider_env_for(
+        &self,
+        provider: &ProviderConfig,
+    ) -> Result<EffectiveProviderEnv, ChatError> {
+        let (secrets, global_env) = self.read_provider_secrets(provider).await?;
+        Ok(self.resolve_effective_provider_env(provider, &secrets, &global_env))
+    }
+
     pub(super) async fn resolve_provider_env(
         &self,
         provider: &ProviderConfig,
     ) -> Result<(BTreeMap<String, String>, Vec<String>), ChatError> {
-        let (secrets, global_env) = self.read_provider_secrets(provider).await?;
-        let effective = self.resolve_effective_provider_env(provider, &secrets, &global_env);
+        let effective = self.resolve_effective_provider_env_for(provider).await?;
         Ok((effective.overrides, effective.unset_env))
     }
 

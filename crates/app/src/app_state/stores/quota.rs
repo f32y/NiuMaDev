@@ -154,8 +154,14 @@ impl QuotaStore {
         let store_weak = cx.weak_entity();
         let target_for_done = provider_id.clone();
 
-        self.runtime
-            .refresh_provider_quota(provider_id, force, cx, move |result, async_cx| {
+        let cached = self.runtime.chat_runtime_ref().get_provider_quotas();
+
+        self.runtime.bridge_ready_runtime(
+            cx,
+            "Quota refresh failed",
+            move || Ok(cached),
+            move |rt| async move { rt.refresh_provider_quota(provider_id, force).await },
+            move |result, async_cx| {
                 let _ = store_weak.update(async_cx, |store, cx| {
                     if let Some(pid) = target_for_done {
                         store.in_flight_providers.remove(&pid);
@@ -167,17 +173,20 @@ impl QuotaStore {
                         store.apply_quotas(quotas, cx);
                     }
                 });
-            });
+            },
+        );
     }
 
     pub fn start_watchers(&mut self, app_state: WeakEntity<AppState>, cx: &mut Context<Self>) {
-        let initial = self.runtime.get_provider_quotas();
+        let (initial, rx) = {
+            let rt = self.runtime.chat_runtime_ref();
+            (rt.get_provider_quotas(), rt.subscribe_provider_quotas())
+        };
 
         if !initial.is_empty() {
             self.apply_quotas(initial, cx);
         }
 
-        let rx = self.runtime.subscribe_provider_quotas();
         self.core.subscribe(rx, cx, |store, next, cx| {
             store.apply_quotas(next, cx);
         });

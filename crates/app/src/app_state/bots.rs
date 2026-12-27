@@ -128,7 +128,9 @@ impl AppState {
         self.notify_bots_only(cx);
 
         if needs_ws_sync {
-            let fut = self.runtime.list_bot_home_workspaces(cx);
+            let fut = self.runtime.call_runtime_flushed(cx, |rt| async move {
+                rt.db().read(|db| db.list_bot_home_workspaces()).await
+            });
 
             cx.spawn(async move |this, cx| {
                 if let Ok(workspaces) = fut.await {
@@ -170,17 +172,21 @@ impl AppState {
     }
 
     pub(super) fn start_bot_watchers(&mut self, cx: &mut Context<Self>) {
-        let initial_catalog = self.runtime.bot_catalog_snapshot();
+        if let Some(svc) = self.runtime.bot_service() {
+            let initial_catalog = svc.catalog_snapshot();
 
-        if *self.bot_catalog != *initial_catalog {
-            self.bot_catalog = initial_catalog;
-            bump(&mut self.revs.bots);
-        }
+            if *self.bot_catalog != *initial_catalog {
+                self.bot_catalog = initial_catalog;
+                bump(&mut self.revs.bots);
+            }
 
-        if let Some(rx) = self.runtime.subscribe_bot_catalog() {
-            self.pending.bot_task = Some(spawn_watch_loop(rx, cx, |store, next, cx| {
-                store.apply_bot_catalog(next, cx);
-            }));
+            self.pending.bot_task = Some(spawn_watch_loop(
+                svc.subscribe_catalog(),
+                cx,
+                |store, next, cx| {
+                    store.apply_bot_catalog(next, cx);
+                },
+            ));
         }
 
         let runtime = self.runtime.clone();

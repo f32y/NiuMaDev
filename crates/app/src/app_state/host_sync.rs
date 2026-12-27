@@ -144,7 +144,11 @@ fn merge_main_chat(existing: &mut ChatSummary, incoming: ChatSummary) -> bool {
 
 impl AppState {
     pub(super) fn start_host_event_watcher(&mut self, cx: &mut Context<Self>) {
-        let Some(mut rx) = self.runtime.subscribe_host_events() else {
+        let Some(mut rx) = self
+            .runtime
+            .chat_runtime()
+            .map(|rt| rt.subscribe_host_events())
+        else {
             return;
         };
 
@@ -176,7 +180,10 @@ impl AppState {
             HostEvent::ProvidersChanged => self.reload_providers_from_runtime(cx),
             HostEvent::ProviderStatus(snapshot) => self.apply_provider_status(*snapshot, cx),
             HostEvent::ChatSummaryChanged { chat_id } => {
-                let fut = self.runtime.load_chat_record(chat_id.clone(), cx);
+                let target = chat_id.clone();
+                let fut = self.runtime.call_runtime(cx, move |rt| async move {
+                    rt.db().read(move |rx| rx.get_chat(&target)).await
+                });
                 Self::spawn_reconcile(fut, cx, move |s, rec, cx| {
                     s.reconcile_chat_record(&chat_id, rec, cx);
                 });

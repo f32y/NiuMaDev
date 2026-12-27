@@ -129,7 +129,7 @@ async fn quick_search_dialog_searches_transcript_content_filters_and_reopens_arc
     });
 
     {
-        let db = h.runtime.db_for_test();
+        let db = h.runtime.db().clone();
         let archived_id = chat_archived.chat_id.clone();
 
         db.write(move |db| {

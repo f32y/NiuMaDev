@@ -928,7 +928,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
     let chat_for_db = chat.clone();
 
     runtime
-        .db_for_test()
+        .db()
         .write(move |db| db.upsert_chat(&chat_for_db))
         .await
         .expect("persist chat");
@@ -960,7 +960,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
         .await
         .expect("seed transcript");
 
-    let AttachedChat::Live {
+    let AttachedChat {
         prepared_snapshot, ..
     } = cx
         .update(|cx| runtime.attach_chat(&chat.chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx))
@@ -1142,7 +1142,7 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut TestAppC
     let chat_for_db = chat.clone();
 
     runtime
-        .db_for_test()
+        .db()
         .write(move |db| db.upsert_chat(&chat_for_db))
         .await
         .expect("persist chat");

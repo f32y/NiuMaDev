@@ -1556,7 +1556,7 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
     assert!(diag_before.db.workspace_count >= 1);
     assert!(
         h.runtime
-            .prune_orphan_blobs_on(&bg)
+            .prune_orphan_blobs(&bg)
             .await
             .expect("prune orphan blobs")
             .pruned_count

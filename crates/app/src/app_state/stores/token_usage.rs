@@ -57,8 +57,14 @@ impl TokenUsageStore {
         self.in_flight_sessions = Some(wants_sessions);
         let store_weak = cx.weak_entity();
 
-        self.runtime
-            .refresh_token_usage(options, cx, move |result, async_cx| {
+        let cached = self.runtime.chat_runtime_ref().get_token_usage();
+
+        self.runtime.bridge_ready_runtime(
+            cx,
+            "Token usage refresh failed",
+            move || Ok(cached),
+            move |rt| async move { rt.refresh_token_usage(options).await },
+            move |result, async_cx| {
                 let _ = store_weak.update(async_cx, |store, cx| {
                     store.in_flight_sessions = None;
 
@@ -66,14 +72,17 @@ impl TokenUsageStore {
                         store.apply_snapshot(snapshot, cx);
                     }
                 });
-            });
+            },
+        );
     }
 
     pub fn start_watchers(&mut self, cx: &mut Context<Self>) {
-        let initial = self.runtime.get_token_usage();
-        self.apply_snapshot(initial, cx);
+        let (initial, rx) = {
+            let rt = self.runtime.chat_runtime_ref();
+            (rt.get_token_usage(), rt.subscribe_token_usage())
+        };
 
-        let rx = self.runtime.subscribe_token_usage();
+        self.apply_snapshot(initial, cx);
         self.core.subscribe(rx, cx, |store, next, cx| {
             store.apply_snapshot(next, cx);
         });

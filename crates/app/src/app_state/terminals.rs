@@ -8,6 +8,7 @@ use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::{
     TerminalPreferencesPatch, TerminalProfile, normalize_terminal_custom_title,
 };
+use nmd_storage::CoalesceKey;
 use nmd_storage::preferences::AppPreferencesPatch;
 use nmd_storage::records::{TerminalPlacement, TerminalRecord};
 use nmd_terminal::resolve_effective_default_profile;
@@ -41,9 +42,19 @@ impl AppState {
             registry.remove_and_shutdown(terminal_id);
         }
 
-        self.runtime.delete_terminal(terminal_id);
+        let id = terminal_id.clone();
+        self.runtime
+            .db_write_detached(move |db| db.delete_terminal(&id));
         self.pending.term_meta.remove(terminal_id);
         self.terminals.retain(|term| &term.id != terminal_id);
+    }
+
+    fn persist_terminal_hibernated(&self, terminal_id: &TerminalId, hibernated: bool) {
+        let (id_write, now) = (terminal_id.clone(), now_ms());
+        self.runtime.db_write_coalesced(
+            CoalesceKey::TerminalHibernated(terminal_id.clone()),
+            move |db| db.set_terminal_hibernated(&id_write, hibernated, now),
+        );
     }
 
     fn resolve_terminal_profile(
@@ -128,7 +139,9 @@ impl AppState {
             profile.as_ref(),
             cwd,
         );
-        self.runtime.upsert_terminal(&record);
+        let record_for_db = record.clone();
+        self.runtime
+            .db_write_detached(move |db| db.upsert_terminal(&record_for_db));
 
         let summary = TerminalSummary::from(record);
         self.terminals.insert(0, summary.clone());
@@ -191,8 +204,9 @@ impl AppState {
             return Ok(());
         }
 
+        let (id, custom_title, now) = (terminal_id.clone(), normalized.clone(), now_ms());
         self.runtime
-            .rename_terminal(terminal_id, normalized.as_deref());
+            .db_write_detached(move |db| db.rename_terminal(&id, custom_title.as_deref(), now));
 
         if let Some(term) = self.terminal_mut(terminal_id) {
             term.custom_title = normalized;
@@ -214,7 +228,7 @@ impl AppState {
             registry.remove_and_shutdown(terminal_id);
         }
 
-        self.runtime.set_terminal_hibernated(terminal_id, true);
+        self.persist_terminal_hibernated(terminal_id, true);
 
         let Some(term) = self.terminal_mut(terminal_id) else {
             return false;
@@ -249,7 +263,7 @@ impl AppState {
             return;
         };
 
-        self.runtime.set_terminal_hibernated(&id, false);
+        self.persist_terminal_hibernated(&id, false);
 
         if let Some(term) = self.terminal_mut(&id) {
             term.hibernated = false;
@@ -268,7 +282,7 @@ impl AppState {
             return;
         };
 
-        self.runtime.set_terminal_hibernated(terminal_id, false);
+        self.persist_terminal_hibernated(terminal_id, false);
 
         if let Some(term) = self.terminal_mut(terminal_id) {
             term.hibernated = false;
@@ -336,10 +350,14 @@ impl AppState {
             return Some(existing);
         }
 
-        self.runtime.set_terminal_drawer_open(&existing.id, open);
+        let (id_write, now) = (existing.id.clone(), now_ms());
+        self.runtime.db_write_coalesced(
+            CoalesceKey::ScopedState("terminal_drawer_open", existing.id.as_str().to_string()),
+            move |db| db.set_terminal_drawer_open(&id_write, open, now),
+        );
 
         if needs_wake {
-            self.runtime.set_terminal_hibernated(&existing.id, false);
+            self.persist_terminal_hibernated(&existing.id, false);
         }
 
         let slot = self.terminal_mut(&existing.id)?;
@@ -415,7 +433,9 @@ impl AppState {
         );
 
         self.ensure_chat_persisted(&chat.chat_id);
-        self.runtime.upsert_terminal(&record);
+        let record_for_db = record.clone();
+        self.runtime
+            .db_write_detached(move |db| db.upsert_terminal(&record_for_db));
         let summary = TerminalSummary::from(record);
         self.terminals.push(summary.clone());
         self.notify_changed(StateChange::TERMINALS, cx);
@@ -454,7 +474,9 @@ impl AppState {
         };
 
         let now = now_ms();
-        self.runtime.promote_drawer_to_tab(terminal_id, now);
+        let id = terminal_id.clone();
+        self.runtime
+            .db_write_detached(move |db| db.promote_drawer_to_tab(&id, now));
         let workspace_id = self.terminals[pos].workspace_id.clone();
 
         self.terminals[pos].placement = TerminalPlacement::WorkspaceTab;
@@ -656,8 +678,13 @@ impl AppState {
 
             if let Some((bridge, entries)) = batch {
                 cx.background_spawn(async move {
+                    let now = now_ms();
+
                     for (id, title, cwd, shell) in entries {
-                        bridge.update_terminal_meta(&id, &title, &cwd, &shell);
+                        let id_write = id.clone();
+                        bridge.db_write_coalesced(CoalesceKey::TerminalMeta(id), move |db| {
+                            db.update_terminal_meta(&id_write, &title, &cwd, &shell, now)
+                        });
                     }
                 })
                 .await;

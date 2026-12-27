@@ -244,7 +244,10 @@ impl BotFormDialog {
                 avatar_emoji: FieldPatch::from_option(emoji),
                 ..BotRecordPatch::default()
             };
-            let update_fut = runtime.update_bot(bot_id, patch, cx);
+
+            let update_fut = runtime.call_bot_service(cx, move |svc| async move {
+                svc.update_bot(bot_id, patch).await
+            });
             let overlays = self.overlays.downgrade();
 
             cx.spawn(async move |this, cx| {

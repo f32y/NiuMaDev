@@ -49,7 +49,6 @@ use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Global, SharedString, Subscription, Task,
     WindowAppearance,
 };
-use gpui_tokio::Tokio;
 use nmd_app_core::effective_coalesce_ms;
 #[cfg(test)]
 use nmd_app_core::summarize_busy_tabs;
@@ -1009,11 +1008,13 @@ impl AppState {
     }
 
     fn sync_stream_coalesce(&self) {
-        self.runtime.set_stream_coalesce_ms(effective_coalesce_ms(
-            self.cfg.prefs.frame_rate_limit,
-            self.host.visible,
-            self.host.refresh_interval,
-        ));
+        self.runtime
+            .chat_runtime_ref()
+            .set_stream_coalesce_ms(effective_coalesce_ms(
+                self.cfg.prefs.frame_rate_limit,
+                self.host.visible,
+                self.host.refresh_interval,
+            ));
     }
 
     pub fn set_system_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
@@ -1247,7 +1248,9 @@ impl AppState {
         let now = now_ms();
         ws.temporary = false;
         ws.updated_at_ms = now;
-        self.runtime.activate_workspace(workspace_id, now);
+        let ws_id = workspace_id.clone();
+        self.runtime
+            .db_write_detached(move |db| db.set_workspace_temporary(&ws_id, false, now));
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(true)
@@ -1287,7 +1290,9 @@ impl AppState {
             if promoted {
                 let now = now_ms();
                 let existing_id = self.workspaces[idx].id.clone();
-                self.runtime.activate_workspace(&existing_id, now);
+                let ws_id = existing_id.clone();
+                self.runtime
+                    .db_write_detached(move |db| db.set_workspace_temporary(&ws_id, false, now));
                 self.workspaces[idx].temporary = false;
                 self.workspaces[idx].updated_at_ms = now;
             }
@@ -1376,14 +1381,12 @@ impl AppState {
         );
 
         if restored {
-            let bridge = self.runtime.clone();
-            let ws_restore = workspace.clone();
-            let task = Tokio::spawn(cx, async move {
-                bridge.restore_workspace_and_hydrate(ws_restore).await
-            });
+            let restore_fut = self
+                .runtime
+                .restore_workspace_and_hydrate(workspace.clone(), cx);
 
             cx.spawn(async move |this, cx| {
-                if let Ok(Ok(data)) = task.await {
+                if let Ok(data) = restore_fut.await {
                     let _ = this.update(cx, |s, cx| s.apply_restored_workspace_data(data, cx));
                 }
             })
@@ -1636,8 +1639,11 @@ impl AppState {
         self.workspaces.insert(insert_idx, ws);
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
-        self.runtime
-            .set_workspace_pinned(workspace_id, pinned, now, &ordered_ids);
+        let ws_id = workspace_id.clone();
+        self.runtime.db_write_detached(move |db| {
+            let _ = db.set_workspace_pinned(&ws_id, pinned, now)?;
+            db.reorder_workspaces(&ordered_ids)
+        });
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(true)
@@ -1668,7 +1674,8 @@ impl AppState {
         self.workspaces.insert(dst_idx, moved);
         let ordered_ids: Vec<WorkspaceId> =
             self.workspaces.iter().map(|ws| ws.id.clone()).collect();
-        self.runtime.reorder_workspaces(&ordered_ids);
+        self.runtime
+            .db_write_detached(move |db| db.reorder_workspaces(&ordered_ids));
         self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
 
         Ok(())
@@ -1998,7 +2005,18 @@ mod tests {
             (ws, term)
         });
 
-        bridge.update_terminal_meta(&term.id, "shell", "file:///C:/projects/demo", "pwsh");
+        let term_id = term.id.clone();
+
+        bridge.db_write_detached(move |db| {
+            db.update_terminal_meta(
+                &term_id,
+                "shell",
+                "file:///C:/projects/demo",
+                "pwsh",
+                super::now_ms(),
+            )
+        });
+
         let rehydrated = bridge.rehydrate_state_for_test().await.expect("rehydrate");
         let rehydrated_store = cx.update(|cx| {
             cx.new(|cx| AppState::hydrate(bridge.clone(), rehydrated, WindowAppearance::Dark, cx))
@@ -2606,7 +2624,7 @@ mod tests {
         let base_rev = store.read_with(cx, |s, _| s.settings_revision());
 
         store.update(cx, |s, cx| s.refresh_repo_script_trusts(cx));
-        let _ = bridge.list_repo_script_trusts().await.unwrap();
+        bridge.flush_db().await;
         cx.run_until_parked();
 
         assert_eq!(

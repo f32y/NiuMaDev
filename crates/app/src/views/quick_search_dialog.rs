@@ -232,13 +232,11 @@ impl QuickSearchDialog {
         self.debounce_task = None;
         let generation = self.state.next_generation();
         let query = self.build_query(cx);
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
 
         cx.spawn(async move |this, cx| {
-            let response = bridge
-                .global_search_for_test(query)
-                .await
-                .unwrap_or_default();
+            let _ = db.flush().await;
+            let response = db.search_global(query).await.unwrap_or_default();
 
             let _ = this.update(cx, |this, cx| {
                 if this.state.apply_response(generation, response) {
@@ -305,20 +303,20 @@ impl QuickSearchDialog {
 
     fn dispatch_async_search_with_generation(&mut self, generation: u64, cx: &mut Context<Self>) {
         let query = self.build_query(cx);
-        let bridge = self.store.read(cx).runtime().clone();
-        let entity = cx.entity().downgrade();
+        let db = self.store.read(cx).runtime().db().clone();
 
-        bridge.global_search(query, cx, move |outcome, async_cx| {
-            let Ok(response) = outcome else {
+        cx.spawn(async move |this, cx| {
+            let Ok(response) = db.search_global(query).await else {
                 return;
             };
 
-            let _ = entity.update(async_cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
                 if this.state.apply_response(generation, response) {
                     cx.notify();
                 }
             });
-        });
+        })
+        .detach();
     }
 
     pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {

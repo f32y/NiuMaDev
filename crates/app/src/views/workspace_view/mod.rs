@@ -1909,7 +1909,11 @@ impl WorkspaceView {
             if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
                 effective =
                     apply_pending_option_overlay(&effective, &pending, provider, discovered, |m| {
-                        bridge.peek_sticky_thought_level(&provider.id, m)
+                        bridge
+                            .chat_runtime_ref()
+                            .thought_level_memory()
+                            .lock()
+                            .peek(&provider.id, m)
                     });
             }
 

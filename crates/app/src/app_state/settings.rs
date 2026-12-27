@@ -8,9 +8,11 @@ use gpui::{Context, Task};
 use nmd_base::id::{McpServerId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
 use nmd_chat::ChatRuntime;
 use nmd_chat::quota::is_subscription_quota_provider_in_registry;
+use nmd_chat::runtime::CommitMode;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
-    McpImportConflictStrategy, McpImportReport, ParsedMcpImport, sort_mcp_servers,
+    McpImportConflictStrategy, McpImportReport, ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY,
+    sort_mcp_servers,
 };
 #[cfg(test)]
 use nmd_i18n::ResolvedLocale;
@@ -137,6 +139,7 @@ impl AppState {
 
         if self.cfg.prefs.mcp_shared_idle_shutdown != prev.mcp_shared_idle_shutdown {
             self.runtime
+                .chat_runtime_ref()
                 .set_mcp_shared_idle_shutdown(self.cfg.prefs.mcp_shared_idle_shutdown);
         }
 
@@ -373,7 +376,7 @@ impl AppState {
         raw_json: &str,
         cx: &mut Context<Self>,
     ) -> Result<CustomThemeFile> {
-        let imported = self.runtime.import_custom_theme(raw_json)?;
+        let imported = self.runtime.themes().import_custom_theme(raw_json)?;
         Ok(self.apply_custom_theme_import(imported, cx))
     }
 
@@ -383,7 +386,7 @@ impl AppState {
         theme_id: &ThemeId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        let outcome = self.runtime.delete_custom_theme(theme_id)?;
+        let outcome = self.runtime.themes().delete_custom_theme(theme_id)?;
         Ok(self.apply_custom_theme_delete(theme_id, outcome, cx))
     }
 
@@ -429,10 +432,15 @@ impl AppState {
     }
 
     pub fn refresh_repo_script_trusts(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.runtime.clone();
+        let db = self.runtime.db().clone();
 
         cx.spawn(async move |this, cx| {
-            if let Ok(trusts) = bridge.list_repo_script_trusts().await {
+            let _ = db.flush().await;
+
+            if let Ok(trusts) = db
+                .read(|db| db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY)))
+                .await
+            {
                 let _ = this.update(cx, |this, cx| {
                     if this.cfg.trusts != trusts {
                         this.cfg.trusts = trusts;
@@ -449,7 +457,10 @@ impl AppState {
         workspace_id: &WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        self.runtime.delete_repo_script_trust(workspace_id);
+        let ws_id = workspace_id.clone();
+        self.runtime.db_write_detached(move |db| {
+            db.delete_repo_script_trust(&ws_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))
+        });
         let before = self.cfg.trusts.len();
         self.cfg.trusts.retain(|r| &r.workspace_id != workspace_id);
         let revoked = self.cfg.trusts.len() != before;
@@ -494,7 +505,10 @@ impl AppState {
     ) -> Result<McpServerConfig> {
         let mut server = normalize_mcp_server(server)?;
         server.updated_at_ms = now_ms();
-        self.runtime.upsert_mcp_server(&server);
+        let _ = self
+            .runtime
+            .chat_runtime_ref()
+            .commit_mcp_server_upsert(server.clone(), CommitMode::Detached);
 
         if let Some(slot) = self.cfg.mcp_servers.iter_mut().find(|s| s.id == server.id) {
             *slot = server.clone();
@@ -537,7 +551,10 @@ impl AppState {
         server_id: &McpServerId,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
-        self.runtime.delete_mcp_server(server_id);
+        let _ = self
+            .runtime
+            .chat_runtime_ref()
+            .commit_mcp_server_delete(server_id, CommitMode::Detached);
         let before = self.cfg.mcp_servers.len();
         self.cfg.mcp_servers.retain(|e| &e.id != server_id);
         self.notify_changed(StateChange::SETTINGS, cx);
@@ -551,10 +568,12 @@ impl AppState {
         strategy: McpImportConflictStrategy,
         cx: &mut Context<Self>,
     ) -> Task<Result<McpImportReport>> {
-        let bridge = self.runtime.clone();
+        let import_fut = self.runtime.call_runtime(cx, move |rt| async move {
+            rt.import_mcp_servers(incoming, strategy).await
+        });
 
         cx.spawn(async move |this, cx| {
-            let report = bridge.import_mcp_servers(incoming, strategy).await?;
+            let report = import_fut.await?;
             this.update(cx, |this, cx| {
                 this.cfg.mcp_servers = report.servers.clone();
                 this.notify_changed(StateChange::SETTINGS, cx);
@@ -614,7 +633,11 @@ impl AppState {
             return Task::ready(Err(err.into()));
         }
 
-        let save_fut = self.runtime.save_provider(provider, cx);
+        let save_fut =
+            self.runtime.call_runtime(
+                cx,
+                move |rt| async move { rt.save_provider(&provider).await },
+            );
 
         cx.spawn(async move |this, cx| {
             let saved = save_fut.await?;
@@ -673,7 +696,9 @@ impl AppState {
             return Task::ready(Ok(Vec::new()));
         }
 
-        let save_fut = self.runtime.save_providers_batch(providers, cx);
+        let save_fut = self.runtime.call_runtime(cx, move |rt| async move {
+            rt.save_providers_batch(&providers).await
+        });
 
         cx.spawn(async move |this, cx| {
             let saved_batch = save_fut.await?;
@@ -750,7 +775,9 @@ impl AppState {
         env: Vec<ProviderEnvVar>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ProviderEnvVar>>> {
-        let save_fut = self.runtime.set_global_env(env, cx);
+        let save_fut = self
+            .runtime
+            .call_runtime(cx, move |rt| async move { rt.set_global_env(&env).await });
 
         cx.spawn(async move |this, cx| {
             let saved = save_fut.await?;

@@ -74,13 +74,12 @@ pub(crate) fn spawn_workspace_trust_prep(
         return None;
     }
 
-    let provider = provider.clone();
-
-    Some(cx.background_executor().spawn(async move {
-        bridge
-            .prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
-            .await
-    }))
+    Some(bridge.prepare_workspace_trust(
+        workspace,
+        provider.clone(),
+        auto_pre_trust,
+        cx.background_executor(),
+    ))
 }
 
 /// Evaluates liveness, spawns a workspace trust probe when needed, and plans prompt submission.

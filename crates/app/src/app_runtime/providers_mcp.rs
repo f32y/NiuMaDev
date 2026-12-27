@@ -1,108 +1,30 @@
-//! Provider configuration persistence, status probing, model discovery, onboarding, and MCP management.
+//! Provider status probing, model discovery, onboarding, quota/usage refresh, and MCP probing.
 
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use gpui::{App, AsyncApp};
-use gpui_tokio::Tokio;
-use nmd_base::id::{McpServerId, ProviderId};
-use nmd_chat::mcp::{PORT_PLACEHOLDER, SharedMcpStatus, resolve_mcp_executable, uses_managed_port};
-use nmd_chat::provider_ops::{
-    OnboardingHarnessCandidate, detect_onboarding_harnesses as run_detect_onboarding_harnesses,
-};
+use nmd_base::id::ProviderId;
+use nmd_chat::mcp::{PORT_PLACEHOLDER, resolve_mcp_executable, uses_managed_port};
+use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::runtime::CommitMode;
-use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
-    DiscoveredExternalMcp, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
-    discover_external_mcp_configs, extract_http_host_port, validate_mcp_http_url,
+    DiscoveredExternalMcp, discover_external_mcp_configs, extract_http_host_port,
+    validate_mcp_http_url,
 };
 use nmd_platform::path::resolve_home_dir;
-use nmd_protocol::provider::{ModelDiscoveryOutcome, ProviderStatus, ProviderStatusSnapshot};
-use nmd_protocol::quota::ProviderQuotaSnapshot;
-use nmd_protocol::token_usage::TokenUsageSnapshot;
-use nmd_storage::mcp::{
-    McpKeyValueEntry, McpManagedLaunch, McpServerApproval, McpServerConfig, McpSharedIdleShutdown,
-    McpTransportConfig,
-};
-use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
+use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot};
+use nmd_storage::mcp::{McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpTransportConfig};
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use tokio::net::TcpStream;
-use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::{AppRuntime, McpVerifyOutcome, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms};
 
-macro_rules! runtime_provider_mcp_ops {
-    (
-        $(sync $s_fn:ident($($sa:ident: $st:ty),*) -> $sret:ty;)*
-        $(fut $f_fn:ident($($fa:ident: $ft:ty),*) -> $fret:ty, $flabel:literal => |$frt:ident| $fbody:expr;)*
-    ) => {
-        $(
-            pub fn $s_fn(&self $(, $sa: $st)*) -> $sret {
-                self.inner.chat_runtime.$s_fn($($sa),*)
-            }
-        )*
-        $(
-            pub fn $f_fn(
-                &self,
-                $($fa: $ft,)*
-                cx: &App,
-            ) -> impl Future<Output = Result<$fret>> + 'static + use<> {
-                self.call_runtime(cx, false, $flabel, move |$frt| async move { $fbody })
-            }
-        )*
-    };
-}
-
 impl AppRuntime {
-    pub fn upsert_mcp_server(&self, server: &McpServerConfig) {
-        let _ = self
-            .inner
-            .chat_runtime
-            .commit_mcp_server_upsert(server.clone(), CommitMode::Detached);
-    }
-
-    pub fn delete_mcp_server(&self, server_id: &McpServerId) {
-        let _ = self
-            .inner
-            .chat_runtime
-            .commit_mcp_server_delete(server_id, CommitMode::Detached);
-    }
-
-    pub fn stop_shared_mcp_server(
-        &self,
-        server_id: McpServerId,
-        cx: &App,
-    ) -> impl Future<Output = ()> + 'static + use<> {
-        let runtime = Arc::clone(&self.inner.chat_runtime);
-        let task = Tokio::spawn(cx, async move {
-            runtime.stop_shared_mcp_server(&server_id).await;
-        });
-
-        async move {
-            let _ = task.await;
-        }
-    }
-
-    pub fn revoke_mcp_server_approval(
-        &self,
-        server_name: &str,
-        cx: &App,
-    ) -> impl Future<Output = Result<bool>> + 'static + use<> {
-        let server_name = server_name.to_string();
-
-        self.call_runtime(
-            cx,
-            false,
-            "revoke MCP approval task failed",
-            move |rt| async move { rt.revoke_mcp_server_approval(&server_name).await },
-        )
-    }
-
     pub fn discover_external_mcp(
         &self,
         workspace: Option<WorkspaceConfig>,
@@ -130,18 +52,6 @@ impl AppRuntime {
             },
             on_result,
         );
-    }
-
-    pub async fn import_mcp_servers(
-        &self,
-        incoming: ParsedMcpImport,
-        strategy: McpImportConflictStrategy,
-    ) -> Result<McpImportReport> {
-        Ok(self
-            .inner
-            .chat_runtime
-            .import_mcp_servers(incoming, strategy)
-            .await?)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
@@ -254,54 +164,16 @@ impl AppRuntime {
             return;
         }
 
-        let db = self.inner.db.clone();
-        let cipher = Arc::clone(&self.inner.cipher);
-        let harnesses = Arc::clone(self.harnesses());
-
-        bridge_tokio(
-            cx,
-            async move {
-                let (providers, secrets_by_provider, global_env) = db
-                    .read(move |db| {
-                        let providers = db.list_providers().unwrap_or_default();
-                        let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
-                        let mut secrets_by_provider = BTreeMap::new();
-
-                        for provider in &providers {
-                            let secrets = db
-                                .resolve_provider_secrets(provider, &cipher)
-                                .unwrap_or_default();
-                            secrets_by_provider.insert(provider.id.clone(), secrets);
-                        }
-
-                        Ok((providers, secrets_by_provider, global_env))
-                    })
-                    .await
-                    .unwrap_or_default();
-
-                run_detect_onboarding_harnesses(
-                    harnesses,
-                    providers,
-                    secrets_by_provider,
-                    global_env,
-                )
-                .await
-            },
-            |res| res.unwrap_or_default(),
-            on_result,
-        );
-    }
-
-    pub fn probe_all_providers(
-        &self,
-        cx: &mut App,
-        on_result: impl FnOnce(Vec<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
-    ) {
         let runtime = Arc::clone(&self.inner.chat_runtime);
 
         bridge_tokio(
             cx,
-            async move { runtime.probe_all_providers().await.unwrap_or_default() },
+            async move {
+                runtime
+                    .detect_onboarding_harnesses()
+                    .await
+                    .unwrap_or_default()
+            },
             |res| res.unwrap_or_default(),
             on_result,
         );
@@ -321,90 +193,6 @@ impl AppRuntime {
             |res| res.ok().flatten(),
             on_result,
         );
-    }
-
-    pub fn refresh_provider_models(
-        &self,
-        provider_id: ProviderId,
-        cx: &mut App,
-        on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
-    ) {
-        self.bridge_ready_runtime(
-            cx,
-            "Model discovery failed",
-            || Err("Runtime is still starting".to_string()),
-            move |rt| async move { rt.refresh_provider_models(&provider_id).await },
-            on_result,
-        );
-    }
-
-    pub fn refresh_provider_models_for_draft(
-        &self,
-        draft: ProviderConfig,
-        cx: &mut App,
-        on_result: impl FnOnce(Result<ModelDiscoveryOutcome, String>, &mut AsyncApp) + 'static,
-    ) {
-        self.bridge_ready_runtime(
-            cx,
-            "Model discovery failed",
-            || Err("Runtime is still starting".to_string()),
-            move |rt| async move { rt.refresh_provider_models_for_draft(&draft).await },
-            on_result,
-        );
-    }
-
-    pub fn refresh_provider_quota(
-        &self,
-        provider_id: Option<ProviderId>,
-        force: bool,
-        cx: &mut App,
-        on_result: impl FnOnce(Result<Vec<ProviderQuotaSnapshot>, String>, &mut AsyncApp) + 'static,
-    ) {
-        let cached = self.get_provider_quotas();
-
-        self.bridge_ready_runtime(
-            cx,
-            "Quota refresh failed",
-            move || Ok(cached),
-            move |rt| async move { rt.refresh_provider_quota(provider_id, force).await },
-            on_result,
-        );
-    }
-
-    pub fn refresh_token_usage(
-        &self,
-        options: RefreshTokenUsageOptions,
-        cx: &mut App,
-        on_result: impl FnOnce(Result<TokenUsageSnapshot, String>, &mut AsyncApp) + 'static,
-    ) {
-        let cached = self.get_token_usage();
-
-        self.bridge_ready_runtime(
-            cx,
-            "Token usage refresh failed",
-            move || Ok(cached),
-            move |rt| async move { rt.refresh_token_usage(options).await },
-            on_result,
-        );
-    }
-
-    runtime_provider_mcp_ops! {
-        sync shared_mcp_statuses() -> Arc<[SharedMcpStatus]>;
-        sync subscribe_shared_mcp_statuses() -> watch::Receiver<Arc<[SharedMcpStatus]>>;
-        sync set_mcp_shared_idle_shutdown(policy: McpSharedIdleShutdown) -> ();
-        sync always_allowed_mcp_servers() -> Arc<[McpServerApproval]>;
-        sync subscribe_mcp_approvals() -> watch::Receiver<Arc<[McpServerApproval]>>;
-        sync get_provider_quotas() -> Vec<ProviderQuotaSnapshot>;
-        sync subscribe_provider_quotas() -> watch::Receiver<Vec<ProviderQuotaSnapshot>>;
-        sync get_token_usage() -> TokenUsageSnapshot;
-        sync subscribe_token_usage() -> watch::Receiver<TokenUsageSnapshot>;
-
-        fut start_shared_mcp_server(server: McpServerConfig, cwd: Option<PathBuf>) -> SharedMcpStatus, "start shared MCP task failed" => |rt| rt.start_shared_mcp_server(server, cwd).await;
-        fut restart_shared_mcp_server(server: McpServerConfig, cwd: Option<PathBuf>) -> SharedMcpStatus, "restart shared MCP task failed" => |rt| rt.restart_shared_mcp_server(server, cwd).await;
-        fut clear_all_mcp_server_approvals() -> bool, "clear MCP approvals task failed" => |rt| rt.clear_all_mcp_server_approvals().await;
-        fut save_provider(submitted: ProviderConfig) -> ProviderConfig, "Save provider task failed" => |rt| rt.save_provider(&submitted).await;
-        fut save_providers_batch(submitted: Vec<ProviderConfig>) -> Vec<ProviderConfig>, "Batch save providers task failed" => |rt| rt.save_providers_batch(&submitted).await;
-        fut set_global_env(submitted: Vec<ProviderEnvVar>) -> Vec<ProviderEnvVar>, "Save global env task failed" => |rt| rt.set_global_env(&submitted).await;
     }
 }
 

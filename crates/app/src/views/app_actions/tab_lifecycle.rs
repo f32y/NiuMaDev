@@ -519,7 +519,13 @@ impl AppActions<'_> {
             paused: Some(paused),
             ..BotRecordPatch::default()
         };
-        let fut = runtime.update_bot(bot_id, patch, cx);
+
+        let fut =
+            runtime.call_bot_service(
+                cx,
+                move |svc| async move { svc.update_bot(bot_id, patch).await },
+            );
+
         let overlays = self.overlays.downgrade();
 
         cx.spawn(async move |cx| {
@@ -683,7 +689,10 @@ impl AppActions<'_> {
 
     fn delete_bot_async(&self, bot_id: BotId, remove_home_dir: bool, cx: &mut App) {
         let runtime = self.store.read(cx).runtime().clone();
-        let delete_fut = runtime.delete_bot(bot_id.clone(), remove_home_dir, cx);
+        let delete_id = bot_id.clone();
+        let delete_fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.delete_bot(delete_id, remove_home_dir).await
+        });
         let store_weak = self.store.downgrade();
         let overlays_weak = self.overlays.downgrade();
 

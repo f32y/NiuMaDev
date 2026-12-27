@@ -124,6 +124,7 @@ impl CustomThemesSection {
                 let import_task = cx.background_spawn(async move {
                     let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
                     bridge
+                        .themes()
                         .import_custom_theme(&raw)
                         .map_err(|err| err.to_string())
                 });
@@ -166,8 +167,12 @@ impl CustomThemesSection {
 
         let seq = self.import_seq.next();
         let bridge = self.store.read(cx).runtime().clone();
+
         let import_task = cx.background_spawn(async move {
-            bridge.import_custom_theme(&raw).map_err(|e| e.to_string())
+            bridge
+                .themes()
+                .import_custom_theme(&raw)
+                .map_err(|e| e.to_string())
         });
 
         cx.spawn(async move |weak, cx| {
@@ -211,7 +216,7 @@ impl CustomThemesSection {
         let theme = cx.theme();
         let store = self.store.read(cx);
         let custom_themes = store.custom_themes().to_vec();
-        let themes_dir = store.runtime().themes_dir();
+        let themes_dir = store.runtime().themes().themes_dir().to_path_buf();
 
         let actions = h_wrap(8.0)
             .child(
@@ -284,8 +289,8 @@ impl CustomThemesSection {
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         let bridge = this.store.read(cx).runtime().clone();
                         let store = this.store.clone();
-                        let list_task =
-                            cx.background_spawn(async move { bridge.list_custom_themes() });
+                        let list_task = cx
+                            .background_spawn(async move { bridge.themes().list_custom_themes() });
 
                         cx.spawn(async move |_weak, cx| {
                             let themes = list_task.await;
@@ -364,8 +369,10 @@ impl CustomThemesSection {
 
                                     let delete_task = cx.background_spawn({
                                         let delete_id = delete_id.clone();
+
                                         async move {
                                             bridge
+                                                .themes()
                                                 .delete_custom_theme(&delete_id)
                                                 .map_err(|err| err.to_string())
                                         }

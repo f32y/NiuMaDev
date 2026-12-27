@@ -650,7 +650,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 
     h.visual_cx.run_until_parked();
     assert!(store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
-    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
+    assert_eq!(h.runtime.chat_runtime_ref().stream_coalesce_ms(), 16);
     assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
     assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
 
@@ -661,7 +661,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
 
     assert!(!store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
     assert_eq!(
-        h.runtime.desired_stream_coalesce_ms(),
+        h.runtime.chat_runtime_ref().stream_coalesce_ms(),
         HIDDEN_PUBLISHER_COALESCE_MS
     );
     assert!(!chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
@@ -723,7 +723,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
         .simulate_visibility_change(WindowVisibility::Visible);
     h.visual_cx.run_until_parked();
     assert!(store.read_with(h.visual_cx, |s, _| s.is_window_visible()));
-    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
+    assert_eq!(h.runtime.chat_runtime_ref().stream_coalesce_ms(), 16);
     assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_window_visible()));
     assert!(chat_view.read_with(h.visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
 
@@ -776,7 +776,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         store.read_with(h.visual_cx, |s, _| s.frame_rate_limit()),
         FrameRateLimit::Vsync
     );
-    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 16);
+    assert_eq!(h.runtime.chat_runtime_ref().stream_coalesce_ms(), 16);
 
     // Moving to a 144Hz display under VSync lowers backend coalescing to 6ms.
     h.visual_cx.simulate_display_refresh_interval_change(
@@ -784,7 +784,7 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         Some(Duration::from_secs(1) / 144),
     );
     h.visual_cx.run_until_parked();
-    assert_eq!(h.runtime.desired_stream_coalesce_ms(), 6);
+    assert_eq!(h.runtime.chat_runtime_ref().stream_coalesce_ms(), 6);
 
     // Open Settings -> General and verify the frame rate dropdown renders and toggles.
     overlays.update(h.visual_cx, |o, cx| {
@@ -832,7 +832,10 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
         });
 
         h.visual_cx.run_until_parked();
-        assert_eq!(h.runtime.desired_stream_coalesce_ms(), expected_ms);
+        assert_eq!(
+            h.runtime.chat_runtime_ref().stream_coalesce_ms(),
+            expected_ms
+        );
 
         let hydrated = h
             .runtime

@@ -497,7 +497,9 @@ impl BotItemsTab {
             self.loading_item_details.insert(item_id.clone());
             let runtime = self.store.read(cx).runtime().clone();
             let target_id = item_id.clone();
-            let fut = runtime.get_bot_item_detail(BotItemRef::Id(item_id), cx);
+            let fut = runtime.call_bot_service(cx, move |svc| async move {
+                svc.get_item_detail(BotItemRef::Id(item_id)).await
+            });
 
             cx.spawn(async move |this, cx| {
                 let res = fut.await;
@@ -547,7 +549,8 @@ impl BotItemsTab {
         self.show_new_item_form = false;
         cx.notify();
 
-        let fut = runtime.create_bot_item(request, cx);
+        let fut =
+            runtime.call_bot_service(cx, move |svc| async move { svc.create_item(request).await });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -579,12 +582,16 @@ impl BotItemsTab {
             .update(cx, |input, cx| input.clear(window, cx));
         cx.notify();
 
-        let fut = runtime.answer_bot_item(
-            BotItemRef::Id(item_id.clone()),
-            answer_text,
-            expected_version,
-            cx,
-        );
+        let answer_item_id = item_id.clone();
+
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.answer_item(
+                BotItemRef::Id(answer_item_id),
+                answer_text,
+                expected_version,
+            )
+            .await
+        });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -621,7 +628,8 @@ impl BotItemsTab {
             comment: None,
             actor_type: BotActorType::Owner,
         };
-        let fut = runtime.update_bot_item(request, cx);
+        let fut =
+            runtime.call_bot_service(cx, move |svc| async move { svc.update_item(request).await });
 
         spawn_bot_mutation(
             &self.overlays,

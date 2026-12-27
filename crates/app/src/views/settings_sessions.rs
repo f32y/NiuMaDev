@@ -256,10 +256,14 @@ impl ExternalSessionsSettingsPanel {
 
     fn refresh_tombstone_count_async(&mut self, cx: &mut Context<Self>) {
         let generation = self.tombstone_refresh_gen.next();
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
 
         cx.spawn(async move |this, cx| {
-            let count = bridge.deleted_tombstone_count().await;
+            let _ = db.flush().await;
+            let count = db
+                .read(|db| db.count_deleted_tombstones())
+                .await
+                .unwrap_or(0);
 
             let _ = this.update(cx, |this, cx| {
                 if this.tombstone_refresh_gen.is_current(generation)
@@ -847,10 +851,10 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn clear_tombstones(&mut self, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let db = self.store.read(cx).runtime().db().clone();
 
         cx.spawn(async move |this, cx| {
-            if let Ok(cleared) = bridge.clear_deleted_tombstones().await {
+            if let Ok(cleared) = db.write(|db| db.clear_deleted_tombstones()).await {
                 let _ = this.update(cx, |this, cx| {
                     this.tombstone_count = 0;
                     let title = tr!(cx, "external_sessions.tombstones_cleared", count = cleared);

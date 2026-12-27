@@ -2993,8 +2993,9 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
 
     // Reopen SQLite + BlobStore from disk to verify cross-restart recovery and blob GC protection.
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen disk bridge");
+    let bg = cx.background_executor.clone();
     let prune_before = reopened
-        .prune_orphan_blobs()
+        .prune_orphan_blobs(&bg)
         .await
         .expect("prune blobs with active draft");
     assert_eq!(
@@ -3052,7 +3053,7 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
 
     assert!(
         reopened
-            .db_for_test()
+            .db()
             .read(move |db| db.get_draft(&chat_b_id))
             .await
             .expect("query cleared draft")
@@ -3073,7 +3074,7 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
 
     assert!(
         reopened
-            .db_for_test()
+            .db()
             .read(move |db| db.get_draft(&chat_a_id))
             .await
             .expect("query deleted chat draft")
@@ -3082,7 +3083,7 @@ async fn composer_persists_and_restores_multi_tab_drafts_with_media_and_refs_acr
     );
 
     let prune_after = reopened
-        .prune_orphan_blobs()
+        .prune_orphan_blobs(&bg)
         .await
         .expect("prune blobs after chat deletion");
     assert_eq!(
@@ -3182,7 +3183,7 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
 
     let saved = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| db.get_draft(&chat_id_check))
         .await
         .expect("read draft during queued edit")
@@ -3216,7 +3217,7 @@ async fn composer_clears_persisted_draft_on_submit_and_preserves_stashed_draft_d
 
     assert!(
         h.runtime
-            .db_for_test()
+            .db()
             .read(move |db| db.get_draft(&chat_id_after))
             .await
             .expect("read draft after submit")
@@ -3267,7 +3268,7 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     let chat_id_check = chat.chat_id.clone();
 
     let saved = bridge
-        .db_for_test()
+        .db()
         .read(move |db| db.get_draft(&chat_id_check))
         .await
         .expect("read debounced draft")
@@ -3311,7 +3312,7 @@ async fn composer_debounced_save_and_missing_blob_pruning(cx: &mut TestAppContex
     let chat_id_after = chat.chat_id.clone();
 
     let cleaned = reopened
-        .db_for_test()
+        .db()
         .read(move |db| db.get_draft(&chat_id_after))
         .await
         .expect("read cleaned draft")

@@ -1,8 +1,9 @@
 //! Prompt submission pipeline, workspace trust checks, auth reconnection, and git branch polling.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity, Window};
+use gpui::{App, Context, SharedString, Task, WeakEntity, Window};
 use nmd_app_core::{PromptSubmitPlan, PromptSurface, ToastMessage};
 use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmd_chat_ui::ChatView;
@@ -25,7 +26,7 @@ use super::chat_session_host::{
     require_chat_provider, rollback_optimistic_message, starting_provider_status_label,
 };
 use super::trust_modal_host::PendingTrustApproval;
-use crate::app_runtime::{AppRuntime, now_ms};
+use crate::app_runtime::{AppRuntime, bridge_tokio, now_ms};
 use crate::app_state::ChatSummary;
 
 pub(super) struct AuthRequiredOverride {
@@ -635,17 +636,15 @@ impl WorkspaceView {
             })
             .collect();
 
-        let (ws, prov, hash) = (
+        let bg_task = bridge.approve_workspace_trust(
             pending.workspace.clone(),
             pending.provider.clone(),
+            auto_pre_trust,
             pending.bundle_hash.clone(),
+            digests,
+            mode,
+            cx.background_executor(),
         );
-
-        let bg_task = cx.background_spawn(async move {
-            let _ = bridge
-                .approve_workspace_trust(&ws, &prov, auto_pre_trust, hash, digests, mode)
-                .await;
-        });
 
         let chat_id = pending.chat_id.clone();
         let task_chat_id = chat_id.clone();
@@ -694,21 +693,32 @@ impl WorkspaceView {
     }
 
     pub(super) fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
-        let bridge = self.store.read(cx).runtime().clone();
+        let rt = Arc::clone(self.store.read(cx).runtime().chat_runtime_ref());
         let target_cwd = cwd.clone();
         let weak_self = cx.weak_entity();
         let status_bar = self.status_bar.downgrade();
+        let dir = PathBuf::from(cwd);
 
-        bridge.read_git_branch(PathBuf::from(cwd), cx, move |branch, async_cx| {
-            let matches = weak_self
-                .read_with(async_cx, |this, _| {
-                    this.last_git_cwd.as_deref() == Some(target_cwd.as_str())
-                })
-                .unwrap_or(false);
+        bridge_tokio(
+            cx,
+            async move { rt.git_branch().get_branch(&dir).await },
+            Result::ok,
+            move |branch, async_cx| {
+                let Some(branch) = branch else {
+                    return;
+                };
 
-            if matches {
-                let _ = status_bar.update(async_cx, |bar, cx| bar.set_git_branch(Some(branch), cx));
-            }
-        });
+                let matches = weak_self
+                    .read_with(async_cx, |this, _| {
+                        this.last_git_cwd.as_deref() == Some(target_cwd.as_str())
+                    })
+                    .unwrap_or(false);
+
+                if matches {
+                    let _ =
+                        status_bar.update(async_cx, |bar, cx| bar.set_git_branch(Some(branch), cx));
+                }
+            },
+        );
     }
 }

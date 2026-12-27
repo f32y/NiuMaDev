@@ -29,12 +29,12 @@ impl BotItemsStore {
     }
 
     pub fn start_watcher(&mut self, runtime: &AppRuntime, cx: &mut Context<Self>) {
-        self.apply_snapshot(runtime.bot_items_snapshot(), cx);
-
-        if let Some(rx) = runtime.subscribe_bot_items() {
-            self.core.subscribe(rx, cx, |store, next, cx| {
-                store.apply_snapshot(next, cx);
-            });
+        if let Some(svc) = runtime.bot_service() {
+            self.apply_snapshot(svc.items_snapshot(), cx);
+            self.core
+                .subscribe(svc.subscribe_items(), cx, |store, next, cx| {
+                    store.apply_snapshot(next, cx);
+                });
         }
     }
 }
@@ -76,17 +76,17 @@ impl BotAutomationsStore {
         app_state: WeakEntity<AppState>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ids) = self.apply_snapshot(runtime.bot_automations_snapshot(), cx)
-            && !ids.is_empty()
-        {
-            let _ = app_state.update(cx, |store, cx| {
-                store.ensure_bot_run_chats_loaded(&ids, cx);
-            });
-        }
+        if let Some(svc) = runtime.bot_service() {
+            if let Some(ids) = self.apply_snapshot(svc.automations_snapshot(), cx)
+                && !ids.is_empty()
+            {
+                let _ = app_state.update(cx, |store, cx| {
+                    store.ensure_bot_run_chats_loaded(&ids, cx);
+                });
+            }
 
-        if let Some(rx) = runtime.subscribe_bot_automations() {
             self.core.subscribe_then(
-                rx,
+                svc.subscribe_automations(),
                 cx,
                 |store, next, cx| store.apply_snapshot(next, cx),
                 move |maybe_ids, cx| {

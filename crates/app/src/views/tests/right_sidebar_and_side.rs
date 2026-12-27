@@ -948,7 +948,7 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     assert!(
         reopened
-            .db_for_test()
+            .db()
             .read(move |db| db.get_draft(&side_1_id))
             .await
             .expect("read deleted side chat draft")

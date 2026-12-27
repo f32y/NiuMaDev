@@ -2,12 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::sync::Arc;
 
+use gpui::{BackgroundExecutor, Task};
 use nmd_base::id::WorkspaceId;
-use nmd_chat::provider_ops::{
-    EffectiveProviderEnv, apply_resolved_env, resolve_effective_provider_env_with_ops,
-};
+use nmd_chat::provider_ops::apply_resolved_env;
 use nmd_chat::workspace::{
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceTrustEnvOptions,
     approve_workspace_scripts_and_pre_trust, harness_supports_workspace_trust,
@@ -53,63 +51,73 @@ impl AppRuntime {
         (stored_trust, env_opts)
     }
 
-    /// Evaluates repository script trust for `workspace`. Callers must run this off the UI thread
-    /// (for example inside `cx.background_spawn`) because script scanning performs filesystem I/O.
-    pub async fn prepare_workspace_trust(
+    /// Evaluates repository script trust for `workspace` on `bg` so filesystem scans never run on
+    /// GPUI's UI thread.
+    pub fn prepare_workspace_trust(
         &self,
-        workspace: &WorkspaceConfig,
-        provider: &ProviderConfig,
+        workspace: WorkspaceConfig,
+        provider: ProviderConfig,
         global_auto_pre_trust: bool,
-    ) -> WorkspaceTrustPrepareResult {
-        let (stored_trust, env_opts) = self.load_trust_context(&workspace.id, provider).await;
+        bg: &BackgroundExecutor,
+    ) -> Task<WorkspaceTrustPrepareResult> {
+        let this = self.clone();
 
-        prepare_workspace_pre_trust(
-            self.harnesses(),
-            workspace,
-            provider.ty(),
-            global_auto_pre_trust,
-            stored_trust.as_ref(),
-            &env_opts,
-        )
+        bg.spawn(async move {
+            let (stored_trust, env_opts) = this.load_trust_context(&workspace.id, &provider).await;
+
+            prepare_workspace_pre_trust(
+                this.harnesses(),
+                &workspace,
+                provider.ty(),
+                global_auto_pre_trust,
+                stored_trust.as_ref(),
+                &env_opts,
+            )
+        })
     }
 
-    /// Applies repository script approval and writes native agent trust config. Callers must run
-    /// this off the UI thread (for example inside `cx.background_spawn`).
-    pub async fn approve_workspace_trust(
+    /// Applies repository script approval and writes native agent trust config on `bg`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn approve_workspace_trust(
         &self,
-        workspace: &WorkspaceConfig,
-        provider: &ProviderConfig,
+        workspace: WorkspaceConfig,
+        provider: ProviderConfig,
         global_auto_pre_trust: bool,
         bundle_hash: String,
         files: Vec<RepoScriptFileDigest>,
         mode: RepoScriptApprovalMode,
-    ) -> WorkspaceTrustApproveResult {
-        let (existing, env_opts) = self.load_trust_context(&workspace.id, provider).await;
-        let mut to_persist = None;
+        bg: &BackgroundExecutor,
+    ) -> Task<WorkspaceTrustApproveResult> {
+        let this = self.clone();
 
-        let result = approve_workspace_scripts_and_pre_trust(
-            self.harnesses(),
-            workspace,
-            Some(provider.ty()),
-            global_auto_pre_trust,
-            existing.as_ref(),
-            bundle_hash,
-            files,
-            mode,
-            now_ms(),
-            |record| to_persist = Some(record.clone()),
-            &env_opts,
-        );
+        bg.spawn(async move {
+            let (existing, env_opts) = this.load_trust_context(&workspace.id, &provider).await;
+            let mut to_persist = None;
 
-        if let Some(record) = to_persist {
-            let _ = self
-                .inner
-                .db
-                .write(move |db| db.upsert_repo_script_trust(&record))
-                .await;
-        }
+            let result = approve_workspace_scripts_and_pre_trust(
+                this.harnesses(),
+                &workspace,
+                Some(provider.ty()),
+                global_auto_pre_trust,
+                existing.as_ref(),
+                bundle_hash,
+                files,
+                mode,
+                now_ms(),
+                |record| to_persist = Some(record.clone()),
+                &env_opts,
+            );
 
-        result
+            if let Some(record) = to_persist {
+                let _ = this
+                    .inner
+                    .db
+                    .write(move |db| db.upsert_repo_script_trust(&record))
+                    .await;
+            }
+
+            result
+        })
     }
 
     async fn trust_env_options_for_provider(
@@ -126,29 +134,10 @@ impl AppRuntime {
             (None, env::vars().collect())
         };
 
-        let provider_clone = provider.clone();
-        let cipher = Arc::clone(&self.inner.cipher);
-        let harnesses = Arc::clone(self.harnesses());
-
         let effective = self
             .inner
-            .db
-            .read(move |db| {
-                let provider_secrets = db
-                    .resolve_provider_secrets(&provider_clone, &cipher)
-                    .unwrap_or_default();
-                let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
-
-                Ok(match harnesses.get(provider_clone.ty()) {
-                    Some(harness) => resolve_effective_provider_env_with_ops(
-                        &provider_clone,
-                        harness.config_ops(),
-                        &provider_secrets,
-                        &global_env,
-                    ),
-                    None => EffectiveProviderEnv::from_resolved_entries(&global_env),
-                })
-            })
+            .chat_runtime
+            .resolve_effective_provider_env_for(provider)
             .await
             .unwrap_or_default();
 

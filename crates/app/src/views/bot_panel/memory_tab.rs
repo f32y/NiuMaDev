@@ -92,8 +92,14 @@ impl BotMemoryTab {
         cx.notify();
 
         let runtime = self.store.read(cx).runtime().clone();
-        let files_fut = runtime.read_bot_home_files(self.bot_id.clone(), cx);
-        let history_fut = runtime.list_bot_memory_history(self.bot_id.clone(), 25, cx);
+        let files_bot_id = self.bot_id.clone();
+        let history_bot_id = self.bot_id.clone();
+        let files_fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.read_home_files(files_bot_id).await
+        });
+        let history_fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.list_memory_history(history_bot_id, 25).await
+        });
         let window_handle = self.window_handle;
 
         cx.spawn(async move |this, cx| {
@@ -142,7 +148,10 @@ impl BotMemoryTab {
         self.saving = true;
         cx.notify();
 
-        let fut = runtime.save_bot_soul(self.bot_id.clone(), content, cx);
+        let bot_id = self.bot_id.clone();
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.save_soul(bot_id, content).await
+        });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -166,7 +175,10 @@ impl BotMemoryTab {
         self.saving = true;
         cx.notify();
 
-        let fut = runtime.save_bot_owner_memory(self.bot_id.clone(), content, cx);
+        let bot_id = self.bot_id.clone();
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.save_owner_memory(bot_id, content).await
+        });
 
         spawn_bot_mutation(
             &self.overlays,
@@ -192,7 +204,10 @@ impl BotMemoryTab {
         self.saving = true;
         cx.notify();
 
-        let fut = runtime.undo_bot_memory_history(self.bot_id.clone(), history_id, cx);
+        let bot_id = self.bot_id.clone();
+        let fut = runtime.call_bot_service(cx, move |svc| async move {
+            svc.undo_memory_history(bot_id, history_id).await
+        });
         let overlays = self.overlays.downgrade();
         let window_handle = self.window_handle;
         let success_title = tr!(cx, "bot.memory_undone_toast");

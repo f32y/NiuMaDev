@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
+use gpui_tokio::Tokio;
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::mcp::{SharedMcpState, SharedMcpStatus};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
@@ -142,13 +143,13 @@ impl McpSettingsPanel {
         ));
 
         let (always_allowed, approvals_rx, shared_statuses, shared_statuses_rx) = {
-            let runtime = store.read(cx).runtime();
+            let rt = store.read(cx).runtime().chat_runtime_ref();
 
             (
-                runtime.always_allowed_mcp_servers(),
-                runtime.subscribe_mcp_approvals(),
-                runtime.shared_mcp_statuses(),
-                runtime.subscribe_shared_mcp_statuses(),
+                rt.always_allowed_mcp_servers(),
+                rt.subscribe_mcp_approvals(),
+                rt.shared_mcp_statuses(),
+                rt.subscribe_shared_mcp_statuses(),
             )
         };
 
@@ -218,11 +219,8 @@ impl McpSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         let (latest_approvals, latest_statuses) = {
-            let runtime = self.store.read(cx).runtime();
-            (
-                runtime.always_allowed_mcp_servers(),
-                runtime.shared_mcp_statuses(),
-            )
+            let rt = self.store.read(cx).runtime().chat_runtime_ref();
+            (rt.always_allowed_mcp_servers(), rt.shared_mcp_statuses())
         };
 
         let mut changed = false;
@@ -550,13 +548,14 @@ impl McpSettingsPanel {
         let name = server.name.clone();
         let runtime = self.store.read(cx).runtime().clone();
 
-        if restart {
-            let fut = runtime.restart_shared_mcp_server(server, cwd, cx);
-            self.spawn_shared_server_action(name, fut, cx);
-        } else {
-            let fut = runtime.start_shared_mcp_server(server, cwd, cx);
-            self.spawn_shared_server_action(name, fut, cx);
-        }
+        let fut = runtime.call_runtime(cx, move |rt| async move {
+            if restart {
+                rt.restart_shared_mcp_server(server, cwd).await
+            } else {
+                rt.start_shared_mcp_server(server, cwd).await
+            }
+        });
+        self.spawn_shared_server_action(name, fut, cx);
     }
 
     fn spawn_shared_server_action<E: Display + 'static>(
@@ -589,14 +588,13 @@ impl McpSettingsPanel {
         server_name: String,
         cx: &mut Context<Self>,
     ) {
-        let fut = self
-            .store
-            .read(cx)
-            .runtime()
-            .stop_shared_mcp_server(server_id, cx);
+        let rt = Arc::clone(self.store.read(cx).runtime().chat_runtime_ref());
+        let task = Tokio::spawn(cx, async move {
+            rt.stop_shared_mcp_server(&server_id).await;
+        });
 
         cx.spawn(async move |this, cx| {
-            fut.await;
+            let _ = task.await;
             let _ = this.update(cx, |this, cx| {
                 let title = tr!(cx, "mcp.stopped_toast", name = server_name.as_str());
                 this.overlays.toast_info(title, None, cx);
@@ -1093,7 +1091,9 @@ impl McpSettingsPanel {
                                     .store
                                     .read(cx)
                                     .runtime()
-                                    .clear_all_mcp_server_approvals(cx);
+                                    .call_runtime(cx, |rt| async move {
+                                        rt.clear_all_mcp_server_approvals().await
+                                    });
 
                                 this.spawn_approval_mutation(
                                     fut,
@@ -1148,11 +1148,14 @@ impl McpSettingsPanel {
                                     .secondary()
                                     .on_click(cx.listener(
                                         move |this, _event, _window, cx| {
-                                            let fut = this
-                                                .store
-                                                .read(cx)
-                                                .runtime()
-                                                .revoke_mcp_server_approval(&server_name, cx);
+                                            let target = server_name.clone();
+
+                                            let fut = this.store.read(cx).runtime().call_runtime(
+                                                cx,
+                                                move |rt| async move {
+                                                    rt.revoke_mcp_server_approval(&target).await
+                                                },
+                                            );
 
                                             let server_name = server_name.clone();
 

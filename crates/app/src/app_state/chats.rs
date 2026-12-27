@@ -446,8 +446,12 @@ impl AppState {
         let (live_title, updated_at_ms) = if chat.persisted {
             self.runtime.rename_chat(chat_id, custom.as_deref())
         } else {
-            self.runtime
-                .apply_live_chat_custom_title(chat_id, custom.as_deref())
+            let title = self
+                .runtime
+                .chat_runtime_ref()
+                .get_active_chat(chat_id)
+                .map(|active| active.apply_custom_title(custom.as_deref()));
+            (title, now_ms())
         };
 
         let slot = &mut self.chats[pos];
@@ -565,20 +569,34 @@ impl AppState {
                 .or_else(|| self.default_provider())
                 .cloned()
             {
-                self.runtime.register_dormant_local_chat(record, &provider);
+                self.runtime
+                    .chat_runtime_ref()
+                    .register_new_local_chat(record, &provider);
             }
         } else if persisted {
-            self.runtime.mark_chat_resumed(chat_id);
+            self.runtime.chat_runtime_ref().begin_resume_chat(chat_id);
             self.pending.warm_chats.insert(chat_id.clone());
             self.resume_chat_drawer_inner(chat_id);
-            let bridge = self.runtime.clone();
+            let db = self.runtime.db().clone();
             let target_id = chat_id.clone();
 
             cx.spawn(async move |this, cx| {
-                let Some((mode, model, thought)) = bridge.chat_saved_options(&target_id).await
+                let query_id = target_id.clone();
+
+                let Some(record) = db
+                    .read(move |db| db.get_chat(&query_id))
+                    .await
+                    .ok()
+                    .flatten()
                 else {
                     return;
                 };
+
+                let (mode, model, thought) = (
+                    record.last_mode_id,
+                    record.last_model_id,
+                    record.last_thought_level,
+                );
 
                 let _ = this.update(cx, |this, cx| {
                     if let Some(chat) = this.chat_mut(&target_id)
@@ -846,7 +864,9 @@ impl AppState {
         self.sync_workspace_tab_order_for(&ws_id);
 
         if persisted {
-            self.runtime.set_chat_pinned(chat_id, pinned, now);
+            let chat_id_write = chat_id.clone();
+            self.runtime
+                .db_write_detached(move |db| db.set_chat_pinned(&chat_id_write, pinned, now));
         }
 
         self.persist_tab_order_and_notify_layout(cx);
@@ -896,14 +916,14 @@ impl AppState {
                 return Task::ready(Ok(existing));
             }
 
-            let bridge = self.runtime.clone();
             let target_id = existing.chat_id.clone();
+            let check_id = source_id.clone();
+            let check_fut = self.runtime.call_runtime(cx, move |rt| async move {
+                rt.is_chat_empty_in_db(&check_id).await
+            });
 
             return cx.spawn(async move |this, cx| {
-                let db_is_empty = bridge
-                    .is_chat_empty_in_db(&source_id)
-                    .await
-                    .unwrap_or(false);
+                let db_is_empty = check_fut.await.unwrap_or(false);
 
                 this.update(cx, |this, cx| {
                     let target = this
@@ -920,7 +940,6 @@ impl AppState {
             });
         }
 
-        let bridge = self.runtime.clone();
         let chat_id = chat_id.clone();
         let replace_source = replace_empty_chat_id
             .filter(|src| *src != &chat_id && self.has_open_chat(src))
@@ -928,12 +947,14 @@ impl AppState {
         let replace_persisted = replace_source
             .as_ref()
             .is_some_and(|src| self.is_chat_persisted(src));
+        let db_check = replace_source.clone().filter(|_| replace_persisted);
+        let reopen_fut = self.runtime.call_runtime(cx, move |rt| async move {
+            rt.reopen_chat_tab_with_empty_check(&chat_id, db_check.as_ref())
+                .await
+        });
 
         cx.spawn(async move |this, cx| {
-            let db_check = replace_source.as_ref().filter(|_| replace_persisted);
-            let (record, db_empty) = bridge
-                .reopen_chat_tab_with_empty_check(&chat_id, db_check)
-                .await?;
+            let (record, db_empty) = reopen_fut.await?;
             let record = record.context("conversation not found")?;
 
             let source_empty = if replace_persisted {
@@ -975,7 +996,11 @@ impl AppState {
             has_custom_title: src.has_custom_title,
             pinned: src.pinned,
             is_working: src.phase.is_working(),
-            has_live_items: self.runtime.chat_has_live_items(source_id),
+            has_live_items: self
+                .runtime
+                .chat_runtime()
+                .and_then(|rt| rt.get_active_chat(source_id))
+                .is_some_and(|active| active.transcript_item_count() > 0),
             has_draft: self.drafts.get(source_id).is_some_and(|d| !d.is_empty()),
             has_side_chats: self
                 .rp
@@ -1276,7 +1301,9 @@ impl AppState {
 
         // Materialize the destination chat first when rebinding a persisted terminal drawer FK.
         self.ensure_chat_persisted(to_id);
-        self.runtime.rebind_chat_drawer(from_id, to_id);
+        let (from_db, to_db, rebind_now) = (from_id.clone(), to_id.clone(), now_ms());
+        self.runtime
+            .db_write_detached(move |db| db.rebind_chat_drawer(&from_db, &to_db, rebind_now));
 
         for term in &mut self.terminals {
             if let TerminalPlacement::ChatDrawer { chat_id, .. } = &mut term.placement

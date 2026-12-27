@@ -5,6 +5,7 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, px,
 };
+use gpui_tokio::Tokio;
 use nmd_i18n::{tr, translate_in_app};
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::remote::{
@@ -237,10 +238,11 @@ impl NotificationsSettingsPanel {
     }
 
     fn refresh_remote_status(&mut self, cx: &mut Context<Self>) {
-        let task = self.store.read(cx).runtime().remote_host_status(cx);
+        let host = self.store.read(cx).runtime().remote_host();
+        let task = Tokio::spawn(cx, async move { Some(host?.status().await) });
 
         cx.spawn(async move |this, cx| {
-            let status = task.await;
+            let status = task.await.ok().flatten();
 
             let _ = this.update(cx, |this, cx| {
                 if this

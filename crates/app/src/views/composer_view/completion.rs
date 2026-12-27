@@ -1,6 +1,7 @@
 //! Slash command, skill, and workspace `@mention` completion controller for `ComposerView`.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{App, Context, ScrollHandle, Window};
 use nmd_chat_ui::{
@@ -14,6 +15,7 @@ use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{SlashCommand, SlashCommandType};
 
 use super::{ComposerEvent, ComposerView};
+use crate::app_runtime::bridge_tokio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SlashIndexCacheKey {
@@ -310,13 +312,19 @@ impl ComposerView {
                 cx.notify();
 
                 let weak_self = cx.weak_entity();
+                let rt = Arc::clone(self.bridge.chat_runtime_ref());
 
-                self.bridge.search_workspace_files(
-                    workspace,
-                    query_owned,
-                    MAX_COMPLETION_ITEMS,
+                bridge_tokio(
                     cx,
+                    async move {
+                        rt.file_index()
+                            .search(&workspace, &query_owned, MAX_COMPLETION_ITEMS)
+                            .await
+                    },
+                    Result::ok,
                     move |result, async_cx| {
+                        let files = result.map(|r| r.files).unwrap_or_default();
+
                         let _ = weak_self.update(async_cx, |this, cx| {
                             if this.completion.mention_search_gen != expected_gen {
                                 return;
@@ -325,8 +333,7 @@ impl ComposerView {
                             if let Some(popup) = this.completion.popup.as_mut()
                                 && popup.trigger.is_mention()
                             {
-                                popup.items =
-                                    result.files.into_iter().map(CompletionItem::File).collect();
+                                popup.items = files.into_iter().map(CompletionItem::File).collect();
                                 popup.loading = false;
                                 popup.clamp_selection();
                                 cx.notify();

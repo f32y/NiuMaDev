@@ -299,7 +299,7 @@ impl AppTestBuilder {
             let root = temp_dir.path().to_path_buf();
 
             runtime
-                .db_for_test()
+                .db()
                 .write(move |db| seed(db, &root))
                 .await
                 .expect("seed in-memory sqlite");

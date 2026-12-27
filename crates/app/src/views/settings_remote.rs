@@ -11,6 +11,7 @@ use gpui::{
     Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div, fill, hsla,
     point, px, size,
 };
+use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
 use nmd_i18n::tr;
@@ -175,10 +176,11 @@ impl RemoteSettingsPanel {
             return;
         }
 
-        let task = self.store.read(cx).runtime().remote_host_status(cx);
+        let host = self.store.read(cx).runtime().remote_host();
+        let task = Tokio::spawn(cx, async move { Some(host?.status().await) });
 
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let next = task.await;
+            let next = task.await.ok().flatten();
 
             let _ = this.update(cx, |this, cx| {
                 this.status_task = None;
@@ -237,11 +239,20 @@ impl RemoteSettingsPanel {
         self.busy = true;
         self.status_task = None;
         cx.notify();
-        let bridge = self.store.read(cx).runtime().clone();
-        let entity = cx.entity().downgrade();
 
-        bridge.update_remote_config(patch, cx, move |outcome, cx| {
-            let _ = entity.update(cx, |this, cx| {
+        let update_fut =
+            self.store
+                .read(cx)
+                .runtime()
+                .call_remote_host(
+                    cx,
+                    move |host| async move { host.update_config(patch).await },
+                );
+
+        cx.spawn(async move |this, cx| {
+            let outcome = update_fut.await;
+
+            let _ = this.update(cx, |this, cx| {
                 this.busy = false;
 
                 match outcome {
@@ -256,7 +267,8 @@ impl RemoteSettingsPanel {
 
                 this.notify_if_active(cx);
             });
-        });
+        })
+        .detach();
     }
 
     fn patch_remote(
@@ -338,7 +350,11 @@ impl RemoteSettingsPanel {
     }
 
     fn start_pairing(&mut self, cx: &mut Context<Self>) {
-        let task = self.store.read(cx).runtime().start_remote_pairing(cx);
+        let task = self
+            .store
+            .read(cx)
+            .runtime()
+            .call_remote_host(cx, |host| async move { host.start_pairing().await });
 
         cx.spawn(async move |this, cx| {
             let res = task.await;
@@ -351,10 +367,16 @@ impl RemoteSettingsPanel {
     }
 
     fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
-        let cancel_fut = self.store.read(cx).runtime().cancel_remote_pairing(cx);
+        let host = self.store.read(cx).runtime().remote_host();
+
+        let cancel_task = Tokio::spawn(cx, async move {
+            if let Some(host) = host {
+                host.cancel_pairing();
+            }
+        });
 
         cx.spawn(async move |this, cx| {
-            cancel_fut.await;
+            let _ = cancel_task.await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_status(cx);
             });
@@ -367,7 +389,9 @@ impl RemoteSettingsPanel {
             .store
             .read(cx)
             .runtime()
-            .revoke_remote_device(&device_id, cx);
+            .call_remote_host(cx, move |host| async move {
+                host.revoke_device(&device_id).await
+            });
 
         cx.spawn(async move |this, cx| {
             let res = revoke_fut.await;

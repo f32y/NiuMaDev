@@ -2465,7 +2465,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     // Seed the chat record as an up-to-date imported Antigravity session.
     {
-        let db = h.runtime.db_for_test();
+        let db = h.runtime.db().clone();
         let seed_chat_id = chat_id.clone();
         let ws_path_seed = workspace_dir.to_string_lossy().to_string();
         let log_path_seed = log_path.to_string_lossy().to_string();
@@ -2520,7 +2520,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     let off_mode_record = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| db.get_chat(&read_id))
         .await
         .unwrap()
@@ -2592,7 +2592,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     let post_resume_record = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| db.get_chat(&read_id))
         .await
         .unwrap()
@@ -2619,7 +2619,7 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 
     // Expire SQLite last_local_write_at_ms to prove live ActiveChat busy state alone suppresses it.
     let expire_last_write = |runtime: &AppRuntime, id: &ChatId| {
-        let db = runtime.db_for_test();
+        let db = runtime.db().clone();
         let write_id = id.clone();
 
         async move {
@@ -2801,7 +2801,7 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
 
     let (drawer_chat_row, drawer_term_row) = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| Ok((db.get_chat(&drawer_chat_id)?, db.get_terminal(&drawer_id)?)))
         .await
         .expect("query drawer chat and terminal");
@@ -2840,7 +2840,7 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
 
     let persisted_send = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| db.get_chat(&send_id))
         .await
         .expect("read materialized chat")
@@ -2861,7 +2861,7 @@ async fn create_local_chat_defers_sqlite_persistence_until_session_or_dependent_
 
     let reset_row = h
         .runtime
-        .db_for_test()
+        .db()
         .read(move |db| db.get_chat(&reset_check_id))
         .await
         .expect("read reset chat");

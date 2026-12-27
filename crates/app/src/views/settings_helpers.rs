@@ -1272,30 +1272,36 @@ pub(super) fn refresh_provider_models_silently(
         store.set_provider_models_refreshing(provider_id.clone(), true, cx);
     });
 
-    bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
-        store_ref.update(async_cx, |store, cx| match outcome {
-            Ok(result) => {
-                let notice =
-                    (result.source == ModelDiscoverySource::HarnessCliFallback).then(|| {
-                        ProviderModelNotice::FallbackWarning(
-                            result
-                                .endpoint_error
-                                .unwrap_or_else(|| "Unsupported model list endpoint".to_string()),
-                        )
-                    });
+    bridge.bridge_ready_runtime(
+        cx,
+        "Model discovery failed",
+        || Err("Runtime is still starting".to_string()),
+        move |rt| async move { rt.refresh_provider_models(&provider_id).await },
+        move |outcome, async_cx| {
+            store_ref.update(async_cx, |store, cx| match outcome {
+                Ok(result) => {
+                    let notice =
+                        (result.source == ModelDiscoverySource::HarnessCliFallback).then(|| {
+                            ProviderModelNotice::FallbackWarning(
+                                result.endpoint_error.unwrap_or_else(|| {
+                                    "Unsupported model list endpoint".to_string()
+                                }),
+                            )
+                        });
 
-                store.complete_provider_models_refresh(
-                    target_id.clone(),
-                    Some(result.models),
-                    notice,
-                    cx,
-                );
-            }
-            Err(_) => {
-                store.set_provider_models_refreshing(target_id.clone(), false, cx);
-            }
-        });
-    });
+                    store.complete_provider_models_refresh(
+                        target_id.clone(),
+                        Some(result.models),
+                        notice,
+                        cx,
+                    );
+                }
+                Err(_) => {
+                    store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                }
+            });
+        },
+    );
 }
 
 /// Probes a provider's local installation/auth status and optionally warms its empty model cache
