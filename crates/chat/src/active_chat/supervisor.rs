@@ -2023,6 +2023,7 @@ impl SessionSupervisor {
         self.turn.active_turn_started_at_ms = None;
         self.publisher
             .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+        self.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
 
         if policy.push_turn_status {
             let duration_ms = policy.ended_at_ms.saturating_sub(started_at_ms);

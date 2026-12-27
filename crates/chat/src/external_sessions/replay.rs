@@ -90,6 +90,7 @@ impl ExternalReplayHydrator {
                 TranscriptEvent::UserMessage {
                     text,
                     images,
+                    async_question_replies,
                     created_at_ms,
                 } => {
                     let stored = import_images(&images, image_importer);
@@ -102,6 +103,7 @@ impl ExternalReplayHydrator {
                         TranscriptEvent::UserMessage {
                             text,
                             images: Vec::new(),
+                            async_question_replies,
                             created_at_ms,
                         },
                         stored,

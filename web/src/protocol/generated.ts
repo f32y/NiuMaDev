@@ -1437,6 +1437,7 @@ export type ViewSlotPatch =
   | { key: "configOptions"; value: ChatConfigOption[] }
   | { key: "commands"; value: SlashCommand[] }
   | { key: "plan"; value: PlanStep[] }
+  | { key: "turnFocus"; value: string | null }
   | { key: "pendingPermissions"; value: PermissionPrompt[] }
   | { key: "pendingQuestions"; value: QuestionPrompt[] }
   | { key: "pendingUrlElicitations"; value: UrlPrompt[] }
@@ -1463,6 +1464,7 @@ export interface ViewSlots {
   configOptions: ChatConfigOption[];
   commands: SlashCommand[];
   plan: PlanStep[];
+  turnFocus?: string;
   pendingPermissions: PermissionPrompt[];
   pendingQuestions?: QuestionPrompt[];
   pendingUrlElicitations?: UrlPrompt[];

@@ -30,6 +30,8 @@ pub struct ViewSlots {
     pub commands: Vec<SlashCommand>,
     #[serde(default)]
     pub plan: Vec<PlanStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_focus: Option<String>,
     #[serde(default)]
     pub pending_permissions: Vec<PermissionPrompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +138,7 @@ impl ViewSlots {
             }
             ViewSlotPatch::Commands(value) => set_if_changed(&mut self.commands, value.clone()),
             ViewSlotPatch::Plan(value) => set_if_changed(&mut self.plan, value.clone()),
+            ViewSlotPatch::TurnFocus(value) => set_if_changed(&mut self.turn_focus, value.clone()),
             ViewSlotPatch::PendingPermissions(value) => {
                 set_if_changed(&mut self.pending_permissions, value.clone())
             }
@@ -281,6 +284,7 @@ pub enum ViewSlotPatch {
     ConfigOptions(Vec<ChatConfigOption>),
     Commands(Vec<SlashCommand>),
     Plan(Vec<PlanStep>),
+    TurnFocus(Option<String>),
     PendingPermissions(Vec<PermissionPrompt>),
     PendingQuestions(Vec<QuestionPrompt>),
     PendingUrlElicitations(Vec<UrlPrompt>),

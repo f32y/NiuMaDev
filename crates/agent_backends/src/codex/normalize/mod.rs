@@ -15,8 +15,8 @@ mod skills;
 mod subagent;
 
 use nmd_agent_core::agent_client::{
-    InlineImageSource, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
-    TurnUsageMetricsScope, extract_inline_images_from_value,
+    InlineImageSource, ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent,
+    TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_images_from_value,
 };
 use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::diff_builder::build_precomputed_unified_diff;
@@ -275,6 +275,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
+                normalized: ToolCallNormalizedMeta::default(),
             })
         }
         "fileChange" => {
@@ -292,6 +293,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations,
                 input_text: None,
+                normalized: ToolCallNormalizedMeta::default(),
             })
         }
         "mcpToolCall" => {
@@ -314,6 +316,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: map_codex_item_status(dto.status.as_deref()),
                 locations: Vec::new(),
                 input_text: formatted.input_text,
+                normalized: ToolCallNormalizedMeta::default(),
             })
         }
         "webSearch" => {
@@ -333,6 +336,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: None,
+                normalized: ToolCallNormalizedMeta::default(),
             })
         }
         "imageView" => {
@@ -353,6 +357,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                     }]
                 },
                 input_text: None,
+                normalized: ToolCallNormalizedMeta::default(),
             })
         }
         _ => None,
@@ -388,6 +393,7 @@ pub fn normalize_codex_item_completed_event(
                 input_text: None,
                 output_text: output,
                 exit_code: dto.exit_code,
+                ..ToolCallUpdateData::default()
             }))
         }
         "fileChange" => Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -402,6 +408,7 @@ pub fn normalize_codex_item_completed_event(
             input_text: None,
             output_text: None,
             exit_code: None,
+            ..ToolCallUpdateData::default()
         })),
         "mcpToolCall" => {
             let server = dto.server.as_deref().unwrap_or("mcp");
@@ -428,6 +435,7 @@ pub fn normalize_codex_item_completed_event(
                 input_text: formatted.input_text,
                 output_text,
                 exit_code: None,
+                ..ToolCallUpdateData::default()
             }))
         }
         "webSearch" => Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -442,6 +450,7 @@ pub fn normalize_codex_item_completed_event(
             input_text: None,
             output_text: None,
             exit_code: None,
+            ..ToolCallUpdateData::default()
         })),
         "imageView" => {
             let path = dto
@@ -479,6 +488,7 @@ pub fn normalize_codex_item_completed_event(
                 input_text: None,
                 output_text: None,
                 exit_code: None,
+                ..ToolCallUpdateData::default()
             }))
         }
         _ => None,

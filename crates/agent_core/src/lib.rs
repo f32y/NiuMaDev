@@ -16,6 +16,7 @@ pub mod background_task_output;
 pub mod diff_builder;
 pub mod drivers;
 pub mod error;
+pub mod harness;
 pub mod host_events;
 pub mod interaction_bridge;
 pub mod json_rpc;

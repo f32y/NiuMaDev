@@ -15,7 +15,7 @@ use nmd_protocol::chat::{
 };
 use uuid::Uuid;
 
-use crate::agent_client::{ToolCallUpdateData, TranscriptEvent};
+use crate::agent_client::{ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent};
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
 
 pub const MAX_INLINE_IMAGES_PER_ITEM: usize = 16;
@@ -430,6 +430,7 @@ impl TranscriptReducer {
         match event {
             TranscriptEvent::UserMessage {
                 text,
+                async_question_replies,
                 created_at_ms,
                 ..
             } => {
@@ -442,11 +443,13 @@ impl TranscriptReducer {
                     text,
                     attachments: stored_images,
                     references: None,
-                    async_question_replies: None,
+                    async_question_replies: async_question_replies
+                        .filter(|items| !items.is_empty()),
                     created_at_ms: created_at_ms.unwrap_or(now),
                 };
                 self.publisher
                     .push_item(TranscriptItem::UserMessage(Box::new(item)));
+
                 outcome.flush_immediately = true;
                 outcome.checkpoint_needed = true;
             }
@@ -570,6 +573,7 @@ impl TranscriptReducer {
                 status,
                 locations,
                 input_text,
+                normalized,
             } => {
                 self.finish_streaming_blocks();
 
@@ -598,6 +602,7 @@ impl TranscriptReducer {
                         updated.input_text = Some(input);
                     }
 
+                    apply_tool_normalized_meta(&mut updated, normalized);
                     normalize_update_focus_tool(&mut updated);
                     let out_name = updated.name.clone();
                     let out_title = updated.title.clone();
@@ -628,6 +633,7 @@ impl TranscriptReducer {
                         focus_label: None,
                         created_at_ms: now,
                     };
+                    apply_tool_normalized_meta(&mut item, normalized);
                     normalize_update_focus_tool(&mut item);
 
                     let out_name = item.name.clone();
@@ -780,6 +786,17 @@ impl TranscriptReducer {
                 updated.exit_code = Some(code);
             }
 
+            apply_tool_normalized_meta(
+                &mut updated,
+                ToolCallNormalizedMeta {
+                    input_summary: update.input_summary,
+                    local_image_paths: update.local_image_paths,
+                    mcp_target: update.mcp_target,
+                    is_internal_progress: update.is_internal_progress,
+                    focus_label: update.focus_label,
+                },
+            );
+
             normalize_update_focus_tool(&mut updated);
             let out_name = updated.name.clone();
             let out_title = updated.title.clone();
@@ -825,6 +842,18 @@ impl TranscriptReducer {
             focus_label: None,
             created_at_ms: now,
         };
+
+        apply_tool_normalized_meta(
+            &mut item,
+            ToolCallNormalizedMeta {
+                input_summary: update.input_summary,
+                local_image_paths: update.local_image_paths,
+                mcp_target: update.mcp_target,
+                is_internal_progress: update.is_internal_progress,
+                focus_label: update.focus_label,
+            },
+        );
+
         normalize_update_focus_tool(&mut item);
 
         let out_name = item.name.clone();
@@ -887,6 +916,44 @@ fn is_generic_tool_title(title: &str) -> bool {
         || (lower.starts_with("mcp tool") && !trimmed.contains(": "))
 }
 
+fn apply_tool_normalized_meta(target: &mut ToolCallItem, meta: ToolCallNormalizedMeta) {
+    if let Some(summary) = meta.input_summary
+        && !summary.trim().is_empty()
+    {
+        target.input_summary = Some(summary);
+    }
+
+    if !meta.local_image_paths.is_empty() {
+        let paths = target.local_image_paths.get_or_insert_with(Vec::new);
+
+        for raw in meta.local_image_paths {
+            let trimmed = raw.trim();
+
+            if !trimmed.is_empty() && !paths.iter().any(|existing| existing == trimmed) {
+                paths.push(trimmed.to_string());
+            }
+        }
+
+        if paths.is_empty() {
+            target.local_image_paths = None;
+        }
+    }
+
+    if let Some(mcp_target) = meta.mcp_target {
+        target.mcp_target = Some(mcp_target);
+    }
+
+    if let Some(is_internal_progress) = meta.is_internal_progress {
+        target.is_internal_progress = is_internal_progress;
+    }
+
+    if let Some(focus_label) = meta.focus_label
+        && !focus_label.trim().is_empty()
+    {
+        target.focus_label = Some(focus_label);
+    }
+}
+
 fn should_preserve_existing_tool_title(existing: &str, incoming: &str) -> bool {
     !existing.trim().is_empty()
         && !is_generic_tool_title(existing)
@@ -930,6 +997,7 @@ mod tests {
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: Some("git status -s".to_string()),
+                normalized: ToolCallNormalizedMeta::default(),
             },
             Vec::new(),
             100,
@@ -948,6 +1016,7 @@ mod tests {
                 input_text: None,
                 output_text: Some("M foo.rs".to_string()),
                 exit_code: Some(0),
+                ..ToolCallUpdateData::default()
             }),
             Vec::new(),
             200,
@@ -979,6 +1048,7 @@ mod tests {
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: Some(r#"{"focus":"Running\n  unit tests"}"#.to_string()),
+                normalized: ToolCallNormalizedMeta::default(),
             },
             Vec::new(),
             100,
@@ -997,6 +1067,7 @@ mod tests {
                 input_text: None,
                 output_text: None,
                 exit_code: None,
+                ..ToolCallUpdateData::default()
             }),
             Vec::new(),
             200,
@@ -1057,6 +1128,7 @@ mod tests {
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
                 input_text: None,
+                normalized: ToolCallNormalizedMeta::default(),
             },
             Vec::new(),
             102,
@@ -1097,5 +1169,95 @@ mod tests {
         );
         assert_eq!(reducer.items().len(), 1);
         assert_eq!(reducer.total_items(), 21);
+    }
+
+    #[test]
+    fn preserves_edge_normalized_tool_metadata_and_async_question_replies() {
+        use nmd_protocol::chat::{AsyncQuestionAnswer, McpToolTarget};
+
+        let mut reducer = TranscriptReducer::new_for_chat(
+            ChatId::from("chat-normalized"),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        let replies = vec![AsyncQuestionAnswer {
+            source_message_id: "assistant-1".to_string(),
+            question_index: 0,
+            question: "Proceed?".to_string(),
+            answer: "Yes".to_string(),
+        }];
+
+        reducer.apply_event(
+            TranscriptEvent::UserMessage {
+                text: "Yes".to_string(),
+                images: Vec::new(),
+                async_question_replies: Some(replies.clone()),
+                created_at_ms: Some(100),
+            },
+            Vec::new(),
+            100,
+        );
+
+        reducer.apply_event(
+            TranscriptEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from("tc-norm-1"),
+                name: "mcp__github__search".to_string(),
+                title: "Search issues".to_string(),
+                tool_kind: ToolCallType::Search,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+                input_text: None,
+                normalized: ToolCallNormalizedMeta::default()
+                    .with_input_summary(Some("query: gpui".to_string()))
+                    .with_local_image_paths(vec!["/tmp/a.png".to_string()])
+                    .with_mcp_target(McpToolTarget::new("github", Some("search".to_string())))
+                    .with_internal_progress(true)
+                    .with_focus_label(Some("Searching issues".to_string())),
+            },
+            Vec::new(),
+            110,
+        );
+
+        // A follow-up update with `is_internal_progress: None` preserves the initial `true` flag
+        // and merges deduplicated local image paths.
+        reducer.apply_event(
+            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from("tc-norm-1"),
+                status: Some(ToolCallStatus::Completed),
+                local_image_paths: vec!["/tmp/a.png".to_string(), "/tmp/b.png".to_string()],
+                focus_label: Some("Found 3 issues".to_string()),
+                ..ToolCallUpdateData::default()
+            }),
+            Vec::new(),
+            120,
+        );
+
+        let items = reducer.items();
+        assert_eq!(items.len(), 2);
+
+        match &items[0] {
+            TranscriptItem::UserMessage(msg) => {
+                assert_eq!(msg.async_question_replies.as_ref(), Some(&replies));
+            }
+            other => panic!("expected UserMessage, got {other:?}"),
+        }
+
+        match &items[1] {
+            TranscriptItem::ToolCall(tool) => {
+                assert_eq!(tool.input_summary.as_deref(), Some("query: gpui"));
+                assert_eq!(
+                    tool.local_image_paths.as_deref(),
+                    Some(&["/tmp/a.png".to_string(), "/tmp/b.png".to_string()][..])
+                );
+                assert_eq!(
+                    tool.mcp_target,
+                    McpToolTarget::new("github", Some("search".to_string()))
+                );
+                assert!(tool.is_internal_progress);
+                assert_eq!(tool.focus_label.as_deref(), Some("Found 3 issues"));
+            }
+            other => panic!("expected ToolCall, got {other:?}"),
+        }
     }
 }

@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LiveRateLimitEvent, PromptStopReason, ToolCallUpdateData, TranscriptEvent,
-    TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope, emit_transcript_event,
-    extract_inline_image_from_block, normalize_chat_title,
+    ClientEvent, LiveRateLimitEvent, PromptStopReason, ToolCallNormalizedMeta, ToolCallUpdateData,
+    TranscriptEvent, TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope,
+    emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
@@ -321,6 +321,7 @@ pub(super) fn handle_system_message(
                             .and_then(Value::as_str)
                             .map(str::to_string),
                         exit_code: None,
+                        ..ToolCallUpdateData::default()
                     }),
                 ));
             }
@@ -644,6 +645,7 @@ pub(super) fn handle_stream_event(
                             status: ToolCallStatus::InProgress,
                             locations: Vec::new(),
                             input_text: None,
+                            normalized: ToolCallNormalizedMeta::default(),
                         },
                     );
                 }
@@ -967,6 +969,7 @@ pub(super) fn handle_assistant_message(
                         status: ToolCallStatus::InProgress,
                         locations,
                         input_text,
+                        normalized: ToolCallNormalizedMeta::default(),
                     }
                 };
 

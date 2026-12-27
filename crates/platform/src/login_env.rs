@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, fs, str, thread};
 
@@ -102,6 +103,9 @@ pub fn apply_env_overrides_and_unsets(
     }
 }
 
+/// Process-wide callback supplying extra Unix fallback `PATH` directories for a resolved `(home, platform)`.
+pub type ExtraFallbackPathProvider = Arc<dyn Fn(&Path, &str) -> Vec<PathBuf> + Send + Sync>;
+
 struct CachedEnv {
     platform: &'static str,
     captured_at: Instant,
@@ -118,6 +122,8 @@ static LOGIN_ENV_CACHE: Mutex<LoginEnvCacheState> = Mutex::new(LoginEnvCacheStat
     entry: None,
 });
 
+static EXTRA_FALLBACK_PATH_PROVIDER: Mutex<Option<ExtraFallbackPathProvider>> = Mutex::new(None);
+
 // Serializes cold-start and expired login-shell probes so concurrent callers share one subprocess.
 static LOGIN_ENV_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -129,6 +135,13 @@ static ASYNC_LOGIN_ENV_PROBE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 pub struct LoginShellEnv;
 
 impl LoginShellEnv {
+    /// Registers (or clears) a process-wide callback that supplies extra Unix fallback `PATH`
+    /// directories given the login shell's `HOME` and platform tag, invalidating any cached env.
+    pub fn set_extra_fallback_path_provider(provider: Option<ExtraFallbackPathProvider>) {
+        *EXTRA_FALLBACK_PATH_PROVIDER.lock() = provider;
+        Self::invalidate();
+    }
+
     /// Returns the merged process and login-shell environment for the current platform.
     pub fn resolve() -> BTreeMap<String, String> {
         Self::resolve_for_platform(current_os_tag())
@@ -385,15 +398,29 @@ fn augment_unix_fallback_path(env_map: &mut BTreeMap<String, String>, platform: 
         .map(str::trim)
         .filter(|val| !val.is_empty())
         .map(PathBuf::from);
-    let candidates = unix_fallback_path_dirs(home.as_deref(), platform);
+
+    let provider = EXTRA_FALLBACK_PATH_PROVIDER.lock().clone();
+
+    let extra_home_dirs = match (home.as_deref(), provider) {
+        (Some(home_dir), Some(cb)) => cb(home_dir, platform),
+        _ => Vec::new(),
+    };
+
+    let candidates =
+        unix_fallback_path_dirs_with_extra(home.as_deref(), platform, &extra_home_dirs);
     augment_path_with_existing_dirs(env_map, &candidates);
 }
 
-fn unix_fallback_path_dirs(home: Option<&Path>, platform: &str) -> Vec<PathBuf> {
+fn unix_fallback_path_dirs_with_extra(
+    home: Option<&Path>,
+    platform: &str,
+    extra_home_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
 
     if let Some(home) = home {
         dirs.push(home.join(".local").join("bin"));
+        dirs.extend(extra_home_dirs.iter().cloned());
         dirs.push(home.join(".gemini").join("antigravity").join("bin"));
         dirs.push(home.join(".antigravity").join("antigravity").join("bin"));
 
@@ -829,5 +856,58 @@ mod tests {
         assert_eq!(unwrapped.1, script);
         let env_map = LoginShellEnv::resolve();
         assert!(!env_map.is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn extra_fallback_path_provider_uses_login_home_with_user_priority_for_all_callers() {
+        use std::slice;
+
+        use tempfile::TempDir;
+
+        struct ResetProviderGuard;
+
+        impl Drop for ResetProviderGuard {
+            fn drop(&mut self) {
+                LoginShellEnv::set_extra_fallback_path_provider(None);
+            }
+        }
+
+        let temp = TempDir::new().expect("temp dir");
+        let injected_dir = temp.path().join("custom-harness-bin");
+        let missing_dir = temp.path().join("missing-harness-bin");
+        fs::create_dir_all(&injected_dir).expect("create extra dir");
+
+        let candidates = unix_fallback_path_dirs_with_extra(
+            Some(temp.path()),
+            "macos",
+            slice::from_ref(&injected_dir),
+        );
+
+        let injected_pos = candidates
+            .iter()
+            .position(|dir| dir == &injected_dir)
+            .expect("injected dir present");
+        let homebrew_pos = candidates
+            .iter()
+            .position(|dir| dir == Path::new("/opt/homebrew/bin"))
+            .expect("homebrew dir present");
+        assert!(injected_pos < homebrew_pos);
+
+        let _reset = ResetProviderGuard;
+        let existing_for_cb = injected_dir.clone();
+        let missing_for_cb = missing_dir.clone();
+        LoginShellEnv::set_extra_fallback_path_provider(Some(Arc::new(move |_home, _platform| {
+            vec![existing_for_cb.clone(), missing_for_cb.clone()]
+        })));
+
+        let resolved = LoginShellEnv::resolve();
+        let path_entries: Vec<PathBuf> = resolved
+            .get("PATH")
+            .map(|raw| env::split_paths(raw).collect())
+            .unwrap_or_default();
+
+        assert!(path_entries.contains(&injected_dir));
+        assert!(!path_entries.contains(&missing_dir));
     }
 }

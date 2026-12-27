@@ -268,6 +268,7 @@ fn dispatch_client_event(
             apply_context_compacted(sup, message, now, effects);
         }
         ClientEvent::PlanUpdated(_)
+        | ClientEvent::TurnFocusUpdated { .. }
         | ClientEvent::ArtifactUpserted(_)
         | ClientEvent::CommandsUpdated(_)
         | ClientEvent::ConfigOptionsUpdated(_)
@@ -442,6 +443,14 @@ fn apply_session_meta_event(
             sup.turn.turn_plan_updated = !steps.is_empty();
             sup.publisher.replace_slot(ViewSlotPatch::Plan(steps));
             sup.summary_dirty = true;
+            effects.flush_immediately = true;
+        }
+        ClientEvent::TurnFocusUpdated { label } => {
+            let normalized = label
+                .map(|raw| raw.trim().to_string())
+                .filter(|text| !text.is_empty());
+            sup.publisher
+                .replace_slot(ViewSlotPatch::TurnFocus(normalized));
             effects.flush_immediately = true;
         }
         ClientEvent::ArtifactUpserted(artifact) => {

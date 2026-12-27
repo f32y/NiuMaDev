@@ -7,8 +7,8 @@ use gpui::{Modifiers, SharedString, TestAppContext, point, px};
 use nmd_base::id::{ProviderId, ToolCallId};
 use nmd_chat::agent_client::{
     ClientCapabilities, ClientEvent, InitializeOutcome, PermissionDecision, PromptOutcome,
-    PromptStopReason, QuestionDecision, SteerOutcome, ToolCallUpdateData, TranscriptEvent,
-    UrlDecision,
+    PromptStopReason, QuestionDecision, SteerOutcome, ToolCallNormalizedMeta, ToolCallUpdateData,
+    TranscriptEvent, UrlDecision,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
@@ -82,6 +82,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
                         status: ToolCallStatus::InProgress,
                         locations: Vec::new(),
                         input_text: None,
+                        normalized: ToolCallNormalizedMeta::default(),
                     },
                 ));
 

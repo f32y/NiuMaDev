@@ -1466,7 +1466,7 @@ impl ChatView {
                     }
                 }
                 SlotKind::Title => effects.summary.title_changed = true,
-                SlotKind::Plan => {
+                SlotKind::Plan | SlotKind::TurnFocus => {
                     effects.summary.items_changed = true;
                     effects.summary.composer_slots_changed = true;
                     effects.batch_tail_streaming_only = false;

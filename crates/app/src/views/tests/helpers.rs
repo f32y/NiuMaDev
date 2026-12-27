@@ -6,7 +6,7 @@ use std::time::Duration;
 use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_chat::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PromptOutcome, PromptStopReason, PromptSubmission,
-    ToolCallUpdateData, TranscriptEvent,
+    ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::AgentClientFactory;
@@ -42,6 +42,7 @@ pub(super) fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
                             line: Some(1),
                         }],
                         input_text: None,
+                        normalized: ToolCallNormalizedMeta::default(),
                     },
                 ));
 

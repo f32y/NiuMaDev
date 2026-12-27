@@ -5163,6 +5163,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
     let configOptions: [ChatConfigOption]
     let commands: [SlashCommand]
     let plan: [PlanStep]
+    let turnFocus: String?
     let pendingPermissions: [PermissionPrompt]
     let pendingQuestions: [QuestionPrompt]?
     let pendingUrlElicitations: [UrlPrompt]?
@@ -5189,6 +5190,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
         case configOptions
         case commands
         case plan
+        case turnFocus
         case pendingPermissions
         case pendingQuestions
         case pendingUrlElicitations
@@ -5216,6 +5218,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
         configOptions: [ChatConfigOption],
         commands: [SlashCommand],
         plan: [PlanStep],
+        turnFocus: String? = nil,
         pendingPermissions: [PermissionPrompt],
         pendingQuestions: [QuestionPrompt]? = nil,
         pendingUrlElicitations: [UrlPrompt]? = nil,
@@ -5241,6 +5244,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
         self.configOptions = configOptions
         self.commands = commands
         self.plan = plan
+        self.turnFocus = turnFocus
         self.pendingPermissions = pendingPermissions
         self.pendingQuestions = pendingQuestions
         self.pendingUrlElicitations = pendingUrlElicitations
@@ -5270,6 +5274,7 @@ struct ViewSlots: Codable, Hashable, Sendable {
         configOptions = try container.decodeIfPresent([ChatConfigOption].self, forKey: .configOptions) ?? []
         commands = try container.decodeIfPresent([SlashCommand].self, forKey: .commands) ?? []
         plan = try container.decodeIfPresent([PlanStep].self, forKey: .plan) ?? []
+        turnFocus = try container.decodeIfPresent(String.self, forKey: .turnFocus)
         pendingPermissions = try container.decodeIfPresent([PermissionPrompt].self, forKey: .pendingPermissions) ?? []
         pendingQuestions = try container.decodeIfPresent([QuestionPrompt].self, forKey: .pendingQuestions)
         pendingUrlElicitations = try container.decodeIfPresent([UrlPrompt].self, forKey: .pendingUrlElicitations)

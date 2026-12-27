@@ -189,6 +189,9 @@ impl SessionSupervisor {
         if !self.publisher.slots().plan.is_empty() {
             self.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
         }
+        if self.publisher.slots().turn_focus.is_some() {
+            self.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
+        }
 
         let turn = self.publisher.next_turn();
         let active_handoff = self.turn.pending_handoff_text.take();

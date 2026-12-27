@@ -358,6 +358,7 @@ pub fn normalize_codex_thread_read_history(
                             events.push(TranscriptEvent::UserMessage {
                                 text,
                                 images,
+                                async_question_replies: None,
                                 created_at_ms: None,
                             });
                         }

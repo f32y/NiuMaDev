@@ -393,6 +393,7 @@ fn sample_view_slots(phase: ChatPhase) -> ViewSlots {
                 priority: Some(PlanStepPriority::Low),
             },
         ],
+        turn_focus: None,
         pending_permissions: vec![PermissionPrompt {
             permission_request_id: "perm-req-1".to_string(),
             tool_call_id: ToolCallId::from("call-perm-1"),

@@ -9,23 +9,24 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, ProviderId, SubagentId, ToolCallId};
 use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
-    ArtifactStatus, ArtifactType, BackgroundTask, ChatConfigOption, ChatSessionStats,
-    ContextComposition, ContextUsage, FileReference, NoticeLevel, PermissionPrompt, PlanStep,
-    QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode, SubagentOperation,
-    SubagentStatus, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff, ToolLocation,
-    UrlPrompt,
+    ArtifactStatus, ArtifactType, AsyncQuestionAnswer, BackgroundTask, ChatConfigOption,
+    ChatSessionStats, ContextComposition, ContextUsage, FileReference, McpToolTarget, NoticeLevel,
+    PermissionPrompt, PlanStep, QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand,
+    SteeringMode, SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallStatus,
+    ToolCallType, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ChatError;
+use crate::harness::{NormalizedQuotaUpdate, QuotaProbeOutcome};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Driver-declared behavioral policy governing background work, subagent refresh,
 /// client-side full-access overlay, and auto-mode MCP permissions inside `ActiveChat`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClientSessionPolicy {
     pub auto_allows_mcp_in_auto_mode: bool,
     pub supports_reactive_background_activity: bool,
@@ -406,6 +407,43 @@ pub struct PromptOutcome {
     pub usage: Option<ContextUsage>,
 }
 
+/// Optional edge-normalized tool metadata supplied by harnesses on tool call start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolCallNormalizedMeta {
+    pub input_summary: Option<String>,
+    pub local_image_paths: Vec<String>,
+    pub mcp_target: Option<McpToolTarget>,
+    pub is_internal_progress: Option<bool>,
+    pub focus_label: Option<String>,
+}
+
+impl ToolCallNormalizedMeta {
+    pub fn with_input_summary(mut self, summary: Option<String>) -> Self {
+        self.input_summary = summary;
+        self
+    }
+
+    pub fn with_local_image_paths(mut self, paths: Vec<String>) -> Self {
+        self.local_image_paths = paths;
+        self
+    }
+
+    pub fn with_mcp_target(mut self, target: Option<McpToolTarget>) -> Self {
+        self.mcp_target = target;
+        self
+    }
+
+    pub fn with_internal_progress(mut self, is_internal_progress: bool) -> Self {
+        self.is_internal_progress = Some(is_internal_progress);
+        self
+    }
+
+    pub fn with_focus_label(mut self, label: Option<String>) -> Self {
+        self.focus_label = label;
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolCallUpdateData {
     pub tool_call_id: ToolCallId,
@@ -419,6 +457,11 @@ pub struct ToolCallUpdateData {
     pub input_text: Option<String>,
     pub output_text: Option<String>,
     pub exit_code: Option<i32>,
+    pub input_summary: Option<String>,
+    pub local_image_paths: Vec<String>,
+    pub mcp_target: Option<McpToolTarget>,
+    pub is_internal_progress: Option<bool>,
+    pub focus_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -610,6 +653,7 @@ pub enum TranscriptEvent {
     UserMessage {
         text: String,
         images: Vec<InlineImageSource>,
+        async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
         created_at_ms: Option<u64>,
     },
     AssistantTextDelta(String),
@@ -623,6 +667,7 @@ pub enum TranscriptEvent {
         status: ToolCallStatus,
         locations: Vec<ToolLocation>,
         input_text: Option<String>,
+        normalized: ToolCallNormalizedMeta,
     },
     ToolCallUpdated(ToolCallUpdateData),
     Notice {
@@ -702,10 +747,13 @@ pub enum LiveRateLimitEvent {
     },
 }
 
-/// Out-of-band telemetry sink allowing concrete provider clients (Claude, Codex) to report
+/// Out-of-band telemetry sink allowing concrete provider clients to report
 /// live rate-limit updates directly without routing them through chat event streams.
 pub trait ProviderTelemetrySink: Send + Sync {
     fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent);
+
+    /// Receives a harness-normalized live quota update for `provider_id`.
+    fn record_live_quota(&self, _provider_id: ProviderId, _update: NormalizedQuotaUpdate) {}
 }
 
 /// Cloneable, provider-bound handle to a [`ProviderTelemetrySink`].
@@ -723,6 +771,11 @@ impl ProviderTelemetryHandle {
     pub fn record_live_rate_limit(&self, event: LiveRateLimitEvent) {
         self.sink
             .record_live_rate_limit(self.provider_id.clone(), event);
+    }
+
+    pub fn record_live_quota(&self, update: NormalizedQuotaUpdate) {
+        self.sink
+            .record_live_quota(self.provider_id.clone(), update);
     }
 }
 
@@ -791,6 +844,9 @@ pub enum ClientEvent {
         delta: String,
     },
     PlanUpdated(Vec<PlanStep>),
+    TurnFocusUpdated {
+        label: Option<String>,
+    },
     ArtifactUpserted(ArtifactUpsertData),
     CommandsUpdated(Vec<SlashCommand>),
     ConfigOptionsUpdated(Vec<ChatConfigOption>),
@@ -981,6 +1037,11 @@ pub trait AgentClient: Send + Sync {
         _title: String,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    /// Probes live subscription quota over an already-connected control channel when supported.
+    fn probe_live_quota(&self) -> BoxFuture<'_, Option<QuotaProbeOutcome>> {
+        Box::pin(async { None })
     }
 
     /// Reads live Claude subscription usage limits over an already-connected control channel.

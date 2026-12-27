@@ -528,6 +528,7 @@ fn estimate_patch_bytes(patch: &ChatPatch) -> usize {
 fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
     match slot {
         ViewSlotPatch::Title(value) => value.len(),
+        ViewSlotPatch::TurnFocus(value) => value.as_deref().map_or(0, str::len),
         ViewSlotPatch::LastError(value) => value.as_deref().map_or(0, str::len),
         ViewSlotPatch::Plan(steps) => steps.iter().map(|s| 48 + s.content.len()).sum(),
         ViewSlotPatch::Commands(cmds) => cmds

@@ -329,6 +329,7 @@ impl ClaudeSubagentTracker {
                 TranscriptEvent::UserMessage {
                     text: follow_up,
                     images: Vec::new(),
+                    async_question_replies: None,
                     created_at_ms: Some(now),
                 },
             ));

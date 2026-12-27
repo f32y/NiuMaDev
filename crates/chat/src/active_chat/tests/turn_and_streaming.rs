@@ -17,8 +17,8 @@ use super::{
     ActiveChatHarness, bg_task, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
 };
 use crate::agent_client::{
-    BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallUpdateData,
-    TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
+    BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallNormalizedMeta,
+    ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
 };
 use crate::host_events::{HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
@@ -192,6 +192,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
                     status: ToolCallStatus::InProgress,
                     locations: Vec::new(),
                     input_text: None,
+                    normalized: ToolCallNormalizedMeta::default(),
                 }),
                 ClientEvent::main_transcript(TranscriptEvent::ToolCallUpdated(
                     ToolCallUpdateData {
@@ -369,6 +370,7 @@ async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft
                         status: ToolCallStatus::InProgress,
                         locations: Vec::new(),
                         input_text: None,
+                        normalized: ToolCallNormalizedMeta::default(),
                     },
                 ));
 
@@ -1336,6 +1338,67 @@ async fn cancel_during_background_wait_restores_handoff_and_notifies_prompt_inje
         Some("bg-handoff"),
         "cancelling during background wait must restore in-flight handoff"
     );
+
+    active.close().await;
+}
+
+#[tokio::test]
+async fn turn_focus_updated_populates_slot_and_clears_on_turn_settle() {
+    let focus_emitted = Arc::new(Notify::new());
+    let release_turn = Arc::new(Notify::new());
+    let focus_emitted_tx = Arc::clone(&focus_emitted);
+    let release_turn_rx = Arc::clone(&release_turn);
+
+    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
+        .on_next_turn(TurnScript::custom(move |_sub, tx| {
+            let focus_emitted_tx = Arc::clone(&focus_emitted_tx);
+            let release_turn_rx = Arc::clone(&release_turn_rx);
+
+            async move {
+                let _ = tx.send(ClientEvent::TurnFocusUpdated {
+                    label: Some("  Compiling workspace  ".to_string()),
+                });
+                focus_emitted_tx.notify_one();
+                release_turn_rx.notified().await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            }
+        }))
+        .build();
+
+    let opened = ActiveChatHarness::new("chat-focus", "ws-focus", ProviderType::Antigravity)
+        .without_seed()
+        .with_client(Arc::new(scripted), events_rx)
+        .open()
+        .await;
+    let active = opened.active;
+    let (_, mut patches_rx) = active.attach(None).await;
+
+    active
+        .submit_prompt("Build project".to_string(), Vec::new(), Vec::new())
+        .await
+        .expect("submit");
+    timeout(Duration::from_secs(2), focus_emitted.notified())
+        .await
+        .expect("focus emitted");
+
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if active.slots().turn_focus.as_deref() == Some("Compiling workspace") {
+                break;
+            }
+            let _ = patches_rx.recv().await;
+        }
+    })
+    .await
+    .expect("turn_focus slot updated");
+
+    release_turn.notify_one();
+    recv_phase_patch(&mut patches_rx, ChatPhase::Ready).await;
+    assert_eq!(active.slots().turn_focus, None);
 
     active.close().await;
 }

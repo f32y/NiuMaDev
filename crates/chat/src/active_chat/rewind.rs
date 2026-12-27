@@ -719,6 +719,7 @@ fn finish_rewind_core_mutation(
     sup.sync_background_tasks_slot();
     sup.turn.turn_plan_updated = false;
     sup.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+    sup.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
 
     let remaining_plan_artifact = latest_plan_artifact_from_items(sup.publisher.items());
     sup.checkpoint.last_notified_review_artifact = remaining_plan_artifact

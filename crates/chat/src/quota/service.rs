@@ -11,9 +11,11 @@ use nmd_agent_core::agent_client::{
     BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent, ProviderTelemetrySink,
 };
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::NormalizedQuotaUpdate;
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
 use nmd_agent_core::provider_env::{provider_has_custom_endpoint, resolve_provider_command};
 use nmd_agent_core::time::now_ms;
+use nmd_base::FieldPatch;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
@@ -275,6 +277,10 @@ enum QuotaActorMsg {
         provider_id: ProviderId,
         event: LiveRateLimitEvent,
     },
+    LiveQuota {
+        provider_id: ProviderId,
+        update: NormalizedQuotaUpdate,
+    },
     SyncProviders(Vec<ProviderConfig>),
     InvalidateProvider(ProviderId),
     Shutdown,
@@ -340,6 +346,14 @@ impl ProviderQuotaService {
             .send(QuotaActorMsg::LiveRateLimit { provider_id, event });
     }
 
+    /// Fire-and-forget normalized live quota ingestion from any harness client.
+    pub fn ingest_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
+        self.actor.send(QuotaActorMsg::LiveQuota {
+            provider_id,
+            update,
+        });
+    }
+
     /// Reconciles cached snapshots against the latest provider catalog.
     pub fn sync_providers(&self, providers: Vec<ProviderConfig>) {
         self.actor.send(QuotaActorMsg::SyncProviders(providers));
@@ -360,6 +374,10 @@ impl ProviderQuotaService {
 impl ProviderTelemetrySink for ProviderQuotaService {
     fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
         self.ingest_live_rate_limit(provider_id, event);
+    }
+
+    fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
+        self.ingest_live_quota(provider_id, update);
     }
 }
 
@@ -465,6 +483,13 @@ impl QuotaActor {
             }
             QuotaActorMsg::LiveRateLimit { provider_id, event } => {
                 self.handle_live_rate_limit(provider_id, event);
+                true
+            }
+            QuotaActorMsg::LiveQuota {
+                provider_id,
+                update,
+            } => {
+                self.handle_live_quota(provider_id, update);
                 true
             }
             QuotaActorMsg::SyncProviders(providers) => {
@@ -875,6 +900,34 @@ impl QuotaActor {
                 );
             }
         }
+    }
+
+    fn handle_live_quota(&mut self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
+        let Some(provider) = self.providers.iter().find(|p| p.id == provider_id) else {
+            return;
+        };
+        if !provider.enabled
+            || !is_subscription_quota_provider(provider)
+            || provider.ty() != update.harness_type
+        {
+            return;
+        }
+
+        let extra_override = match update.extra_usage {
+            FieldPatch::Unchanged => None,
+            FieldPatch::Clear => Some(None),
+            FieldPatch::Set(extra) => Some(Some(extra)),
+        };
+
+        self.commit_live_update(
+            provider_id,
+            update.harness_type,
+            &update.windows,
+            extra_override,
+            update.plan_type,
+            update.email,
+            update.require_display_data,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

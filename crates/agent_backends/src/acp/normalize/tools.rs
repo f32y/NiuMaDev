@@ -1,8 +1,8 @@
 //! ACP tool call normalization, title/input extraction, output truncation, and diff parsing.
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, InlineImageSource, ToolCallUpdateData, TranscriptEvent, TranscriptTarget,
-    extract_inline_image_from_block, extract_inline_images_from_value,
+    ClientEvent, InlineImageSource, ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent,
+    TranscriptTarget, extract_inline_image_from_block, extract_inline_images_from_value,
 };
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_u32, non_empty_trimmed, parse_map_ref, parse_value_ref,
@@ -211,6 +211,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
             status,
             locations: locations.clone(),
             input_text: input_text.clone(),
+            normalized: ToolCallNormalizedMeta::default(),
         },
     )];
 
@@ -236,6 +237,7 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
                 input_text,
                 output_text: extracted.output_text,
                 exit_code: extracted.exit_code,
+                ..ToolCallUpdateData::default()
             }),
         ));
     }
@@ -277,6 +279,7 @@ pub(super) fn normalize_tool_call_update(
         input_text,
         output_text: extracted.output_text,
         exit_code: extracted.exit_code,
+        ..ToolCallUpdateData::default()
     })
 }
 

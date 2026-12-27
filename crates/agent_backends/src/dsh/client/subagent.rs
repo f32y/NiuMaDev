@@ -619,6 +619,7 @@ fn process_dsh_child_transcript_event(
                 on_event(TranscriptEvent::UserMessage {
                     text,
                     images,
+                    async_question_replies: None,
                     created_at_ms: event.get("ts").and_then(Value::as_u64),
                 });
             }

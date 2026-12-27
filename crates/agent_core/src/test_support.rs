@@ -1,4 +1,6 @@
-//! Shared test-only `AgentClient` defaults and closure-based `AgentClientFactory` helpers.
+//! Shared test-only `AgentClient` defaults, [`MockHarness`], and closure-based factory helpers.
+
+pub use crate::harness::{MockEventClient, MockHarness};
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -18,6 +20,7 @@ use crate::agent_client::{
     SteerOutcome, TranscriptEvent,
 };
 use crate::error::ChatError;
+use crate::harness::QuotaProbeOutcome;
 
 /// Convenience constructor for a bare `ChatSessionStart` with no config options or commands.
 pub fn bare_session_start(external_chat_id: impl Into<ExternalChatId>) -> ChatSessionStart {
@@ -183,6 +186,10 @@ pub trait TestAgentClient: Send + Sync {
         Box::pin(async {})
     }
 
+    fn probe_live_quota(&self) -> BoxFuture<'_, Option<QuotaProbeOutcome>> {
+        Box::pin(async { None })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
@@ -312,6 +319,10 @@ impl<T: TestAgentClient> AgentClient for T {
 
     fn rename_session(&self, external_chat_id: ExternalChatId, title: String) -> BoxFuture<'_, ()> {
         TestAgentClient::rename_session(self, external_chat_id, title)
+    }
+
+    fn probe_live_quota(&self) -> BoxFuture<'_, Option<QuotaProbeOutcome>> {
+        TestAgentClient::probe_live_quota(self)
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

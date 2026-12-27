@@ -6,7 +6,8 @@ pub mod claude;
 pub mod codex;
 
 use nmd_agent_core::agent_client::{
-    InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
+    InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallNormalizedMeta,
+    ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::normalize_common::{
@@ -541,6 +542,7 @@ pub fn log_record_to_transcript_events(
                 TranscriptEvent::UserMessage {
                     text,
                     images,
+                    async_question_replies: None,
                     created_at_ms: timestamp_ms,
                 },
                 timestamp_ms,
@@ -584,6 +586,7 @@ pub fn log_record_to_transcript_events(
                     status: options.initial_tool_status,
                     locations,
                     input_text,
+                    normalized: ToolCallNormalizedMeta::default(),
                 },
                 timestamp_ms,
             ));
