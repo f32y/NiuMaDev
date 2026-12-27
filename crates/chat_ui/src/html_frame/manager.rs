@@ -18,8 +18,8 @@ use std::{fs, mem, process};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-    AnyWindowHandle, App, AppContext, BorrowAppContext, EntityId, Global, Hsla, NativeView, Rgba,
-    SharedString, Task, WeakEntity,
+    AnyWindowHandle, App, AppContext, BackgroundExecutor, BorrowAppContext, EntityId, Global, Hsla,
+    NativeView, Rgba, SharedString, Task, WeakEntity, Window,
 };
 use nmd_base::id::{ChatId, HtmlRenderId};
 use nmd_base::time::now_ms;
@@ -75,6 +75,209 @@ pub(crate) type ActiveWebViewBackend = super::windows::WindowsWebViewBackend;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) type ActiveWebViewBackend = super::unsupported::UnsupportedWebViewBackend;
+
+type GlobalWebViewBackend = SwitchableWebViewBackend;
+
+struct HtmlWebViewUseMockBackend(bool);
+
+impl Global for HtmlWebViewUseMockBackend {}
+
+/// Switches the global HTML WebView manager in this `App` context to a lightweight in-memory mock
+/// backend so GPUI integration tests can exercise manual preview clicks and tab teardown off the
+/// macOS main thread without loading WebKit.
+#[doc(hidden)]
+pub fn configure_html_webview_mock_backend(cx: &mut App) {
+    cx.set_global(HtmlWebViewUseMockBackend(true));
+}
+
+struct TestMockWebViewInstance;
+
+struct TestMockPendingInstance(TestMockWebViewInstance);
+
+struct TestMockWebViewRuntime;
+
+impl PlatformWebViewInstance for TestMockWebViewInstance {
+    fn native_view(&self) -> Option<NativeView> {
+        None
+    }
+
+    fn set_background(&self, _color: Hsla, _cx: &mut App) {}
+
+    fn set_allow_internal_scroll(&self, _allow: bool) {}
+
+    fn eval_script(&self, _script: &str) {}
+
+    fn reload(&self, _url: &str) {}
+
+    fn destroy(&mut self) {}
+}
+
+impl PlatformPendingWebViewInstance for TestMockPendingInstance {
+    type Instance = TestMockWebViewInstance;
+
+    fn attach(
+        self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Result<Self::Instance, WebViewCreateError> {
+        Ok(self.0)
+    }
+
+    fn cancel(self) {}
+}
+
+impl PlatformWebViewRuntime for TestMockWebViewRuntime {
+    type Instance = TestMockWebViewInstance;
+
+    type Pending = TestMockPendingInstance;
+
+    fn begin_create_instance(
+        &mut self,
+        _params: WebViewCreateParams,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> PendingCreate<Self::Pending> {
+        PendingCreate::Ready(Ok(TestMockPendingInstance(TestMockWebViewInstance)))
+    }
+
+    fn shutdown(&mut self) {}
+}
+
+enum SwitchableWebViewInstance {
+    Platform(
+        <<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Instance,
+    ),
+    Mock(TestMockWebViewInstance),
+}
+
+impl PlatformWebViewInstance for SwitchableWebViewInstance {
+    fn native_view(&self) -> Option<NativeView> {
+        match self {
+            Self::Platform(inst) => inst.native_view(),
+            Self::Mock(inst) => inst.native_view(),
+        }
+    }
+
+    fn set_background(&self, color: Hsla, cx: &mut App) {
+        match self {
+            Self::Platform(inst) => inst.set_background(color, cx),
+            Self::Mock(inst) => inst.set_background(color, cx),
+        }
+    }
+
+    fn set_allow_internal_scroll(&self, allow: bool) {
+        match self {
+            Self::Platform(inst) => inst.set_allow_internal_scroll(allow),
+            Self::Mock(inst) => inst.set_allow_internal_scroll(allow),
+        }
+    }
+
+    fn eval_script(&self, script: &str) {
+        match self {
+            Self::Platform(inst) => inst.eval_script(script),
+            Self::Mock(inst) => inst.eval_script(script),
+        }
+    }
+
+    fn reload(&self, url: &str) {
+        match self {
+            Self::Platform(inst) => inst.reload(url),
+            Self::Mock(inst) => inst.reload(url),
+        }
+    }
+
+    fn destroy(&mut self) {
+        match self {
+            Self::Platform(inst) => inst.destroy(),
+            Self::Mock(inst) => inst.destroy(),
+        }
+    }
+}
+
+enum SwitchablePendingInstance {
+    Platform(
+        <<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
+    ),
+    Mock(TestMockPendingInstance),
+}
+
+impl PlatformPendingWebViewInstance for SwitchablePendingInstance {
+    type Instance = SwitchableWebViewInstance;
+
+    fn attach(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self::Instance, WebViewCreateError> {
+        match self {
+            Self::Platform(pending) => pending
+                .attach(window, cx)
+                .map(SwitchableWebViewInstance::Platform),
+            Self::Mock(pending) => pending
+                .attach(window, cx)
+                .map(SwitchableWebViewInstance::Mock),
+        }
+    }
+
+    fn cancel(self) {
+        match self {
+            Self::Platform(pending) => pending.cancel(),
+            Self::Mock(pending) => pending.cancel(),
+        }
+    }
+}
+
+enum SwitchableWebViewRuntime {
+    Platform(<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime),
+    Mock(TestMockWebViewRuntime),
+}
+
+impl PlatformWebViewRuntime for SwitchableWebViewRuntime {
+    type Instance = SwitchableWebViewInstance;
+
+    type Pending = SwitchablePendingInstance;
+
+    fn begin_create_instance(
+        &mut self,
+        params: WebViewCreateParams,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PendingCreate<Self::Pending> {
+        match self {
+            Self::Platform(runtime) => runtime
+                .begin_create_instance(params, window, cx)
+                .map(SwitchablePendingInstance::Platform),
+            Self::Mock(runtime) => runtime
+                .begin_create_instance(params, window, cx)
+                .map(SwitchablePendingInstance::Mock),
+        }
+    }
+
+    fn shutdown(&mut self) {
+        match self {
+            Self::Platform(runtime) => runtime.shutdown(),
+            Self::Mock(runtime) => runtime.shutdown(),
+        }
+    }
+}
+
+struct SwitchableWebViewBackend;
+
+impl PlatformWebViewBackend for SwitchableWebViewBackend {
+    type Runtime = SwitchableWebViewRuntime;
+
+    fn prepare_off_thread(temp_dir: Option<&Path>) -> Result<(), WebViewCreateError> {
+        ActiveWebViewBackend::prepare_off_thread(temp_dir)
+    }
+
+    fn init_runtime(
+        background_executor: BackgroundExecutor,
+        temp_dir: Option<PathBuf>,
+    ) -> PendingCreate<Self::Runtime> {
+        ActiveWebViewBackend::init_runtime(background_executor, temp_dir)
+            .map(SwitchableWebViewRuntime::Platform)
+    }
+}
 
 /// Blocking disk loader injected by `AppRuntime` (invoked exclusively on GPUI's background
 /// executor, never on the UI thread).
@@ -601,7 +804,7 @@ impl<B: PlatformWebViewBackend> HtmlWebViewManagerCore<B> {
 /// Deferred past app startup: `cx.try_global::<GlobalHtmlWebViewManager>()` stays `None` until the
 /// user manually clicks Preview on an HTML frame.
 struct GlobalHtmlWebViewManager {
-    core: HtmlWebViewManagerCore<ActiveWebViewBackend>,
+    core: HtmlWebViewManagerCore<GlobalWebViewBackend>,
 }
 
 impl Global for GlobalHtmlWebViewManager {}
@@ -798,9 +1001,19 @@ pub fn open_html_preview(
         });
     }
 
+    let use_mock = cx
+        .try_global::<HtmlWebViewUseMockBackend>()
+        .is_some_and(|flag| flag.0);
+
     let bg_task = cx.background_spawn(async move {
         let prepared = prepare_html_payload_off_thread(&source, loader.as_ref());
-        let backend_ready = ActiveWebViewBackend::prepare_off_thread(temp_dir.as_deref());
+
+        let backend_ready = if use_mock {
+            Ok(())
+        } else {
+            ActiveWebViewBackend::prepare_off_thread(temp_dir.as_deref())
+        };
+
         (prepared, backend_ready)
     });
 
@@ -933,6 +1146,9 @@ fn begin_runtime_init_for_preview(
 
 fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
     let background_executor = cx.background_executor().clone();
+    let use_mock = cx
+        .try_global::<HtmlWebViewUseMockBackend>()
+        .is_some_and(|flag| flag.0);
 
     let init_rx = {
         let mgr = cx.global_mut::<GlobalHtmlWebViewManager>();
@@ -946,7 +1162,13 @@ fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
                 return PendingCreate::Pending(rx);
             }
             RuntimeSlot::Idle => {
-                match ActiveWebViewBackend::init_runtime(background_executor, temp_dir) {
+                if use_mock {
+                    mgr.core.runtime =
+                        RuntimeSlot::Ready(SwitchableWebViewRuntime::Mock(TestMockWebViewRuntime));
+                    return PendingCreate::Ready(Ok(()));
+                }
+
+                match GlobalWebViewBackend::init_runtime(background_executor, temp_dir) {
                     PendingCreate::Ready(Ok(runtime)) => {
                         mgr.core.runtime = RuntimeSlot::Ready(runtime);
                         return PendingCreate::Ready(Ok(()));
@@ -955,17 +1177,22 @@ fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
                     PendingCreate::Pending(rx) => {
                         let (waiter_tx, waiter_rx) = oneshot::channel();
                         mgr.core.runtime = RuntimeSlot::Initializing(vec![waiter_tx]);
-                        (rx, waiter_rx)
+                        (PendingCreate::Pending(rx), waiter_rx)
+                    }
+                    PendingCreate::Mapped(fut) => {
+                        let (waiter_tx, waiter_rx) = oneshot::channel();
+                        mgr.core.runtime = RuntimeSlot::Initializing(vec![waiter_tx]);
+                        (PendingCreate::Mapped(fut), waiter_rx)
                     }
                 }
             }
         }
     };
 
-    let (runtime_rx, waiter_rx) = init_rx;
+    let (runtime_pending, waiter_rx) = init_rx;
 
     let init_task = cx.spawn(async move |cx| {
-        let outcome = PendingCreate::Pending(runtime_rx).resolve().await;
+        let outcome = runtime_pending.resolve().await;
 
         cx.update(|cx| {
             if !cx.has_global::<GlobalHtmlWebViewManager>() {
@@ -1009,7 +1236,7 @@ fn ensure_runtime_initializing(cx: &mut App) -> PendingCreate<()> {
 }
 
 type PendingBackendCreate = PendingCreate<
-    <<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
+    <<GlobalWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
 >;
 
 fn begin_instance_create_for_preview(
@@ -1082,7 +1309,7 @@ fn finish_instance_attach_for_preview(
     key: HtmlFrameKey,
     request_gen: u64,
     pending_result: Result<
-        <<ActiveWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
+        <<GlobalWebViewBackend as PlatformWebViewBackend>::Runtime as PlatformWebViewRuntime>::Pending,
         WebViewCreateError,
     >,
     bridge_rx: mpsc::UnboundedReceiver<String>,

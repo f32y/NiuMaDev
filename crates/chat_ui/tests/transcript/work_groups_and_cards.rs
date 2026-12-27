@@ -5,7 +5,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use nmd_base::id::{HtmlRenderId, TranscriptItemId};
 use nmd_chat_ui::{
     PreparedRow, WorkStep, active_html_webview_count, configure_html_webview_host,
-    is_html_webview_runtime_alive, release_chat_html_previews,
+    configure_html_webview_mock_backend, is_html_webview_runtime_alive, release_chat_html_previews,
 };
 use nmd_protocol::chat::{
     AsyncQuestionAttachment, ChatPhase, HtmlRenderRef, NoticeItem, NoticeLevel, NoticeType,
@@ -597,6 +597,7 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
 
     // Configuring startup host hooks must never initialize the WebView runtime.
     h.visual_cx.update(|_window, cx| {
+        configure_html_webview_mock_backend(cx);
         configure_html_webview_host(Some(Duration::from_secs(60)), None, None, cx);
         assert_eq!(active_html_webview_count(cx), 0);
         assert!(!is_html_webview_runtime_alive(cx));

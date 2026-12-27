@@ -5,7 +5,9 @@
 //! (`windows.rs`), and other targets fall back to `unsupported.rs`.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -157,6 +159,7 @@ pub(crate) enum WebViewCreateError {
 pub(crate) enum PendingCreate<T> {
     Ready(Result<T, WebViewCreateError>),
     Pending(oneshot::Receiver<Result<T, WebViewCreateError>>),
+    Mapped(Pin<Box<dyn Future<Output = Result<T, WebViewCreateError>>>>),
 }
 
 impl<T> PendingCreate<T> {
@@ -168,6 +171,17 @@ impl<T> PendingCreate<T> {
                     "WebView initialization was cancelled before completing.",
                 )))
             }),
+            Self::Mapped(fut) => fut.await,
+        }
+    }
+
+    pub(crate) fn map<U: 'static>(self, f: impl FnOnce(T) -> U + 'static) -> PendingCreate<U>
+    where
+        T: 'static,
+    {
+        match self {
+            Self::Ready(res) => PendingCreate::Ready(res.map(f)),
+            other => PendingCreate::Mapped(Box::pin(async move { other.resolve().await.map(f) })),
         }
     }
 }

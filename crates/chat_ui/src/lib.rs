@@ -63,6 +63,8 @@ pub use crate::highlight::{
     highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
     peek_or_queue_code_highlight, resolve_syntax_theme,
 };
+#[doc(hidden)]
+pub use crate::html_frame::configure_html_webview_mock_backend;
 pub use crate::html_frame::{
     DEFAULT_HTML_WEBVIEW_IDLE_GRACE, HtmlDocumentLoader, HtmlFramePhase, HtmlFrameSnapshot,
     HtmlFrameSource, HtmlPreviewAction, HtmlPreviewActionHandler, HtmlThemeSnapshot,

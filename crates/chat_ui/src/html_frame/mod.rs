@@ -4,6 +4,8 @@ pub use self::card::{
     HtmlPreviewAction, HtmlPreviewActionHandler, render_html_preview_body,
     render_tool_html_render_card, tool_html_render_toggle_key,
 };
+#[doc(hidden)]
+pub use self::manager::configure_html_webview_mock_backend;
 pub use self::manager::{
     DEFAULT_HTML_WEBVIEW_IDLE_GRACE, HtmlDocumentLoader, HtmlFramePhase, HtmlFrameSnapshot,
     HtmlFrameSource, HtmlThemeSnapshot, MARKDOWN_HTML_INITIAL_HEIGHT, MAX_ACTIVE_HTML_WEBVIEWS,

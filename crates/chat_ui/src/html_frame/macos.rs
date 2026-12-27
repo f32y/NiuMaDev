@@ -71,6 +71,15 @@ impl PlatformWebViewBackend for MacWebViewBackend {
         _background_executor: BackgroundExecutor,
         _temp_dir: Option<PathBuf>,
     ) -> PendingCreate<Self::Runtime> {
+        // SAFETY: `pthread_main_np` is a thread-safe BSD/macOS libc query requiring no preconditions.
+        // WebKit's `WKProcessPool` / `WKWebsiteDataStore` abort with SIGTRAP if allocated off the
+        // macOS main thread (such as inside Cargo worker test threads).
+        if unsafe { libc::pthread_main_np() } == 0 {
+            return PendingCreate::Ready(Err(WebViewCreateError::Unavailable(SharedString::from(
+                "WebKit runtime must be initialized on the macOS main thread.",
+            ))));
+        }
+
         let pool_cls = match AnyClass::get(c"WKProcessPool") {
             Some(cls) => cls,
             None => {
