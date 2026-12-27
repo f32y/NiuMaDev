@@ -13,11 +13,13 @@ use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch, Trans
 use nmd_storage::{DbWrite, StorageError, TranscriptStorageTarget};
 use uuid::Uuid;
 
-use super::{ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest};
 use crate::active_chat::ActiveChat;
 use crate::agent_client::normalize_chat_title;
 use crate::error::ChatError;
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
+use crate::runtime::{
+    ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest,
+};
 use crate::time::now_ms;
 
 fn forked_bot_session_meta(source: Option<&BotSessionMeta>) -> Option<BotSessionMeta> {

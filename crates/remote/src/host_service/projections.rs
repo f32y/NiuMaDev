@@ -15,9 +15,9 @@ use nmd_remote_core::protocol::{
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
 
-use super::RemoteHostService;
-use super::config::current_platform;
-use super::rpc::chat_err;
+use crate::host_service::RemoteHostService;
+use crate::host_service::config::current_platform;
+use crate::host_service::rpc::chat_err;
 use crate::lan_wt::advertised_cert_hashes;
 
 impl RemoteHostService {

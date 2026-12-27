@@ -7,7 +7,7 @@ use nmd_app_core::{ToastMessage, ToastSpec, ToastToneSpec};
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::ToastTone;
 
-use super::super::ShellOverlayState;
+use crate::views::ShellOverlayState;
 
 fn map_toast_tone(tone: ToastToneSpec) -> ToastTone {
     match tone {

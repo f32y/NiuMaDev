@@ -20,9 +20,11 @@ use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::models::{ActiveSurface, ChatSummary, display_chat_title, partition_pinned_first};
-use super::right_panel::{AuxTabId, SideChatEntry};
-use super::{AppState, ChatTeardown, StateChange, UnreadClear};
+use crate::app_state::models::{
+    ActiveSurface, ChatSummary, display_chat_title, partition_pinned_first,
+};
+use crate::app_state::right_panel::{AuxTabId, SideChatEntry};
+use crate::app_state::{AppState, ChatTeardown, StateChange, UnreadClear};
 #[cfg(not(test))]
 use crate::notifications::submit_os_notification;
 use crate::notifications::{

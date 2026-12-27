@@ -4,11 +4,11 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::provider::DiscoveredProviderModel;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{
+use crate::database::query_helpers::{
     RowCursor, exec_cached, exec_changed, parse_json_logged, query_all, query_collect, query_opt,
     query_opt_scalar,
 };
-use super::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
+use crate::database::{DbRead, DbWrite, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::provider::{PromptCacheTtl, ProviderConfig, ProviderEnvVar};
 use crate::secret_cipher::{

@@ -1,4 +1,4 @@
-pub(crate) use super::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
+pub(crate) use crate::antigravity::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -17,7 +17,7 @@ use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
-use super::session_log::{
+use crate::antigravity::session_log::{
     AgDecodeState, AgLogMode, decode_antigravity_record, extract_ag_timestamp_ms,
 };
 use crate::shared::session_log::{DecodeDetail, LogRecord, PlannerTailState, SubagentHistorySink};

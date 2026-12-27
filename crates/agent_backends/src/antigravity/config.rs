@@ -13,7 +13,7 @@ use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
-use super::descriptor::{
+use crate::antigravity::descriptor::{
     ANTIGRAVITY_DESCRIPTOR, AUTO_ALLOW_MCP_IN_AUTO_MODE_KEY, antigravity_capabilities,
 };
 

@@ -18,15 +18,15 @@ use nmd_ui::{
     tooltip_text, trunc_text, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::app_actions::AppActions;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::AppActions;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, append_shared_rail_section,
     default_workspace_id, enum_segmented_control, observe_settings_section, pick_single_path,
     rounded_text_input, value_select,
 };
-use crate::app_state::AppState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceRailSelection {

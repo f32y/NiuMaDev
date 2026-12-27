@@ -6,8 +6,8 @@ use rusqlite::types::Type;
 use rusqlite::{Error as SqlError, OptionalExtension, Result as SqliteResult, Row, params};
 use serde::Deserialize;
 
-use super::query_helpers::RowCursor;
-use super::{DbRead, DbWrite, now_ms, u64_to_i64};
+use crate::database::query_helpers::RowCursor;
+use crate::database::{DbRead, DbWrite, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::StoredBackgroundTaskRecord;
 

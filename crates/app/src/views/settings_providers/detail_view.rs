@@ -15,18 +15,20 @@ use nmd_ui::{
     v_stack,
 };
 
-use super::env_editor::EnvEditorTarget;
-use super::helpers::{
-    ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
-    driver_display_label, render_verify_banner, verify_action_button,
-};
-use super::{ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_config_logo;
 use crate::views::settings_helpers::{
     RowOpts, append_shared_rail_section, copy_to_clipboard_toast, enum_segmented_control,
     icon_choice_chip, section_block, toggle_setting_row, value_select,
+};
+use crate::views::settings_providers::env_editor::EnvEditorTarget;
+use crate::views::settings_providers::helpers::{
+    ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
+    driver_display_label, render_verify_banner, verify_action_button,
+};
+use crate::views::settings_providers::{
+    ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
 
 impl ProvidersSettingsPanel {

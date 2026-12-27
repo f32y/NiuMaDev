@@ -15,9 +15,11 @@ use nmd_storage::records::ChatRecordPatch;
 use nmd_storage::{DbWrite, TranscriptStorageTarget};
 use tokio::sync::oneshot;
 
-use super::ChatHandle;
-use super::external_sync::{read_external_disk_watermark, stamp_external_import_watermark};
-use super::supervisor::{
+use crate::active_chat::ChatHandle;
+use crate::active_chat::external_sync::{
+    read_external_disk_watermark, stamp_external_import_watermark,
+};
+use crate::active_chat::supervisor::{
     BgCheckpointRequest, CheckpointWriteOutcome, ExplicitCheckpointRequest, InFlightCheckpoint,
     SessionSupervisor,
 };

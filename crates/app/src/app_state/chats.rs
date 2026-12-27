@@ -17,13 +17,13 @@ use nmd_protocol::workspace::{
 };
 use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
-use super::models::{
+use crate::app_runtime::now_ms;
+use crate::app_state::models::{
     ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, FallbackActiveTarget,
     WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key,
     count_hibernatable_workspace_tabs, resolve_fallback_active_target,
 };
-use super::{AppState, StateChange};
-use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, StateChange};
 #[cfg(not(test))]
 use crate::notifications::dismiss_os_notification;
 

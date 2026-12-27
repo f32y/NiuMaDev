@@ -59,12 +59,12 @@ use self::context_usage_popover::is_context_usage_visible;
 use self::layout::{
     build_auth_required_card_model, composer_placeholder, partition_config_options,
 };
-use super::chat_draft::{ChatDraftController, insert_quote_into_input};
-use super::chat_stream::spawn_prompt_cards_panel;
-use super::clipboard_media::clipboard_has_attachable_media;
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
 use crate::shortcuts::is_escape_bound_to_stop_generation;
+use crate::views::chat_draft::{ChatDraftController, insert_quote_into_input};
+use crate::views::chat_stream::spawn_prompt_cards_panel;
+use crate::views::clipboard_media::clipboard_has_attachable_media;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {

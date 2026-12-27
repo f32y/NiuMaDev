@@ -12,9 +12,9 @@ use nmd_agent_core::normalize_common::{DEFAULT_FULL_ACCESS_MODE_ID, options_from
 use nmd_protocol::chat::ChatConfigOption;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
-use super::descriptor::ACP_DESCRIPTOR;
-use super::dialect::acp_default_session_policy;
-use super::presets::{find_acp_preset_plugin, find_acp_template};
+use crate::acp::descriptor::ACP_DESCRIPTOR;
+use crate::acp::dialect::acp_default_session_policy;
+use crate::acp::presets::{find_acp_preset_plugin, find_acp_template};
 
 const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
     ("default", "Default", "Standard agent permission mode."),

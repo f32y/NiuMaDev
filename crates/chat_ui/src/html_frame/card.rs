@@ -15,7 +15,7 @@ use nmd_ui::{
     h_between_gap, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
-use super::manager::{HtmlFramePhase, HtmlFrameSnapshot, HtmlFrameSource};
+use crate::html_frame::manager::{HtmlFramePhase, HtmlFrameSnapshot, HtmlFrameSource};
 
 /// User-triggered lifecycle actions emitted by inline HTML preview cards.
 #[derive(Clone, Debug)]

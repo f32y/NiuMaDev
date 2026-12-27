@@ -5,8 +5,8 @@ use nmd_app_core::{ConfirmKind, ConfirmSpec, ConfirmToneSpec, LifecycleEffect, T
 use nmd_i18n::tr;
 use nmd_ui::ConfirmTone;
 
-use super::super::ShellOverlayState;
-use super::super::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
+use crate::views::ShellOverlayState;
+use crate::views::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 
 pub(crate) struct ConfirmDialogCopy {
     pub(crate) id: &'static str,

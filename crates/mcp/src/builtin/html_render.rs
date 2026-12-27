@@ -18,8 +18,8 @@ use nmd_storage::html_render_store::HtmlRenderStore;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-use super::BuiltinMcpGrant;
-use super::local_images::inline_local_raster_images;
+use crate::builtin::BuiltinMcpGrant;
+use crate::builtin::local_images::inline_local_raster_images;
 
 pub const HTML_RENDER_TOOL_NAME: &str = "html_render";
 pub const HTML_RENDER_MAX_SOURCE_BYTES: usize = 512 * 1024;

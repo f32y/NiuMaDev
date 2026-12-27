@@ -14,17 +14,17 @@ use nmd_protocol::chat::{
     SubagentItem, TranscriptItem, UserMessageItem,
 };
 
-use super::rows::{
+use crate::artifact_card::clamp_artifact_card_summary;
+use crate::background_task_card::PreformattedInlineOutput;
+use crate::grouper::rows::{
     ArtifactRow, BackgroundTaskEntry, BackgroundTaskGroupRow, ForkBannerInfo, ForkBannerRow,
     ForkBoundaryRow, NoticeRow, PreparedRow, QuestionAnswerRow, SubagentEntry, SubagentGroupRow,
     TurnInterruptedRow, UserRow,
 };
-use super::{
+use crate::grouper::{
     CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, fingerprint_of,
     hash_async_question_answers, hash_versioned_item, hash_versioned_slice, reuse_or_build,
 };
-use crate::artifact_card::clamp_artifact_card_summary;
-use crate::background_task_card::PreformattedInlineOutput;
 use crate::markdown::parse_markdown_blocks;
 
 pub(super) fn build_or_reuse_fork_banner(

@@ -23,14 +23,6 @@ use nmd_ui::{
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::inline_math::InlineMathTextElement;
-use super::table::{ResizableMarkdownTable, TableColResizeHandler, TableColWidths};
-use super::{
-    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanType,
-    MarkdownBlock, MarkdownTreeNode, StyledSpans, TableAlignment, blockquote_child_block_idx,
-    code_block_key, footnote_child_block_idx, list_item_child_block_idx,
-    resolve_visible_code_slice, table_block_key, walk_markdown_block_tree,
-};
 use crate::cache_util::ContentDigest;
 use crate::chat_find::FindSegmentKey;
 use crate::diff_stats::short_display_path;
@@ -43,6 +35,14 @@ use crate::image_cache::{
     ImageContextMenuHandler, ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler,
     ImageSourceRef, InlineImageRenderOpts, MarkdownImageTarget, classify_markdown_image_shared,
     compute_inline_display_size, is_previewable_image_path, render_inline_image_gallery,
+};
+use crate::markdown::inline_math::InlineMathTextElement;
+use crate::markdown::table::{ResizableMarkdownTable, TableColResizeHandler, TableColWidths};
+use crate::markdown::{
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS, InlineSpanType,
+    MarkdownBlock, MarkdownTreeNode, StyledSpans, TableAlignment, blockquote_child_block_idx,
+    code_block_key, footnote_child_block_idx, list_item_child_block_idx,
+    resolve_visible_code_slice, table_block_key, walk_markdown_block_tree,
 };
 use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
 use crate::mermaid::{

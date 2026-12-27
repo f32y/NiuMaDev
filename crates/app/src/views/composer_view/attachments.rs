@@ -20,13 +20,13 @@ use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };
 
-use super::super::clipboard_media::{
+use crate::app_runtime::AppRuntime;
+use crate::views::clipboard_media::{
     ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, PreparedImagePayload,
     classify_clipboard_item, fallback_file_reference, inspect_external_path,
     prepare_image_bytes_for_attachment,
 };
-use super::{AttachmentPreview, ComposerEvent, ComposerView};
-use crate::app_runtime::AppRuntime;
+use crate::views::composer_view::{AttachmentPreview, ComposerEvent, ComposerView};
 
 fn store_prepared_image(
     bridge: &AppRuntime,

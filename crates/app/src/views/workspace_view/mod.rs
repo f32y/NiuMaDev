@@ -59,21 +59,6 @@ use self::chat_session_host::{WindowRuntimeMirror, resolve_chat_provider};
 use self::prompt_pipeline::AuthRequiredOverride;
 use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
-use super::app_actions::{
-    AppActions, PendingTrustCheck, cancel_turn, emit_err_toast, spawn_workspace_trust_prep,
-};
-use super::chat_stream::{
-    ChatStreamAttachment, StreamAttachmentEvent, extract_chat_selection_with_window,
-    prepend_history_page, spawn_chat_view,
-};
-use super::composer_view::{ComposerSessionState, ComposerView};
-use super::right_sidebar::{ParentChatContext, RightSidebarEvent, RightSidebarPane};
-use super::settings_helpers::OverlayToastExt;
-use super::status_bar::StatusBar;
-use super::subagent_sheet::SubagentSheet;
-use super::terminal_panes::TerminalDrawerPane;
-use super::topbar_view::{TopbarView, sidebar_occupied_width_px};
-use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
@@ -82,6 +67,21 @@ use crate::app_state::{
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
+use crate::views::app_actions::{
+    AppActions, PendingTrustCheck, cancel_turn, emit_err_toast, spawn_workspace_trust_prep,
+};
+use crate::views::chat_stream::{
+    ChatStreamAttachment, StreamAttachmentEvent, extract_chat_selection_with_window,
+    prepend_history_page, spawn_chat_view,
+};
+use crate::views::composer_view::{ComposerSessionState, ComposerView};
+use crate::views::right_sidebar::{ParentChatContext, RightSidebarEvent, RightSidebarPane};
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::status_bar::StatusBar;
+use crate::views::subagent_sheet::SubagentSheet;
+use crate::views::terminal_panes::TerminalDrawerPane;
+use crate::views::topbar_view::{TopbarView, sidebar_occupied_width_px};
+use crate::views::{INSET_MARGIN, ShellOverlayState};
 use crate::window::TITLEBAR_HEIGHT;
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;

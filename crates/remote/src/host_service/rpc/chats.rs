@@ -9,7 +9,7 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, TranscriptSliceFilter};
 use serde_json::{Value, json};
 
-use super::{RpcSessionState, chat_err, to_json_value};
+use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::spawn_chat_patch_forwarder;
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
 use crate::ws_channel::EncryptedChannel;

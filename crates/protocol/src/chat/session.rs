@@ -8,9 +8,9 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::interactions::AsyncQuestionAnswer;
-use super::transcript::{BlobRef, FileReference, TurnOutcome};
 use crate::bot::BotSessionMeta;
+use crate::chat::interactions::AsyncQuestionAnswer;
+use crate::chat::transcript::{BlobRef, FileReference, TurnOutcome};
 use crate::provider::ProviderType;
 use crate::workspace::ExternalChatSource;
 

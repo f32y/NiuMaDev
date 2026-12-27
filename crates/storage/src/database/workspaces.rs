@@ -5,13 +5,13 @@ use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::trust::RepoScriptFileDigest;
 use rusqlite::{Connection, Result as SqliteResult, Row, params};
 
-use super::query_helpers::{
+use crate::database::query_helpers::{
     RowCursor, exec_cached, exec_changed, query_all, query_ids, query_opt, query_scalar,
 };
-use super::search::{
+use crate::database::search::{
     delete_search_docs_for_temporary_workspaces, delete_search_docs_for_workspace,
 };
-use super::{DbRead, DbWrite, u64_to_i64};
+use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{RepoScriptTrustRecord, WorkspaceConfig};
 

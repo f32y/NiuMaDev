@@ -7,8 +7,8 @@ use nmd_storage::provider::{
     HarnessOptions, ProviderConfig, ProviderEnvVar, is_valid_provider_env_name,
 };
 
-use super::env::{PreviewEnvValue, resolve_preview_provider_env_with_harness};
 use crate::harness::Harness;
+use crate::provider_env::env::{PreviewEnvValue, resolve_preview_provider_env_with_harness};
 
 /// Builds a human-readable shell launch preview with sensitive values masked using `harness`.
 pub fn build_command_preview_with_harness(

@@ -16,10 +16,10 @@ use nmd_ui::{
     UiSize, center_box, h_between_gap, h_flex, h_stack, text_el, v_stack,
 };
 
-use super::super::ShellOverlayState;
-use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::observe_settings_section;
 use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::observe_settings_section;
 
 #[derive(Clone, Debug)]
 struct DraggedStatusBarItem {

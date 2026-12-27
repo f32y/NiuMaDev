@@ -20,12 +20,12 @@ use parking_lot::RwLock;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::archive::ClaudeArchive;
-use super::client::{ClaudeClient, ClaudeLaunchConfig};
-use super::config::ClaudeConfigOps;
-use super::descriptor::{CLAUDE_DESCRIPTOR, CLAUDE_TEMPLATES, claude_capabilities};
-use super::quota::ScopedLimitNameCache;
-use super::workspace::ClaudeWorkspaceIntegration;
+use crate::claude::archive::ClaudeArchive;
+use crate::claude::client::{ClaudeClient, ClaudeLaunchConfig};
+use crate::claude::config::ClaudeConfigOps;
+use crate::claude::descriptor::{CLAUDE_DESCRIPTOR, CLAUDE_TEMPLATES, claude_capabilities};
+use crate::claude::quota::ScopedLimitNameCache;
+use crate::claude::workspace::ClaudeWorkspaceIntegration;
 use crate::shared::probe_helpers::{MODEL_DISCOVERY_TIMEOUT, NativeCliProbe};
 
 const CLAUDE_PROBE: NativeCliProbe = NativeCliProbe {

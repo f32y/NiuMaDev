@@ -21,13 +21,13 @@ use nmd_ui::{
 };
 use serde_json::Value;
 
-use super::{
-    bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, bot_open_chat_button,
-    observe_active_bot_store, spawn_bot_mutation,
-};
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, BotItemsStore, format_relative_time};
 use crate::views::ShellOverlayState;
+use crate::views::bot_panel::{
+    bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, bot_open_chat_button,
+    observe_active_bot_store, spawn_bot_mutation,
+};
 
 const ITEM_FILTERS: [Option<BotItemStatus>; 7] = [
     None,

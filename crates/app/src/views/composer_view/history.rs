@@ -5,7 +5,7 @@ use nmd_base::id::ChatId;
 use nmd_chat_core::push_prompt_history_entry;
 use nmd_chat_ui::MAX_PROMPT_HISTORY_ENTRIES;
 
-use super::ComposerView;
+use crate::views::composer_view::ComposerView;
 
 impl ComposerView {
     pub(super) fn sync_history_navigation_capture(&self, cx: &mut Context<Self>) {

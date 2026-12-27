@@ -17,7 +17,7 @@ use nmd_storage::provider::ModelThoughtLevelsPolicy;
 use nmd_storage::records::ChatRecordPatch;
 use tokio::sync::oneshot;
 
-use super::supervisor::{InternalEvent, PendingConfigCmd, SessionSupervisor};
+use crate::active_chat::supervisor::{InternalEvent, PendingConfigCmd, SessionSupervisor};
 use crate::agent_client::{PromptOutcome, PromptStopReason, SharedAgentClient};
 use crate::error::ChatError;
 use crate::external_sessions::refresh_chat_sync_watermark;

@@ -22,11 +22,11 @@ use nmd_ui::StreamFadeItemState;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use super::{
-    ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
-    PendingAssistantParse, PreparsedHistoryPage, now_ms,
-};
 use crate::background_task_card::BackgroundTaskOutputState;
+use crate::chat_view::{
+    ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
+    PendingAssistantParse, PreparsedHistoryPage, defer_weak_update, now_ms,
+};
 use crate::grouper::{
     AssistantParseJob, AssistantParseMode, AssistantParsedResult, GrouperUpdate, PreparedRow,
     PreparsedChatSnapshot, PreparsedTranscriptMarkdown,
@@ -1977,7 +1977,7 @@ impl ChatView {
 
         if minimap_dirty {
             if in_render {
-                super::defer_weak_update(&cx.weak_entity(), cx, |this, cx| {
+                defer_weak_update(&cx.weak_entity(), cx, |this, cx| {
                     this.rebuild_minimap_turns(cx);
                 });
             } else {

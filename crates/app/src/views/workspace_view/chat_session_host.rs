@@ -11,14 +11,14 @@ use nmd_protocol::chat::{
 };
 use nmd_storage::provider::ProviderConfig;
 
-use super::super::ShellOverlayState;
-use super::super::app_actions::emit_toast;
-use super::super::chat_stream::ChatViewHostConfig;
-use super::super::composer_view::ComposerEvent;
-use super::super::subagent_sheet::SubagentSheetEvent;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{AppState, WindowRuntimeState};
 use crate::utils::fetch_background_task_output_into_pane;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::emit_toast;
+use crate::views::chat_stream::ChatViewHostConfig;
+use crate::views::composer_view::ComposerEvent;
+use crate::views::subagent_sheet::SubagentSheetEvent;
 
 pub(crate) fn clear_panel_prompt_submitting(
     kind: PromptResponseKind,

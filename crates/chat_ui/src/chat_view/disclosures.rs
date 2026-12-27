@@ -6,8 +6,8 @@ use std::mem::size_of;
 use gpui::{Context, SharedString, Window};
 use nmd_base::id::BackgroundTaskId;
 
-use super::{ChatView, ChatViewEvent};
 use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
+use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::diff_card::diff_body_toggle_key;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};

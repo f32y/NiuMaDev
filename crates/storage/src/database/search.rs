@@ -7,8 +7,8 @@ use nmd_protocol::workspace::ChatLifecycle;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
-use super::query_helpers::{BackfillCursor, RowCursor, run_transcript_rowid_backfill};
-use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use crate::database::query_helpers::{BackfillCursor, RowCursor, run_transcript_rowid_backfill};
+use crate::database::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::SEARCH_INDEX_BACKFILL_STATE_KEY;
 use crate::records::{

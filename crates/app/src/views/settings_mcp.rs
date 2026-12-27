@@ -30,15 +30,15 @@ use nmd_ui::{
     text_el, tooltip_text, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_runtime::{McpVerifyOutcome, now_ms};
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     IndexedFilterCache, OverlayToastExt, PrefsBinder, RowOpts, SeqGuard, enum_segmented_control,
     inline_drawer_footer, observe_settings_section, rounded_text_input, settings_group,
     settings_textarea, spawn_section_watch, toggle_setting_row, value_select,
 };
-use crate::app_runtime::{McpVerifyOutcome, now_ms};
-use crate::app_state::AppState;
 
 type McpFilterKey = (u64, McpScopeFilter);
 

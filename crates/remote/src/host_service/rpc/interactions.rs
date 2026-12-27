@@ -5,8 +5,8 @@ use nmd_protocol::chat::ArtifactStatus;
 use nmd_remote_core::protocol::{ArtifactReviewAction, RemoteError};
 use serde_json::{Value, json};
 
-use super::{chat_err, ok_response};
 use crate::host_service::RemoteHostService;
+use crate::host_service::rpc::{chat_err, ok_response};
 
 impl RemoteHostService {
     pub(super) async fn rpc_queue_reorder(

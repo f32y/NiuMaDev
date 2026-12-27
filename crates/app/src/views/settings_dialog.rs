@@ -19,28 +19,28 @@ use nmd_ui::{
     h_stack, text_el, trunc_text, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::settings_about::AboutSettingsPanel;
-use super::settings_appearance::AppearanceSettingsPanel;
-use super::settings_chat_recap::ChatRecapSettingsPanel;
-use super::settings_general::GeneralSettingsPanel;
-use super::settings_helpers::observe_active_theme_locale;
-use super::settings_mcp::McpSettingsPanel;
-use super::settings_memory_panel::MemoryDiagnosticsPanel;
-use super::settings_notifications::NotificationsSettingsPanel;
-use super::settings_providers::ProvidersSettingsPanel;
-use super::settings_remote::RemoteSettingsPanel;
-use super::settings_sessions::ExternalSessionsSettingsPanel;
-use super::settings_shortcuts::ShortcutsSettingsPanel;
-use super::settings_terminal::TerminalSettingsPanel;
-use super::settings_token_stats::TokenStatsSettingsPanel;
-use super::settings_usage::UsageSettingsPanel;
-use super::settings_workspaces::WorkspacesSettingsPanel;
-use super::shell_overlays::SettingsTarget;
-use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, shortcut_display_label};
 use crate::update::UpdaterController;
+use crate::views::ShellOverlayState;
+use crate::views::settings_about::AboutSettingsPanel;
+use crate::views::settings_appearance::AppearanceSettingsPanel;
+use crate::views::settings_chat_recap::ChatRecapSettingsPanel;
+use crate::views::settings_general::GeneralSettingsPanel;
+use crate::views::settings_helpers::observe_active_theme_locale;
+use crate::views::settings_mcp::McpSettingsPanel;
+use crate::views::settings_memory_panel::MemoryDiagnosticsPanel;
+use crate::views::settings_notifications::NotificationsSettingsPanel;
+use crate::views::settings_providers::ProvidersSettingsPanel;
+use crate::views::settings_remote::RemoteSettingsPanel;
+use crate::views::settings_sessions::ExternalSessionsSettingsPanel;
+use crate::views::settings_shortcuts::ShortcutsSettingsPanel;
+use crate::views::settings_terminal::TerminalSettingsPanel;
+use crate::views::settings_token_stats::TokenStatsSettingsPanel;
+use crate::views::settings_usage::UsageSettingsPanel;
+use crate::views::settings_workspaces::WorkspacesSettingsPanel;
+use crate::views::shell_overlays::SettingsTarget;
+use crate::views::workspace_view::WorkspaceView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsNavGroup {

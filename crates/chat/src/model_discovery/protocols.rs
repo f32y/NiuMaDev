@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::parsing::{
+use crate::model_discovery::parsing::{
     RawModelEntry, build_cloud_code_models_url, build_versioned_models_urls, push_unique_model,
 };
-use super::{EndpointAuth, EndpointModelFetchError, read_capped_json_body};
+use crate::model_discovery::{EndpointAuth, EndpointModelFetchError, read_capped_json_body};
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const ANTHROPIC_PAGE_LIMIT: &str = "100";

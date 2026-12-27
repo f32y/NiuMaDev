@@ -5,8 +5,8 @@ use std::hash::Hash;
 use gpui::SharedString;
 use nmd_protocol::chat::PlanStep;
 
-use super::rows::{PlanCardRow, PlanChipRow, PreparedRow};
-use super::{CachedRow, PrevRowsByKey, fingerprint_of, hash_plan_steps, reuse_or_build};
+use crate::grouper::rows::{PlanCardRow, PlanChipRow, PreparedRow};
+use crate::grouper::{CachedRow, PrevRowsByKey, fingerprint_of, hash_plan_steps, reuse_or_build};
 
 pub(super) fn build_or_reuse_plan_card(
     turn: u32,

@@ -27,11 +27,11 @@ use nmd_ui::{
     SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
 };
 
-use super::models_section::ResolvedModelRow;
 use crate::views::ShellOverlayState;
 use crate::views::settings_helpers::{
     SETTINGS_SELECT_PRIORITY, masked_text_input, rounded_text_input, value_select,
 };
+use crate::views::settings_providers::models_section::ResolvedModelRow;
 
 type DirBrowseHandler = Box<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 

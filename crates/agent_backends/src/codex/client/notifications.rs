@@ -23,7 +23,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::{CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYTES};
+use crate::codex::client::{
+    CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYTES,
+};
 use crate::codex::normalize::{
     CodexErrorFieldDto, CodexNormalizedServerRequest, CodexThreadMetadataDto,
     CodexThreadStatusKind, build_codex_approval_response, build_codex_mcp_question_response,

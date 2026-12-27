@@ -29,8 +29,8 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::paths::resolve_antigravity_roots;
-use super::session_log::{
+use crate::antigravity::paths::resolve_antigravity_roots;
+use crate::antigravity::session_log::{
     AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
 };
 use crate::shared::archive_helpers::{

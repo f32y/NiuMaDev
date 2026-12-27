@@ -11,7 +11,7 @@ use nmd_storage::provider::{
     BUILTIN_DSH_PROVIDER_ID, ProviderAuthGuidanceTemplate, ProviderDirFieldSpec,
 };
 
-use super::config::DSH_DEFAULT_COMMAND;
+use crate::dsh::config::DSH_DEFAULT_COMMAND;
 
 pub(crate) const DSH_DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     ty: HarnessType::Dsh,

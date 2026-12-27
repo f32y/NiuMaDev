@@ -16,13 +16,13 @@ use nmd_protocol::token_usage::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::ccusage::{
-    CCUSAGE_PROBE_TIMEOUT, compute_since_date, format_iso_date, local_date_from_ms,
-    probe_ccusage_token_usage,
-};
 use crate::probe_actor::{
     BackoffTracker, ProbeSlot, ProbeTokenGen, WatchActorHandle, WatchActorRunner,
     publish_if_changed, resolve_ok_replies, watch_actor_channel, within_ttl,
+};
+use crate::usage::ccusage::{
+    CCUSAGE_PROBE_TIMEOUT, compute_since_date, format_iso_date, local_date_from_ms,
+    probe_ccusage_token_usage,
 };
 
 pub const TOKEN_USAGE_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;

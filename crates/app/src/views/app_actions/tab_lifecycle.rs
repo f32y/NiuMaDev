@@ -14,18 +14,18 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::ToastTone;
 
-use super::super::TerminalControlCommand;
-use super::super::workspace_view::chat_session_host::resolve_chat_provider;
-use super::AppActions;
-use super::confirm_bridge::{open_lifecycle_confirm, open_tab_close_confirm};
-use super::toast_bridge::{
-    emit_err_toast, emit_err_toast_async, emit_ok_toast, emit_toast, emit_toast_async,
-    resolve_toast_title,
-};
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
     AppState, SideChatEntry, WorkspaceRemovalMode, display_chat_title, terminal_display_title,
 };
+use crate::views::TerminalControlCommand;
+use crate::views::app_actions::AppActions;
+use crate::views::app_actions::confirm_bridge::{open_lifecycle_confirm, open_tab_close_confirm};
+use crate::views::app_actions::toast_bridge::{
+    emit_err_toast, emit_err_toast_async, emit_ok_toast, emit_toast, emit_toast_async,
+    resolve_toast_title,
+};
+use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
 
 /// Result of planning and dispatching a tab, drawer, or window close request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

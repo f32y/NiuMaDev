@@ -14,9 +14,9 @@ use nmd_protocol::chat::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::background_tasks::settle_pending_artifact_reviews;
-use super::inline_images::{is_duplicate_error_text, load_prompt_images};
-use super::supervisor::{
+use crate::active_chat::background_tasks::settle_pending_artifact_reviews;
+use crate::active_chat::inline_images::{is_duplicate_error_text, load_prompt_images};
+use crate::active_chat::supervisor::{
     AsyncQuestionSourceOwned, InternalEvent, PendingTurnDispatch, PendingTurnFinish,
     SessionSupervisor, SettleBackgroundWorkPolicy, SettleCheckpointPolicy, SettleDomainEventPolicy,
     SettleInteractionPolicy, SettleQueuePolicy, SettleTurnPolicy,

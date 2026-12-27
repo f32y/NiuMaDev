@@ -6,7 +6,7 @@ use nmd_agent_core::jsonl::{for_each_jsonl_tail_line, parse_jsonl_bytes};
 use nmd_agent_core::utils::extract_str_ref_any;
 use serde_json::Value;
 
-use super::SESSION_LOG_TAIL_BYTES;
+use crate::antigravity::background_tasks::SESSION_LOG_TAIL_BYTES;
 use crate::antigravity::subagent_loader::{find_antigravity_brain_log, is_valid_antigravity_id};
 
 /// Reads recent `SYSTEM_MESSAGE` and task-control settlement entries from the tail of an

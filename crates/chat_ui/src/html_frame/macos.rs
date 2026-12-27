@@ -22,7 +22,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 
-use super::backend::{
+use crate::html_frame::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
     PlatformWebViewInstance, PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
     resolve_html_scheme_response,

@@ -33,7 +33,7 @@ use nmd_storage::blob_store::{
 use nmd_storage::provider::ProviderConfig;
 use serde_json::Value;
 
-use super::session_log::{
+use crate::shared::session_log::{
     DecodeDetail, LogChannel, LogRecord, LogRecordEventOptions, PreviewSink, SessionMetaAcc,
     SummarySink, log_record_to_transcript_events,
 };

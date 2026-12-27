@@ -14,8 +14,8 @@ use nmd_chat_ui::{
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{SlashCommand, SlashCommandType};
 
-use super::{ComposerEvent, ComposerView};
 use crate::app_runtime::bridge_tokio;
+use crate::views::composer_view::{ComposerEvent, ComposerView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SlashIndexCacheKey {

@@ -16,7 +16,7 @@ use nmd_ui::{
     blend_hsla, text_el, v_stack,
 };
 
-use super::{
+use crate::prompt_cards::{
     MAX_PREVIEW_CHARS, PermissionRespondFn, PromptSubagentContext, debug_wrap, prompt_card_box,
     prompt_code_box, prompt_footer_row, render_callout_line, render_dismissible_prompt_header,
     render_subagent_pill,

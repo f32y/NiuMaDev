@@ -17,12 +17,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
-use super::events::{
+use crate::dsh::client::events::{
     DshAssistantStreamTracker, dsh_assistant_message_events, dsh_tool_call_started_event,
     dsh_tool_result_event, emit_dsh_stream_updates, extract_snapshot_active_attempt,
     is_replace_surface_op, parse_dsh_tool_call_data,
 };
-use super::{
+use crate::dsh::client::{
     ChildFollowEntry, DSH_SUBAGENT_DISCOVERY_DEBOUNCE, DshClientState,
     MAX_CONCURRENT_CHILD_FOLLOWS, MAX_DSH_SUBAGENT_DEPTH, MAX_DSH_SUBAGENTS, MAX_DSH_SUMMARY_CHARS,
 };

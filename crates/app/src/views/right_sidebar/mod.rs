@@ -32,14 +32,14 @@ use nmd_ui::{
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
-use super::app_actions::{AppActions, PromptPayload, emit_err_toast};
-use super::bot_panel::BotPanelView;
-use super::settings_helpers::observe_theme_locale;
-use super::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
-use super::workspace_view::WorkspaceView;
-use super::workspace_view::trust_modal_host::PendingTrustApproval;
-use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
+use crate::views::app_actions::{AppActions, PromptPayload, emit_err_toast};
+use crate::views::bot_panel::BotPanelView;
+use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
+use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
+use crate::views::{INSET_MARGIN, ShellOverlayState};
 use crate::window::TITLEBAR_HEIGHT;
 
 const TAB_EDGE_FADE_WIDTH_PX: f32 = 16.0;

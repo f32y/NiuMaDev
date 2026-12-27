@@ -34,14 +34,14 @@ use self::status_bar_section::StatusBarEditorSection;
 #[cfg(test)]
 use self::typography_section::TypographyTestHandles;
 use self::typography_section::{TypographySection, TypographySectionEvent};
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
     observe_settings_section, rounded_text_input, settings_group,
 };
-use super::settings_terminal_appearance::TerminalAppearanceSection;
-use crate::app_state::AppState;
+use crate::views::settings_terminal_appearance::TerminalAppearanceSection;
 
 const ACCENT_PRESETS: &[(&str, &str)] = &[
     ("#2F75C3", "settings.accent_cobalt"),

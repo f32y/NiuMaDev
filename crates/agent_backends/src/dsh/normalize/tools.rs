@@ -19,7 +19,7 @@ use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::MAX_TOOL_OUTPUT_CHARS;
+use crate::dsh::normalize::MAX_TOOL_OUTPUT_CHARS;
 use crate::shared::acp_transport::extract_previewable_image_locations;
 
 #[derive(Clone, Debug)]

@@ -6,9 +6,9 @@ use gpui::{Context, WeakEntity};
 use nmd_base::id::ChatId;
 use nmd_protocol::bot::{BotAutomationsSnapshot, BotItemsSnapshot};
 
-use super::super::AppState;
-use super::WatchSnapshotStore;
 use crate::app_runtime::AppRuntime;
+use crate::app_state::AppState;
+use crate::app_state::stores::WatchSnapshotStore;
 
 /// Standalone GPUI entity holding the latest `BotItemsSnapshot`.
 ///

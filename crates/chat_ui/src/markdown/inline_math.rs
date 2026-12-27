@@ -19,9 +19,9 @@ use gpui::{
 };
 use nmd_base::text::is_cjk;
 
-use super::is_cjk_closing_punct;
 use crate::diff_body::build_code_text_runs;
 use crate::highlight::HighlightRun;
+use crate::markdown::is_cjk_closing_punct;
 use crate::math::RenderedMath;
 use crate::selection::{
     InlineMathLayout, InlineMathLayoutLine, InlineMathLayoutPiece, SegmentLayout,

@@ -2,8 +2,10 @@ use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_protocol::terminal::normalize_terminal_custom_title;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{decode_payload_row, exec_cached, exec_changed, query_all, query_opt};
-use super::{DbRead, DbWrite, u64_to_i64};
+use crate::database::query_helpers::{
+    decode_payload_row, exec_cached, exec_changed, query_all, query_opt,
+};
+use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TerminalPlacement, TerminalRecord};
 

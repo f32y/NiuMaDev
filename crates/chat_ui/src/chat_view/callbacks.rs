@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{App, Context, SharedString, WeakEntity, Window};
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 
-use super::{ChatView, ChatViewEvent};
+use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::disclosures::DisclosureToggleHandler;
 use crate::html_frame::HtmlPreviewActionHandler;
 use crate::image_cache::{ImageContextMenuHandler, ImageOpenHandler};

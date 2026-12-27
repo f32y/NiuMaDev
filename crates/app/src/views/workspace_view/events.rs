@@ -11,17 +11,21 @@ use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
 use nmd_protocol::chat::{ChatPhase, ViewSlots, is_thought_level_option_id};
 
-use super::super::app_actions::{
+use crate::views::app_actions::{
     AppActions, cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
     execute_artifact_proceed, handle_common_chat_view_event, reopen_async_question,
     runtime_err_toast_handler,
 };
-use super::super::chat_stream::{prepend_history_page, spawn_load_older_history_page};
-use super::super::composer_view::ComposerEvent;
-use super::super::settings_helpers::OverlayToastExt;
-use super::WorkspaceView;
-use super::chat_activity::{derive_chat_activity, first_pending_subagent_label};
-use super::chat_session_host::{PromptResponsePayload, focus_handle_deferred};
+use crate::views::chat_stream::{prepend_history_page, spawn_load_older_history_page};
+use crate::views::composer_view::ComposerEvent;
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::chat_activity::{
+    derive_chat_activity, first_pending_subagent_label,
+};
+use crate::views::workspace_view::chat_session_host::{
+    PromptResponsePayload, focus_handle_deferred,
+};
 
 impl WorkspaceView {
     pub(crate) fn clear_draft_and_focus_composer(

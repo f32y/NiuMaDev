@@ -18,11 +18,11 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::workspace::ChatType;
 use nmd_storage::records::ChatListFilter;
 
-use super::models::{
+use crate::app_state::models::{
     ChatSummary, DesktopUiStatePatch, RightPanelSizing, clamp_right_panel_ratio,
     right_panel_ratio_to_bps,
 };
-use super::{AppState, bump};
+use crate::app_state::{AppState, bump};
 
 fn open_or_activate_tab(panel: &mut ChatRightPanelState, tab: AuxTab) -> bool {
     let id = tab.id.clone();

@@ -13,8 +13,8 @@ use nmd_protocol::chat::ChatConfigOption;
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
-use super::descriptor::{CLAUDE_DESCRIPTOR, claude_capabilities};
-use super::normalize::CLAUDE_MODE_PRESETS;
+use crate::claude::descriptor::{CLAUDE_DESCRIPTOR, claude_capabilities};
+use crate::claude::normalize::CLAUDE_MODE_PRESETS;
 
 pub(crate) struct ClaudeConfigOps;
 

@@ -18,10 +18,10 @@ use nmd_remote_core::{DeviceKey, decode_public_key_b64};
 use nmd_storage::records::StoredRemoteHostConfig;
 use zeroize::Zeroizing;
 
-use super::{
+use crate::error::RemoteTransportError;
+use crate::host_service::{
     HOST_PRIVKEY_AAD, RELAY_ACCESS_KEY_AAD, RELAY_HOST_TOKEN_AAD, RemoteHostService, now_ms,
 };
-use crate::error::RemoteTransportError;
 use crate::lan::enumerate_lan_addresses;
 use crate::lan_wt::advertised_cert_hashes;
 use crate::ws_channel::WS_CLOSE_DEVICE_REVOKED;

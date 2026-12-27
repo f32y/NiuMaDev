@@ -33,12 +33,12 @@ use tokio::fs;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
 
-use super::session_startup::{
+use crate::app_runtime::session_startup::{
     PreStartChatOptions, find_config_option, find_config_option_value,
     flush_pending_options_after_start, is_thought_key, start_or_reconnect_chat,
     store_provider_option_template,
 };
-use super::{
+use crate::app_runtime::{
     AppRuntime, AttachedChat, OpenedSubagent, PreparedHistoryPage, PromptActionError,
     RecoveredChatStream, bridge_tokio, bridge_tokio_err, call_tokio, now_ms,
 };

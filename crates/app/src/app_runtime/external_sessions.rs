@@ -22,7 +22,7 @@ use nmd_protocol::workspace::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 
-use super::{AppRuntime, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms};
+use crate::app_runtime::{AppRuntime, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms};
 
 impl AppRuntime {
     #[cfg(test)]

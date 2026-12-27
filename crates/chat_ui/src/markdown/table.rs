@@ -13,8 +13,8 @@ use gpui::{
 use nmd_ui::{ActiveTheme, HorizontalScrollArea, StyledExt, Theme, v_flex};
 use smallvec::{SmallVec, smallvec};
 
-use super::TableAlignment;
-use super::parser::TABLE_COL_MIN_WIDTH;
+use crate::markdown::TableAlignment;
+use crate::markdown::parser::TABLE_COL_MIN_WIDTH;
 
 /// Minimum width (in logical pixels) allowed when interactively dragging a table column divider.
 pub const TABLE_RESIZE_MIN_COL_WIDTH: f32 = 48.0;

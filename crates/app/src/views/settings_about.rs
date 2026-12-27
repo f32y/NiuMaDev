@@ -12,21 +12,21 @@ use nmd_ui::{
     h_stack, h_wrap, text_el, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::app_actions::open_target;
-use super::onboarding_dialog::OnboardingMode;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
-    PrefsBinder, observe_section_entity, observe_settings_section, settings_group,
-};
-use super::update_presenter::{
-    UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView, UpdateSurface,
-    render_download_progress, render_update_button,
-};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
 use crate::app_state::AppState;
 use crate::update::{AppUpdateStatus, UpdaterController};
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::open_target;
+use crate::views::onboarding_dialog::OnboardingMode;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
+    PrefsBinder, observe_section_entity, observe_settings_section, settings_group,
+};
+use crate::views::update_presenter::{
+    UpdateAction, UpdateButtonSpec, UpdateButtonStyle, UpdateSnapshotView, UpdateSurface,
+    render_download_progress, render_update_button,
+};
 
 pub(crate) struct AboutSettingsPanel {
     store: Entity<AppState>,

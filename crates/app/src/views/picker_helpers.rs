@@ -11,9 +11,9 @@ use nmd_protocol::provider::ProviderType;
 use nmd_storage::records::ChatRecord;
 use nmd_ui::{Icon, IconName, ModalDialog, TextInputView, Theme, center_box};
 
-use super::ShellOverlayState;
 use crate::app_state::AppState;
 use crate::utils::{resolve_provider_config_logo, resolve_provider_logo};
+use crate::views::ShellOverlayState;
 
 /// Wraps a list selection index by `delta` within `0..count` (or `0` when empty).
 pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -> usize {

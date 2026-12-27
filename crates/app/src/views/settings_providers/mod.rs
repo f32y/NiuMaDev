@@ -39,14 +39,14 @@ use self::helpers::{ProviderRuntimeInputs, api_key_placeholder, push_provider_er
 use self::model_edit_modal::ModelEditDialog;
 use self::models_section::ModelsSectionCache;
 use self::wizard_modal::AddProviderWizard;
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_runtime::bridge_tokio;
+use crate::app_state::{AppState, ProviderModelNotice};
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, observe_section_entity_revisions, observe_section_revisions, pick_single_path,
     probe_provider_and_warm_models, rounded_text_input, search_text_input,
 };
-use crate::app_runtime::bridge_tokio;
-use crate::app_state::{AppState, ProviderModelNotice};
 
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_SUBMODAL;
 

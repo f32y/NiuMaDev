@@ -31,15 +31,15 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, SeqGuard,
     StepperSpec, copy_to_clipboard_toast, enum_segmented_control, observe_section_revisions,
     patch_terminal_prefs, pick_single_path, rounded_text_input, settings_group, settings_textarea,
     small_text_input,
 };
-use crate::app_state::AppState;
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
     min: TERMINAL_FONT_SIZE_MIN,

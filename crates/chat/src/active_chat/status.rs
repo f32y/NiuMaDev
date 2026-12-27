@@ -7,7 +7,7 @@ use nmd_chat_core::format_assistant_reply_preview;
 use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem, ViewSlots};
 use nmd_protocol::provider::ProviderType;
 
-use super::supervisor::SessionSupervisor;
+use crate::active_chat::supervisor::SessionSupervisor;
 use crate::agent_client::{ClientCapabilities, SharedAgentClient};
 
 const PREVIEW_SCAN_LIMIT: usize = 10;

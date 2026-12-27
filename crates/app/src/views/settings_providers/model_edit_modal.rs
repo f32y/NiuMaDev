@@ -16,10 +16,12 @@ use nmd_ui::{
     TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
-use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
-use super::models_section::ResolvedModelRow;
-use super::{ProvidersSettingsPanel, ProvidersSubmodal};
 use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input, value_select};
+use crate::views::settings_providers::helpers::{
+    extract_discovered_thought_levels, note_box, replace_slug_in_vec,
+};
+use crate::views::settings_providers::models_section::ResolvedModelRow;
+use crate::views::settings_providers::{ProvidersSettingsPanel, ProvidersSubmodal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelThoughtPolicyMode {

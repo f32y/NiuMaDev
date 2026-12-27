@@ -15,13 +15,15 @@ use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 
-use super::archive::AntigravityArchive;
-use super::config::AntigravityConfigOps;
-use super::descriptor::{ANTIGRAVITY_DESCRIPTOR, ANTIGRAVITY_TEMPLATES, antigravity_capabilities};
-use super::diagnostics::AntigravityDiagnostics;
-use super::dialect::AntigravityDialectPlugin;
-use super::quota::AntigravityQuota;
-use super::workspace::AntigravityWorkspaceIntegration;
+use crate::antigravity::archive::AntigravityArchive;
+use crate::antigravity::config::AntigravityConfigOps;
+use crate::antigravity::descriptor::{
+    ANTIGRAVITY_DESCRIPTOR, ANTIGRAVITY_TEMPLATES, antigravity_capabilities,
+};
+use crate::antigravity::diagnostics::AntigravityDiagnostics;
+use crate::antigravity::dialect::AntigravityDialectPlugin;
+use crate::antigravity::quota::AntigravityQuota;
+use crate::antigravity::workspace::AntigravityWorkspaceIntegration;
 use crate::shared::acp_transport::spawn_acp_harness_client;
 use crate::shared::probe_helpers::NativeCliProbe;
 

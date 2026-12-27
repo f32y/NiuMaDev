@@ -30,9 +30,9 @@ mod toast_bridge;
 
 use gpui::{Entity, WeakEntity};
 
-use super::ShellOverlayState;
-use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::workspace_view::WorkspaceView;
 
 /// Lightweight borrowed facade for dispatching desktop UI business actions.
 pub(crate) struct AppActions<'a> {

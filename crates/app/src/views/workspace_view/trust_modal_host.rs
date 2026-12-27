@@ -16,9 +16,9 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{AnimatedPresence, OverlayMotion};
 
-use super::super::ShellOverlayState;
-use super::super::app_actions::PromptPayload;
-use super::super::settings_helpers::OverlayToastExt;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::PromptPayload;
+use crate::views::settings_helpers::OverlayToastExt;
 
 /// Pending workspace script trust confirmation paired with the deferred prompt submission.
 #[derive(Clone)]

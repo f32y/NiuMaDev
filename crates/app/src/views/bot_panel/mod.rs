@@ -26,10 +26,10 @@ use nmd_ui::{
 use self::automations_tab::BotAutomationsTab;
 use self::items_tab::BotItemsTab;
 use self::memory_tab::BotMemoryTab;
-use super::ShellOverlayState;
-use super::app_actions::{AppActions, open_bot_home_dir};
-use super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::{AppActions, open_bot_home_dir};
+use crate::views::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BotPanelSubTab {

@@ -10,9 +10,9 @@ use nmd_ui::{
     TextInputView, Theme, UiSize, v_stack,
 };
 
-use super::app_actions::AppActions;
-use super::shell_overlays::ShellOverlayState;
 use crate::app_state::AppState;
+use crate::views::app_actions::AppActions;
+use crate::views::shell_overlays::ShellOverlayState;
 
 pub(crate) struct AddWorkspaceDialog {
     store: Entity<AppState>,

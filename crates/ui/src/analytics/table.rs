@@ -5,7 +5,7 @@ use gpui::{
     SharedString, Styled, Window, div, px,
 };
 
-use super::{analytics_card_header, table_expand_toggle};
+use crate::analytics::{analytics_card_header, table_expand_toggle};
 use crate::card::Card;
 use crate::icon::Spinner;
 use crate::styled_ext::{StyledExt, h_stack, v_flex};

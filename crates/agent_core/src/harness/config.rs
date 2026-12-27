@@ -12,8 +12,8 @@ use nmd_storage::provider::{
     HarnessOptions, HarnessSettingKind, ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar,
 };
 
-use super::descriptor::{EffectiveHarnessMeta, HarnessDescriptor};
 use crate::agent_client::ClientSessionPolicy;
+use crate::harness::descriptor::{EffectiveHarnessMeta, HarnessDescriptor};
 use crate::normalize_common::DEFAULT_FULL_ACCESS_MODE_ID;
 use crate::provider_env::EffectiveProviderEnv;
 

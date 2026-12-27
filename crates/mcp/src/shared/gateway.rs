@@ -11,11 +11,11 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::stdio_proxy::StdioMcpUpstream;
 use crate::http_rpc::{
     LoopbackMcpHttpServer, LoopbackServerConfig, build_json_response, constant_time_eq,
     dispatch_http_json_rpc_body, extract_bearer_token, read_mcp_post_json,
 };
+use crate::shared::stdio_proxy::StdioMcpUpstream;
 
 const MCP_ROUTE_PREFIX: &str = "/mcp/";
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;

@@ -17,17 +17,17 @@ use nmd_ui::SelectOption;
 #[cfg(windows)]
 use tracing::warn;
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+#[cfg(windows)]
+use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     AUTO_PRE_TRUST_PREF, MONITOR_EXTERNAL_SESSIONS_PREF, PrefsBinder, observe_settings_section,
     send_shortcut_row, settings_group,
 };
 #[cfg(windows)]
-use super::settings_helpers::{OverlayToastExt, RowOpts, SeqGuard, toggle_setting_row};
-#[cfg(windows)]
-use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
-use crate::app_state::AppState;
+use crate::views::settings_helpers::{OverlayToastExt, RowOpts, SeqGuard, toggle_setting_row};
 
 pub(crate) struct GeneralSettingsPanel {
     store: Entity<AppState>,

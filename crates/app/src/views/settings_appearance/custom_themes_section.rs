@@ -12,14 +12,14 @@ use nmd_ui::{
     TextAreaView, UiSize, h_stack, h_wrap, text_el, v_stack,
 };
 
-use super::super::ShellOverlayState;
-use super::super::app_actions::open_target;
-use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::open_target;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, SeqGuard, copy_to_clipboard_toast, observe_settings_section, pick_single_path,
     settings_textarea,
 };
-use crate::app_state::AppState;
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
   "version": 1,

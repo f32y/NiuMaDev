@@ -12,7 +12,7 @@ use nmd_ui::{
     StructuredTooltipFooterRow, StructuredTooltipRow, compute_heatmap_intensity, h_stack, h_wrap,
 };
 
-use super::helpers::format_peak_bucket_label;
+use crate::views::settings_chat_recap::helpers::format_peak_bucket_label;
 use crate::views::settings_helpers::enum_segmented_control;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -25,9 +25,9 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::ChatHandle;
-use super::queue::SteerRpcContext;
-use super::supervisor::{AsyncQuestionSourceOwned, SessionCmd, SessionSupervisor};
+use crate::active_chat::ChatHandle;
+use crate::active_chat::queue::SteerRpcContext;
+use crate::active_chat::supervisor::{AsyncQuestionSourceOwned, SessionCmd, SessionSupervisor};
 use crate::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use crate::error::ChatError;
 use crate::mcp_approvals::find_native_mcp_allow_option_id;

@@ -7,7 +7,7 @@ use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
 use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use nmd_storage::{Database, StorageError};
 
-use super::jsonl::read_file_watermark;
+use crate::external_sessions::jsonl::read_file_watermark;
 
 /// Suppresses external change detection right after NiuMaDev writes to the same session.
 pub const LOCAL_WRITE_SUPPRESSION_MS: u64 = 5_000;

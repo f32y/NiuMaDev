@@ -19,7 +19,7 @@ use serde_json::Value;
 use tracing::warn;
 use url::Url;
 
-use super::{RpcSessionState, ok_response, to_json_value};
+use crate::host_service::rpc::{RpcSessionState, ok_response, to_json_value};
 use crate::host_service::{PendingBlobUpload, RemoteHostService};
 use crate::push_sender::push_key_aad;
 use crate::ws_channel::EncryptedChannel;

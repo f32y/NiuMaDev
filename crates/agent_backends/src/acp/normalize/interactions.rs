@@ -14,8 +14,8 @@ use nmd_protocol::chat::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::MAX_RAW_INPUT_PREVIEW_CHARS;
-use super::tools::{extract_mcp_target_from_acp_fields, normalize_tool_kind};
+use crate::acp::normalize::MAX_RAW_INPUT_PREVIEW_CHARS;
+use crate::acp::normalize::tools::{extract_mcp_target_from_acp_fields, normalize_tool_kind};
 use crate::acp::presets::cognition::extract_meta_subagent_id;
 
 pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> PermissionPrompt {

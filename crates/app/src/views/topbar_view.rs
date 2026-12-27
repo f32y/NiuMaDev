@@ -29,12 +29,6 @@ use nmd_ui::{
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
 
-use super::app_actions::{
-    AppActions, InlineRenameController, apply_chat_rename, apply_terminal_rename,
-};
-use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
-use super::terminal_panes::build_terminal_header_status;
-use super::{INSET_MARGIN, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{ActiveSurface, AppState, TopbarSlice, display_chat_title};
 #[cfg(target_os = "windows")]
@@ -43,6 +37,12 @@ use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
     ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action,
 };
+use crate::views::app_actions::{
+    AppActions, InlineRenameController, apply_chat_rename, apply_terminal_rename,
+};
+use crate::views::settings_helpers::{OverlayToastExt, observe_theme_locale};
+use crate::views::terminal_panes::build_terminal_header_status;
+use crate::views::{INSET_MARGIN, ShellOverlayState, WorkspaceView};
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;

@@ -7,7 +7,7 @@ use gpui_tokio::spawn_blocking;
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::workspace::WorkspaceGitBranch;
 
-use super::singleflight_cache::SingleflightLruCache;
+use crate::workspace::singleflight_cache::SingleflightLruCache;
 
 const MAX_ASCEND_DEPTH: usize = 64;
 const MAX_DOT_GIT_FILE_BYTES: usize = 8 * 1024;

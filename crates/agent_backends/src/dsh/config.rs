@@ -17,8 +17,8 @@ use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
-use super::descriptor::{DSH_DESCRIPTOR, dsh_capabilities};
-use super::normalize::{
+use crate::dsh::descriptor::{DSH_DESCRIPTOR, dsh_capabilities};
+use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID,
     ParsedDshCommandLine, build_dsh_web_cli_args, ensure_npx_yes_arg, is_dsh_js_entrypoint,
     parse_dsh_command_line, parse_dsh_command_line_pure,

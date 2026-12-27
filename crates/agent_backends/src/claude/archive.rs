@@ -18,9 +18,9 @@ use nmd_storage::blob_store::BlobStore;
 use nmd_storage::provider::ProviderConfig;
 use serde_json::Value;
 
-use super::config::ClaudeConfigOps;
-use super::descriptor::CLAUDE_DESCRIPTOR;
-use super::session_log::{
+use crate::claude::config::ClaudeConfigOps;
+use crate::claude::descriptor::CLAUDE_DESCRIPTOR;
+use crate::claude::session_log::{
     ClaudeDecodeState, ClaudeLogMode, claude_line_may_match_summary, decode_claude_record,
     extract_claude_title_from_record,
 };

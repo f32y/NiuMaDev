@@ -16,15 +16,15 @@ use nmd_ui::{
     StyledExt, UiSize, UiTone, h_stack, text_el, trunc_text, v_flex, v_stack,
 };
 
-use super::super::settings_helpers::{
+use crate::app_state::ProviderModelNotice;
+use crate::views::settings_helpers::{
     SETTINGS_SELECT_PRIORITY, eq_trimmed_ascii_lower, section_block, tokenize_search_query,
     tokens_match_any,
 };
-use super::helpers::{
+use crate::views::settings_providers::helpers::{
     collect_provider_effort_choices, compact_row_icon_button, note_box, toggle_in_vec,
 };
-use super::{ProviderDraft, ProvidersSettingsPanel};
-use crate::app_state::ProviderModelNotice;
+use crate::views::settings_providers::{ProviderDraft, ProvidersSettingsPanel};
 
 pub(super) type ResolvedModelRow = CuratedProviderModel;
 

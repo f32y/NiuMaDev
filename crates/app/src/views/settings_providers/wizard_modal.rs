@@ -19,17 +19,17 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::super::settings_helpers::{
+use crate::utils::resolve_provider_logo;
+use crate::views::settings_helpers::{
     OverlayToastExt, eq_trimmed_ascii_lower, pick_path_into_input, probe_provider_and_warm_models,
     search_text_input, tokenize_search_query, tokens_match_any,
 };
-use super::helpers::{
+use crate::views::settings_providers::helpers::{
     ProviderRuntimeFieldsSpec, ProviderRuntimeInputs, RuntimeFieldsMode,
     build_provider_runtime_fields, custom_api_endpoint_placeholder, render_verify_banner,
     verify_action_button,
 };
-use super::{ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
-use crate::utils::resolve_provider_logo;
+use crate::views::settings_providers::{ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
 
 struct IndexedWizardTemplate {
     template: HarnessTemplate,

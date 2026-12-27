@@ -8,9 +8,9 @@ use nmd_app_core::ToastMessage;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_ui::{TextInputEvent, TextInputView};
 
-use super::super::ShellOverlayState;
-use super::toast_bridge::emit_err_toast;
 use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::toast_bridge::emit_err_toast;
 
 /// Reusable inline rename controller managing target selection, `TextInputView` focus,
 /// and submit/escape/blur subscriptions.

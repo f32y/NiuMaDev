@@ -13,7 +13,7 @@ use nmd_ui::{
     h_between_gap, h_stack, text_el,
 };
 
-use super::{
+use crate::prompt_cards::{
     CopyCommandFn, WindowActionFn, debug_wrap, prompt_card_box, prompt_code_box, prompt_footer_row,
     render_callout_line,
 };

@@ -32,7 +32,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Tool};
 use serde_json::{Map, Value, json};
 
 use self::html_render::execute_html_render;
-use super::http_rpc::{
+use crate::http_rpc::{
     HTTP_IO_TIMEOUT, LoopbackMcpHttpServer, LoopbackServerConfig, MAX_HTTP_HEADER_BYTES,
     MAX_MCP_REQUEST_BODY_BYTES, build_json_response, constant_time_eq, dispatch_http_json_rpc_body,
     extract_bearer_token, generate_bearer_token, json_rpc_error, json_rpc_result,

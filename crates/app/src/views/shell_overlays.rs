@@ -10,8 +10,8 @@ use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest}
 use nmd_protocol::chat::RewindScope;
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
-use super::onboarding_dialog::OnboardingMode;
-use super::settings_dialog::SettingsSection;
+use crate::views::onboarding_dialog::OnboardingMode;
+use crate::views::settings_dialog::SettingsSection;
 
 #[derive(Clone, Debug)]
 pub(super) enum ConfirmTarget {

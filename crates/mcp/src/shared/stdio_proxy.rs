@@ -15,8 +15,8 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 use url::Url;
 
-use super::launcher::spawn_mcp_process;
 use crate::http_rpc::{json_rpc_error, json_rpc_result, parse_json_rpc_message};
+use crate::shared::launcher::spawn_mcp_process;
 
 const UPSTREAM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);

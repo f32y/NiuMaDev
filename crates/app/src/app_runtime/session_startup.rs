@@ -18,7 +18,7 @@ use nmd_storage::provider::ProviderConfig;
 use parking_lot::Mutex;
 use tracing::{debug, warn};
 
-use super::{PromptActionError, ProviderOptionTemplateCache};
+use crate::app_runtime::{PromptActionError, ProviderOptionTemplateCache};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct PreStartChatOptions {

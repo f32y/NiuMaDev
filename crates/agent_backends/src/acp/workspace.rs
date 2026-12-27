@@ -5,8 +5,8 @@ use std::path::Path;
 
 use nmd_agent_core::harness::{DiscoveredExternalMcp, HarnessWorkspaceIntegration};
 
-use super::presets::SPECIAL_ACP_PLUGINS;
-use super::presets::gemini_cli::GEMINI_SENSITIVE_REPO_PATHS;
+use crate::acp::presets::SPECIAL_ACP_PLUGINS;
+use crate::acp::presets::gemini_cli::GEMINI_SENSITIVE_REPO_PATHS;
 
 pub(crate) struct AcpWorkspaceIntegration;
 

@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{CONTROL_REQUEST_TIMEOUT, ClaudeClientCore};
+use crate::claude::client::{CONTROL_REQUEST_TIMEOUT, ClaudeClientCore};
 use crate::claude::normalize::{
     build_ask_user_question_response_payload, build_claude_permission_prompt,
     build_claude_permission_response_payload, build_claude_question_elicitation_response,

@@ -39,9 +39,6 @@ use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
 use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
-use super::app_actions::InlineRenameController;
-use super::settings_helpers::observe_theme_locale;
-use super::{ShellOverlayState, WorkspaceView};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
@@ -49,6 +46,9 @@ use crate::app_state::{
     resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
+use crate::views::app_actions::InlineRenameController;
+use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::{ShellOverlayState, WorkspaceView};
 use crate::window::TITLEBAR_HEIGHT;
 
 #[derive(Clone, Debug)]

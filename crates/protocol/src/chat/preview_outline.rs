@@ -5,7 +5,7 @@ use nmd_base::id::{ChatId, TranscriptItemId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::transcript::{TranscriptItem, TurnOutcome};
+use crate::chat::transcript::{TranscriptItem, TurnOutcome};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]

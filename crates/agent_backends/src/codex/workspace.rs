@@ -14,7 +14,7 @@ use nmd_base::path::strip_windows_verbatim_prefix;
 use nmd_storage::mcp::McpServerScope;
 use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 
-use super::config::CodexConfigOps;
+use crate::codex::config::CodexConfigOps;
 use crate::shared::workspace_helpers::{
     canonicalize_trust_path, discover_mcp_toml_file, normalize_comparison_key,
     resolve_agent_home_in_env, with_path_lock, write_trust_file_atomically,

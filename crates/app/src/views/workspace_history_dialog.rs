@@ -20,19 +20,19 @@ use nmd_ui::{
     shrink0_text, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::picker_helpers::{
+#[cfg(test)]
+use super::settings_helpers::tokenize_search_query;
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, display_chat_title, format_relative_time};
+use crate::views::ShellOverlayState;
+use crate::views::picker_helpers::{
     WorkspaceHistoryLoader, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
     provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
     resolve_workspace_name, wrap_selection_index,
 };
-#[cfg(test)]
-use super::settings_helpers::tokenize_search_query;
-use super::settings_helpers::{
+use crate::views::settings_helpers::{
     IndexedFilterCache, enum_segmented_control, reopen_chat_and_dismiss, tokens_match_any,
 };
-use crate::app_runtime::now_ms;
-use crate::app_state::{AppState, display_chat_title, format_relative_time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryDialogMode {

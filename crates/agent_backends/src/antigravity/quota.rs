@@ -26,7 +26,7 @@ use nmd_protocol::quota::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::descriptor::ANTIGRAVITY_DESCRIPTOR;
+use crate::antigravity::descriptor::ANTIGRAVITY_DESCRIPTOR;
 use crate::shared::quota_helpers::{
     QuotaSnapshotParts, finalize_quota_snapshot, not_installed_quota_snapshot,
     remaining_fraction_to_used_percent, resolve_quota_command,

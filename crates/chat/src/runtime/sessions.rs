@@ -18,10 +18,6 @@ use nmd_storage::{CoalesceKey, TranscriptStorageTarget};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tracing::warn;
 
-use super::{
-    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS,
-    ResumeChatRequest, WriteCommit, new_local_chat_record,
-};
 use crate::active_chat::{
     ActiveChat, ActiveChatInit, AttachClientPayload, ProviderSyncPayload, initial_window_from_page,
 };
@@ -37,6 +33,10 @@ use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
 use crate::mcp::{BotMcpContext, BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
+use crate::runtime::{
+    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS,
+    ResumeChatRequest, WriteCommit, new_local_chat_record,
+};
 use crate::time::now_ms;
 
 pub(super) struct SpawnedChatClient {

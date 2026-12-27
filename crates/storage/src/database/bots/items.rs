@@ -11,7 +11,7 @@ use nmd_protocol::bot::{
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde_json::{Value, json};
 
-use super::clamp_opt_limit;
+use crate::database::bots::clamp_opt_limit;
 use crate::database::query_helpers::{
     RowCursor, exec_cached, parse_json_logged, query_all, query_collect, query_opt, query_scalar,
 };

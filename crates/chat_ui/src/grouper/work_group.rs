@@ -18,14 +18,14 @@ use nmd_protocol::chat::{
 use nmd_ui::FileIconId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::rows::{
+use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
+use crate::grouper::rows::{
     PreparedRow, SemanticWorkGroup, WorkGroupRow, WorkGroupViewedImage, WorkGroupViewedImageSource,
     WorkStep,
 };
-use super::{
+use crate::grouper::{
     CachedRow, PrevRowsByKey, fingerprint_of, hash_plan_steps, hash_versioned_slice, reuse_or_build,
 };
-use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
 use crate::work_group::{format_command_output_display, format_tool_input_display};
 

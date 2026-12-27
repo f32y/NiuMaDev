@@ -16,19 +16,19 @@ use nmd_chat_ui::{ImageActionNotice, ImageLightboxEvent, ImageLightboxView};
 use nmd_i18n::tr;
 use nmd_ui::{OverlayHost, OverlayLayer, ToastViewport};
 
-use super::add_workspace_dialog::AddWorkspaceDialog;
-use super::app_actions::open_target;
-use super::bot_create_dialog::BotFormDialog;
-use super::onboarding_dialog::OnboardingDialog;
-use super::quick_search_dialog::QuickSearchDialog;
-use super::settings_dialog::SettingsDialog;
-use super::settings_helpers::{OverlayToastExt, observe_theme_locale};
-use super::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
-use super::update_card::render_update_notification_card;
-use super::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
-use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
 use crate::update::UpdaterController;
+use crate::views::add_workspace_dialog::AddWorkspaceDialog;
+use crate::views::app_actions::open_target;
+use crate::views::bot_create_dialog::BotFormDialog;
+use crate::views::onboarding_dialog::OnboardingDialog;
+use crate::views::quick_search_dialog::QuickSearchDialog;
+use crate::views::settings_dialog::SettingsDialog;
+use crate::views::settings_helpers::{OverlayToastExt, observe_theme_locale};
+use crate::views::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
+use crate::views::update_card::render_update_notification_card;
+use crate::views::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
+use crate::views::workspace_view::WorkspaceView;
 use crate::window::TITLEBAR_HEIGHT;
 
 #[derive(Clone, Copy, Debug)]

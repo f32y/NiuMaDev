@@ -3,7 +3,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::{analytics_card_header, mono_pill};
+use crate::analytics::{analytics_card_header, mono_pill};
 use crate::card::Card;
 use crate::styled_ext::{StyledExt, h_between_gap, h_stack, v_flex, v_stack};
 use crate::theme::{ActiveTheme, Theme};

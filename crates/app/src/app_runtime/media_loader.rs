@@ -22,8 +22,8 @@ use reqwest::redirect::Policy as RedirectPolicy;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::task::block_in_place;
 
-use super::AppRuntime;
 use crate::app_identity::{APP_NAME, APP_VERSION};
+use crate::app_runtime::AppRuntime;
 
 const REMOTE_IMAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

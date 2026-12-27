@@ -16,8 +16,8 @@ use rmcp::transport::io::stdio;
 use rmcp::{ErrorData as McpError, ServiceExt};
 use serde_json::{Value, json};
 
-use super::builtin::HTML_RENDER_MCP_SERVER_NAME;
-use super::http_rpc::{parse_loopback_http_url, post_mcp_loopback_request};
+use crate::builtin::HTML_RENDER_MCP_SERVER_NAME;
+use crate::http_rpc::{parse_loopback_http_url, post_mcp_loopback_request};
 
 pub const MCP_BRIDGE_URL_ENV: &str = "NMD_MCP_URL";
 pub const MCP_BRIDGE_TOKEN_ENV: &str = "NMD_MCP_TOKEN";

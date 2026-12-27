@@ -21,13 +21,13 @@ use nmd_ui::{
     h_stack, shrink0_text, text_el, ui_font_display_name, v_flex,
 };
 
-use super::super::ShellOverlayState;
-use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     PrefsBinder, SETTINGS_SELECT_PRIORITY, ValidatedInputSlot, observe_settings_section,
     settings_group, steppable_input_box,
 };
-use crate::app_state::AppState;
 
 pub(super) enum TypographySectionEvent {
     FontSelectOpened,

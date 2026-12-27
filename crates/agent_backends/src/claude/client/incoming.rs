@@ -24,10 +24,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::control::{
+use crate::claude::client::control::{
     handle_control_cancel_request, handle_control_response, handle_incoming_control_request,
 };
-use super::{ClaudeClientCore, spawn_refresh_context_composition};
+use crate::claude::client::{ClaudeClientCore, spawn_refresh_context_composition};
 use crate::claude::normalize::{
     build_claude_config_options, classify_claude_tool_kind, extract_claude_compact_post_tokens,
     extract_claude_context_window, extract_claude_plan_steps, extract_claude_tool_input_text,

@@ -8,9 +8,9 @@ use nmd_protocol::chat::{
     BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
 };
 
-use super::BackgroundTaskSlot;
-use super::domain_events::SessionDomainEvent;
-use super::supervisor::SessionSupervisor;
+use crate::active_chat::BackgroundTaskSlot;
+use crate::active_chat::domain_events::SessionDomainEvent;
+use crate::active_chat::supervisor::SessionSupervisor;
 use crate::agent_client::ArtifactUpsertData;
 
 pub(super) fn scan_transcript_indices(

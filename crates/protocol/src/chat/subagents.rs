@@ -7,7 +7,7 @@ use nmd_base::utils::default_true;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::view::{ChatPatch, ChatSnapshot};
+use crate::chat::view::{ChatPatch, ChatSnapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]

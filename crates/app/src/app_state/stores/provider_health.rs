@@ -6,8 +6,8 @@ use gpui::Context;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderStatusSnapshot;
 
-use super::super::ProviderModelNotice;
-use super::{SnapshotSlot, VisibilityNotifier};
+use crate::app_state::ProviderModelNotice;
+use crate::app_state::stores::{SnapshotSlot, VisibilityNotifier};
 
 fn normalize_notice(notice: Option<ProviderModelNotice>) -> Option<ProviderModelNotice> {
     let trim = |msg: String| {

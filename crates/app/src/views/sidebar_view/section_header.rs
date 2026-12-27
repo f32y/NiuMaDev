@@ -14,8 +14,8 @@ use nmd_ui::{
     ActiveTheme, IconButton, IconName, UiSize, center_box, render_rotating_chevron, tooltip_text,
 };
 
-use super::super::ShellOverlayState;
-use super::super::settings_helpers::observe_theme_locale;
+use crate::views::ShellOverlayState;
+use crate::views::settings_helpers::observe_theme_locale;
 
 /// Critically damped spring curve for the Workspaces header `+` button hover fade-in/fade-out.
 const WORKSPACES_ADD_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);

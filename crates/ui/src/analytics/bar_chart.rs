@@ -3,8 +3,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::tooltip::StructuredTooltipData;
-use super::{analytics_card_header, compute_stacked_bar_heights};
+use crate::analytics::tooltip::StructuredTooltipData;
+use crate::analytics::{analytics_card_header, compute_stacked_bar_heights};
 use crate::card::Card;
 use crate::styled_ext::{StyledExt, text_el, v_flex};
 use crate::theme::ActiveTheme;

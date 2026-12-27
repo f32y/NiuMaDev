@@ -6,7 +6,7 @@ use nmd_protocol::bot::{
 };
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::clamp_usize_limit;
+use crate::database::bots::clamp_usize_limit;
 use crate::database::query_helpers::{
     RowCursor, apply_opt, exec_cached, exec_changed, query_all, query_opt,
 };

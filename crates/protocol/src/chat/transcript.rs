@@ -13,16 +13,16 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::background_tasks::{
+use crate::chat::background_tasks::{
     BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
 };
-use super::html_render::extract_html_render_ref_from_tool_output;
-use super::interactions::{
-    AsyncQuestionAttachment, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestType,
+use crate::chat::html_render::extract_html_render_ref_from_tool_output;
+use crate::chat::interactions::{
+    AsyncQuestionAnswer, AsyncQuestionAttachment, McpToolTarget, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, QuestionAnswerRequestType, QuestionField,
 };
-use super::session::PlanStep;
-use super::subagents::SubagentSummary;
+use crate::chat::session::PlanStep;
+use crate::chat::subagents::SubagentSummary;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -297,7 +297,7 @@ pub struct UserMessageItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<FileReference>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub async_question_replies: Option<Vec<super::interactions::AsyncQuestionAnswer>>,
+    pub async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
     pub created_at_ms: u64,
 }
 
@@ -357,7 +357,7 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_image_paths: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_target: Option<super::interactions::McpToolTarget>,
+    pub mcp_target: Option<McpToolTarget>,
     #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
     pub is_internal_progress: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,7 +738,7 @@ impl TranscriptItem {
                 let replies = item.async_question_replies.as_ref().map_or(0, |list| {
                     list.iter()
                         .map(|r| {
-                            size_of::<super::interactions::AsyncQuestionAnswer>()
+                            size_of::<AsyncQuestionAnswer>()
                                 + r.source_message_id.capacity()
                                 + r.question.capacity()
                                 + r.answer.capacity()
@@ -759,9 +759,7 @@ impl TranscriptItem {
                         + aq.questions
                             .iter()
                             .map(|q| {
-                                size_of::<super::interactions::QuestionField>()
-                                    + q.id.capacity()
-                                    + q.prompt.capacity()
+                                size_of::<QuestionField>() + q.id.capacity() + q.prompt.capacity()
                             })
                             .sum::<usize>()
                 });

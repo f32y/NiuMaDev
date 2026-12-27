@@ -8,9 +8,9 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{HarnessType, ProviderApiProtocol};
 use nmd_storage::provider::ProviderConfig;
 
-use super::Harness;
-use super::descriptor::InstructionShimFile;
 use crate::agent_client::ClientIdentity;
+use crate::harness::Harness;
+use crate::harness::descriptor::InstructionShimFile;
 
 /// Harness-resolved authentication recovery metadata ready to format into a UI card model.
 #[derive(Clone, Debug, PartialEq, Eq)]

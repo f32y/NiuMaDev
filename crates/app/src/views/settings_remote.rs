@@ -26,14 +26,14 @@ use nmd_ui::{
 };
 use qrcode::{Color, QrCode};
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_runtime::now_ms;
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, PrefsBinder, copy_to_clipboard_toast, masked_text_input,
     observe_settings_section, rounded_text_input, settings_group, spawn_active_interval_poll,
 };
-use crate::app_runtime::now_ms;
-use crate::app_state::AppState;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 

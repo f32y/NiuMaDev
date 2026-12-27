@@ -14,16 +14,16 @@ use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::client::DshClient;
-use super::config::DshConfigOps;
-use super::descriptor::{DSH_DESCRIPTOR, DSH_TEMPLATES, dsh_capabilities};
-use super::normalize::{
+use crate::dsh::client::DshClient;
+use crate::dsh::config::DshConfigOps;
+use crate::dsh::descriptor::{DSH_DESCRIPTOR, DSH_TEMPLATES, dsh_capabilities};
+use crate::dsh::normalize::{
     DshCustomEndpointPatch, build_dsh_custom_endpoint_patch,
     compute_dsh_custom_endpoint_fingerprint, compute_dsh_mcp_fingerprint,
     dsh_catalog_to_discovered,
 };
-use super::pool::{DshPoolKey, DshProcessPool, DshServerConnector, ProcessDshConnector};
-use super::probe::DshProbe;
+use crate::dsh::pool::{DshPoolKey, DshProcessPool, DshServerConnector, ProcessDshConnector};
+use crate::dsh::probe::DshProbe;
 use crate::shared::probe_helpers::MODEL_DISCOVERY_TIMEOUT;
 
 pub(crate) struct DshHarness {

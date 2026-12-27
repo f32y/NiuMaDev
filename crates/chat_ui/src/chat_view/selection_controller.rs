@@ -12,7 +12,7 @@ use gpui::{
 use nmd_base::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
 use nmd_ui::is_primary_modifier;
 
-use super::{
+use crate::chat_view::{
     AUTO_SCROLL_EDGE_PX, AUTO_SCROLL_STEP_PX, CachedSelectionMeta, ChatView, ChatViewEvent,
     DRAG_SELECTION_THRESHOLD_PX, TranscriptPopupMenu, menu_dismiss_emit,
 };

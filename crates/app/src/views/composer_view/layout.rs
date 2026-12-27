@@ -15,8 +15,8 @@ use nmd_storage::preferences::SendShortcut;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
-use super::{ActiveDropdown, ComposerSessionState};
 use crate::shortcuts::send_shortcut_label;
+use crate::views::composer_view::{ActiveDropdown, ComposerSessionState};
 
 pub(crate) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
     match shortcut {

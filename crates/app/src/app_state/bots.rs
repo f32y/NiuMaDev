@@ -10,10 +10,10 @@ use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_protocol::bot::{BotCatalogSnapshot, BotSummary};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 
-use super::models::ChatSummary;
-use super::right_panel::AuxTabId;
-use super::stores::spawn_watch_loop;
-use super::{
+use crate::app_state::models::ChatSummary;
+use crate::app_state::right_panel::AuxTabId;
+use crate::app_state::stores::spawn_watch_loop;
+use crate::app_state::{
     ActiveTarget, AppState, ChatTeardown, PersistLayout, StateChange, UnreadClear, bump,
     extend_unique,
 };

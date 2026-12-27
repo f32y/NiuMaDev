@@ -11,7 +11,7 @@ use nmd_storage::Database;
 use tokio::sync::oneshot;
 use tokio::time::{Sleep, sleep};
 
-use super::supervisor::{InternalEvent, SessionSupervisor};
+use crate::active_chat::supervisor::{InternalEvent, SessionSupervisor};
 use crate::external_sessions::jsonl::{FileWatermark, read_file_watermark};
 use crate::external_sessions::{
     EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,

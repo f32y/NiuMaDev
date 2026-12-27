@@ -5,8 +5,8 @@ use rusqlite::{Result as SqliteResult, Row, params};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::query_helpers::{RowCursor, exec_cached, exec_changed, query_all};
-use super::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
+use crate::database::query_helpers::{RowCursor, exec_cached, exec_changed, query_all};
+use crate::database::{DbRead, DbWrite, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,

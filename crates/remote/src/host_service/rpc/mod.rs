@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
+use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
 /// Per-connection subscription handles and in-flight binary upload metadata.

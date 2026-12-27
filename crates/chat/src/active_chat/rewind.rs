@@ -14,10 +14,12 @@ use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::records::TranscriptPage;
 use tokio::sync::oneshot;
 
-use super::background_tasks::latest_plan_artifact_from_items;
-use super::external_sync::{read_external_disk_watermark, stamp_external_import_watermark};
-use super::supervisor::{InternalEvent, PendingRewindCmd, SessionSupervisor};
-use super::{MAX_HYDRATED_TRANSCRIPT_ITEMS, RewindChatOutcome};
+use crate::active_chat::background_tasks::latest_plan_artifact_from_items;
+use crate::active_chat::external_sync::{
+    read_external_disk_watermark, stamp_external_import_watermark,
+};
+use crate::active_chat::supervisor::{InternalEvent, PendingRewindCmd, SessionSupervisor};
+use crate::active_chat::{MAX_HYDRATED_TRANSCRIPT_ITEMS, RewindChatOutcome};
 use crate::agent_client::{RewindChatOutcome as ClientRewindOutcome, RewindChatRequest};
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;

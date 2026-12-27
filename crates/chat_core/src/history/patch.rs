@@ -1,7 +1,7 @@
 use nmd_base::id::TranscriptItemId;
 use nmd_protocol::chat::{ChatPatch, TranscriptItem, ViewOp, ViewSlotPatch};
 
-use super::window::TranscriptWindow;
+use crate::history::window::TranscriptWindow;
 
 /// Identifies which [`nmd_protocol::chat::ViewSlots`] field changed in a [`WindowPatchDelta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

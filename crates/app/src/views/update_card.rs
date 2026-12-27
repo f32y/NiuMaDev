@@ -11,11 +11,11 @@ use nmd_ui::{
     UiSize, h_stack, text_el,
 };
 
-use super::update_presenter::{
-    UpdateSnapshotView, UpdateSurface, render_download_progress, render_update_button,
-};
 use crate::app_state::AppState;
 use crate::update::{AppUpdateStatus, UpdaterController};
+use crate::views::update_presenter::{
+    UpdateSnapshotView, UpdateSurface, render_download_progress, render_update_button,
+};
 
 /// Renders the floating update card when `updater.should_show_floating_card()` is true.
 pub(crate) fn render_update_notification_card(

@@ -27,18 +27,18 @@ use nmd_terminal_ui::{
 };
 use nmd_ui::{ActiveTheme, Button, IconName, PaneSlot, StatusPlaceholderCard, UiTone};
 
-use super::super::TerminalControlCommand;
-use super::super::app_actions::{AppActions, emit_err_toast, open_target};
-use super::super::settings_helpers::OverlayToastExt;
-use super::super::terminal_panes::{
+use crate::app_state::{AppState, TerminalRuntimeState, TerminalSummary, terminal_display_title};
+use crate::views::TerminalControlCommand;
+use crate::views::app_actions::{AppActions, emit_err_toast, open_target};
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::terminal_panes::{
     ASK_AGENT_BLOCK_ACTION_ID, TerminalDrawerAction, build_terminal_action_labels,
     build_terminal_config, build_terminal_drawer_labels, build_terminal_header_state,
     build_terminal_theme,
 };
-use super::WorkspaceView;
-use super::chat_session_host::focus_handle_deferred;
-use super::empty_states::HibernatedCardSpec;
-use crate::app_state::{AppState, TerminalRuntimeState, TerminalSummary, terminal_display_title};
+use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::chat_session_host::focus_handle_deferred;
+use crate::views::workspace_view::empty_states::HibernatedCardSpec;
 
 pub(super) struct HostedTerminal {
     pub(super) pane: Entity<TerminalPane>,

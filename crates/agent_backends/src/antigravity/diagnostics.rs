@@ -7,7 +7,7 @@ use nmd_agent_core::harness::HarnessDiagnostics;
 use nmd_base::path::normalize_local_path;
 use nmd_protocol::chat::BackgroundTask;
 
-use super::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
+use crate::antigravity::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 pub(crate) struct AntigravityDiagnostics;
 

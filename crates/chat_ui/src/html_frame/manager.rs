@@ -37,15 +37,21 @@ use rustc_hash::FxHashMap;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::backend::{
-    HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
-    PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
-    WebViewCreateParams,
-};
 use crate::cache_util::{
     BoundedLru, FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex,
 };
 use crate::chat_view::{ChatView, ChatViewEvent};
+use crate::html_frame::backend::{
+    HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
+    PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
+    WebViewCreateParams,
+};
+#[cfg(target_os = "macos")]
+use crate::html_frame::macos::MacWebViewBackend;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use crate::html_frame::unsupported::UnsupportedWebViewBackend;
+#[cfg(target_os = "windows")]
+use crate::html_frame::windows::WindowsWebViewBackend;
 use crate::image_cache::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef};
 
 /// Default idle grace window after the last active HTML preview closes before tearing down the
@@ -68,13 +74,13 @@ const DEFAULT_MONO_FALLBACK: &str =
     r#""SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace"#;
 
 #[cfg(target_os = "macos")]
-pub(crate) type ActiveWebViewBackend = super::macos::MacWebViewBackend;
+pub(crate) type ActiveWebViewBackend = MacWebViewBackend;
 
 #[cfg(target_os = "windows")]
-pub(crate) type ActiveWebViewBackend = super::windows::WindowsWebViewBackend;
+pub(crate) type ActiveWebViewBackend = WindowsWebViewBackend;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) type ActiveWebViewBackend = super::unsupported::UnsupportedWebViewBackend;
+pub(crate) type ActiveWebViewBackend = UnsupportedWebViewBackend;
 
 type GlobalWebViewBackend = SwitchableWebViewBackend;
 

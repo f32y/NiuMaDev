@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 
-use super::backend::{
+use crate::html_frame::backend::{
     PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend, PlatformWebViewInstance,
     PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
 };

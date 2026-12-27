@@ -9,12 +9,12 @@ use gpui::SharedString;
 use nmd_base::path::starts_with_ignore_ascii_case;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::{
+use crate::cache_util::ContentDigest;
+use crate::markdown::{
     FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineMathSpan, InlineSpanType, InlineStyleRun,
     ListItemBlock, MarkdownBlock, MarkdownInlineScanner, StyledSpans, TableAlignment,
     is_cjk_closing_punct,
 };
-use crate::cache_util::ContentDigest;
 
 pub(super) const TABLE_COL_MIN_WIDTH: f32 = 44.0;
 const TABLE_COL_MAX_WIDTH: f32 = 220.0;

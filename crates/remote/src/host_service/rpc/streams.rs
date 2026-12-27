@@ -6,7 +6,7 @@ use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_remote_core::protocol::{RemoteError, RemoteErrorCode};
 use serde_json::Value;
 
-use super::{RpcSessionState, chat_err, to_json_value};
+use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::{spawn_bgtask_poller, spawn_subagent_forwarder};
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
 use crate::ws_channel::EncryptedChannel;

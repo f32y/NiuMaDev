@@ -7,8 +7,8 @@ use nmd_base::path::{
 };
 use nmd_base::url::{has_non_drive_uri_scheme, is_allowed_external_url};
 
-use super::prompt_submission::PromptSurface;
-use super::{ToastMessage, ToastSpec, ToastToneSpec};
+use crate::actions::prompt_submission::PromptSurface;
+use crate::actions::{ToastMessage, ToastSpec, ToastToneSpec};
 
 /// UI surface originating a transcript, prompt-card, or feed interaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

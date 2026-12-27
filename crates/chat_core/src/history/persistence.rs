@@ -3,7 +3,7 @@ use std::mem;
 
 use nmd_protocol::chat::TranscriptItem;
 
-use super::window::{InitialTranscriptWindow, TranscriptWindow};
+use crate::history::window::{InitialTranscriptWindow, TranscriptWindow};
 
 /// Minimal persistence action derived from dirty [`TranscriptWindow`] mutations.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -14,11 +14,11 @@ use nmd_ui::{
     OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, h_stack, text_el, v_stack,
 };
 
-use super::app_actions::{AppActions, confirm_kind_copy, map_confirm_tone};
-use super::overlay_host_view::ShellOverlayHostView;
-use super::shell_overlays::{ConfirmTarget, ShellOverlayState};
-use super::workspace_view::WorkspaceView;
 use crate::app_state::AppState;
+use crate::views::app_actions::{AppActions, confirm_kind_copy, map_confirm_tone};
+use crate::views::overlay_host_view::ShellOverlayHostView;
+use crate::views::shell_overlays::{ConfirmTarget, ShellOverlayState};
+use crate::views::workspace_view::WorkspaceView;
 
 type ConfirmCallback = Box<dyn Fn(&mut Window, &mut App)>;
 

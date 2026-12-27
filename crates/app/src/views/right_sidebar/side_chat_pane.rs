@@ -30,29 +30,29 @@ use nmd_ui::{
     h_between_gap, h_flex, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
-use super::super::ShellOverlayState;
-use super::super::app_actions::{
+use crate::app_state::{AppState, SideChatEntry};
+use crate::shortcuts::{
+    ACTION_CHAT_FIND, FindInChat, is_escape_bound_to_stop_generation, tooltip_for_action,
+};
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::{
     PendingTrustCheck, PreparedPromptSubmit, PromptPayload, cancel_turn, copy_text_with_toast,
     dispatch_prompt_response, emit_ok_toast, execute_artifact_proceed,
     handle_common_chat_view_event, handle_invalid_url, iter_prompt_batch, prepare_prompt_submit,
     push_optimistic_user_message, reopen_async_question, submit_prompt_to_runtime,
 };
-use super::super::chat_draft::{ChatDraftController, insert_quote_into_input};
-use super::super::chat_stream::{
+use crate::views::chat_draft::{ChatDraftController, insert_quote_into_input};
+use crate::views::chat_stream::{
     ChatStreamAttachment, StreamAttachmentEvent, spawn_bound_chat_view,
     spawn_load_older_history_page, spawn_prompt_cards_panel,
 };
-use super::super::composer_view::map_submit_shortcut;
-use super::super::workspace_view::chat_session_host::{
+use crate::views::composer_view::map_submit_shortcut;
+use crate::views::workspace_view::chat_session_host::{
     PromptResponsePayload, WindowRuntimeMirror, clear_panel_prompt_submitting,
     focus_handle_deferred, load_background_task_output_for_view, require_chat_provider,
     rollback_optimistic_message, starting_provider_status_label, sync_prompt_cards_from_slots,
 };
-use super::super::workspace_view::trust_modal_host::PendingTrustApproval;
-use crate::app_state::{AppState, SideChatEntry};
-use crate::shortcuts::{
-    ACTION_CHAT_FIND, FindInChat, is_escape_bound_to_stop_generation, tooltip_for_action,
-};
+use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
 
 #[derive(Clone)]
 pub(crate) enum SideChatPaneEvent {

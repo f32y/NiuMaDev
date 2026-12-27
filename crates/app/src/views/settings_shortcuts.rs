@@ -15,17 +15,17 @@ use nmd_ui::{
     text_el, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
-    IndexedFilterCache, PrefsBinder, enum_segmented_control, observe_section_revisions_with_locale,
-    search_text_input, send_shortcut_row, tokens_match_any,
-};
 use crate::app_state::AppState;
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, SHORTCUT_SPECS, ShortcutCategory,
     find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
     resolve_shortcut_for_os, set_global_shortcuts_paused,
+};
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
+    IndexedFilterCache, PrefsBinder, enum_segmented_control, observe_section_revisions_with_locale,
+    search_text_input, send_shortcut_row, tokens_match_any,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -24,6 +24,8 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::{Map, Value};
 
+use crate::usage::service::ResolvedTokenUsageContext;
+
 pub const CCUSAGE_PACKAGE_SPEC: &str = "ccusage@latest";
 pub const CCUSAGE_OFFLINE_PACKAGE_SPEC: &str = "ccusage";
 pub const CCUSAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
@@ -674,13 +676,13 @@ fn unavailable_npx_snapshot(
 
 /// Probes local token usage via `npx ccusage@latest`, falling back once to offline npx cache on failure.
 pub async fn probe_ccusage_token_usage(
-    context: super::service::ResolvedTokenUsageContext,
+    context: ResolvedTokenUsageContext,
     now_ms: u64,
     range_days: u32,
     include_sessions: bool,
     timeout_duration: Duration,
 ) -> Result<TokenUsageSnapshot, ChatError> {
-    let super::service::ResolvedTokenUsageContext {
+    let ResolvedTokenUsageContext {
         mut env,
         extra_silent_env,
         cwd,

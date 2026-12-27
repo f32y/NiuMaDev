@@ -13,7 +13,7 @@ use rusqlite::InterruptHandle;
 use tokio::sync::oneshot;
 use tracing::{error, warn};
 
-use super::{DbRead, DbWrite, SqliteConn};
+use crate::database::{DbRead, DbWrite, SqliteConn};
 use crate::error::{DatabaseErrorType, StorageError};
 use crate::records::{
     EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse, TranscriptPage,

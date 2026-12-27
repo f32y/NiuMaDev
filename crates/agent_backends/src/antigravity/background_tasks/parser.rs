@@ -7,7 +7,7 @@ use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::chat::{BackgroundTaskStatus, ToolCallStatus};
 use serde_json::{Map, Value};
 
-use super::MAX_ANNOUNCEMENT_LINES;
+use crate::antigravity::background_tasks::MAX_ANNOUNCEMENT_LINES;
 
 const MAX_SETTLEMENT_PREVIEW_CHARS: usize = 4096;
 

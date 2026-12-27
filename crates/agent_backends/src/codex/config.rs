@@ -17,8 +17,8 @@ use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use serde_json::{Value, json};
 
-use super::descriptor::{CODEX_DESCRIPTOR, codex_capabilities};
-use super::normalize::{
+use crate::codex::descriptor::{CODEX_DESCRIPTOR, codex_capabilities};
+use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
 };
 

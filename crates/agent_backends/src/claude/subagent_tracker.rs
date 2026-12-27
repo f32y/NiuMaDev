@@ -15,7 +15,7 @@ use nmd_platform::path::{resolve_home_dir as default_home_dir, resolve_home_dir_
 use nmd_protocol::chat::SubagentStatus;
 use serde_json::{Map, Value};
 
-use super::session_log::{
+use crate::claude::session_log::{
     ClaudeDecodeState, ClaudeLogMode, decode_claude_record, extract_usage_total_tokens,
     normalize_claude_model_name,
 };

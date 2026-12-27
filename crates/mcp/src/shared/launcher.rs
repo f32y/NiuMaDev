@@ -21,13 +21,13 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tracing::info;
 
-use super::gateway::SharedMcpHttpGateway;
-use super::stdio_proxy::{StdioMcpUpstream, append_stderr, format_stderr_tail};
-use super::{
-    ActorInternalEvent, HostedHttpInstance, RunningBackend, SharedMcpState, StartedInstance,
-};
 use crate::http_rpc::generate_bearer_token;
 use crate::probe::{PORT_PLACEHOLDER, resolve_mcp_launch_env, uses_managed_port};
+use crate::shared::gateway::SharedMcpHttpGateway;
+use crate::shared::stdio_proxy::{StdioMcpUpstream, append_stderr, format_stderr_tail};
+use crate::shared::{
+    ActorInternalEvent, HostedHttpInstance, RunningBackend, SharedMcpState, StartedInstance,
+};
 
 const DEFAULT_HOSTED_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const EXTERNAL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);

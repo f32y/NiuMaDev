@@ -18,11 +18,13 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::helpers::{note_box, push_provider_error_async, quick_add_env_presets};
-use super::{ProvidersSettingsPanel, ProvidersSubmodal};
 use crate::views::settings_helpers::{
     SETTINGS_SELECT_PRIORITY, rounded_text_input, section_block, settings_textarea,
 };
+use crate::views::settings_providers::helpers::{
+    note_box, push_provider_error_async, quick_add_env_presets,
+};
+use crate::views::settings_providers::{ProvidersSettingsPanel, ProvidersSubmodal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EnvEditorTarget {

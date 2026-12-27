@@ -10,9 +10,9 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{HarnessType, ProviderStatus, ProviderStatusSnapshot};
 use nmd_storage::provider::ProviderConfig;
 
-use super::config::{DshConfigOps, DshResolveError, resolve_dsh_command_launch};
-use super::descriptor::dsh_capabilities;
-use super::normalize::extract_pinned_dsh_package_version;
+use crate::dsh::config::{DshConfigOps, DshResolveError, resolve_dsh_command_launch};
+use crate::dsh::descriptor::dsh_capabilities;
+use crate::dsh::normalize::extract_pinned_dsh_package_version;
 use crate::shared::probe_helpers::{
     MAX_CONCURRENT_ONBOARDING_PROBES, build_provider_probe_env, probe_resolved_cli_version,
 };

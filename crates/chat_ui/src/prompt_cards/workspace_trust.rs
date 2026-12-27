@@ -15,7 +15,9 @@ use nmd_ui::{
     text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
-use super::{CopyCommandFn, TrustApproveFn, TrustSelectFileFn, WindowActionFn, debug_wrap};
+use crate::prompt_cards::{
+    CopyCommandFn, TrustApproveFn, TrustSelectFileFn, WindowActionFn, debug_wrap,
+};
 
 pub struct TrustModalHandlers {
     pub on_select_file: TrustSelectFileFn,

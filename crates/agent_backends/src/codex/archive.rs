@@ -21,9 +21,9 @@ use nmd_storage::provider::ProviderConfig;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::config::{CodexConfigOps, decode_codex_async_question_replies};
-use super::descriptor::CODEX_DESCRIPTOR;
-use super::session_log::{codex_line_may_match_summary, decode_codex_record};
+use crate::codex::config::{CodexConfigOps, decode_codex_async_question_replies};
+use crate::codex::descriptor::CODEX_DESCRIPTOR;
+use crate::codex::session_log::{codex_line_may_match_summary, decode_codex_record};
 use crate::shared::archive_helpers::{
     ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
     resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,

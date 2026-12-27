@@ -8,7 +8,7 @@ use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::DiscoveredProviderModel;
 use serde_json::{Value, json};
 
-use super::CODEX_FULL_ACCESS_UI_MODE;
+use crate::codex::normalize::CODEX_FULL_ACCESS_UI_MODE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodexModePreset {

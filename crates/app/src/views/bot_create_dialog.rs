@@ -16,11 +16,11 @@ use nmd_ui::{
     dismiss_active_select, h_stack, v_stack,
 };
 
-use super::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
-use super::settings_helpers::OverlayToastExt;
-use super::shell_overlays::ShellOverlayState;
-use super::workspace_view::chat_session_host::resolve_chat_provider;
 use crate::app_state::AppState;
+use crate::views::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::ShellOverlayState;
+use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
 
 pub(crate) struct BotFormDialog {
     store: Entity<AppState>,

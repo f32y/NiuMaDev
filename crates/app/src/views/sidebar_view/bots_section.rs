@@ -20,10 +20,10 @@ use nmd_ui::{
     text_el, tooltip_text, v_flex, v_stack,
 };
 
-use super::super::ShellOverlayState;
-use super::super::app_actions::{AppActions, open_bot_home_dir};
-use super::super::settings_helpers::observe_active_theme_locale;
 use crate::app_state::{ActiveSurface, AppState, display_chat_title};
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::{AppActions, open_bot_home_dir};
+use crate::views::settings_helpers::observe_active_theme_locale;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BotChatRowModel {

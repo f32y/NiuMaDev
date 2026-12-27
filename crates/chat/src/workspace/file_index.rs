@@ -16,8 +16,8 @@ use nmd_storage::records::WorkspaceConfig;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use super::build_additional_dir_labels;
-use super::singleflight_cache::SingleflightLruCache;
+use crate::workspace::build_additional_dir_labels;
+use crate::workspace::singleflight_cache::SingleflightLruCache;
 
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAX_CACHED_WORKSPACES: usize = 8;

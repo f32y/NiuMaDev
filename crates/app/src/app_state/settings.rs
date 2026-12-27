@@ -36,9 +36,9 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::theme::{CustomThemeFile, DEFAULT_THEME_ID, builtin_themes};
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult};
 
-use super::theme_locale::contrast_from_preference;
-use super::{AppState, ProviderModelNotice, StateChange, bump};
 use crate::app_runtime::now_ms;
+use crate::app_state::theme_locale::contrast_from_preference;
+use crate::app_state::{AppState, ProviderModelNotice, StateChange, bump};
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
 fn trim_non_empty(values: Vec<String>) -> Vec<String> {

@@ -34,8 +34,8 @@ use nmd_storage::records::{
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use uuid::Uuid;
 
-use super::paths::{ExternalScanRootsOverride, is_path_in_workspace};
-use super::sync::inspect_chat_external_sync;
+use crate::external_sessions::paths::{ExternalScanRootsOverride, is_path_in_workspace};
+use crate::external_sessions::sync::inspect_chat_external_sync;
 
 pub const DEFAULT_MAX_FILES_PER_SOURCE: usize = 200;
 pub const DEFAULT_PREVIEW_MAX_MESSAGES: usize = 40;

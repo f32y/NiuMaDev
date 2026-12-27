@@ -18,7 +18,7 @@ use nmd_protocol::trust::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 
-use super::{AppRuntime, now_ms};
+use crate::app_runtime::{AppRuntime, now_ms};
 
 impl AppRuntime {
     pub fn should_prepare_workspace_trust(

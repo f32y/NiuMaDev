@@ -10,7 +10,7 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{UrlDecision, UrlPrompt};
 use nmd_ui::{ActiveTheme, Button, Disableable, IconName, StyledExt, UiSize, blend_hsla};
 
-use super::{
+use crate::prompt_cards::{
     PromptSubagentContext, UrlRespondFn, debug_wrap, prompt_card_box, prompt_code_box,
     prompt_footer_row, render_dismissible_prompt_header, render_subagent_pill,
 };

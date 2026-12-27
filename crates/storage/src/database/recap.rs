@@ -16,11 +16,11 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::{Connection, Result as SqliteResult, Row, ToSql, params};
 
-use super::query_helpers::{
+use crate::database::query_helpers::{
     BackfillCursor, RowCursor, exec_cached, query_all, query_opt, query_opt_scalar,
     query_row_cached, query_scalar, run_transcript_rowid_backfill,
 };
-use super::{Database, DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
+use crate::database::{Database, DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::migrations::RECAP_STATS_BACKFILL_STATE_KEY;
 use crate::recap_extract::{

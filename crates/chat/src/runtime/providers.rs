@@ -21,7 +21,6 @@ use nmd_storage::{CoalesceKey, DbWrite, StorageError};
 use parking_lot::Mutex;
 use tracing::warn;
 
-use super::{ChatRuntime, CommitMode, WriteCommit};
 use crate::error::ChatError;
 use crate::host_events::{HostEvent, HostEventBus};
 use crate::model_discovery::{
@@ -34,6 +33,7 @@ use crate::provider_ops::{
     verify_provider_draft as run_verify_provider_draft, verify_provider_draft_with_base_env,
 };
 use crate::quota::{ProviderQuotaService, is_subscription_quota_provider_in_registry};
+use crate::runtime::{ChatRuntime, CommitMode, WriteCommit};
 use crate::time::now_ms;
 
 type LoadedProviderContext = (

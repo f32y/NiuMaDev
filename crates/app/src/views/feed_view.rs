@@ -24,16 +24,16 @@ use nmd_ui::{
     h_stack, text_el, v_stack,
 };
 
-use super::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
-use super::settings_helpers::observe_theme_locale;
-use super::workspace_view::chat_session_host::PromptResponsePayload;
-use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_runtime::now_ms;
 use crate::app_state::{
     ActiveSurface, AppState, ChatSummary, display_chat_title, format_relative_time,
     next_relative_time_refresh_delay_ms,
 };
 use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
+use crate::views::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
+use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::workspace_view::chat_session_host::PromptResponsePayload;
+use crate::views::{INSET_MARGIN, ShellOverlayState};
 
 struct PendingDoneEntry {
     started_at: Instant,

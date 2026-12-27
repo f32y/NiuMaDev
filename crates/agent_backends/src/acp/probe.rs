@@ -14,9 +14,9 @@ use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::{HarnessType, ProviderStatus, ProviderStatusSnapshot};
 use nmd_storage::provider::ProviderConfig;
 
-use super::config::AcpConfigOps;
-use super::descriptor::acp_capabilities;
-use super::presets::{ACP_TEMPLATES, find_acp_template};
+use crate::acp::config::AcpConfigOps;
+use crate::acp::descriptor::acp_capabilities;
+use crate::acp::presets::{ACP_TEMPLATES, find_acp_template};
 use crate::shared::probe_helpers::{
     MAX_CONCURRENT_ONBOARDING_PROBES, probe_resolved_cli_version, verify_standard_cli_provider,
 };

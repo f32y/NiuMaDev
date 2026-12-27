@@ -23,7 +23,7 @@ use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 use nmd_storage::utils::sha256_hex;
 use tracing::warn;
 
-use super::build_additional_dir_labels;
+use crate::workspace::build_additional_dir_labels;
 
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
 pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;

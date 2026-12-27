@@ -29,13 +29,13 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     OverlayToastExt, PrefsBinder, icon_choice_chip, observe_settings_section, patch_terminal_prefs,
     pick_path_into_input, rounded_text_input, settings_group, value_select,
 };
-use crate::app_state::AppState;
 
 const ALL_PROFILE_ICONS: &[TerminalProfileIcon] = &[
     TerminalProfileIcon::Terminal,

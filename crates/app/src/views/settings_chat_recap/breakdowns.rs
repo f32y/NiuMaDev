@@ -18,8 +18,8 @@ use nmd_ui::{
     v_stack,
 };
 
-use super::helpers::tool_type_label;
 use crate::app_state::display_chat_title;
+use crate::views::settings_chat_recap::helpers::tool_type_label;
 
 const INITIAL_VISIBLE_SESSIONS: usize = 8;
 

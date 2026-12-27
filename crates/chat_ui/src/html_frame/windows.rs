@@ -67,12 +67,12 @@ use windows_062::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core_062::{HSTRING, IUnknown, Interface, PCWSTR, PWSTR, w};
 
-use super::backend::{
+use crate::cache_util::rgba_bytes;
+use crate::html_frame::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
     PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
     WebViewCreateParams, resolve_html_scheme_response,
 };
-use crate::cache_util::rgba_bytes;
 
 const WEBVIEW2_MISSING_MESSAGE: &str =
     "Microsoft Edge WebView2 Runtime is not installed on this Windows system.";

@@ -20,15 +20,19 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{ActiveTheme, AnimatedDisclosureSet, ScrollArea, Theme};
 
-use super::permission::render_permission_card;
-use super::question_card::{QuestionCardHandlers, QuestionDisclosureState, render_question_card};
-use super::question_state::{
-    QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
-};
-use super::url_card::render_url_card;
-use super::{OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext, WindowActionFn};
 use crate::image_cache::ImageByteLoader;
 use crate::parse_markdown_blocks;
+use crate::prompt_cards::permission::render_permission_card;
+use crate::prompt_cards::question_card::{
+    QuestionCardHandlers, QuestionDisclosureState, render_question_card,
+};
+use crate::prompt_cards::question_state::{
+    QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
+};
+use crate::prompt_cards::url_card::render_url_card;
+use crate::prompt_cards::{
+    OTHER_OPTION_SENTINEL, PlanHeightChangeFn, PromptSubagentContext, WindowActionFn,
+};
 
 const COMPOSER_QUESTION_DISCLOSURE_KEY: &str = "composer-question";
 const SUBAGENT_QUESTION_DISCLOSURE_KEY: &str = "subagent-sheet-question";

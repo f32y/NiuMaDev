@@ -5,10 +5,10 @@ use nmd_app_core::{LifecycleRequest, TabCloseScope};
 use nmd_i18n::tr;
 use nmd_ui::OverlayMotion;
 
-use super::super::app_actions::{
+use crate::views::app_actions::{
     AppActions, apply_chat_rename, apply_terminal_rename, apply_workspace_rename,
 };
-use super::{SidebarEvent, SidebarInlineEdit, SidebarView};
+use crate::views::sidebar_view::{SidebarEvent, SidebarInlineEdit, SidebarView};
 
 impl SidebarView {
     pub(super) fn start_inline_rename(

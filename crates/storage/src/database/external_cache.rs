@@ -3,8 +3,8 @@ use nmd_protocol::provider::{HarnessType, ProviderType};
 use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{RowCursor, query_all, query_opt};
-use super::{DbRead, DbWrite, u64_to_i64};
+use crate::database::query_helpers::{RowCursor, query_all, query_opt};
+use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::ExternalChatCacheRecord;
 

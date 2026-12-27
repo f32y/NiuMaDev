@@ -13,7 +13,7 @@ use nmd_base::utils::has_raster_image_extension;
 use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
 use nmd_storage::html_render_store::HTML_RENDER_MAX_ASSEMBLED_BYTES;
 
-use super::html_render::open_contained_regular_file;
+use crate::builtin::html_render::open_contained_regular_file;
 
 const MAX_LOCAL_IMAGES_PER_PAGE: usize = 32;
 

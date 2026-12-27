@@ -9,14 +9,16 @@ use nmd_base::id::{BotId, ChatId};
 use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::chat::ArtifactStatus;
 
-use super::super::ShellOverlayState;
-use super::super::settings_helpers::OverlayToastExt;
-use super::super::workspace_view::chat_session_host::{
-    PromptResponsePayload, reopen_async_question_in_runtime,
-};
-use super::toast_bridge::{emit_err_toast_async, emit_toast, runtime_err_toast_handler};
 use crate::app_state::AppState;
 use crate::utils::local_path_to_native_path_buf;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::toast_bridge::{
+    emit_err_toast_async, emit_toast, runtime_err_toast_handler,
+};
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::workspace_view::chat_session_host::{
+    PromptResponsePayload, reopen_async_question_in_runtime,
+};
 
 /// Handles transcript events shared verbatim by main and side chat hosts.
 /// Returns `true` when `event` was handled.

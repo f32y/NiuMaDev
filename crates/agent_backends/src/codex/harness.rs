@@ -15,13 +15,15 @@ use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use super::archive::CodexArchive;
-use super::client::CodexClient;
-use super::config::CodexConfigOps;
-use super::descriptor::{CODEX_DESCRIPTOR, CODEX_TEMPLATES, codex_capabilities};
-use super::normalize::codex_models_to_discovered;
-use super::pool::{CodexPoolKey, CodexProcessPool, CodexServerConnector, ProcessCodexConnector};
-use super::workspace::CodexWorkspaceIntegration;
+use crate::codex::archive::CodexArchive;
+use crate::codex::client::CodexClient;
+use crate::codex::config::CodexConfigOps;
+use crate::codex::descriptor::{CODEX_DESCRIPTOR, CODEX_TEMPLATES, codex_capabilities};
+use crate::codex::normalize::codex_models_to_discovered;
+use crate::codex::pool::{
+    CodexPoolKey, CodexProcessPool, CodexServerConnector, ProcessCodexConnector,
+};
+use crate::codex::workspace::CodexWorkspaceIntegration;
 use crate::shared::probe_helpers::{MODEL_DISCOVERY_TIMEOUT, NativeCliProbe};
 
 const CODEX_PROBE: NativeCliProbe = NativeCliProbe {

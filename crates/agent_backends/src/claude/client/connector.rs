@@ -17,7 +17,7 @@ use nmd_platform::login_env::LoginShellEnv;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::CLAUDE_FILE_CHECKPOINTING_ENV;
+use crate::claude::client::CLAUDE_FILE_CHECKPOINTING_ENV;
 use crate::claude::config::ClaudeConfigOps;
 use crate::claude::normalize::apply_env_overrides;
 

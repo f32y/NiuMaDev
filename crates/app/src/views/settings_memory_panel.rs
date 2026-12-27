@@ -20,13 +20,6 @@ use nmd_ui::{
     UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
-use super::settings_helpers::{
-    OverlayToastExt, SeqGuard, observe_active_theme_locale, section_header_block,
-    spawn_active_interval_poll,
-};
-use super::workspace_view::WorkspaceView;
 use crate::app_runtime::StorageDiagnosticsSnapshot;
 use crate::app_state::AppState;
 use crate::memory::{format_mib, reclaim_unused_memory};
@@ -34,6 +27,13 @@ use crate::memory_diagnostics::{
     SharedProcessPoolMemory, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus, TabMemoryType,
     capture_main_thread_inputs,
 };
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
+use crate::views::settings_helpers::{
+    OverlayToastExt, SeqGuard, observe_active_theme_locale, section_header_block,
+    spawn_active_interval_poll,
+};
+use crate::views::workspace_view::WorkspaceView;
 
 const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(2);
 

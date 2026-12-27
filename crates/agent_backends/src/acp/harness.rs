@@ -12,12 +12,12 @@ use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 
-use super::config::AcpConfigOps;
-use super::descriptor::{ACP_DESCRIPTOR, acp_capabilities};
-use super::dialect::GenericAcpHook;
-use super::presets::{ACP_TEMPLATES, find_acp_preset_plugin, find_acp_template};
-use super::probe::AcpProbe;
-use super::workspace::AcpWorkspaceIntegration;
+use crate::acp::config::AcpConfigOps;
+use crate::acp::descriptor::{ACP_DESCRIPTOR, acp_capabilities};
+use crate::acp::dialect::GenericAcpHook;
+use crate::acp::presets::{ACP_TEMPLATES, find_acp_preset_plugin, find_acp_template};
+use crate::acp::probe::AcpProbe;
+use crate::acp::workspace::AcpWorkspaceIntegration;
 use crate::shared::acp_transport::spawn_acp_harness_client;
 
 pub(crate) struct AcpHarness {

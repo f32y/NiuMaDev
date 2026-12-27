@@ -15,11 +15,11 @@ use nmd_storage::{Database, StorageError};
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
-use super::ChatHandle;
-use super::background_tasks::upsert_background_task;
-use super::domain_events::SessionDomainEvent;
-use super::inline_images::{persist_inline_images, take_transcript_event_images};
-use super::supervisor::{InternalEvent, SessionCmd, SessionSupervisor};
+use crate::active_chat::ChatHandle;
+use crate::active_chat::background_tasks::upsert_background_task;
+use crate::active_chat::domain_events::SessionDomainEvent;
+use crate::active_chat::inline_images::{persist_inline_images, take_transcript_event_images};
+use crate::active_chat::supervisor::{InternalEvent, SessionCmd, SessionSupervisor};
 use crate::agent_client::{LoadedSubagentHistory, SharedAgentClient, SubagentDelta};
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;

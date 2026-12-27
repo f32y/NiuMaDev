@@ -18,7 +18,6 @@ use nmd_ui::{
     UiSize, UiTone, h_between, h_flex, h_stack, text_el, v_flex, v_stack,
 };
 
-use super::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 use crate::artifact_card::{
     ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
 };
@@ -27,6 +26,7 @@ use crate::background_task_card::{
 };
 use crate::cache_util::PendingAssetQueues;
 use crate::chat_find::FindSegmentKey;
+use crate::chat_view::{ChatView, ChatViewEvent, MessageActionTarget, chat_max_width_px};
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{

@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tracing::warn;
 
-use super::query_helpers::parse_json_logged;
-use super::{DbRead, DbWrite, u64_to_i64};
+use crate::database::query_helpers::parse_json_logged;
+use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::PersistedMcpApprovals;
 use crate::preferences::{AppPreferences, AppPreferencesPatch, create_default_preferences};

@@ -7,7 +7,7 @@ use nmd_agent_core::harness::{HarnessWorkspaceIntegration, TrustWriteOutcome};
 use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
 use serde_json::Value;
 
-use super::paths::resolve_antigravity_roots;
+use crate::antigravity::paths::resolve_antigravity_roots;
 use crate::shared::workspace_helpers::{
     canonicalize_trust_path, mutate_json_trust_config, normalize_comparison_key,
     resolve_agent_home_in_env,

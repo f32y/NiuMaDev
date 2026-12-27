@@ -22,7 +22,9 @@ use nmd_storage::records::WorkspaceConfig;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use super::{AppRuntime, McpVerifyOutcome, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms};
+use crate::app_runtime::{
+    AppRuntime, McpVerifyOutcome, bridge_bg, bridge_tokio, bridge_tokio_err, now_ms,
+};
 
 impl AppRuntime {
     pub fn discover_external_mcp(

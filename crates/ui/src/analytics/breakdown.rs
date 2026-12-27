@@ -6,7 +6,7 @@ use gpui::{
     div, px,
 };
 
-use super::{analytics_card_header, proportion_track};
+use crate::analytics::{analytics_card_header, proportion_track};
 use crate::assets::IconName;
 use crate::card::Card;
 use crate::icon::Icon;

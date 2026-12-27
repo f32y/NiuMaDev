@@ -25,8 +25,8 @@ use nmd_protocol::chat::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::artifacts::extract_artifact_from_tool_call;
-use super::{
+use crate::acp::normalize::artifacts::extract_artifact_from_tool_call;
+use crate::acp::normalize::{
     MAX_TOOL_OUTPUT_CHARS, TRUNCATED_OUTPUT_PREFIX, extract_content_block_text,
     extract_update_steps_input,
 };

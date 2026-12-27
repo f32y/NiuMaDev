@@ -19,17 +19,17 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
-use super::background_tasks::{
+#[cfg(any(test, feature = "test-support"))]
+use crate::acp::dialect::AcpDialect;
+use crate::antigravity::background_tasks::{
     AntigravityBackgroundTaskObserver, read_antigravity_session_notification_texts,
 };
-use super::descriptor::antigravity_capabilities;
-use super::subagent_loader::{
+use crate::antigravity::descriptor::antigravity_capabilities;
+use crate::antigravity::subagent_loader::{
     AntigravitySubagentObserver, discover_antigravity_brain_subagent_ids,
     discover_antigravity_brain_subagents, load_antigravity_subagent_history,
     read_antigravity_cached_session_title, resolve_antigravity_roots,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::acp::dialect::AcpDialect;
 use crate::shared::acp_transport::{AcpDialectHook, AcpHookUpdateOutcome};
 
 const ANTIGRAVITY_TITLE_POLL_DELAYS_MS: &[u64] = &[2_000, 3_000];

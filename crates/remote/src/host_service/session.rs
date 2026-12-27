@@ -21,9 +21,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
-use super::config::sanitize_device_name;
-use super::rpc::RpcSessionState;
-use super::{ConnectedClient, RemoteHostService, now_ms};
+use crate::host_service::config::sanitize_device_name;
+use crate::host_service::rpc::RpcSessionState;
+use crate::host_service::{ConnectedClient, RemoteHostService, now_ms};
 use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
 
 impl RemoteHostService {

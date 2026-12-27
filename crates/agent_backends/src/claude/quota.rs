@@ -32,9 +32,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::client::send_ephemeral_control_request;
-use super::descriptor::CLAUDE_DESCRIPTOR;
-use super::harness::ClaudeHarness;
+use crate::claude::client::send_ephemeral_control_request;
+use crate::claude::descriptor::CLAUDE_DESCRIPTOR;
+use crate::claude::harness::ClaudeHarness;
 use crate::shared::quota_helpers::{
     QuotaSnapshotParts, clamp_used_percent, finalize_quota_snapshot, not_installed_quota_snapshot,
     resolve_quota_command,

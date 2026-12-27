@@ -4,7 +4,7 @@ use nmd_base::id::{BotId, ChatId};
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::clamp_usize_limit;
+use crate::database::bots::clamp_usize_limit;
 use crate::database::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;

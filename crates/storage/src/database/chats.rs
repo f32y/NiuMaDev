@@ -8,12 +8,12 @@ use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use super::query_helpers::{
+use crate::database::query_helpers::{
     RowCursor, UpdateBuilder, exec_cached, exists_cached, query_all, query_collect, query_ids,
     query_opt,
 };
-use super::search::delete_search_docs_for_chat;
-use super::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
+use crate::database::search::delete_search_docs_for_chat;
+use crate::database::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 

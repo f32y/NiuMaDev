@@ -12,7 +12,7 @@ use nmd_agent_core::time::now_ms;
 use nmd_storage::mcp::McpServerScope;
 use serde_json::{Map, Value};
 
-use super::config::ClaudeConfigOps;
+use crate::claude::config::ClaudeConfigOps;
 use crate::shared::workspace_helpers::{
     clean_posix_path, collect_path_forms, discover_mcp_servers_key_file, mutate_json_trust_config,
     resolve_agent_home_in_env,

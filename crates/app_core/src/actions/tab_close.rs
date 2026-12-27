@@ -2,7 +2,7 @@
 
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 
-use super::{ConfirmKind, ConfirmSpec, ConfirmToneSpec};
+use crate::actions::{ConfirmKind, ConfirmSpec, ConfirmToneSpec};
 use crate::shell_models::{
     ChatSummary, TerminalSummary, WorkspaceTabRef, count_closable_workspace_tabs, is_chat_busy,
 };

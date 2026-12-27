@@ -12,10 +12,10 @@ use nmd_ui::{
 };
 use nmd_updater::UpdateDownloadProgress;
 
-use super::app_actions::open_target;
-use super::settings_helpers::format_compact_byte_size;
 use crate::app_state::AppState;
 use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
+use crate::views::app_actions::open_target;
+use crate::views::settings_helpers::format_compact_byte_size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UpdateSurface {

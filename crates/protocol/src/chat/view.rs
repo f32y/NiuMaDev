@@ -8,15 +8,15 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::background_tasks::BackgroundTask;
-use super::interactions::{PermissionPrompt, QuestionPrompt, UrlPrompt};
-use super::session::{
+use crate::chat::background_tasks::BackgroundTask;
+use crate::chat::interactions::{PermissionPrompt, QuestionPrompt, UrlPrompt};
+use crate::chat::session::{
     ChatConfigOption, ChatPhase, ChatSessionStats, ChatTurnMetrics, ContextComposition,
     ContextUsage, PlanStep, PlanStepStatus, QueuePauseReason, QueuedPromptItem, RewindCapabilities,
     SlashCommand, SteeringMode,
 };
-use super::subagents::SubagentSummary;
-use super::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
+use crate::chat::subagents::SubagentSummary;
+use crate::chat::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]

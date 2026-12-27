@@ -28,13 +28,13 @@ use nmd_ui::{
     h_between_gap, h_flex, h_stack, h_wrap, text_el, tooltip_text, v_stack,
 };
 
-use super::{
-    bot_card, bot_card_section, bot_empty_state, bot_labeled_field, bot_new_toggle_button,
-    bot_open_chat_button, observe_active_bot_store, spawn_bot_mutation,
-};
 use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
+use crate::views::bot_panel::{
+    bot_card, bot_card_section, bot_empty_state, bot_labeled_field, bot_new_toggle_button,
+    bot_open_chat_button, observe_active_bot_store, spawn_bot_mutation,
+};
 use crate::views::settings_helpers::OverlayToastExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

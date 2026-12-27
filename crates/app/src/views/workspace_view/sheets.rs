@@ -15,11 +15,11 @@ use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::ToastTone;
 
-use super::super::app_actions::{dispatch_prompt_response, handle_invalid_url};
-use super::super::settings_helpers::OverlayToastExt;
-use super::super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
-use super::WorkspaceView;
-use super::chat_session_host::{
+use crate::views::app_actions::{dispatch_prompt_response, handle_invalid_url};
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
+use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::chat_session_host::{
     PromptResponsePayload, clear_panel_prompt_submitting, find_background_task_in_chat_view,
     focus_handle_deferred, load_background_task_output_for_view,
 };

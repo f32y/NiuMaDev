@@ -4,8 +4,10 @@
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
 
-use super::tab_close::{bound_drawer_is_busy_or_spawning, close_confirm_tone, summarize_busy_tabs};
-use super::{ConfirmKind, ConfirmSpec, ConfirmToneSpec};
+use crate::actions::tab_close::{
+    bound_drawer_is_busy_or_spawning, close_confirm_tone, summarize_busy_tabs,
+};
+use crate::actions::{ConfirmKind, ConfirmSpec, ConfirmToneSpec};
 use crate::right_panel::SideChatEntry;
 use crate::shell_models::{
     ChatSummary, TerminalSummary, count_hibernatable_workspace_tabs, is_chat_busy,

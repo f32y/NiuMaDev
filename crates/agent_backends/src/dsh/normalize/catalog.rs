@@ -14,7 +14,7 @@ use nmd_protocol::provider::DiscoveredProviderModel;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
+use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
     DSH_PLAN_MODE_ID,
 };

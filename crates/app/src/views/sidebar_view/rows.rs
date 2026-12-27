@@ -19,18 +19,18 @@ use nmd_ui::{
     h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
-use super::super::app_actions::emit_err_toast;
-use super::{
-    DraggedPillIcon, DraggedSidebarPillPreview, DraggedWorkspace, DraggedWorkspaceTab,
-    SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarRowPalette, SidebarView,
-    WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
-};
 use crate::app_state::{
     ActiveSurface, ChatSummary, ResolvedTabSlot, TerminalRuntimeState, TerminalSummary,
     WorkspaceTabRef, display_chat_title, format_relative_time, is_chat_busy,
     terminal_display_title,
 };
 use crate::utils::resolve_chat_provider_logo;
+use crate::views::app_actions::emit_err_toast;
+use crate::views::sidebar_view::{
+    DraggedPillIcon, DraggedSidebarPillPreview, DraggedWorkspace, DraggedWorkspaceTab,
+    SidebarContextMenu, SidebarEvent, SidebarInlineEdit, SidebarMenuAnchor, SidebarRowPalette,
+    SidebarView, WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
+};
 
 impl SidebarView {
     fn render_inline_rename_row(
@@ -840,7 +840,7 @@ impl SidebarView {
                 window.prevent_default();
                 this.store
                     .update(cx, |store, cx| store.select_chat(&chat_id_left, cx));
-                cx.emit(super::SidebarEvent::ChatTabClicked);
+                cx.emit(SidebarEvent::ChatTabClicked);
             },
             move |this, event, _window, cx| {
                 cx.stop_propagation();

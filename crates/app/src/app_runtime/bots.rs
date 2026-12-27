@@ -16,7 +16,7 @@ use nmd_protocol::workspace::ChatType;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatListFilter, ChatRecord, WorkspaceConfig};
 
-use super::{AppRuntime, call_tokio};
+use crate::app_runtime::{AppRuntime, call_tokio};
 
 impl AppRuntime {
     /// Computes the Bot Home directory path purely in memory without touching the filesystem.

@@ -14,17 +14,21 @@ use nmd_storage::blob_store::BlobStore;
 use nmd_storage::mcp::normalize_mcp_server_key;
 use uuid::Uuid;
 
-use super::background_tasks::{rebind_background_task, upsert_artifact, upsert_background_task};
-use super::checkpoint::apply_metrics_update;
-use super::config::extract_selected_model_and_thought;
-use super::domain_events::{SessionDomainEvent, question_attention_body};
-use super::inline_images::{persist_inline_images, take_transcript_event_images};
-use super::interactions::{PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl};
-use super::supervisor::{
+use crate::active_chat::background_tasks::{
+    rebind_background_task, upsert_artifact, upsert_background_task,
+};
+use crate::active_chat::checkpoint::apply_metrics_update;
+use crate::active_chat::config::extract_selected_model_and_thought;
+use crate::active_chat::domain_events::{SessionDomainEvent, question_attention_body};
+use crate::active_chat::inline_images::{persist_inline_images, take_transcript_event_images};
+use crate::active_chat::interactions::{
+    PendingPermission, PendingQuestion, PendingQuestionChannel, PendingUrl,
+};
+use crate::active_chat::supervisor::{
     InternalEvent, SessionSupervisor, SettleBackgroundWorkPolicy, SettleCheckpointPolicy,
     SettleDomainEventPolicy, SettleInteractionPolicy, SettleQueuePolicy, SettleTurnPolicy,
 };
-use super::{REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
+use crate::active_chat::{REACTIVE_AFTER_TASK_SETTLE_MS, ReactiveSettleAction};
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, TranscriptEvent, TranscriptTarget,
     TurnCheckpointType, normalize_chat_title,

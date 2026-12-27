@@ -38,20 +38,22 @@ use tokio::task::JoinHandle;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
-use super::background_tasks::upsert_background_task;
-use super::config::{ConfigStep1Outcome, ConfigThoughtSyncOutcome};
-use super::domain_events::{
+use crate::active_chat::background_tasks::upsert_background_task;
+use crate::active_chat::config::{
+    ConfigStep1Outcome, ConfigThoughtSyncOutcome, extract_selected_model_and_thought,
+};
+use crate::active_chat::domain_events::{
     SessionDomainEvent, emit_domain_event, extract_latest_turn_assistant_text,
 };
-use super::external_sync::{WatermarkFollowup, WatermarkStage};
-use super::interactions::{PendingInteractionStore, QuestionBeginOutcome};
-use super::queue::SteerRpcContext;
-use super::rewind::{
+use crate::active_chat::external_sync::{WatermarkFollowup, WatermarkStage};
+use crate::active_chat::interactions::{PendingInteractionStore, QuestionBeginOutcome};
+use crate::active_chat::queue::SteerRpcContext;
+use crate::active_chat::rewind::{
     RewindBoundaryOutcome, RewindLookupOutcome, RewindPersistOutcome, RewindRpcOutcome,
 };
-use super::status::SessionStatusSnapshot;
-use super::subagents::{StopWorkItemKind, SubagentHistoryLoadContext};
-use super::{
+use crate::active_chat::status::SessionStatusSnapshot;
+use crate::active_chat::subagents::{StopWorkItemKind, SubagentHistoryLoadContext};
+use crate::active_chat::{
     AttachClientPayload, BACKGROUND_WORK_POLL_INTERVAL_MS, BackgroundTaskSlot, PromptInjector,
     ProviderSyncPayload, REACTIVE_AFTER_TASK_SETTLE_MS, REACTIVE_STREAM_IDLE_SETTLE_MS,
     ReactiveSettleAction, RewindChatOutcome, collect_answered_async_questions,
@@ -1503,9 +1505,8 @@ impl SessionSupervisor {
         self.config.full_access_active = false;
 
         let mut tracker = SessionThoughtLevelTracker::new(provider_id, thought_level_memory);
-        let (active_model, active_thought) = super::config::extract_selected_model_and_thought(
-            &self.publisher.slots().config_options,
-        );
+        let (active_model, active_thought) =
+            extract_selected_model_and_thought(&self.publisher.slots().config_options);
         tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
         self.config.thought_level_tracker = tracker;
 

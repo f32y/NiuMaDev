@@ -14,24 +14,24 @@ use nmd_storage::provider::{HarnessOptions, ProviderAuthGuidanceTemplate, Provid
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use super::Harness;
-use super::archive::HarnessSessionArchive;
-use super::config::{
+use crate::agent_client::{BoxFuture, ClientEvent, ClientSessionPolicy, SharedAgentClient};
+use crate::error::ChatError;
+use crate::harness::Harness;
+use crate::harness::archive::HarnessSessionArchive;
+use crate::harness::config::{
     CustomApiEnvSpec, HarnessConfigOps, ProviderLaunchSpec, apply_dir_field_env,
     default_is_runtime_config_equal, format_plain_async_question_replies, resolve_dot_dir_in_env,
 };
-use super::descriptor::{
+use crate::harness::descriptor::{
     BuiltinProfileSpec, EffectiveHarnessMeta, HarnessCapabilities, HarnessDescriptor,
     HarnessTemplate, HarnessUiSpec,
 };
-use super::quota::HarnessQuota;
-use super::registry::HarnessRegistry;
-use super::runtime::{
+use crate::harness::quota::HarnessQuota;
+use crate::harness::registry::HarnessRegistry;
+use crate::harness::runtime::{
     ClientSpawnRequest, HarnessProbe, HarnessRuntime, OnboardingHarnessCandidate,
 };
-use super::workspace::{HarnessDiagnostics, HarnessWorkspaceIntegration};
-use crate::agent_client::{BoxFuture, ClientEvent, ClientSessionPolicy, SharedAgentClient};
-use crate::error::ChatError;
+use crate::harness::workspace::{HarnessDiagnostics, HarnessWorkspaceIntegration};
 use crate::test_support::TestAgentClient;
 use crate::time::now_ms;
 

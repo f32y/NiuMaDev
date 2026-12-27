@@ -28,11 +28,11 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::subagent::{
+use crate::dsh::client::subagent::{
     handle_child_projection_update, is_dsh_subagent_tool_name, resolve_dsh_parent_subagent,
     schedule_subagent_discovery,
 };
-use super::{DshClientState, MAX_STREAMED_MESSAGE_SEQS, fetch_and_cache_dsh_commands};
+use crate::dsh::client::{DshClientState, MAX_STREAMED_MESSAGE_SEQS, fetch_and_cache_dsh_commands};
 use crate::dsh::normalize::{
     DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
     build_dsh_config_options, build_dsh_user_question_outcome,

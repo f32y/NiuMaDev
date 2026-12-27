@@ -10,9 +10,11 @@ use nmd_i18n::{open_in_file_manager_label, tr};
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
-use super::super::app_actions::{AppActions, copy_text_with_toast, emit_err_toast, open_target};
-use super::{SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarView};
 use crate::app_state::{ChatSummary, SidebarProviderSummary};
+use crate::views::app_actions::{AppActions, copy_text_with_toast, emit_err_toast, open_target};
+use crate::views::sidebar_view::{
+    SidebarContextMenu, SidebarInlineEdit, SidebarMenuAnchor, SidebarView,
+};
 
 impl SidebarView {
     fn open_menu(&self) -> Option<&SidebarContextMenu> {

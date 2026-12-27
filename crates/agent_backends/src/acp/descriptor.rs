@@ -5,7 +5,7 @@ use nmd_protocol::chat::RewindCapabilities;
 use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::ProviderAuthGuidanceTemplate;
 
-use super::dialect::acp_default_session_policy;
+use crate::acp::dialect::acp_default_session_policy;
 
 pub(crate) const ACP_DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     ty: HarnessType::Acp,

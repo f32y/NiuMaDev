@@ -8,9 +8,9 @@ use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
 use nmd_storage::provider::ProviderConfig;
 
-use super::super::AppState;
-use super::{WatchSnapshotStore, spawn_periodic_poll};
 use crate::app_runtime::AppRuntime;
+use crate::app_state::AppState;
+use crate::app_state::stores::{WatchSnapshotStore, spawn_periodic_poll};
 
 /// Standalone GPUI entity tracking provider subscription quota snapshots and display mode.
 ///

@@ -25,18 +25,18 @@ use nmd_ui::{
     shrink0_text, text_el, tooltip_text, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::quota_helpers::{
-    build_quota_progress_bar, format_credits_balance, format_currency_amount, format_plan_label,
-    format_quota_reset_duration, format_quota_window_label, group_quota_windows,
-};
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
-    PrefsBinder, observe_section_revisions, open_provider_settings_or_first,
-};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::utils::{resolve_provider_config_logo, schedule_relative_time_refresh};
+use crate::views::ShellOverlayState;
+use crate::views::quota_helpers::{
+    build_quota_progress_bar, format_credits_balance, format_currency_amount, format_plan_label,
+    format_quota_reset_duration, format_quota_window_label, group_quota_windows,
+};
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
+    PrefsBinder, observe_section_revisions, open_provider_settings_or_first,
+};
 
 const COUNTDOWN_TICK_MS: u64 = 60_000;
 

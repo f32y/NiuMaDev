@@ -29,19 +29,21 @@ use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, center_box, h_stack};
 use tokio::sync::broadcast;
 
-use super::ShellOverlayState;
-use super::app_actions::{copy_text_with_toast, handle_common_chat_view_event};
-use super::chat_stream::{prepend_history_page, spawn_bound_chat_view, spawn_prompt_cards_panel};
-use super::settings_helpers::observe_theme_locale;
-use super::workspace_view::chat_session_host::{
-    WindowRuntimeMirror, load_background_task_output_for_view,
-};
 use crate::app_runtime::{
     AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
 };
 use crate::app_state::WindowRuntimeState;
 use crate::shortcuts::FindInChat;
 use crate::utils::{BroadcastBatch, recv_broadcast_batch};
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::{copy_text_with_toast, handle_common_chat_view_event};
+use crate::views::chat_stream::{
+    prepend_history_page, spawn_bound_chat_view, spawn_prompt_cards_panel,
+};
+use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::workspace_view::chat_session_host::{
+    WindowRuntimeMirror, load_background_task_output_for_view,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {

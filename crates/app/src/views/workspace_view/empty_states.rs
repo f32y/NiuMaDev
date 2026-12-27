@@ -18,10 +18,10 @@ use nmd_ui::{
     v_flex, v_stack,
 };
 
-use super::super::app_actions::AppActions;
-use super::super::settings_helpers::OverlayToastExt;
-use super::{EXTERNAL_SYNC_FOCUS_THROTTLE, WorkspaceView};
 use crate::app_state::{ChatSummary, display_chat_title};
+use crate::views::app_actions::AppActions;
+use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::workspace_view::{EXTERNAL_SYNC_FOCUS_THROTTLE, WorkspaceView};
 
 pub(super) struct HibernatedCardSpec<'a> {
     pub card_debug: &'static str,

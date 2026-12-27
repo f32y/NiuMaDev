@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::tools::{ParsedDshToolCall, classify_dsh_tool_kind};
+use crate::dsh::normalize::tools::{ParsedDshToolCall, classify_dsh_tool_kind};
 
 #[derive(Clone, Debug)]
 pub struct DshQuestionSpec {

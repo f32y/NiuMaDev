@@ -2,7 +2,7 @@
 
 use nmd_protocol::chat::ChatPhase;
 
-use super::{ToastMessage, ToastSpec};
+use crate::actions::{ToastMessage, ToastSpec};
 
 /// Target conversation surface for prompt submission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

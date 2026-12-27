@@ -25,17 +25,17 @@ use nmd_ui::{
     h_between_gap, h_stack, h_wrap, text_el, trunc_text, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, format_relative_time};
+use crate::utils::resolve_provider_logo;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     IndexedFilterCache, MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts,
     SeqGuard, default_workspace_id, format_compact_byte_size,
     observe_section_revisions_with_locale, open_or_reopen_chat_and_dismiss,
     open_provider_settings_or_first, search_text_input, tokens_match_any, value_select,
 };
-use crate::app_runtime::now_ms;
-use crate::app_state::{AppState, format_relative_time};
-use crate::utils::resolve_provider_logo;
 
 const MAX_PREVIEW_CACHE: usize = 30;
 

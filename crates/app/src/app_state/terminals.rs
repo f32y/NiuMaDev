@@ -14,12 +14,12 @@ use nmd_storage::records::{TerminalPlacement, TerminalRecord};
 use nmd_terminal::resolve_effective_default_profile;
 use uuid::Uuid;
 
-use super::models::{
+use crate::app_runtime::now_ms;
+use crate::app_state::models::{
     ActiveSurface, DesktopUiStatePatch, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_terminal_drawer_height, terminal_tab_order_key,
 };
-use super::{ActiveTarget, AppState, PersistLayout, StateChange, UnreadClear, bump};
-use crate::app_runtime::now_ms;
+use crate::app_state::{ActiveTarget, AppState, PersistLayout, StateChange, UnreadClear, bump};
 
 impl AppState {
     pub fn set_detected_terminal_profiles(

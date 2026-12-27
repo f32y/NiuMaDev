@@ -14,10 +14,10 @@ use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_storage::provider::ProviderConfig;
 
-use super::super::ShellOverlayState;
-use super::toast_bridge::emit_toast_async;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::toast_bridge::emit_toast_async;
 
 /// Submitted user prompt payload shared between main and side chat pipelines.
 #[derive(Clone, Debug)]

@@ -4,8 +4,8 @@ use gpui::{Context, Task};
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus};
 
-use super::{WatchSnapshotStore, spawn_periodic_poll};
 use crate::app_runtime::AppRuntime;
+use crate::app_state::stores::{WatchSnapshotStore, spawn_periodic_poll};
 
 /// Standalone GPUI entity holding the latest ccusage token analytics snapshot.
 ///

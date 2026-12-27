@@ -28,10 +28,10 @@ use nmd_ui::{
 };
 use tokio::sync::watch;
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
 use crate::app_state::{AppState, ProviderModelNotice};
 use crate::shortcuts::send_shortcut_label;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
 
 pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG_SELECT;
 

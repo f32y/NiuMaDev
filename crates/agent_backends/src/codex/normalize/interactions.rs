@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::MAX_RAW_INPUT_PREVIEW_CHARS;
+use crate::codex::normalize::MAX_RAW_INPUT_PREVIEW_CHARS;
 
 /// Parses Codex `request_user_input_async` `questions` payloads (`[{ title, options? }]`) into
 /// normalized `QuestionField`s. Returns `None` if empty or malformed.

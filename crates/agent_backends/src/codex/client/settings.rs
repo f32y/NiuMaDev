@@ -4,8 +4,8 @@ use nmd_agent_core::error::ChatError;
 use nmd_protocol::chat::ChatConfigOption;
 use serde_json::{Map, Value, json};
 
-use super::CodexClient;
-use super::notifications::is_codex_method_unavailable;
+use crate::codex::client::CodexClient;
+use crate::codex::client::notifications::is_codex_method_unavailable;
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, build_codex_config_options,
     build_codex_sandbox_policy, get_codex_mode_preset,

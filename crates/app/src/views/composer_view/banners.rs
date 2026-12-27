@@ -16,14 +16,14 @@ use nmd_ui::{
     Select, SelectAlign, SelectOption, StyledExt, h_stack, tooltip_text,
 };
 
-use super::super::cache_expiry::{
+use crate::app_runtime::now_ms;
+use crate::utils::resolve_provider_config_logo;
+use crate::views::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
-use super::layout::dropdown_state;
-use super::{ActiveDropdown, ComposerEvent, ComposerView};
-use crate::app_runtime::now_ms;
-use crate::utils::resolve_provider_config_logo;
+use crate::views::composer_view::layout::dropdown_state;
+use crate::views::composer_view::{ActiveDropdown, ComposerEvent, ComposerView};
 
 fn composer_top_banner(debug_selector: &'static str, bg: Hsla, border: Hsla, py_px: f32) -> Div {
     div()

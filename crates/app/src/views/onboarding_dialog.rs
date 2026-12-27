@@ -24,12 +24,14 @@ use nmd_ui::{
     text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::app_actions::AppActions;
-use super::settings_helpers::{observe_active_theme_locale, refresh_provider_models_silently};
 use crate::APP_ICON_ASSET_PATH;
 use crate::app_state::AppState;
 use crate::utils::resolve_provider_logo;
+use crate::views::ShellOverlayState;
+use crate::views::app_actions::AppActions;
+use crate::views::settings_helpers::{
+    observe_active_theme_locale, refresh_provider_models_silently,
+};
 
 const ONBOARDING_MODAL_WIDTH: f32 = 816.0;
 const ONBOARDING_MODAL_MAX_HEIGHT: f32 = 744.0;

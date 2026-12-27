@@ -18,8 +18,8 @@ use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{DSH_CUSTOM_PROVIDER_ID, MAX_SERVER_NAME_LEN};
 use crate::dsh::config::DshConfigOps;
+use crate::dsh::normalize::{DSH_CUSTOM_PROVIDER_ID, MAX_SERVER_NAME_LEN};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedDshCommandLine {

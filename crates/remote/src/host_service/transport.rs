@@ -10,9 +10,9 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 use tracing::warn;
 
-use super::{RemoteHostService, WT_BIND_RETRY_ATTEMPTS, WT_BIND_RETRY_DELAY, now_ms};
 use crate::discovery::LanAnnouncer;
 use crate::error::RemoteTransportError;
+use crate::host_service::{RemoteHostService, WT_BIND_RETRY_ATTEMPTS, WT_BIND_RETRY_DELAY, now_ms};
 use crate::lan::LanWebSocketServer;
 use crate::lan_wt::{
     LanWebTransportServer, generate_wt_cert, reconcile_wt_cert_rotation, seal_wt_cert,

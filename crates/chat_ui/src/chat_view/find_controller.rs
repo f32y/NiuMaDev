@@ -13,10 +13,10 @@ use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{ActiveTheme, FindBar, TextInputEvent, TextInputView};
 use rustc_hash::FxHashMap;
 
-use super::{ChatView, ChatViewEvent, bounds_intersects_viewport};
 use crate::chat_find::{
     ChatFindMatch, FindIndexSnapshot, FindRowInputCache, RowFindHighlights, compute_find_index,
 };
+use crate::chat_view::{ChatView, ChatViewEvent, bounds_intersects_viewport};
 use crate::disclosures::{DisclosureKind, DisclosureMountQuery, DisclosureStateExt};
 use crate::selection::FindHighlightSpec;
 

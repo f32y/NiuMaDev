@@ -13,8 +13,8 @@ use nmd_storage::preferences::{
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{find_terminal_profile, resolve_effective_default_profile};
 
-use super::AppState;
-use super::models::{
+use crate::app_state::AppState;
+use crate::app_state::models::{
     ActiveSurface, ChatSummary, FeedBadgeCounts, TerminalRuntimeState, TerminalSummary,
     count_closable_workspace_tabs, count_hibernatable_workspace_tabs, terminal_display_title,
 };

@@ -21,9 +21,9 @@ use serde::Deserialize;
 use serde::de::Deserializer;
 use serde_json::Value;
 
-use super::descriptor::CODEX_DESCRIPTOR;
-use super::harness::CodexHarness;
-use super::pool::CodexPoolKey;
+use crate::codex::descriptor::CODEX_DESCRIPTOR;
+use crate::codex::harness::CodexHarness;
+use crate::codex::pool::CodexPoolKey;
 use crate::shared::quota_helpers::{
     QuotaSnapshotParts, clamp_used_percent, finalize_quota_snapshot, not_installed_quota_snapshot,
     resolve_quota_command,

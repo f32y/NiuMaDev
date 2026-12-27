@@ -14,20 +14,20 @@ use nmd_protocol::trust::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 
-use super::super::app_actions::{
+use crate::app_runtime::{AppRuntime, bridge_tokio, now_ms};
+use crate::app_state::ChatSummary;
+use crate::views::app_actions::{
     PendingTrustCheck, PreparedPromptSubmit, PromptPayload, emit_err_toast, emit_ok_toast,
     iter_prompt_batch, prepare_prompt_submit, push_optimistic_user_message,
     submit_prompt_to_runtime,
 };
-use super::super::composer_view::ComposerSessionState;
-use super::WorkspaceView;
-use super::chat_activity::derive_chat_activity;
-use super::chat_session_host::{
+use crate::views::composer_view::ComposerSessionState;
+use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::chat_activity::derive_chat_activity;
+use crate::views::workspace_view::chat_session_host::{
     require_chat_provider, rollback_optimistic_message, starting_provider_status_label,
 };
-use super::trust_modal_host::PendingTrustApproval;
-use crate::app_runtime::{AppRuntime, bridge_tokio, now_ms};
-use crate::app_state::ChatSummary;
+use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
 
 pub(super) struct AuthRequiredOverride {
     pub(super) error_message: String,

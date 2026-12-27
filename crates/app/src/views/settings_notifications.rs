@@ -23,13 +23,13 @@ use nmd_ui::{
     h_stack, h_wrap, text_el,
 };
 
-use super::ShellOverlayState;
-use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{
+use crate::app_state::AppState;
+use crate::views::ShellOverlayState;
+use crate::views::settings_dialog::SettingsSection;
+use crate::views::settings_helpers::{
     PrefsBinder, ValidatedInputSlot, observe_settings_section, settings_group, small_text_input,
     steppable_input_box,
 };
-use crate::app_state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuietTimeSlot {

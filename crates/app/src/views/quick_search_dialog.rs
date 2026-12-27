@@ -25,14 +25,14 @@ use nmd_ui::{
     center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
-use super::ShellOverlayState;
-use super::picker_helpers::{
+use crate::app_runtime::now_ms;
+use crate::app_state::{AppState, display_chat_title, format_relative_time};
+use crate::views::ShellOverlayState;
+use crate::views::picker_helpers::{
     picker_empty_state, picker_modal_dialog, provider_leading_icon, reset_and_focus_search_input,
     resolve_chat_provider_meta,
 };
-use super::settings_helpers::reopen_chat_and_dismiss;
-use crate::app_runtime::now_ms;
-use crate::app_state::{AppState, display_chat_title, format_relative_time};
+use crate::views::settings_helpers::reopen_chat_and_dismiss;
 
 const SEARCH_DEBOUNCE_MS: u64 = 85;
 

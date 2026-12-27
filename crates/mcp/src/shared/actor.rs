@@ -15,11 +15,11 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tracing::{debug, warn};
 
-use super::gateway::SharedMcpHttpGateway;
-use super::launcher::{
+use crate::shared::gateway::SharedMcpHttpGateway;
+use crate::shared::launcher::{
     compute_shared_mcp_fingerprint, resolve_effective_cwd, start_shared_instance,
 };
-use super::{
+use crate::shared::{
     ActorInternalEvent, RunningBackend, SharedMcpCommand, SharedMcpState, SharedMcpStatus,
 };
 
