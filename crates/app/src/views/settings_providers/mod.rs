@@ -661,9 +661,8 @@ impl ProvidersSettingsPanel {
         let overlays = self.overlays.clone();
         let panel_weak = cx.entity().downgrade();
         let target_id = provider_id.clone();
-        store.update(cx, |store, cx| {
-            store.set_provider_models_refreshing(provider_id.clone(), true, cx);
-            store.set_provider_model_notice(provider_id.clone(), None, cx);
+        let req_epoch = store.update(cx, |store, cx| {
+            store.begin_provider_models_refresh(provider_id.clone(), true, cx)
         });
 
         bridge.bridge_ready_runtime(
@@ -672,7 +671,20 @@ impl ProvidersSettingsPanel {
             || Err("Runtime is still starting".to_string()),
             move |rt| async move { rt.refresh_provider_models_for_draft(&draft_config).await },
             move |outcome, async_cx| {
+                let is_current = store.read_with(async_cx, |store, cx| {
+                    store.is_provider_models_refresh_current(&target_id, req_epoch, cx)
+                });
+
+                if !is_current {
+                    return;
+                }
+
                 match outcome {
+                    Ok(result) if result.stale => {
+                        store.update(async_cx, |store, cx| {
+                            store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                        });
+                    }
                     Ok(result) => {
                         let count = result.models.len();
                         let is_fallback = result.source == ModelDiscoverySource::HarnessCliFallback;

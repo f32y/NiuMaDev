@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{env, slice};
 
 use nmd_agent_core::harness::HarnessRegistry;
@@ -17,6 +18,7 @@ use nmd_protocol::provider::{
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
+use parking_lot::Mutex;
 use tracing::warn;
 
 use super::{ChatRuntime, CommitMode, WriteCommit};
@@ -47,6 +49,46 @@ type AllProvidersWithSecrets = (
     BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
     BTreeMap<ProviderId, ResolvedProviderSecrets>,
 );
+
+/// Tracks per-provider and global model-discovery epochs so out-of-order discovery completions
+/// or runs started before a provider config/env write cannot overwrite newer model caches.
+#[derive(Default)]
+pub(super) struct ModelDiscoveryEpochs {
+    global: AtomicU64,
+    per_provider: Mutex<HashMap<ProviderId, u64>>,
+}
+
+impl ModelDiscoveryEpochs {
+    pub(super) fn begin(&self, provider_id: &ProviderId) -> (u64, u64) {
+        let mut map = self.per_provider.lock();
+        let entry = map.entry(provider_id.clone()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        let provider_epoch = *entry;
+        let global_epoch = self.global.load(Ordering::Acquire);
+        (global_epoch, provider_epoch)
+    }
+
+    pub(super) fn invalidate_provider(&self, provider_id: &ProviderId) {
+        let mut map = self.per_provider.lock();
+        let entry = map.entry(provider_id.clone()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    pub(super) fn invalidate_all(&self) {
+        self.global.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn is_current(
+        &self,
+        provider_id: &ProviderId,
+        global_epoch: u64,
+        provider_epoch: u64,
+    ) -> bool {
+        let map = self.per_provider.lock();
+        self.global.load(Ordering::Acquire) == global_epoch
+            && map.get(provider_id).copied() == Some(provider_epoch)
+    }
+}
 
 impl ChatRuntime {
     /// Trims and validates provider names and verifies at least one provider remains enabled
@@ -200,6 +242,7 @@ impl ChatRuntime {
         let mut submitted_owned = submitted.to_vec();
         let cipher = Arc::clone(&self.cipher);
         let harnesses_for_write = Arc::clone(&self.harnesses);
+        let epochs_for_write = Arc::clone(&self.model_discovery_epochs);
 
         let outcomes = self
             .db
@@ -232,6 +275,11 @@ impl ChatRuntime {
                                     .is_runtime_config_equal(prev, &saved.sanitized)
                             })
                     }) || saved.secrets_changed;
+
+                    if runtime_changed {
+                        epochs_for_write.invalidate_provider(&saved.sanitized.id);
+                    }
+
                     results.push((previous, saved.sanitized, saved.redacted, runtime_changed));
                 }
 
@@ -300,10 +348,17 @@ impl ChatRuntime {
         let pid = provider_id.clone();
         let pid_commit = provider_id.clone();
         let quota_service = self.quota_service.clone();
+        let epochs = Arc::clone(&self.model_discovery_epochs);
 
         self.commit_write(
             mode,
-            move |db| delete_provider_in_db(db, &pid),
+            move |db| {
+                let deleted = delete_provider_in_db(db, &pid)?;
+                if deleted {
+                    epochs.invalidate_provider(&pid);
+                }
+                Ok(deleted)
+            },
             move |db, deleted, events| {
                 if *deleted {
                     sync_quota_after_provider_write(db, pid_commit, &quota_service, events);
@@ -328,17 +383,15 @@ impl ChatRuntime {
         let template_write = template.clone();
         let keep_sort_order = existing_sort_order.is_some();
         let quota_service = self.quota_service.clone();
+        let epochs = Arc::clone(&self.model_discovery_epochs);
 
         let commit = self.commit_write(
             mode,
             move |db| {
-                Ok(reset_builtin_provider_in_db(
-                    db,
-                    &pid,
-                    template_write,
-                    keep_sort_order,
-                    now,
-                )?)
+                let saved =
+                    reset_builtin_provider_in_db(db, &pid, template_write, keep_sort_order, now)?;
+                epochs.invalidate_provider(&pid);
+                Ok(saved)
             },
             move |db, _saved, events| {
                 sync_quota_after_provider_write(db, pid_commit, &quota_service, events);
@@ -357,9 +410,15 @@ impl ChatRuntime {
         let now = now_ms();
         let submitted_vec = submitted.to_vec();
         let cipher = Arc::clone(&self.cipher);
+        let epochs = Arc::clone(&self.model_discovery_epochs);
+
         let redacted = self
             .db
-            .write(move |db| db.save_global_env_with_secrets(&submitted_vec, &cipher, now))
+            .write(move |db| {
+                let saved = db.save_global_env_with_secrets(&submitted_vec, &cipher, now)?;
+                epochs.invalidate_all();
+                Ok(saved)
+            })
             .await?;
 
         self.invalidate_provider_pools(None).await;
@@ -579,6 +638,7 @@ impl ChatRuntime {
     ) -> Result<ModelDiscoveryOutcome, ChatError> {
         let provider_id = provider.id.clone();
         let provider_kind = provider.ty();
+        let (global_epoch, provider_epoch) = self.model_discovery_epochs.begin(&provider_id);
 
         let endpoint_target = if self.provider_has_custom_endpoint(&provider) {
             let shell_env = LoginShellEnv::resolve_async().await;
@@ -599,10 +659,23 @@ impl ChatRuntime {
         if let Some(target) = endpoint_target {
             match fetch_models_from_endpoint(&target).await {
                 Ok(models) => {
-                    self.persist_discovered_models(&provider_id, &models)
+                    let applied = self
+                        .persist_discovered_models(
+                            &provider_id,
+                            &models,
+                            global_epoch,
+                            provider_epoch,
+                        )
                         .await?;
 
-                    if let Some(harness) = self.harnesses.get(provider_kind) {
+                    if applied
+                        && self.model_discovery_epochs.is_current(
+                            &provider_id,
+                            global_epoch,
+                            provider_epoch,
+                        )
+                        && let Some(harness) = self.harnesses.get(provider_kind)
+                    {
                         harness
                             .runtime()
                             .on_external_models_discovered(&provider_id)
@@ -613,6 +686,7 @@ impl ChatRuntime {
                         models,
                         source: ModelDiscoverySource::CustomEndpoint,
                         endpoint_error: None,
+                        stale: !applied,
                     });
                 }
                 Err(EndpointModelFetchError::Unsupported { message, .. }) => {
@@ -652,7 +726,8 @@ impl ChatRuntime {
             (Err(cli_err), None) => return Err(cli_err),
         };
 
-        self.persist_discovered_models(&provider_id, &models)
+        let applied = self
+            .persist_discovered_models(&provider_id, &models, global_epoch, provider_epoch)
             .await?;
 
         let source = if fallback_reason.is_some() {
@@ -665,6 +740,7 @@ impl ChatRuntime {
             models,
             source,
             endpoint_error: fallback_reason,
+            stale: !applied,
         })
     }
 
@@ -672,19 +748,40 @@ impl ChatRuntime {
         &self,
         provider_id: &ProviderId,
         models: &[DiscoveredProviderModel],
-    ) -> Result<(), ChatError> {
+        global_epoch: u64,
+        provider_epoch: u64,
+    ) -> Result<bool, ChatError> {
+        if !self
+            .model_discovery_epochs
+            .is_current(provider_id, global_epoch, provider_epoch)
+        {
+            return Ok(false);
+        }
+
         if models.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
 
         let pid = provider_id.clone();
         let models_write = models.to_vec();
+        let epochs = Arc::clone(&self.model_discovery_epochs);
         let now = now_ms();
-        self.db
-            .write(move |db| db.set_provider_model_cache(&pid, &models_write, now))
+
+        // Check staleness inside the serialized SQLite write actor so concurrent provider saves
+        // and overlapping discovery runs obey a strict total order.
+        let applied = self
+            .db
+            .write(move |db| {
+                if !epochs.is_current(&pid, global_epoch, provider_epoch) {
+                    return Ok(false);
+                }
+
+                db.set_provider_model_cache(&pid, &models_write, now)?;
+                Ok(true)
+            })
             .await?;
 
-        Ok(())
+        Ok(applied)
     }
 
     pub(super) async fn load_provider_discovered_models(

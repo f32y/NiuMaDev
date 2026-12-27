@@ -1268,8 +1268,8 @@ pub(super) fn refresh_provider_models_silently(
     let bridge = store.read(cx).runtime().clone();
     let store_ref = store.clone();
     let target_id = provider_id.clone();
-    store.update(cx, |store, cx| {
-        store.set_provider_models_refreshing(provider_id.clone(), true, cx);
+    let req_epoch = store.update(cx, |store, cx| {
+        store.begin_provider_models_refresh(provider_id.clone(), false, cx)
     });
 
     bridge.bridge_ready_runtime(
@@ -1278,26 +1278,35 @@ pub(super) fn refresh_provider_models_silently(
         || Err("Runtime is still starting".to_string()),
         move |rt| async move { rt.refresh_provider_models(&provider_id).await },
         move |outcome, async_cx| {
-            store_ref.update(async_cx, |store, cx| match outcome {
-                Ok(result) => {
-                    let notice =
-                        (result.source == ModelDiscoverySource::HarnessCliFallback).then(|| {
-                            ProviderModelNotice::FallbackWarning(
-                                result.endpoint_error.unwrap_or_else(|| {
-                                    "Unsupported model list endpoint".to_string()
-                                }),
-                            )
-                        });
-
-                    store.complete_provider_models_refresh(
-                        target_id.clone(),
-                        Some(result.models),
-                        notice,
-                        cx,
-                    );
+            store_ref.update(async_cx, |store, cx| {
+                if !store.is_provider_models_refresh_current(&target_id, req_epoch, cx) {
+                    return;
                 }
-                Err(_) => {
-                    store.set_provider_models_refreshing(target_id.clone(), false, cx);
+
+                match outcome {
+                    Ok(result) if result.stale => {
+                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                    }
+                    Ok(result) => {
+                        let notice = (result.source == ModelDiscoverySource::HarnessCliFallback)
+                            .then(|| {
+                                ProviderModelNotice::FallbackWarning(
+                                    result.endpoint_error.unwrap_or_else(|| {
+                                        "Unsupported model list endpoint".to_string()
+                                    }),
+                                )
+                            });
+
+                        store.complete_provider_models_refresh(
+                            target_id.clone(),
+                            Some(result.models),
+                            notice,
+                            cx,
+                        );
+                    }
+                    Err(_) => {
+                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                    }
                 }
             });
         },

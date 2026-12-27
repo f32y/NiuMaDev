@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::slice;
 
 use anyhow::{Result, anyhow, bail};
-use gpui::{Context, Task};
+use gpui::{App, Context, Task};
 use nmd_base::id::{McpServerId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
 use nmd_chat::ChatRuntime;
 use nmd_chat::quota::is_subscription_quota_provider_in_registry;
@@ -857,6 +857,29 @@ impl AppState {
         }
     }
 
+    pub fn begin_provider_models_refresh(
+        &mut self,
+        provider_id: ProviderId,
+        clear_notice: bool,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.stores.health.update(cx, |s, cx| {
+            s.begin_models_refresh(provider_id, clear_notice, cx)
+        })
+    }
+
+    pub fn is_provider_models_refresh_current(
+        &self,
+        provider_id: &ProviderId,
+        epoch: u64,
+        cx: &App,
+    ) -> bool {
+        self.stores
+            .health
+            .read(cx)
+            .is_models_refresh_current(provider_id, epoch)
+    }
+
     pub fn set_provider_models_refreshing(
         &mut self,
         provider_id: ProviderId,
@@ -880,6 +903,7 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn set_provider_model_notice(
         &mut self,
         provider_id: ProviderId,

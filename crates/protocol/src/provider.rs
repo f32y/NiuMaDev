@@ -97,6 +97,10 @@ pub enum ModelDiscoverySource {
     HarnessCliFallback,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Result returned by refreshing a provider's discovered models.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -106,6 +110,10 @@ pub struct ModelDiscoveryOutcome {
     pub source: ModelDiscoverySource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_error: Option<String>,
+    /// True when a newer discovery run or provider configuration write superseded this result
+    /// before it finished, so its models were not persisted to the provider cache.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

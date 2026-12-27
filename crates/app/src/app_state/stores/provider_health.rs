@@ -1,6 +1,6 @@
 //! Isolated GPUI store for provider CLI probe statuses, model discovery notices, and refresh spinners.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::Context;
 use nmd_base::id::ProviderId;
@@ -33,6 +33,7 @@ pub struct ProviderHealthStore {
     last_checked_ms: Option<u64>,
     model_notices: SnapshotSlot<BTreeMap<ProviderId, ProviderModelNotice>>,
     refreshing_models: SnapshotSlot<HashSet<ProviderId>>,
+    model_refresh_epochs: HashMap<ProviderId, u64>,
     notifier: VisibilityNotifier,
 }
 
@@ -129,6 +130,32 @@ impl ProviderHealthStore {
         self.notify_if(changed, cx)
     }
 
+    /// Marks `provider_id` as refreshing models, optionally clearing its notice, and returns a
+    /// per-provider epoch used to drop stale async discovery callbacks.
+    pub fn begin_models_refresh(
+        &mut self,
+        provider_id: ProviderId,
+        clear_notice: bool,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let entry = self
+            .model_refresh_epochs
+            .entry(provider_id.clone())
+            .or_insert(0);
+        *entry = entry.saturating_add(1);
+        let epoch = *entry;
+
+        let notice_changed = clear_notice && self.apply_notice_slot(&provider_id, None);
+        let refreshing_changed = self.refreshing_models.mutate(|set| set.insert(provider_id));
+        self.notify_if(refreshing_changed || notice_changed, cx);
+
+        epoch
+    }
+
+    pub fn is_models_refresh_current(&self, provider_id: &ProviderId, epoch: u64) -> bool {
+        self.model_refresh_epochs.get(provider_id).copied() == Some(epoch)
+    }
+
     pub fn set_models_refreshing(
         &mut self,
         provider_id: ProviderId,
@@ -163,6 +190,7 @@ impl ProviderHealthStore {
         })
     }
 
+    #[cfg(test)]
     pub fn set_model_notice(
         &mut self,
         provider_id: ProviderId,
@@ -185,6 +213,7 @@ impl ProviderHealthStore {
     }
 
     pub fn remove_provider(&mut self, provider_id: &ProviderId, cx: &mut Context<Self>) {
+        self.model_refresh_epochs.remove(provider_id);
         let status_removed = self.statuses.mutate(|m| m.remove(provider_id).is_some());
         let notice_removed = self
             .model_notices

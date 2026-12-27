@@ -222,6 +222,7 @@ pub struct ChatRuntime {
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
     next_lifecycle_epoch: AtomicU64,
+    model_discovery_epochs: Arc<providers::ModelDiscoveryEpochs>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     mcp_approvals_rx: watch::Receiver<Arc<[McpServerApproval]>>,
@@ -365,6 +366,7 @@ impl ChatRuntime {
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
             next_lifecycle_epoch: AtomicU64::new(1),
+            model_discovery_epochs: Arc::new(providers::ModelDiscoveryEpochs::default()),
             thought_level_memory,
             mcp_approvals,
             mcp_approvals_rx,
@@ -2778,5 +2780,173 @@ mod tests {
         timeout(Duration::from_secs(2), runtime.shutdown())
             .await
             .expect("shutdown on unstarted ChatRuntime must not hang");
+    }
+
+    #[tokio::test]
+    async fn model_discovery_ignores_stale_results_and_provider_save_invalidates_quota_once() {
+        use std::slice;
+        use std::sync::atomic::AtomicUsize;
+
+        use nmd_agent_core::harness::{
+            Harness, HarnessQuota, MockHarness, QuotaProbeContext, QuotaProbeOutcome,
+        };
+        use nmd_protocol::provider::DiscoveredProviderModel;
+        use nmd_protocol::quota::ProviderQuotaSnapshot;
+        use tokio::sync::Notify;
+        use tokio::time::sleep;
+
+        struct CountingQuota {
+            invalidations: Arc<AtomicUsize>,
+        }
+
+        impl HarnessQuota for CountingQuota {
+            fn probe<'a>(
+                &'a self,
+                ctx: QuotaProbeContext<'a>,
+            ) -> BoxFuture<'a, Result<QuotaProbeOutcome, ChatError>> {
+                let id = ctx.provider.id.clone();
+                Box::pin(async move {
+                    Ok(QuotaProbeOutcome {
+                        snapshot: ProviderQuotaSnapshot::idle(id, ProviderType::Claude),
+                    })
+                })
+            }
+
+            fn invalidate_cache(&self, _provider_id: Option<&ProviderId>) {
+                self.invalidations.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let make_model = |slug: &str| DiscoveredProviderModel {
+            slug: slug.to_string(),
+            name: slug.to_string(),
+            description: None,
+            is_default: None,
+            options: None,
+        };
+
+        let quota_invalidations = Arc::new(AtomicUsize::new(0));
+        let old_started = Arc::new(Notify::new());
+        let release_old = Arc::new(Notify::new());
+        let old_started_cb = Arc::clone(&old_started);
+        let release_old_cb = Arc::clone(&release_old);
+
+        let claude_harness = Arc::new(
+            MockHarness::new(ProviderType::Claude)
+                .with_quota(Arc::new(CountingQuota {
+                    invalidations: Arc::clone(&quota_invalidations),
+                }))
+                .with_discover_models_fn(move |req| {
+                    let cmd = req.provider.options.command.clone();
+                    let started = Arc::clone(&old_started_cb);
+                    let release = Arc::clone(&release_old_cb);
+
+                    Box::pin(async move {
+                        if cmd == "old-cmd" {
+                            started.notify_one();
+                            release.notified().await;
+                            return Ok(vec![make_model("old-model")]);
+                        }
+
+                        Ok(vec![make_model("new-model")])
+                    })
+                }),
+        );
+
+        let mut harnesses: Vec<Arc<dyn Harness>> =
+            vec![Arc::clone(&claude_harness) as Arc<dyn Harness>];
+
+        for ty in [
+            ProviderType::Antigravity,
+            ProviderType::Codex,
+            ProviderType::Dsh,
+            ProviderType::Acp,
+        ] {
+            harnesses.push(Arc::new(MockHarness::new(ty)));
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db,
+            blobs,
+            html_renders,
+            Arc::new(HarnessRegistry::from_harnesses(harnesses)),
+        ))
+        .await
+        .expect("start runtime");
+
+        let provider_id = ProviderId::from("claude-race");
+
+        let mut provider = ProviderConfig {
+            id: provider_id.clone(),
+            name: "Claude Race".to_string(),
+            icon: "claude".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: HarnessOptions {
+                command: "old-cmd".to_string(),
+                ..HarnessOptions::default_for(ProviderType::Claude)
+            },
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let seed = provider.clone();
+
+        runtime
+            .db()
+            .write(move |db| db.upsert_provider(&seed, 1))
+            .await
+            .expect("seed provider");
+
+        // 1. Start an older discovery request (`old-cmd`) and pause it in flight.
+        let rt_old = Arc::clone(&runtime);
+        let pid_old = provider_id.clone();
+        let old_task = tokio::spawn(async move { rt_old.refresh_provider_models(&pid_old).await });
+        old_started.notified().await;
+
+        // 2. Save a modified config (`new-cmd`): pool & quota cache must each invalidate once.
+        provider.options.command = "new-cmd".to_string();
+        runtime
+            .save_providers_batch(slice::from_ref(&provider))
+            .await
+            .expect("save modified provider");
+
+        // Allow the quota actor task to process the single invalidation command.
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(claude_harness.invalidate_calls(), 1);
+        assert_eq!(quota_invalidations.load(Ordering::SeqCst), 1);
+
+        // 3. Run and finish the newer discovery (`new-cmd`), then release the stale (`old-cmd`).
+        let new_outcome = runtime
+            .refresh_provider_models(&provider_id)
+            .await
+            .expect("new discovery");
+        assert!(!new_outcome.stale);
+        assert_eq!(new_outcome.models.len(), 1);
+        assert_eq!(new_outcome.models[0].slug, "new-model");
+
+        release_old.notify_one();
+        let old_outcome = old_task
+            .await
+            .expect("join old task")
+            .expect("old discovery");
+        assert!(old_outcome.stale);
+
+        let cached = runtime.load_provider_discovered_models(&provider_id).await;
+        assert_eq!(
+            cached.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(),
+            vec!["new-model"]
+        );
+
+        runtime.shutdown().await;
     }
 }
