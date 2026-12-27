@@ -26,13 +26,15 @@ use tokio::task::JoinHandle;
 use super::{CodexClientState, CodexCompactionSource, MAX_COMMAND_OUTPUT_TAIL_BYTES};
 use crate::codex::normalize::{
     CodexErrorFieldDto, CodexNormalizedServerRequest, CodexThreadMetadataDto,
-    build_codex_approval_response, build_codex_mcp_question_response, build_codex_mcp_url_response,
-    build_codex_user_input_response, extract_codex_context_usage, extract_codex_parent_thread_id,
-    extract_codex_subagent_total_tokens, extract_codex_turn_usage_metrics,
-    extract_codex_user_message_answered_ids, extract_reasoning_item_text, is_codex_auth_error,
-    is_codex_subagent_item_type, normalize_codex_collab_subagent_deltas,
-    normalize_codex_item_completed_event, normalize_codex_item_started_event,
-    normalize_codex_plan_steps, normalize_codex_server_request, parse_codex_async_question_message,
+    CodexThreadStatusKind, build_codex_approval_response, build_codex_mcp_question_response,
+    build_codex_mcp_url_response, build_codex_user_input_response, extract_codex_context_usage,
+    extract_codex_parent_thread_id, extract_codex_subagent_total_tokens,
+    extract_codex_thread_read_info, extract_codex_thread_status_changed,
+    extract_codex_turn_usage_metrics, extract_codex_user_message_answered_ids,
+    extract_reasoning_item_text, is_codex_auth_error, is_codex_subagent_item_type,
+    normalize_codex_collab_subagent_deltas, normalize_codex_item_completed_event,
+    normalize_codex_item_started_event, normalize_codex_plan_steps, normalize_codex_server_request,
+    parse_codex_async_question_message,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
 use crate::codex::quota::normalize_codex_live_quota_update;
@@ -200,13 +202,11 @@ pub(super) fn handle_codex_item_notification(
                     let mut guard = state.lock();
 
                     if let Some(tid) = child_tid {
+                        let child = guard.child_threads.entry(tid.to_string()).or_default();
+                        child.is_active = true;
+                        child.saw_running = true;
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                            guard
-                                .child_threads
-                                .entry(tid.to_string())
-                                .or_default()
-                                .streamed_agent_items
-                                .insert(item_id.to_string());
+                            child.streamed_agent_items.insert(item_id.to_string());
                         }
                     } else {
                         guard.last_compaction = None;
@@ -233,13 +233,11 @@ pub(super) fn handle_codex_item_notification(
                     let mut guard = state.lock();
 
                     if let Some(tid) = child_tid {
+                        let child = guard.child_threads.entry(tid.to_string()).or_default();
+                        child.is_active = true;
+                        child.saw_running = true;
                         if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                            guard
-                                .child_threads
-                                .entry(tid.to_string())
-                                .or_default()
-                                .streamed_reasoning_items
-                                .insert(item_id.to_string());
+                            child.streamed_reasoning_items.insert(item_id.to_string());
                         }
                     } else {
                         guard.last_compaction = None;
@@ -268,10 +266,11 @@ pub(super) fn handle_codex_item_notification(
                     let mut guard = state.lock();
 
                     let entry = if let Some(tid) = child_tid {
-                        guard
-                            .child_threads
-                            .entry(tid.to_string())
-                            .or_default()
+                        let child = guard.child_threads.entry(tid.to_string()).or_default();
+                        child.is_active = true;
+                        child.saw_running = true;
+
+                        child
                             .command_output_tails
                             .entry(item_id.to_string())
                             .or_default()
@@ -316,9 +315,15 @@ pub(super) fn handle_codex_item_notification(
                         child_tid.map(SubagentId::from),
                     );
                 } else if let Some(event) = normalize_codex_item_started_event(item) {
-                    if child_tid.is_none() {
+                    if let Some(tid) = child_tid {
+                        let mut guard = state.lock();
+                        let child = guard.child_threads.entry(tid.to_string()).or_default();
+                        child.is_active = true;
+                        child.saw_running = true;
+                    } else {
                         state.lock().last_compaction = None;
                     }
+
                     emit_transcript_event(events_tx, target, event);
                 }
             }
@@ -702,25 +707,230 @@ pub(super) fn emit_codex_collab_deltas(
     let deltas = normalize_codex_collab_subagent_deltas(item, phase_completed, parent_subagent_id);
 
     for delta in deltas {
-        if let Some(host_tid) = host_thread_id
-            && delta.subagent_id.as_str() != host_tid
-        {
-            state
-                .lock()
-                .child_threads
-                .entry(delta.subagent_id.as_str().to_string())
-                .or_default()
-                .parent_thread_id
-                .get_or_insert_with(|| host_tid.to_string());
+        let child_id = delta.subagent_id.as_str().to_string();
 
-            server.register_child_thread(
-                delta.subagent_id.as_str().to_string(),
-                host_tid.to_string(),
-            );
+        {
+            let mut guard = state.lock();
+            let entry = guard.child_threads.entry(child_id.clone()).or_default();
+
+            if let Some(host_tid) = host_thread_id
+                && child_id != host_tid
+            {
+                entry
+                    .parent_thread_id
+                    .get_or_insert_with(|| host_tid.to_string());
+            }
+
+            match delta.status {
+                Some(status) if status.is_terminal() => {
+                    entry.is_active = false;
+                    entry.active_turn_id = None;
+                }
+                Some(status) if status.is_active() => {
+                    entry.is_active = true;
+                    if status == SubagentStatus::Running {
+                        entry.saw_running = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(host_tid) = host_thread_id
+            && child_id != host_tid
+        {
+            server.register_child_thread(child_id, host_tid.to_string());
         }
 
         let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReconcileChildOutcome {
+    Running { active_turn_id: Option<String> },
+    Settled(SubagentStatus),
+    Pending,
+}
+
+pub(super) fn is_codex_thread_read_unavailable(error: &ChatError) -> bool {
+    let lower = error.user_message().to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("unknown thread")
+        || lower.contains("no rollout")
+        || is_codex_method_unavailable(error)
+}
+
+pub(super) async fn reconcile_child_thread(
+    server: &Arc<CodexSharedServer>,
+    state: &Arc<Mutex<CodexClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    child_tid: &str,
+    fallback_terminal_status: Option<SubagentStatus>,
+) -> ReconcileChildOutcome {
+    let response = match server
+        .request(
+            "thread/read",
+            json!({
+                "threadId": child_tid,
+                "includeTurns": true,
+            }),
+        )
+        .await
+    {
+        Ok(val) => val,
+        Err(err) => {
+            if is_codex_thread_read_unavailable(&err)
+                && let Some(fallback) = fallback_terminal_status
+            {
+                let (should_emit, parent) = {
+                    let mut guard = state.lock();
+                    let parent = resolve_child_parent_subagent(&guard, child_tid);
+                    let was_active = guard
+                        .child_threads
+                        .get(child_tid)
+                        .is_none_or(|child| child.is_active);
+                    let entry = guard
+                        .child_threads
+                        .entry(child_tid.to_string())
+                        .or_default();
+                    entry.is_active = false;
+                    entry.active_turn_id = None;
+
+                    (was_active, parent)
+                };
+
+                if should_emit {
+                    let delta = SubagentDelta::new(SubagentId::from(child_tid))
+                        .with_parent(parent)
+                        .settle(fallback, now_ms());
+                    let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+                }
+
+                return ReconcileChildOutcome::Settled(fallback);
+            }
+
+            return ReconcileChildOutcome::Pending;
+        }
+    };
+
+    let Some(info) = extract_codex_thread_read_info(&response) else {
+        if let Some(fallback) = fallback_terminal_status {
+            let (should_emit, parent) = {
+                let mut guard = state.lock();
+                let parent = resolve_child_parent_subagent(&guard, child_tid);
+                let was_active = guard
+                    .child_threads
+                    .get(child_tid)
+                    .is_none_or(|child| child.is_active);
+                let entry = guard
+                    .child_threads
+                    .entry(child_tid.to_string())
+                    .or_default();
+                entry.is_active = false;
+                entry.active_turn_id = None;
+
+                (was_active, parent)
+            };
+
+            if should_emit {
+                let delta = SubagentDelta::new(SubagentId::from(child_tid))
+                    .with_parent(parent)
+                    .settle(fallback, now_ms());
+                let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+            }
+
+            return ReconcileChildOutcome::Settled(fallback);
+        }
+
+        return ReconcileChildOutcome::Pending;
+    };
+
+    if let Some(status) = info.subagent_status {
+        if status.is_terminal() {
+            let parent = {
+                let mut guard = state.lock();
+                let parent = resolve_child_parent_subagent(&guard, child_tid);
+                let entry = guard
+                    .child_threads
+                    .entry(child_tid.to_string())
+                    .or_default();
+                entry.is_active = false;
+                entry.active_turn_id = None;
+
+                parent
+            };
+
+            let delta = SubagentDelta::new(SubagentId::from(child_tid))
+                .with_parent(parent)
+                .with_label(info.label)
+                .with_agent_type(info.agent_type)
+                .with_model(info.model)
+                .with_effort(info.effort)
+                .with_last_message(info.last_message)
+                .with_error(info.error)
+                .with_has_transcript(true)
+                .settle(status, now_ms());
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+
+            return ReconcileChildOutcome::Settled(status);
+        }
+
+        if status.is_active() {
+            let mut guard = state.lock();
+            let entry = guard
+                .child_threads
+                .entry(child_tid.to_string())
+                .or_default();
+            entry.is_active = true;
+            entry.saw_running = true;
+
+            if let Some(ref tid) = info.active_turn_id {
+                entry.active_turn_id = Some(tid.clone());
+            }
+
+            return ReconcileChildOutcome::Running {
+                active_turn_id: info.active_turn_id.or_else(|| entry.active_turn_id.clone()),
+            };
+        }
+    }
+
+    if let Some(fallback) = fallback_terminal_status {
+        let (should_emit, parent) = {
+            let mut guard = state.lock();
+            let parent = resolve_child_parent_subagent(&guard, child_tid);
+            let was_active = guard
+                .child_threads
+                .get(child_tid)
+                .is_none_or(|child| child.is_active);
+            let entry = guard
+                .child_threads
+                .entry(child_tid.to_string())
+                .or_default();
+            entry.is_active = false;
+            entry.active_turn_id = None;
+
+            (was_active, parent)
+        };
+
+        if should_emit {
+            let delta = SubagentDelta::new(SubagentId::from(child_tid))
+                .with_parent(parent)
+                .with_label(info.label)
+                .with_agent_type(info.agent_type)
+                .with_model(info.model)
+                .with_effort(info.effort)
+                .with_last_message(info.last_message)
+                .with_error(info.error)
+                .with_has_transcript(true)
+                .settle(fallback, now_ms());
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+        }
+
+        return ReconcileChildOutcome::Settled(fallback);
+    }
+
+    ReconcileChildOutcome::Pending
 }
 
 pub(super) fn handle_child_thread_notification(
@@ -777,6 +987,13 @@ pub(super) fn handle_child_thread_notification(
 
     let delta = match method {
         "thread/started" => {
+            state
+                .lock()
+                .child_threads
+                .entry(child_tid.to_string())
+                .or_default()
+                .is_active = true;
+
             let meta = params
                 .get("thread")
                 .and_then(parse_value_ref::<CodexThreadMetadataDto>)
@@ -794,15 +1011,22 @@ pub(super) fn handle_child_thread_notification(
             )
         }
         "turn/started" => {
-            if let Some(turn_id) = parse_value_ref::<CodexTurnIdParamsDto>(params)
-                .and_then(|dto| dto.turn.and_then(|turn| turn.id).or(dto.turn_id))
+            let turn_id = parse_value_ref::<CodexTurnIdParamsDto>(params)
+                .and_then(|dto| dto.turn.and_then(|turn| turn.id).or(dto.turn_id));
+
             {
                 let mut guard = state.lock();
                 let child = guard
                     .child_threads
                     .entry(child_tid.to_string())
                     .or_default();
-                child.active_turn_id = Some(turn_id);
+                child.is_active = true;
+                child.saw_running = true;
+
+                if let Some(turn_id) = turn_id {
+                    child.active_turn_id = Some(turn_id);
+                }
+
                 child.streamed_agent_items.clear();
                 child.streamed_reasoning_items.clear();
             }
@@ -816,6 +1040,7 @@ pub(super) fn handle_child_thread_notification(
         }
         "turn/completed" => {
             if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
+                child.is_active = false;
                 child.active_turn_id = None;
             }
 
@@ -846,6 +1071,71 @@ pub(super) fn handle_child_thread_notification(
                     .with_has_transcript(true),
             )
         }
+        "thread/status/changed" => match extract_codex_thread_status_changed(params) {
+            Some(CodexThreadStatusKind::Active) => {
+                let mut guard = state.lock();
+                let child = guard
+                    .child_threads
+                    .entry(child_tid.to_string())
+                    .or_default();
+                child.is_active = true;
+                child.saw_running = true;
+
+                Some(
+                    base.with_status(SubagentStatus::Running)
+                        .with_can_stop(true)
+                        .with_has_transcript(true)
+                        .with_reopen(true),
+                )
+            }
+            Some(CodexThreadStatusKind::SystemError) => {
+                if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
+                    child.is_active = false;
+                    child.active_turn_id = None;
+                }
+
+                Some(
+                    base.settle(SubagentStatus::Failed, now_ms())
+                        .with_error(Some("Codex subagent failed".to_string()))
+                        .with_has_transcript(true),
+                )
+            }
+            Some(
+                status_kind @ (CodexThreadStatusKind::Idle | CodexThreadStatusKind::NotLoaded),
+            ) => {
+                let should_reconcile =
+                    state
+                        .lock()
+                        .child_threads
+                        .get(child_tid)
+                        .is_some_and(|child| {
+                            child.is_active
+                                && (child.saw_running
+                                    || status_kind == CodexThreadStatusKind::NotLoaded)
+                        });
+
+                if should_reconcile {
+                    let server_clone = Arc::clone(server);
+                    let state_clone = Arc::clone(state);
+                    let events_tx_clone = events_tx.clone();
+                    let child_tid_owned = child_tid.to_string();
+
+                    tokio::spawn(async move {
+                        let _ = reconcile_child_thread(
+                            &server_clone,
+                            &state_clone,
+                            &events_tx_clone,
+                            &child_tid_owned,
+                            Some(SubagentStatus::Completed),
+                        )
+                        .await;
+                    });
+                }
+
+                None
+            }
+            None => None,
+        },
         "thread/tokenUsage/updated" => params
             .get("tokenUsage")
             .and_then(extract_codex_subagent_total_tokens)
@@ -858,6 +1148,7 @@ pub(super) fn handle_child_thread_notification(
 
             (!dto.will_retry).then(|| {
                 if let Some(child) = state.lock().child_threads.get_mut(child_tid) {
+                    child.is_active = false;
                     child.active_turn_id = None;
                 }
 

@@ -54,6 +54,8 @@ pub(super) struct FakeCodexState {
     pub(super) thread_name_sets: Mutex<Vec<(String, String)>>,
     pub(super) unsubscribed_threads: Mutex<Vec<String>>,
     pub(super) resume_thread_names: Mutex<HashMap<String, String>>,
+    pub(super) thread_read_responses: Mutex<HashMap<String, Value>>,
+    pub(super) thread_read_requests: Mutex<Vec<String>>,
     pub(super) generated_title_output: Mutex<String>,
     pub(super) server_out_txs: Mutex<Vec<JsonLineTx>>,
 }
@@ -434,6 +436,16 @@ fn handle_codex_message(state: &Arc<FakeCodexState>, msg: Value, out_tx: &JsonLi
                 .push(str_field(&params, "threadId").to_string());
             reply_ok(out_tx, id, json!({}));
         }
+        "thread/read" => {
+            let thread_id = str_field(&params, "threadId").to_string();
+            state.thread_read_requests.lock().push(thread_id.clone());
+
+            if let Some(resp) = state.thread_read_responses.lock().get(&thread_id).cloned() {
+                reply_ok(out_tx, id, resp);
+            } else {
+                reply_err(out_tx, id, -32004, "Thread not found: no rollout");
+            }
+        }
         "turn/start" => {
             let turn_trigger = params
                 .get("turnTrigger")
@@ -807,6 +819,50 @@ async fn run_fake_turn(
                 "msg-opt-done",
                 "Continued after skipping optional question.",
             );
+            tx.completed("completed");
+        }
+        "spawn_finished_subagent" => {
+            tx.item(
+                "item/completed",
+                json!({
+                    "id": "collab-spawn-1",
+                    "type": "collabAgentToolCall",
+                    "tool": "spawnAgent",
+                    "status": "completed",
+                    "receiverThreadIds": ["sub-finished-1"],
+                    "prompt": "Audit module",
+                    "agentsStates": {
+                        "sub-finished-1": {
+                            "status": "pendingInit",
+                            "agentNickname": "Auditor"
+                        }
+                    }
+                }),
+            );
+
+            tx.agent_delta("msg-sub-done", "Main turn finished after subagent work.");
+            tx.completed("completed");
+        }
+        "spawn_running_subagent" => {
+            tx.item(
+                "item/completed",
+                json!({
+                    "id": "collab-spawn-live",
+                    "type": "collabAgentToolCall",
+                    "tool": "spawnAgent",
+                    "status": "completed",
+                    "receiverThreadIds": ["sub-running-1"],
+                    "prompt": "Run long analysis",
+                    "agentsStates": {
+                        "sub-running-1": {
+                            "status": "running",
+                            "agentNickname": "Background Worker"
+                        }
+                    }
+                }),
+            );
+
+            tx.agent_delta("msg-sub-live", "Spawned background worker.");
             tx.completed("completed");
         }
         "steerable_turn" => {

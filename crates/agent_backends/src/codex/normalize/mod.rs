@@ -875,6 +875,88 @@ mod tests {
                 .and_then(|p| p.last_message.as_deref()),
             Some("Found two issues.")
         );
+
+        let completed_read = normalize_codex_thread_read_history(
+            &json!({
+                "thread": {
+                    "id": "child-1",
+                    "status": { "type": "idle" },
+                    "turns": [{
+                        "id": "sub-turn-1",
+                        "status": "completed",
+                        "items": [
+                            { "type": "agentMessage", "text": "Finished auditing." }
+                        ]
+                    }]
+                }
+            }),
+            &SubagentId::from("child-1"),
+        )
+        .expect("completed history parsed");
+
+        assert_eq!(
+            completed_read.summary_patch.as_ref().and_then(|p| p.status),
+            Some(SubagentStatus::Completed)
+        );
+        assert_eq!(
+            completed_read
+                .summary_patch
+                .as_ref()
+                .and_then(|p| p.can_stop),
+            Some(false)
+        );
+        assert!(!completed_read.refresh_on_reopen);
+
+        let active_info = super::extract_codex_thread_read_info(&json!({
+            "thread": {
+                "id": "child-live",
+                "status": { "type": "active" },
+                "turns": [{
+                    "id": "sub-turn-live",
+                    "status": "inProgress",
+                    "items": []
+                }]
+            }
+        }))
+        .expect("active thread info");
+        assert_eq!(active_info.subagent_status, Some(SubagentStatus::Running));
+        assert_eq!(active_info.active_turn_id.as_deref(), Some("sub-turn-live"));
+
+        let close_completed = json!({
+            "id": "call-3",
+            "type": "collabAgentToolCall",
+            "tool": "closeAgent",
+            "receiverThreadIds": ["child-1"],
+            "agentsStates": {
+                "child-1": { "status": "completed", "message": "Done before close" }
+            }
+        });
+
+        let close_completed_deltas = normalize_codex_collab_subagent_deltas(
+            close_completed.as_object().unwrap(),
+            true,
+            None,
+        );
+
+        assert_eq!(
+            close_completed_deltas[0].status,
+            Some(SubagentStatus::Completed)
+        );
+
+        let not_found = json!({
+            "id": "call-4",
+            "type": "collabAgentToolCall",
+            "tool": "wait",
+            "receiverThreadIds": ["child-missing"],
+            "agentsStates": {
+                "child-missing": { "status": "notFound" }
+            }
+        });
+        let not_found_deltas =
+            normalize_codex_collab_subagent_deltas(not_found.as_object().unwrap(), true, None);
+
+        assert_eq!(not_found_deltas[0].status, Some(SubagentStatus::Unknown));
+        assert_eq!(not_found_deltas[0].can_stop, Some(false));
     }
 
     #[test]

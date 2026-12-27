@@ -1218,6 +1218,7 @@ impl SessionSupervisor {
                 result,
                 reply,
             } => {
+                self.drain_client_events_inline().await;
                 self.handle_stop_work_item_finished(kind, result, reply);
             }
             InternalEvent::WatermarkFollowupChecked { stage, changed } => {

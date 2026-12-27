@@ -11,8 +11,8 @@ use std::time::Duration;
 use nmd_agent_core::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
-    OwnedProcessTree, PromptOutcome, PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome,
-    RewindChatRequest, SteerOutcome, TurnCheckpointType, build_workspace_roots,
+    OwnedProcessTree, PromptOutcome, PromptStopReason, PromptSubmission, ProviderTelemetryHandle,
+    RewindChatOutcome, RewindChatRequest, SteerOutcome, TurnCheckpointType, build_workspace_roots,
     normalize_chat_title,
 };
 use nmd_agent_core::client_lifecycle::ClientSessionCore;
@@ -21,32 +21,35 @@ use nmd_agent_core::json_rpc::JsonRpcId;
 use nmd_agent_core::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
 use nmd_base::id::{ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
-    ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStopOutcome,
-    is_thought_level_option_id,
+    ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStatus,
+    SubagentStopOutcome, is_thought_level_option_id,
 };
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use self::notifications::{
-    extract_response_thread_id, is_codex_method_unavailable, map_codex_error,
-    map_codex_resume_error, settle_turn_from_status, spawn_message_pump,
+    ReconcileChildOutcome, extract_response_thread_id, is_codex_method_unavailable,
+    is_codex_thread_read_unavailable, map_codex_error, map_codex_resume_error,
+    reconcile_child_thread, settle_turn_from_status, spawn_message_pump,
 };
 use crate::codex::descriptor::codex_capabilities;
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
-    build_codex_config_options, build_codex_sandbox_policy, get_codex_mode_preset,
-    infer_codex_mode_id, map_mcp_servers_to_codex_config, map_prompt_to_codex_inputs,
-    normalize_codex_skills, normalize_codex_thread_read_history,
+    build_codex_config_options, build_codex_sandbox_policy, extract_codex_thread_read_info,
+    get_codex_mode_preset, infer_codex_mode_id, map_mcp_servers_to_codex_config,
+    map_prompt_to_codex_inputs, normalize_codex_skills, normalize_codex_thread_read_history,
 };
 use crate::codex::pool::CodexSharedServer;
 use crate::codex::title::CodexTitleGenerator;
 
 const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
 const STEER_TURN_ID_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+const POST_TURN_RECONCILE_TIMEOUT: Duration = Duration::from_secs(2);
+const POST_TURN_CHILD_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
 struct CodexTurnMeta {
     local_seq: u64,
@@ -67,6 +70,8 @@ enum CodexCompactionSource {
 struct ChildThreadState {
     parent_thread_id: Option<String>,
     active_turn_id: Option<String>,
+    is_active: bool,
+    saw_running: bool,
     streamed_agent_items: HashSet<String>,
     streamed_reasoning_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
@@ -140,6 +145,7 @@ pub struct CodexClient {
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     config_mutation_lock: AsyncMutex<()>,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
+    child_poll_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl CodexClient {
@@ -199,6 +205,7 @@ impl CodexClient {
             events_tx,
             config_mutation_lock: AsyncMutex::new(()),
             pump_handle: Mutex::new(Some(pump_handle)),
+            child_poll_handle: Mutex::new(None),
         });
 
         (client, events_rx)
@@ -219,6 +226,10 @@ impl CodexClient {
         {
             self.server.unregister_thread(&prev, self.subscriber_id);
             guard.seen_async_question_items.clear();
+            guard.child_threads.clear();
+            if let Some(handle) = self.child_poll_handle.lock().take() {
+                handle.abort();
+            }
         }
 
         guard.session.active_session_id = Some(thread_id.to_string());
@@ -441,6 +452,90 @@ impl CodexClient {
         drop(prev_skills);
 
         skills
+    }
+
+    async fn reconcile_active_child_threads(&self, fallback_terminal: Option<SubagentStatus>) {
+        let active_ids: Vec<String> = self
+            .state
+            .lock()
+            .child_threads
+            .iter()
+            .filter(|(_, child)| child.is_active)
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for child_tid in active_ids {
+            if self.state.lock().session.closed {
+                break;
+            }
+
+            let _ = reconcile_child_thread(
+                &self.server,
+                &self.state,
+                &self.events_tx,
+                &child_tid,
+                fallback_terminal,
+            )
+            .await;
+        }
+    }
+
+    fn ensure_post_turn_child_watcher(&self) {
+        let mut slot = self.child_poll_handle.lock();
+
+        if slot.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            return;
+        }
+
+        let server = Arc::clone(&self.server);
+        let state = Arc::clone(&self.state);
+        let events_tx = self.events_tx.clone();
+
+        *slot = Some(tokio::spawn(async move {
+            loop {
+                sleep(POST_TURN_CHILD_POLL_INTERVAL).await;
+
+                let (closed, turn_active, active_ids) = {
+                    let guard = state.lock();
+
+                    let active_ids: Vec<String> = guard
+                        .child_threads
+                        .iter()
+                        .filter(|(_, child)| child.is_active)
+                        .map(|(id, _)| id.clone())
+                        .collect();
+
+                    (
+                        guard.session.closed,
+                        guard.session.active_turn.is_active(),
+                        active_ids,
+                    )
+                };
+
+                if closed || active_ids.is_empty() {
+                    break;
+                }
+
+                if turn_active {
+                    continue;
+                }
+
+                for child_tid in active_ids {
+                    if state.lock().session.closed {
+                        return;
+                    }
+
+                    let _ = reconcile_child_thread(
+                        &server,
+                        &state,
+                        &events_tx,
+                        &child_tid,
+                        Some(SubagentStatus::Completed),
+                    )
+                    .await;
+                }
+            }
+        }));
     }
 }
 
@@ -778,9 +873,51 @@ impl AgentClient for CodexClient {
                 }
             }
 
-            done_rx
+            let outcome = done_rx
                 .await_outcome("Codex turn terminated unexpectedly before completion")
-                .await
+                .await;
+
+            let is_cancelled = matches!(
+                outcome,
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::Cancelled,
+                    ..
+                })
+            );
+
+            if is_cancelled {
+                for child in self.state.lock().child_threads.values_mut() {
+                    child.is_active = false;
+                    child.active_turn_id = None;
+                }
+            } else {
+                let has_active_children = self
+                    .state
+                    .lock()
+                    .child_threads
+                    .values()
+                    .any(|child| child.is_active);
+
+                if has_active_children {
+                    let _ = timeout(
+                        POST_TURN_RECONCILE_TIMEOUT,
+                        self.reconcile_active_child_threads(Some(SubagentStatus::Completed)),
+                    )
+                    .await;
+
+                    if self
+                        .state
+                        .lock()
+                        .child_threads
+                        .values()
+                        .any(|child| child.is_active)
+                    {
+                        self.ensure_post_turn_child_watcher();
+                    }
+                }
+            }
+
+            outcome
         })
     }
 
@@ -1083,12 +1220,37 @@ impl AgentClient for CodexClient {
         subagent_id: SubagentId,
     ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
         Box::pin(async move {
-            let turn_id = self
+            let mut turn_id = self
                 .state
                 .lock()
                 .child_threads
                 .get(subagent_id.as_str())
                 .and_then(|child| child.active_turn_id.clone());
+
+            if turn_id.is_none() {
+                match reconcile_child_thread(
+                    &self.server,
+                    &self.state,
+                    &self.events_tx,
+                    subagent_id.as_str(),
+                    Some(SubagentStatus::Stopped),
+                )
+                .await
+                {
+                    ReconcileChildOutcome::Running {
+                        active_turn_id: Some(tid),
+                    } => {
+                        turn_id = Some(tid);
+                    }
+                    ReconcileChildOutcome::Running {
+                        active_turn_id: None,
+                    }
+                    | ReconcileChildOutcome::Settled(_)
+                    | ReconcileChildOutcome::Pending => {
+                        return Ok(SubagentStopOutcome::NotRunning);
+                    }
+                }
+            }
 
             let Some(turn_id) = turn_id else {
                 return Ok(SubagentStopOutcome::NotRunning);
@@ -1105,22 +1267,50 @@ impl AgentClient for CodexClient {
                 )
                 .await
             {
-                Ok(_) => Ok(SubagentStopOutcome::Stopped),
+                Ok(_) => {
+                    if let Some(child) = self
+                        .state
+                        .lock()
+                        .child_threads
+                        .get_mut(subagent_id.as_str())
+                    {
+                        child.active_turn_id = None;
+                        child.is_active = false;
+                    }
+
+                    Ok(SubagentStopOutcome::Stopped)
+                }
                 Err(err) => {
                     let lower = err.user_message().to_ascii_lowercase();
 
                     if lower.contains("not found")
                         || lower.contains("not running")
                         || lower.contains("not active")
+                        || lower.contains("not loaded")
                         || lower.contains("already")
                         || lower.contains("no active turn")
                     {
+                        let _ = reconcile_child_thread(
+                            &self.server,
+                            &self.state,
+                            &self.events_tx,
+                            subagent_id.as_str(),
+                            Some(SubagentStatus::Stopped),
+                        )
+                        .await;
+
                         Ok(SubagentStopOutcome::NotRunning)
                     } else {
                         Err(map_codex_error(err))
                     }
                 }
             }
+        })
+    }
+
+    fn poll_background_work(&self, _external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.reconcile_active_child_threads(None).await;
         })
     }
 
@@ -1145,19 +1335,36 @@ impl AgentClient for CodexClient {
             {
                 Ok(val) => val,
                 Err(err) => {
-                    let lower = err.user_message().to_ascii_lowercase();
-
-                    if lower.contains("not found")
-                        || lower.contains("unknown thread")
-                        || lower.contains("no rollout")
-                        || is_codex_method_unavailable(&err)
-                    {
+                    if is_codex_thread_read_unavailable(&err) {
                         return Ok(None);
                     }
 
                     return Err(map_codex_error(err));
                 }
             };
+
+            if let Some(info) = extract_codex_thread_read_info(&response) {
+                let mut guard = self.state.lock();
+                let entry = guard
+                    .child_threads
+                    .entry(subagent_id.as_str().to_string())
+                    .or_default();
+
+                match info.subagent_status {
+                    Some(status) if status.is_terminal() => {
+                        entry.is_active = false;
+                        entry.active_turn_id = None;
+                    }
+                    Some(status) if status.is_active() => {
+                        entry.is_active = true;
+                        entry.saw_running = true;
+                        if let Some(tid) = info.active_turn_id {
+                            entry.active_turn_id = Some(tid);
+                        }
+                    }
+                    _ => {}
+                }
+            }
 
             Ok(normalize_codex_thread_read_history(&response, &subagent_id))
         })
@@ -1226,6 +1433,10 @@ impl AgentClient for CodexClient {
             }
 
             self.title_gen.close();
+
+            if let Some(handle) = self.child_poll_handle.lock().take() {
+                handle.abort();
+            }
 
             if let Some(handle) = self.pump_handle.lock().take() {
                 handle.abort();

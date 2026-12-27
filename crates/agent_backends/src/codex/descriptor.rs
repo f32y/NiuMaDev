@@ -77,7 +77,7 @@ pub(crate) const fn codex_capabilities() -> HarnessCapabilities {
             auto_allows_mcp_in_auto_mode: false,
             supports_reactive_background_activity: false,
             supports_client_side_full_access_overlay: false,
-            force_refresh_unsettled_subagents_on_open: false,
+            force_refresh_unsettled_subagents_on_open: true,
             awaits_background_work_after_turn: false,
             cancel_turn_stops_only_non_background_work: true,
         },
