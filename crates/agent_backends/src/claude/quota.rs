@@ -8,7 +8,7 @@ use std::time::Duration;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::{
-    HarnessConfigOps, HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
+    HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
 };
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_bool, lenient_opt_f64, lenient_opt_u32,
@@ -23,9 +23,8 @@ use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
-    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
-    sort_quota_windows,
+    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaUnavailableReason, QuotaExtraUsage,
+    QuotaWindow, QuotaWindowType, sort_quota_windows,
 };
 use nmd_storage::provider::ProviderConfig;
 use parking_lot::RwLock;
@@ -34,8 +33,12 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::client::send_ephemeral_control_request;
-use super::config::ClaudeConfigOps;
-use crate::shared::quota_helpers::{clamp_used_percent, not_installed_quota_snapshot};
+use super::descriptor::CLAUDE_DESCRIPTOR;
+use super::harness::ClaudeHarness;
+use crate::shared::quota_helpers::{
+    QuotaSnapshotParts, clamp_used_percent, finalize_quota_snapshot, not_installed_quota_snapshot,
+    resolve_quota_command,
+};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
 const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
@@ -62,17 +65,7 @@ pub(crate) fn update_scoped_limit_name_cache(
     }
 }
 
-pub(crate) struct ClaudeQuota {
-    scoped_names: ScopedLimitNameCache,
-}
-
-impl ClaudeQuota {
-    pub(crate) fn new(scoped_names: ScopedLimitNameCache) -> Self {
-        Self { scoped_names }
-    }
-}
-
-impl HarnessQuota for ClaudeQuota {
+impl HarnessQuota for ClaudeHarness {
     fn probe<'a>(
         &'a self,
         ctx: QuotaProbeContext<'a>,
@@ -557,30 +550,18 @@ pub(crate) fn normalize_claude_usage_response(
         .and_then(RawSpend::into_extra_usage)
         .or_else(|| rate_limits.extra_usage.map(RawExtraUsage::into_extra_usage));
     sort_quota_windows(&mut windows);
-    let has_data = !windows.is_empty()
-        || extra_usage
-            .as_ref()
-            .is_some_and(QuotaExtraUsage::is_enabled);
 
-    let snapshot = ProviderQuotaSnapshot {
+    let snapshot = finalize_quota_snapshot(QuotaSnapshotParts {
         provider_id,
-        provider_type: HarnessType::Claude,
-        status: if has_data {
-            ProviderQuotaStatus::Ok
-        } else {
-            ProviderQuotaStatus::Unavailable
-        },
-        source: Some(source),
+        harness_type: HarnessType::Claude,
+        source,
         plan_type,
         email,
         windows,
         extra_usage,
         checked_at_ms,
-        updated_at_ms: has_data.then_some(checked_at_ms),
-        unavailable_reason: (!has_data).then_some(ProviderQuotaUnavailableReason::ProbeFailed),
-        error: None,
-        retry_at_ms: None,
-    };
+        empty_reason: ProviderQuotaUnavailableReason::ProbeFailed,
+    });
 
     (snapshot, ClaudeScopedLimitNames { overage_included })
 }
@@ -660,9 +641,9 @@ async fn probe_claude_usage_standalone(
         return Ok(None);
     }
 
-    let launch_spec = ClaudeConfigOps.build_launch_spec(&provider.options);
+    let command = resolve_quota_command(&provider.options, CLAUDE_DESCRIPTOR.default_command_hint);
 
-    let Some(resolved) = LoginShellEnv::resolve_executable(&launch_spec.command, &env) else {
+    let Some(resolved) = LoginShellEnv::resolve_executable(command, &env) else {
         return Ok(None);
     };
 
@@ -683,17 +664,7 @@ async fn probe_claude_usage_standalone(
         "--strict-mcp-config".to_string(),
     ];
 
-    let extra_args = if launch_spec
-        .args
-        .first()
-        .is_some_and(|arg| arg == "--allow-dangerously-skip-permissions")
-    {
-        &launch_spec.args[1..]
-    } else {
-        &launch_spec.args
-    };
-
-    for extra in extra_args {
+    for extra in &provider.options.args {
         if !extra.trim().is_empty() {
             cli_args.push(extra.clone());
         }
@@ -765,6 +736,8 @@ async fn probe_claude_usage_standalone(
 
 #[cfg(test)]
 mod tests {
+    use nmd_protocol::quota::ProviderQuotaStatus;
+
     use super::*;
 
     #[test]

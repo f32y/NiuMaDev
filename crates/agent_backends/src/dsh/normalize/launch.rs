@@ -134,7 +134,7 @@ pub fn parse_dsh_command_line_pure(raw_command: &str) -> ParsedDshCommandLine {
 pub fn parse_dsh_command_line(raw_command: &str) -> ParsedDshCommandLine {
     let trimmed = raw_command.trim();
 
-    if !trimmed.is_empty() && Path::new(trimmed).exists() {
+    if !trimmed.is_empty() && Path::new(trimmed).is_file() {
         return ParsedDshCommandLine {
             executable: trimmed.to_string(),
             prefix_args: Vec::new(),
@@ -340,8 +340,6 @@ pub struct DshCustomEndpointPatch {
 pub struct DshPatchSpec {
     pub yaml: String,
     pub extra_env: BTreeMap<String, String>,
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
-    pub mcp_fingerprint: String,
 }
 
 /// Parses a `dsh web: http://127.0.0.1:<port>/...` readiness line printed by `dsh --profile web`.
@@ -807,11 +805,7 @@ pub fn build_dsh_patch_spec_with_custom_endpoint(
     let mut yaml = lines.join("\n");
     yaml.push('\n');
 
-    DshPatchSpec {
-        yaml,
-        extra_env,
-        mcp_fingerprint: compute_dsh_mcp_fingerprint(servers),
-    }
+    DshPatchSpec { yaml, extra_env }
 }
 
 pub fn write_dsh_patch_file(yaml: &str, base_dir: Option<&Path>) -> io::Result<PathBuf> {
@@ -937,10 +931,11 @@ mod command_line_tests {
     use serde_json::json;
 
     use super::super::{
-        DSH_DEFAULT_COMMAND, DSH_DEFAULT_PACKAGE, DshNormalizedWaterfall,
-        normalize_dsh_commands_and_skills, normalize_dsh_waterfall_request,
+        DSH_DEFAULT_PACKAGE, DshNormalizedWaterfall, normalize_dsh_commands_and_skills,
+        normalize_dsh_waterfall_request,
     };
     use super::*;
+    use crate::dsh::config::DSH_DEFAULT_COMMAND;
 
     #[test]
     fn dsh_default_command_parses_as_pinned_npx_with_yes_flag() {

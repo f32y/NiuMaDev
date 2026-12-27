@@ -4,7 +4,6 @@ pub use self::catalog::*;
 pub use self::launch::*;
 pub use self::tools::*;
 pub use self::waterfall::*;
-pub use super::config::DSH_DEFAULT_COMMAND;
 
 mod catalog;
 mod launch;
@@ -345,48 +344,110 @@ struct DshJobViewDto {
     output: Option<DshJobOutputDto>,
 }
 
-/// Normalizes DSH's whole-session `tokenUsage` projection into session cache totals.
-pub fn normalize_dsh_token_usage_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
-    let dto: DshTokenUsageProjectionDto = parse_value_ref(raw)?;
-    let uncached_input = dto.uncached_input_tokens?;
-    let cache_read = dto.cache_read_tokens.unwrap_or(0);
-    let cache_write = dto.cache_write_tokens.unwrap_or(0);
-    let total_input_tokens = uncached_input
-        .saturating_add(cache_read)
-        .saturating_add(cache_write);
+/// Normalizes DSH's whole-session `tokenUsage` projection in a single pass into both
+/// the structured [`TokenUsageBreakdown`] and the session-scoped [`TurnUsageMetricsSample`].
+pub fn normalize_dsh_token_usage(
+    raw: &Value,
+) -> (Option<TokenUsageBreakdown>, Option<TurnUsageMetricsSample>) {
+    let Some(dto) = parse_value_ref::<DshTokenUsageProjectionDto>(raw) else {
+        return (None, None);
+    };
 
-    Some(TurnUsageMetricsSample {
-        scope: TurnUsageMetricsScope::Session,
-        call_id: None,
-        total_input_tokens: Some(total_input_tokens),
-        cached_read_tokens: Some(cache_read),
-        cache_write_tokens: Some(cache_write),
-        output_tokens: None,
-        decode_ms: None,
-        cumulative_output_tokens: None,
-        thought_tokens: None,
-        api_ttft_ms: None,
-    })
+    let breakdown = if dto.uncached_input_tokens.is_none()
+        && dto.cache_read_tokens.is_none()
+        && dto.cache_write_tokens.is_none()
+        && dto.output_tokens.is_none()
+    {
+        None
+    } else {
+        let input_total = dto
+            .uncached_input_tokens
+            .unwrap_or(0)
+            .saturating_add(dto.cache_read_tokens.unwrap_or(0))
+            .saturating_add(dto.cache_write_tokens.unwrap_or(0));
+        let total_tokens = input_total.saturating_add(dto.output_tokens.unwrap_or(0));
+
+        Some(TokenUsageBreakdown {
+            total_tokens,
+            input_tokens: Some(input_total),
+            cache_read_input_tokens: Some(dto.cache_read_tokens.unwrap_or(0)),
+            cache_write_input_tokens: Some(dto.cache_write_tokens.unwrap_or(0)),
+            output_tokens: Some(dto.output_tokens.unwrap_or(0)),
+            reasoning_output_tokens: None,
+        })
+    };
+
+    let metrics = dto.uncached_input_tokens.map(|uncached_input| {
+        let cache_read = dto.cache_read_tokens.unwrap_or(0);
+        let cache_write = dto.cache_write_tokens.unwrap_or(0);
+        let total_input_tokens = uncached_input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
+
+        TurnUsageMetricsSample {
+            scope: TurnUsageMetricsScope::Session,
+            call_id: None,
+            total_input_tokens: Some(total_input_tokens),
+            cached_read_tokens: Some(cache_read),
+            cache_write_tokens: Some(cache_write),
+            output_tokens: None,
+            decode_ms: None,
+            cumulative_output_tokens: None,
+            thought_tokens: None,
+            api_ttft_ms: None,
+        }
+    });
+
+    (breakdown, metrics)
 }
 
-/// Normalizes DSH's whole-session `sessionStats` projection into session decode totals.
-pub fn normalize_dsh_session_stats_projection(raw: &Value) -> Option<TurnUsageMetricsSample> {
-    let dto: DshSessionStatsDto = parse_value_ref(raw)?;
-    let decode_ms = dto.decode_ms?;
-    let decode_tokens = dto.decode_tokens?;
+/// Normalizes DSH's whole-session `sessionStats` projection in a single pass into both
+/// [`ChatSessionStats`] and the session-scoped decode [`TurnUsageMetricsSample`].
+pub fn normalize_dsh_session_stats(
+    raw: &Value,
+) -> (Option<ChatSessionStats>, Option<TurnUsageMetricsSample>) {
+    let Some(dto) = parse_value_ref::<DshSessionStatsDto>(raw) else {
+        return (None, None);
+    };
 
-    Some(TurnUsageMetricsSample {
-        scope: TurnUsageMetricsScope::Session,
-        call_id: None,
-        total_input_tokens: None,
-        cached_read_tokens: None,
-        cache_write_tokens: None,
-        output_tokens: Some(decode_tokens),
-        decode_ms: Some(decode_ms),
-        cumulative_output_tokens: None,
-        thought_tokens: None,
-        api_ttft_ms: None,
-    })
+    let decode_tokens = dto.decode_tokens.unwrap_or(0);
+    let decode_ms = dto.decode_ms.unwrap_or(0);
+
+    let stats = if dto.turns == 0
+        && dto.steps == 0
+        && dto.llm_ms == 0
+        && dto.tool_ms == 0
+        && decode_tokens == 0
+    {
+        None
+    } else {
+        Some(ChatSessionStats {
+            turns: dto.turns,
+            steps: dto.steps,
+            model_ms: dto.llm_ms,
+            tool_ms: dto.tool_ms,
+            decode_tokens,
+            decode_ms,
+        })
+    };
+
+    let metrics = match (dto.decode_ms, dto.decode_tokens) {
+        (Some(decode_ms), Some(decode_tokens)) => Some(TurnUsageMetricsSample {
+            scope: TurnUsageMetricsScope::Session,
+            call_id: None,
+            total_input_tokens: None,
+            cached_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: Some(decode_tokens),
+            decode_ms: Some(decode_ms),
+            cumulative_output_tokens: None,
+            thought_tokens: None,
+            api_ttft_ms: None,
+        }),
+        _ => None,
+    };
+
+    (stats, metrics)
 }
 
 fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
@@ -408,56 +469,6 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
         cumulative_output_tokens: None,
         thought_tokens: None,
         api_ttft_ms: None,
-    })
-}
-
-/// Normalizes DSH's whole-session `tokenUsage` projection into a structured breakdown.
-pub fn normalize_dsh_token_usage_breakdown(raw: &Value) -> Option<TokenUsageBreakdown> {
-    let dto: DshTokenUsageProjectionDto = parse_value_ref(raw)?;
-
-    if dto.uncached_input_tokens.is_none()
-        && dto.cache_read_tokens.is_none()
-        && dto.cache_write_tokens.is_none()
-        && dto.output_tokens.is_none()
-    {
-        return None;
-    }
-
-    let input_total = dto
-        .uncached_input_tokens
-        .unwrap_or(0)
-        .saturating_add(dto.cache_read_tokens.unwrap_or(0))
-        .saturating_add(dto.cache_write_tokens.unwrap_or(0));
-    let total_tokens = input_total.saturating_add(dto.output_tokens.unwrap_or(0));
-
-    Some(TokenUsageBreakdown {
-        total_tokens,
-        input_tokens: Some(input_total),
-        cache_read_input_tokens: Some(dto.cache_read_tokens.unwrap_or(0)),
-        cache_write_input_tokens: Some(dto.cache_write_tokens.unwrap_or(0)),
-        output_tokens: Some(dto.output_tokens.unwrap_or(0)),
-        reasoning_output_tokens: None,
-    })
-}
-
-/// Normalizes DSH's whole-session `sessionStats` projection into [`ChatSessionStats`].
-pub fn normalize_dsh_chat_session_stats(raw: &Value) -> Option<ChatSessionStats> {
-    let dto: DshSessionStatsDto = parse_value_ref(raw)?;
-    let decode_tokens = dto.decode_tokens.unwrap_or(0);
-    let decode_ms = dto.decode_ms.unwrap_or(0);
-
-    if dto.turns == 0 && dto.steps == 0 && dto.llm_ms == 0 && dto.tool_ms == 0 && decode_tokens == 0
-    {
-        return None;
-    }
-
-    Some(ChatSessionStats {
-        turns: dto.turns,
-        steps: dto.steps,
-        model_ms: dto.llm_ms,
-        tool_ms: dto.tool_ms,
-        decode_tokens,
-        decode_ms,
     })
 }
 
@@ -728,13 +739,13 @@ mod tests {
 
     #[test]
     fn dsh_context_usage_composition_and_session_stats_normalize_cleanly() {
-        let breakdown = normalize_dsh_token_usage_breakdown(&json!({
+        let (breakdown, _) = normalize_dsh_token_usage(&json!({
             "uncachedInputTokens": 4_000,
             "cacheReadTokens": 10_000,
             "cacheWriteTokens": 1_000,
             "outputTokens": 2_500
-        }))
-        .expect("dsh breakdown");
+        }));
+        let breakdown = breakdown.expect("dsh breakdown");
         assert_eq!(breakdown.total_tokens, 17_500);
         assert_eq!(breakdown.input_tokens, Some(15_000));
         assert_eq!(breakdown.cache_read_input_tokens, Some(10_000));
@@ -767,15 +778,15 @@ mod tests {
         assert_eq!(composition.max_tokens, Some(128_000));
         assert_eq!(composition.segments.len(), 3);
 
-        let stats = normalize_dsh_chat_session_stats(&json!({
+        let (stats, _) = normalize_dsh_session_stats(&json!({
             "turns": 4,
             "steps": 11,
             "llmMs": 32_000,
             "toolMs": 9_500,
             "decodeTokens": 2_400,
             "decodeMs": 20_000
-        }))
-        .expect("dsh session stats");
+        }));
+        let stats = stats.expect("dsh session stats");
 
         assert_eq!(stats.turns, 4);
         assert_eq!(stats.steps, 11);

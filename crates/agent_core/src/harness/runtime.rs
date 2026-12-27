@@ -148,7 +148,13 @@ pub trait HarnessRuntime: Send + Sync {
     fn discover_models(
         &self,
         request: ClientSpawnRequest,
-    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>>;
+    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
+        Box::pin(async move {
+            let cwd = request.cwd.to_string_lossy().into_owned();
+            let (client, _events_rx) = self.spawn_client(request).await?;
+            discover_models_via_spawned_client(client, cwd).await
+        })
+    }
 
     /// Notifies the runtime after direct HTTP model discovery updates a provider's model list.
     fn on_external_models_discovered<'a>(

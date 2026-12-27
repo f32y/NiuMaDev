@@ -29,18 +29,6 @@ impl AcpPresetPlugin for CursorPresetPlugin {
         "cursor"
     }
 
-    fn label(&self) -> &'static str {
-        "Cursor"
-    }
-
-    fn default_command(&self) -> &'static str {
-        "cursor-agent"
-    }
-
-    fn default_args(&self) -> &'static [&'static str] {
-        &["acp"]
-    }
-
     fn discover_external_mcp_blocking(
         &self,
         workspace_dir: Option<&Path>,

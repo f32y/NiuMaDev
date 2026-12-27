@@ -11,7 +11,7 @@ use nmd_agent_core::harness::{
     HarnessDiagnostics, HarnessProbe, HarnessQuota, HarnessRuntime, HarnessSessionArchive,
     HarnessTemplate, HarnessWorkspaceIntegration,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, HarnessType};
+use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 
@@ -20,12 +20,16 @@ use super::config::AntigravityConfigOps;
 use super::descriptor::{ANTIGRAVITY_DESCRIPTOR, ANTIGRAVITY_TEMPLATES, antigravity_capabilities};
 use super::diagnostics::AntigravityDiagnostics;
 use super::dialect::AntigravityDialectPlugin;
-use super::probe::AntigravityProbe;
 use super::quota::AntigravityQuota;
 use super::workspace::AntigravityWorkspaceIntegration;
-use crate::acp::AcpClient;
-use crate::shared::acp_transport::AcpTransportLaunch;
-use crate::shared::probe_helpers::discover_models_via_spawned_client;
+use crate::shared::acp_transport::spawn_acp_harness_client;
+use crate::shared::probe_helpers::NativeCliProbe;
+
+const ANTIGRAVITY_PROBE: NativeCliProbe = NativeCliProbe {
+    ty: HarnessType::Antigravity,
+    config_ops: &AntigravityConfigOps,
+    tolerate_probe_failure: antigravity_capabilities().tolerates_version_probe_failure,
+};
 
 pub(crate) struct AntigravityHarness {
     client_identity: ClientIdentity,
@@ -67,7 +71,7 @@ impl Harness for AntigravityHarness {
     }
 
     fn probe(&self) -> &dyn HarnessProbe {
-        &AntigravityProbe
+        &ANTIGRAVITY_PROBE
     }
 
     fn quota(&self) -> Option<&dyn HarnessQuota> {
@@ -130,31 +134,8 @@ impl HarnessRuntime for AntigravityHarness {
                 Some(policy),
             ));
 
-            let (client, events_rx) = AcpClient::spawn_with_hook(AcpTransportLaunch {
-                command,
-                args,
-                cwd: request.cwd,
-                env_overrides: request.env_overrides,
-                unset_env: request.unset_env,
-                client_identity: self.client_identity.clone(),
-                mcp_bridge_binary: request.mcp_bridge_binary,
-                debug_log_path: request.debug_log_path,
-                hook,
-            })
-            .await?;
-
-            Ok((client as SharedAgentClient, events_rx))
-        })
-    }
-
-    fn discover_models(
-        &self,
-        request: ClientSpawnRequest,
-    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
-        Box::pin(async move {
-            let cwd = request.cwd.to_string_lossy().into_owned();
-            let (client, _events_rx) = self.spawn_client(request).await?;
-            discover_models_via_spawned_client(client, cwd).await
+            spawn_acp_harness_client(request, command, args, self.client_identity.clone(), hook)
+                .await
         })
     }
 }

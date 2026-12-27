@@ -8,19 +8,17 @@ use nmd_agent_core::harness::{
     ClientSpawnRequest, Harness, HarnessCapabilities, HarnessConfigOps, HarnessDescriptor,
     HarnessProbe, HarnessRuntime, HarnessTemplate, HarnessWorkspaceIntegration,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, HarnessType};
+use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::HarnessOptions;
 use tokio::sync::mpsc;
 
-use super::client::AcpClient;
 use super::config::AcpConfigOps;
 use super::descriptor::{ACP_DESCRIPTOR, acp_capabilities};
 use super::dialect::GenericAcpHook;
-use super::presets::{ACP_TEMPLATES, find_acp_preset};
+use super::presets::{ACP_TEMPLATES, find_acp_preset_plugin, find_acp_template};
 use super::probe::AcpProbe;
 use super::workspace::AcpWorkspaceIntegration;
-use crate::shared::acp_transport::AcpTransportLaunch;
-use crate::shared::probe_helpers::discover_models_via_spawned_client;
+use crate::shared::acp_transport::spawn_acp_harness_client;
 
 pub(crate) struct AcpHarness {
     client_identity: ClientIdentity,
@@ -50,12 +48,12 @@ impl Harness for AcpHarness {
     }
 
     fn default_options(&self, preset: Option<&str>) -> HarnessOptions {
-        if let Some(plugin) = preset.and_then(find_acp_preset) {
+        if let Some(template) = preset.and_then(find_acp_template) {
             return HarnessOptions {
-                preset: Some(plugin.preset_id().to_string()),
-                command: plugin.default_command().to_string(),
-                args: plugin
-                    .default_args()
+                preset: template.preset_id.map(str::to_string),
+                command: template.default_command.to_string(),
+                args: template
+                    .default_args
                     .iter()
                     .map(|arg| (*arg).to_string())
                     .collect(),
@@ -110,35 +108,18 @@ impl HarnessRuntime for AcpHarness {
                 .options
                 .preset
                 .as_deref()
-                .and_then(find_acp_preset)
+                .and_then(find_acp_preset_plugin)
                 .and_then(|plugin| plugin.create_hook())
                 .unwrap_or_else(|| Arc::new(GenericAcpHook));
 
-            let (client, events_rx) = AcpClient::spawn_with_hook(AcpTransportLaunch {
-                command: spec.command,
-                args: spec.args,
-                cwd: request.cwd,
-                env_overrides: request.env_overrides,
-                unset_env: request.unset_env,
-                client_identity: self.client_identity.clone(),
-                mcp_bridge_binary: request.mcp_bridge_binary,
-                debug_log_path: request.debug_log_path,
+            spawn_acp_harness_client(
+                request,
+                spec.command,
+                spec.args,
+                self.client_identity.clone(),
                 hook,
-            })
-            .await?;
-
-            Ok((client as SharedAgentClient, events_rx))
-        })
-    }
-
-    fn discover_models(
-        &self,
-        request: ClientSpawnRequest,
-    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
-        Box::pin(async move {
-            let cwd = request.cwd.to_string_lossy().into_owned();
-            let (client, _events_rx) = self.spawn_client(request).await?;
-            discover_models_via_spawned_client(client, cwd).await
+            )
+            .await
         })
     }
 }

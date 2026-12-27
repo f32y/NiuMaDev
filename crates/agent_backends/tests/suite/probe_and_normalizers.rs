@@ -18,8 +18,7 @@ use nmd_agent_backends::codex::normalize::{
 };
 use nmd_agent_backends::dsh::normalize::{
     extract_dsh_assistant_event_usage_metrics, extract_dsh_assistant_usage_metrics,
-    extract_dsh_tool_result_patch, normalize_dsh_session_stats_projection,
-    normalize_dsh_token_usage_projection,
+    extract_dsh_tool_result_patch, normalize_dsh_session_stats, normalize_dsh_token_usage,
 };
 use nmd_agent_core::agent_client::{InlineImageSource, TranscriptEvent, TurnUsageMetricsScope};
 use nmd_agent_core::harness::HarnessRegistryInit;
@@ -90,15 +89,15 @@ fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
 fn dsh_session_projections_supply_cache_and_decode_totals() {
     let mut tracker = SessionMetricsTracker::new(None);
 
-    let usage_sample = normalize_dsh_token_usage_projection(&json!({
+    let (_, usage_sample) = normalize_dsh_token_usage(&json!({
         "uncachedInputTokens": 1_000,
         "outputTokens": 500,
         "cacheReadTokens": 8_500,
         "cacheWriteTokens": 500
-    }))
-    .expect("tokenUsage projection");
+    }));
+    let usage_sample = usage_sample.expect("tokenUsage projection");
 
-    let stats_sample = normalize_dsh_session_stats_projection(&json!({
+    let (_, stats_sample) = normalize_dsh_session_stats(&json!({
         "turns": 2,
         "steps": 3,
         "llmMs": 6_000,
@@ -107,8 +106,8 @@ fn dsh_session_projections_supply_cache_and_decode_totals() {
         "ttftSteps": 3,
         "decodeMs": 5_000,
         "decodeTokens": 250
-    }))
-    .expect("sessionStats projection");
+    }));
+    let stats_sample = stats_sample.expect("sessionStats projection");
 
     let MetricsUpdate::EmitNow(Some(after_usage)) =
         tracker.record_usage_sample(&usage_sample, 1_000)
@@ -879,4 +878,310 @@ async fn antigravity_background_task_output_reads_disk_log_and_global_env_when_p
     );
 
     harness.runtime.shutdown().await;
+}
+
+#[test]
+fn dsh_single_pass_usage_and_stats_preserve_distinct_none_conditions() {
+    // Output tokens alone produce a breakdown, but no cache/input metrics sample.
+    let (breakdown, metrics) = normalize_dsh_token_usage(&json!({
+        "outputTokens": 120
+    }));
+    let breakdown = breakdown.expect("breakdown should exist for outputTokens");
+    assert_eq!(breakdown.output_tokens, Some(120));
+    assert!(metrics.is_none());
+
+    // Empty payload with all missing fields returns (None, None).
+    assert_eq!(normalize_dsh_token_usage(&json!({})), (None, None));
+
+    // Turns with missing decodeTokens populate ChatSessionStats, while metrics require both decodeMs and decodeTokens.
+    let (stats, stats_metrics) = normalize_dsh_session_stats(&json!({
+        "turns": 1,
+        "decodeMs": 2_000
+    }));
+    let stats = stats.expect("session stats should exist for turns=1");
+    assert_eq!(stats.turns, 1);
+    assert!(stats_metrics.is_none());
+
+    // Conversely, decodeMs + zero decodeTokens with all zero counters emits metrics only.
+    let (zero_stats, zero_metrics) = normalize_dsh_session_stats(&json!({
+        "decodeMs": 2_000,
+        "decodeTokens": 0
+    }));
+    assert!(zero_stats.is_none());
+    let zero_metrics =
+        zero_metrics.expect("metrics should exist when decodeMs and decodeTokens are present");
+    assert_eq!(zero_metrics.decode_ms, Some(2_000));
+    assert_eq!(zero_metrics.output_tokens, Some(0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dsh_probe_and_onboarding_support_non_executable_js_entrypoints_via_node() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let bin_dir = temp_dir.path().join("bin");
+    let scripts_dir = temp_dir.path().join("my scripts");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    fs::create_dir_all(&scripts_dir).expect("mkdir scripts");
+
+    // Stub `node` verifying that the script path and `--version` are forwarded.
+    let stub_node = bin_dir.join("node");
+
+    fs::write(
+        &stub_node,
+        "#!/bin/sh\nif [ -f \"$1\" ] && [ \"$2\" = \"--version\" ]; then echo \"dsh 0.9.1\"; else exit 1; fi\n",
+    )
+    .expect("write stub node");
+
+    fs::set_permissions(&stub_node, fs::Permissions::from_mode(0o755)).expect("chmod stub node");
+
+    let harnesses = builtin_registry(HarnessRegistryInit::default());
+    let dsh_probe = harnesses
+        .get(ProviderType::Dsh)
+        .expect("dsh harness")
+        .probe();
+
+    let with_node_env = controlled_path_env(&bin_dir);
+    let empty_bin_dir = temp_dir.path().join("empty-bin");
+    fs::create_dir_all(&empty_bin_dir).expect("mkdir empty-bin");
+    let without_node_env = controlled_path_env(&empty_bin_dir);
+
+    for (rel_path, id) in [
+        ("entry.js", "dsh-js"),
+        ("entry.mjs", "dsh-mjs"),
+        ("entry.cjs", "dsh-cjs"),
+        ("my scripts/dsh entry.mjs", "dsh-spaced-mjs"),
+    ] {
+        let script_path = temp_dir.path().join(rel_path);
+        fs::write(&script_path, "console.log('dsh 0.9.1');\n").expect("write js entrypoint");
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o644))
+            .expect("chmod non-executable");
+
+        let mut opts = HarnessOptions::default_for(ProviderType::Dsh);
+        opts.command = script_path.to_string_lossy().into_owned();
+        let provider = make_provider(id, opts);
+
+        let verified = dsh_probe
+            .verify_provider(&provider, &with_node_env, false)
+            .await;
+        assert_eq!(verified.status, ProviderStatus::Ready, "case {id}");
+        assert!(verified.installed, "case {id}");
+        assert_eq!(verified.version.as_deref(), Some("0.9.1"), "case {id}");
+        assert_eq!(
+            verified.resolved_path.as_deref(),
+            Some(script_path.to_string_lossy().as_ref()),
+            "case {id}"
+        );
+
+        let candidates = detect_onboarding_harnesses_with_env(
+            Arc::clone(&harnesses),
+            vec![provider.clone()],
+            BTreeMap::new(),
+            Vec::new(),
+            with_node_env.clone(),
+        )
+        .await;
+
+        let candidate = candidates
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref() == Some(&provider.id))
+            .expect("dsh onboarding candidate");
+
+        assert_eq!(
+            candidate.detect_state,
+            OnboardingDetectState::Installed,
+            "case {id}"
+        );
+        assert_eq!(candidate.version.as_deref(), Some("0.9.1"), "case {id}");
+        assert_eq!(
+            candidate.resolved_path.as_deref(),
+            Some(script_path.to_string_lossy().as_ref()),
+            "case {id}"
+        );
+
+        let missing_node = dsh_probe
+            .verify_provider(&provider, &without_node_env, false)
+            .await;
+
+        assert_eq!(
+            missing_node.status,
+            ProviderStatus::NotFound,
+            "missing node {id}"
+        );
+        assert!(!missing_node.installed, "missing node {id}");
+        assert!(
+            missing_node
+                .error
+                .as_deref()
+                .is_some_and(|err| err.contains("node")),
+            "expected node error for {id}, got {:?}",
+            missing_node.error
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dsh_probe_and_onboarding_align_for_local_dsh_only_npx_without_node_and_non_exec_sibling_node()
+ {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let harnesses = builtin_registry(HarnessRegistryInit::default());
+    let dsh_probe = harnesses
+        .get(ProviderType::Dsh)
+        .expect("dsh harness")
+        .probe();
+
+    // Case 1: Only local `dsh` installed (no `npx`). Default empty command must verify Ready
+    // and onboard as Installed, while explicit `npx` stays NotFound.
+    let local_only_dir = tempfile::tempdir().expect("local only dir");
+    write_stub_cli(local_only_dir.path(), "dsh", "dsh 0.2.9");
+    let local_only_env = controlled_path_env(local_only_dir.path());
+
+    let default_dsh = make_provider(
+        "dsh-default",
+        HarnessOptions::default_for(ProviderType::Dsh),
+    );
+    let verified_default = dsh_probe
+        .verify_provider(&default_dsh, &local_only_env, false)
+        .await;
+    assert_eq!(verified_default.status, ProviderStatus::Ready);
+    assert!(verified_default.installed);
+    assert_eq!(verified_default.version.as_deref(), Some("0.2.9"));
+
+    let onboard_default = detect_onboarding_harnesses_with_env(
+        Arc::clone(&harnesses),
+        vec![default_dsh.clone()],
+        BTreeMap::new(),
+        Vec::new(),
+        local_only_env.clone(),
+    )
+    .await;
+
+    let default_cand = onboard_default
+        .iter()
+        .find(|c| c.existing_provider_id.as_ref() == Some(&default_dsh.id))
+        .expect("default dsh candidate");
+    assert_eq!(default_cand.detect_state, OnboardingDetectState::Installed);
+    assert_eq!(default_cand.version.as_deref(), Some("0.2.9"));
+
+    let mut explicit_npx_opts = HarnessOptions::default_for(ProviderType::Dsh);
+    explicit_npx_opts.command = "npx @deepseek-ai/dsh@0.2.2-rc.5".to_string();
+    let explicit_npx = make_provider("dsh-explicit-npx", explicit_npx_opts);
+    let verified_explicit = dsh_probe
+        .verify_provider(&explicit_npx, &local_only_env, false)
+        .await;
+    assert_eq!(verified_explicit.status, ProviderStatus::NotFound);
+
+    let onboard_explicit = detect_onboarding_harnesses_with_env(
+        Arc::clone(&harnesses),
+        vec![explicit_npx.clone()],
+        BTreeMap::new(),
+        Vec::new(),
+        local_only_env,
+    )
+    .await;
+
+    let explicit_cand = onboard_explicit
+        .iter()
+        .find(|c| c.existing_provider_id.as_ref() == Some(&explicit_npx.id))
+        .expect("explicit npx candidate");
+    assert_eq!(explicit_cand.detect_state, OnboardingDetectState::NotFound);
+
+    // Case 2: `npx` symlink -> `npx-cli.js` without `node` in PATH must report NotFound in both
+    // verify and onboarding, then become AvailableViaPackageRunner once `node` exists without
+    // executing `npx-cli.js`.
+    let npx_dir = tempfile::tempdir().expect("npx dir");
+    let npx_bin_dir = npx_dir.path().join("bin");
+    let npx_lib_dir = npx_dir.path().join("lib");
+    fs::create_dir_all(&npx_bin_dir).expect("mkdir npx bin");
+    fs::create_dir_all(&npx_lib_dir).expect("mkdir npx lib");
+
+    let npx_cli = npx_lib_dir.join("npx-cli.js");
+    fs::write(&npx_cli, "#!/bin/sh\nexit 99\n").expect("write npx-cli.js");
+    fs::set_permissions(&npx_cli, fs::Permissions::from_mode(0o755)).expect("chmod npx-cli.js");
+    symlink(&npx_cli, npx_bin_dir.join("npx")).expect("symlink npx");
+
+    let npx_no_node_env = controlled_path_env(&npx_bin_dir);
+    let verified_no_node = dsh_probe
+        .verify_provider(&default_dsh, &npx_no_node_env, false)
+        .await;
+    assert_eq!(verified_no_node.status, ProviderStatus::NotFound);
+
+    let onboard_no_node = detect_onboarding_harnesses_with_env(
+        Arc::clone(&harnesses),
+        vec![default_dsh.clone()],
+        BTreeMap::new(),
+        Vec::new(),
+        npx_no_node_env.clone(),
+    )
+    .await;
+
+    let no_node_cand = onboard_no_node
+        .iter()
+        .find(|c| c.existing_provider_id.as_ref() == Some(&default_dsh.id))
+        .expect("npx no node candidate");
+    assert_eq!(no_node_cand.detect_state, OnboardingDetectState::NotFound);
+
+    // Adding `node` makes the pinned npx runner available without executing npx-cli.js.
+    write_stub_cli(&npx_bin_dir, "node", "v22.0.0");
+
+    let onboard_with_node = detect_onboarding_harnesses_with_env(
+        Arc::clone(&harnesses),
+        vec![default_dsh],
+        BTreeMap::new(),
+        Vec::new(),
+        npx_no_node_env,
+    )
+    .await;
+
+    let with_node_cand = onboard_with_node
+        .iter()
+        .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh-default"))
+        .expect("npx with node candidate");
+
+    assert_eq!(
+        with_node_cand.detect_state,
+        OnboardingDetectState::AvailableViaPackageRunner {
+            runner: "npx".to_string()
+        }
+    );
+
+    // Case 3: Non-executable sibling `node` next to JS script must not shadow valid PATH `node`.
+    let sibling_dir = tempfile::tempdir().expect("sibling dir");
+    let valid_bin = sibling_dir.path().join("bin");
+    let script_dir = sibling_dir.path().join("scripts");
+    fs::create_dir_all(&valid_bin).expect("mkdir valid bin");
+    fs::create_dir_all(&script_dir).expect("mkdir script dir");
+
+    let valid_node = valid_bin.join("node");
+
+    fs::write(
+        &valid_node,
+        "#!/bin/sh\nif [ -f \"$1\" ] && [ \"$2\" = \"--version\" ]; then echo \"dsh 0.9.2\"; else exit 1; fi\n",
+    )
+    .expect("write valid node");
+
+    fs::set_permissions(&valid_node, fs::Permissions::from_mode(0o755)).expect("chmod valid node");
+
+    let non_exec_node = script_dir.join("node");
+    fs::write(&non_exec_node, "not executable\n").expect("write non-exec sibling node");
+    fs::set_permissions(&non_exec_node, fs::Permissions::from_mode(0o644))
+        .expect("chmod non-exec sibling node");
+
+    let script = script_dir.join("dsh.mjs");
+    fs::write(&script, "console.log('dsh 0.9.2');\n").expect("write dsh.mjs");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).expect("chmod dsh.mjs");
+
+    let mut script_opts = HarnessOptions::default_for(ProviderType::Dsh);
+    script_opts.command = script.to_string_lossy().into_owned();
+    let script_provider = make_provider("dsh-sibling-node", script_opts);
+
+    let verified_sibling = dsh_probe
+        .verify_provider(&script_provider, &controlled_path_env(&valid_bin), false)
+        .await;
+    assert_eq!(verified_sibling.status, ProviderStatus::Ready);
+    assert!(verified_sibling.installed);
+    assert_eq!(verified_sibling.version.as_deref(), Some("0.9.2"));
 }

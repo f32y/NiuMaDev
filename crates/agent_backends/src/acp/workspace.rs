@@ -5,7 +5,7 @@ use std::path::Path;
 
 use nmd_agent_core::harness::{DiscoveredExternalMcp, HarnessWorkspaceIntegration};
 
-use super::presets::ALL_ACP_PRESETS;
+use super::presets::SPECIAL_ACP_PLUGINS;
 use super::presets::gemini_cli::GEMINI_SENSITIVE_REPO_PATHS;
 
 pub(crate) struct AcpWorkspaceIntegration;
@@ -26,8 +26,8 @@ impl HarnessWorkspaceIntegration for AcpWorkspaceIntegration {
     ) -> Vec<DiscoveredExternalMcp> {
         let mut results = Vec::new();
 
-        for preset in ALL_ACP_PRESETS {
-            results.extend(preset.discover_external_mcp_blocking(workspace_dir, env));
+        for plugin in SPECIAL_ACP_PLUGINS {
+            results.extend(plugin.discover_external_mcp_blocking(workspace_dir, env));
         }
 
         results

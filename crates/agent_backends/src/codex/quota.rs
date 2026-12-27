@@ -1,11 +1,9 @@
 //! Codex subscription quota probing (`account/rateLimits/read`) and live telemetry normalization.
 
-use std::sync::Arc;
-
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::{
-    HarnessConfigOps, HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
+    HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
 };
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_f64, lenient_opt_u32, lenient_timestamp_ms,
@@ -16,41 +14,35 @@ use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
-    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, QuotaWindowType,
-    sort_quota_windows,
+    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaUnavailableReason, QuotaExtraUsage,
+    QuotaWindow, QuotaWindowType, sort_quota_windows,
 };
 use serde::Deserialize;
 use serde::de::Deserializer;
 use serde_json::Value;
 
-use super::config::CodexConfigOps;
-use super::pool::{CodexPoolKey, CodexProcessPool};
-use crate::shared::quota_helpers::{clamp_used_percent, not_installed_quota_snapshot};
+use super::descriptor::CODEX_DESCRIPTOR;
+use super::harness::CodexHarness;
+use super::pool::CodexPoolKey;
+use crate::shared::quota_helpers::{
+    QuotaSnapshotParts, clamp_used_percent, finalize_quota_snapshot, not_installed_quota_snapshot,
+    resolve_quota_command,
+};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
 const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
 const MONTH_WINDOW_MINS: u32 = 30 * 24 * 60;
 
-pub(crate) struct CodexQuota {
-    pool: Arc<CodexProcessPool>,
-}
-
-impl CodexQuota {
-    pub(crate) fn new(pool: Arc<CodexProcessPool>) -> Self {
-        Self { pool }
-    }
-}
-
-impl HarnessQuota for CodexQuota {
+impl HarnessQuota for CodexHarness {
     fn probe<'a>(
         &'a self,
         ctx: QuotaProbeContext<'a>,
     ) -> BoxFuture<'a, Result<QuotaProbeOutcome, ChatError>> {
         Box::pin(async move {
-            let launch = CodexConfigOps.build_launch_spec(&ctx.provider.options);
+            let command =
+                resolve_quota_command(&ctx.provider.options, CODEX_DESCRIPTOR.default_command_hint);
 
-            if LoginShellEnv::resolve_executable(&launch.command, &ctx.env.env).is_none() {
+            if LoginShellEnv::resolve_executable(command, &ctx.env.env).is_none() {
                 return Ok(QuotaProbeOutcome {
                     snapshot: not_installed_quota_snapshot(
                         ctx.provider.id.clone(),
@@ -383,30 +375,18 @@ pub(crate) fn normalize_codex_rate_limits(
         .and_then(RawCodexCredits::into_extra_usage);
 
     let windows = main.into_windows(plan_type.as_deref());
-    let has_data = !windows.is_empty()
-        || extra_usage
-            .as_ref()
-            .is_some_and(QuotaExtraUsage::is_enabled);
 
-    ProviderQuotaSnapshot {
+    finalize_quota_snapshot(QuotaSnapshotParts {
         provider_id,
-        provider_type: HarnessType::Codex,
-        status: if has_data {
-            ProviderQuotaStatus::Ok
-        } else {
-            ProviderQuotaStatus::Unavailable
-        },
-        source: Some(source),
+        harness_type: HarnessType::Codex,
+        source,
         plan_type,
         email,
         windows,
         extra_usage,
         checked_at_ms,
-        updated_at_ms: has_data.then_some(checked_at_ms),
-        unavailable_reason: (!has_data).then_some(ProviderQuotaUnavailableReason::ProbeFailed),
-        error: None,
-        retry_at_ms: None,
-    }
+        empty_reason: ProviderQuotaUnavailableReason::ProbeFailed,
+    })
 }
 
 /// Normalizes a live `account/rateLimits/updated` notification payload into a unified quota update.
@@ -451,6 +431,7 @@ pub(crate) fn normalize_codex_live_quota_update(
 
 #[cfg(test)]
 mod tests {
+    use nmd_protocol::quota::ProviderQuotaStatus;
     use serde_json::json;
 
     use super::*;

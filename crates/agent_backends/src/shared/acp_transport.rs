@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
     BoxFuture, ClientEvent, ClientIdentity, ClientSessionPolicy, LoadedSubagentHistory,
+    SharedAgentClient,
 };
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::ClientSpawnRequest;
 use nmd_base::id::SubagentId;
 use nmd_base::path::is_previewable_image_path;
 use nmd_protocol::chat::ToolLocation;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
+use crate::acp::AcpClient;
 #[cfg(any(test, feature = "test-support"))]
 use crate::acp::dialect::AcpDialect;
 
@@ -37,6 +40,30 @@ pub(crate) struct AcpTransportLaunch {
     pub(crate) mcp_bridge_binary: Option<String>,
     pub(crate) debug_log_path: Option<PathBuf>,
     pub(crate) hook: Arc<dyn AcpDialectHook>,
+}
+
+/// Spawns an [`AcpClient`] from a [`ClientSpawnRequest`] plus resolved command, args, and dialect hook.
+pub(crate) async fn spawn_acp_harness_client(
+    request: ClientSpawnRequest,
+    command: String,
+    args: Vec<String>,
+    client_identity: ClientIdentity,
+    hook: Arc<dyn AcpDialectHook>,
+) -> Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
+    let (client, events_rx) = AcpClient::spawn_with_hook(AcpTransportLaunch {
+        command,
+        args,
+        cwd: request.cwd,
+        env_overrides: request.env_overrides,
+        unset_env: request.unset_env,
+        client_identity,
+        mcp_bridge_binary: request.mcp_bridge_binary,
+        debug_log_path: request.debug_log_path,
+        hook,
+    })
+    .await?;
+
+    Ok((client as SharedAgentClient, events_rx))
 }
 
 /// Extension hook injected into [`crate::acp::AcpClient`] so generic ACP transport and JSON-RPC

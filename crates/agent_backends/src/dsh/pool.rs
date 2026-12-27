@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::future::pending;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,12 +25,12 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::dsh::config::{DshResolveError, resolve_dsh_command_launch};
 use crate::dsh::normalize::{
-    DSH_DEFAULT_COMMAND, DshCustomEndpointPatch, DshModelCatalog, DshPermissionCatalog,
-    build_dsh_patch_spec_with_custom_endpoint, build_dsh_web_cli_args, ensure_npx_yes_arg,
-    is_dsh_auth_error, is_dsh_js_entrypoint, parse_dsh_command_line, parse_dsh_launch_url_line,
-    parse_dsh_model_catalog, parse_dsh_permission_catalog, remove_dsh_patch_file,
-    write_dsh_patch_file,
+    DshCustomEndpointPatch, DshModelCatalog, DshPermissionCatalog,
+    build_dsh_patch_spec_with_custom_endpoint, build_dsh_web_cli_args, is_dsh_auth_error,
+    is_npx_executable_name, parse_dsh_launch_url_line, parse_dsh_model_catalog,
+    parse_dsh_permission_catalog, remove_dsh_patch_file, write_dsh_patch_file,
 };
 use crate::dsh::transport::{
     DEFAULT_DSH_HTTP_TIMEOUT, DshRpcClient, DshRpcError, DshStreamEvent, DshStreamHandle,
@@ -198,57 +197,51 @@ impl DshServerConnector for ProcessDshConnector {
 
             let patch_path = write_dsh_patch_file(&patch_spec.yaml, None)?;
 
-            let raw_command = match cfg.key.binary_path.trim() {
-                "" => DSH_DEFAULT_COMMAND,
-                cmd => cmd,
+            let launch = match resolve_dsh_command_launch(&cfg.key.binary_path, &env) {
+                Ok(launch) => launch,
+                Err(err) => {
+                    remove_dsh_patch_file(&patch_path);
+
+                    let message = match err {
+                        DshResolveError::NodeNotFoundForScript(script) => format!(
+                            "Node.js ('node') could not be found to run DeepSeek Harness script \"{}\". Install Node.js or set an executable path in Settings -> Providers.",
+                            script.display()
+                        ),
+                        DshResolveError::EmptyCommand | DshResolveError::ExecutableNotFound(_) => {
+                            let missing = match &err {
+                                DshResolveError::ExecutableNotFound(name) if !name.is_empty() => {
+                                    name.as_str()
+                                }
+                                _ => cfg.key.binary_path.trim(),
+                            };
+
+                            let hint = if is_npx_executable_name(missing) {
+                                "Install Node.js/npm (for npx) or set an executable path in Settings -> Providers."
+                            } else {
+                                "Install @deepseek-ai/dsh or set the command in Settings -> Providers."
+                            };
+
+                            format!(
+                                "DeepSeek Harness command \"{missing}\" could not be found. {hint}"
+                            )
+                        }
+                    };
+
+                    return Err(ChatError::not_found(message));
+                }
             };
 
-            let parsed = parse_dsh_command_line(raw_command);
-
-            let prefix_args = if parsed.is_npx {
-                ensure_npx_yes_arg(&parsed.prefix_args)
-            } else {
-                parsed.prefix_args.clone()
-            };
-
-            if parsed.is_npx {
+            if launch.parsed.is_npx {
                 env.entry("npm_config_yes".to_string())
                     .or_insert_with(|| "true".to_string());
             }
 
-            let resolved_opt = if is_dsh_js_entrypoint(&parsed.executable)
-                && Path::new(&parsed.executable).exists()
-            {
-                Some(PathBuf::from(&parsed.executable))
-            } else {
-                LoginShellEnv::resolve_executable(&parsed.executable, &env)
-            };
-
-            let Some(resolved) = resolved_opt else {
-                remove_dsh_patch_file(&patch_path);
-
-                let hint = if parsed.is_npx {
-                    "Install Node.js/npm (for npx) or set an executable path in Settings -> Providers."
-                } else {
-                    "Install @deepseek-ai/dsh or set the command in Settings -> Providers."
-                };
-
-                let missing = if parsed.executable.is_empty() {
-                    raw_command
-                } else {
-                    parsed.executable.as_str()
-                };
-
-                return Err(ChatError::not_found(format!(
-                    "DeepSeek Harness command \"{missing}\" could not be found. {hint}"
-                )));
-            };
-
             let web_cli_args = build_dsh_web_cli_args(Some(&patch_path), &cfg.key.extra_args);
-            let (program, final_args) =
-                build_dsh_spawn_program_and_args(&resolved, &prefix_args, &web_cli_args, &env);
+            let mut final_args = launch.leading_args;
+            final_args.extend(web_cli_args);
+            let program = launch.program;
 
-            let startup_timeout = if parsed.is_npx {
+            let startup_timeout = if launch.parsed.is_npx {
                 cfg.startup_timeout.max(DEFAULT_DSH_NPX_STARTUP_TIMEOUT)
             } else {
                 cfg.startup_timeout
@@ -1345,46 +1338,4 @@ fn parse_control_baseline(val: &Value) -> Result<ControlBaselineData, ChatError>
         .unwrap_or_default();
 
     Ok(ControlBaselineData { projections, jobs })
-}
-
-fn build_dsh_spawn_program_and_args(
-    resolved: &Path,
-    prefix_args: &[String],
-    web_cli_args: &[String],
-    env: &BTreeMap<String, String>,
-) -> (PathBuf, Vec<String>) {
-    let mut combined_args = Vec::with_capacity(prefix_args.len() + web_cli_args.len() + 1);
-    combined_args.extend(prefix_args.iter().cloned());
-    combined_args.extend(web_cli_args.iter().cloned());
-
-    #[cfg(windows)]
-    if let Some((node_bin, script_path)) =
-        LoginShellEnv::unwrap_windows_npm_shim_with_env(resolved, env)
-    {
-        combined_args.insert(0, script_path.to_string_lossy().into_owned());
-        return (node_bin, combined_args);
-    }
-
-    let canonical = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
-    let canonical_str = canonical.to_string_lossy();
-
-    if is_dsh_js_entrypoint(&canonical_str) {
-        let node_bin = resolve_node_for_dsh_script(resolved, env);
-        combined_args.insert(0, canonical_str.into_owned());
-        return (node_bin, combined_args);
-    }
-
-    (resolved.to_path_buf(), combined_args)
-}
-
-fn resolve_node_for_dsh_script(script_path: &Path, env: &BTreeMap<String, String>) -> PathBuf {
-    if let Some(parent) = script_path.parent() {
-        let sibling_name = if cfg!(windows) { "node.exe" } else { "node" };
-        let sibling = parent.join(sibling_name);
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-
-    LoginShellEnv::resolve_executable("node", env).unwrap_or_else(|| PathBuf::from("node"))
 }

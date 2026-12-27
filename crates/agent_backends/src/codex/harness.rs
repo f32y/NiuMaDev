@@ -21,14 +21,17 @@ use super::config::CodexConfigOps;
 use super::descriptor::{CODEX_DESCRIPTOR, CODEX_TEMPLATES, codex_capabilities};
 use super::normalize::codex_models_to_discovered;
 use super::pool::{CodexPoolKey, CodexProcessPool, CodexServerConnector, ProcessCodexConnector};
-use super::probe::CodexProbe;
-use super::quota::CodexQuota;
 use super::workspace::CodexWorkspaceIntegration;
-use crate::shared::probe_helpers::MODEL_DISCOVERY_TIMEOUT;
+use crate::shared::probe_helpers::{MODEL_DISCOVERY_TIMEOUT, NativeCliProbe};
+
+const CODEX_PROBE: NativeCliProbe = NativeCliProbe {
+    ty: HarnessType::Codex,
+    config_ops: &CodexConfigOps,
+    tolerate_probe_failure: codex_capabilities().tolerates_version_probe_failure,
+};
 
 pub(crate) struct CodexHarness {
-    pool: Arc<CodexProcessPool>,
-    quota: CodexQuota,
+    pub(super) pool: Arc<CodexProcessPool>,
 }
 
 impl CodexHarness {
@@ -41,15 +44,12 @@ impl CodexHarness {
         client_identity: ClientIdentity,
     ) -> Self {
         let pool = CodexProcessPool::with_client_identity(connector, client_identity);
-        let quota = CodexQuota::new(Arc::clone(&pool));
-
-        Self { pool, quota }
+        Self { pool }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_pool(pool: Arc<CodexProcessPool>) -> Self {
-        let quota = CodexQuota::new(Arc::clone(&pool));
-        Self { pool, quota }
+        Self { pool }
     }
 }
 
@@ -97,11 +97,11 @@ impl Harness for CodexHarness {
     }
 
     fn probe(&self) -> &dyn HarnessProbe {
-        &CodexProbe
+        &CODEX_PROBE
     }
 
     fn quota(&self) -> Option<&dyn HarnessQuota> {
-        Some(&self.quota)
+        Some(self)
     }
 
     fn archive(&self) -> Option<&dyn HarnessSessionArchive> {

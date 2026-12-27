@@ -6,9 +6,7 @@ use std::time::Duration;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::auth_errors::is_common_auth_error;
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::harness::{
-    HarnessConfigOps, HarnessQuota, QuotaProbeContext, QuotaProbeOutcome,
-};
+use nmd_agent_core::harness::{HarnessQuota, QuotaProbeContext, QuotaProbeOutcome};
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_f64, lenient_timestamp_ms, lossy_vec, non_empty_trimmed,
     parse_map_ref, parse_value_ref,
@@ -22,15 +20,16 @@ use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
-    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaWindow, QuotaWindowType, sort_quota_windows,
+    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaUnavailableReason, QuotaWindow,
+    QuotaWindowType, sort_quota_windows,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::config::AntigravityConfigOps;
+use super::descriptor::ANTIGRAVITY_DESCRIPTOR;
 use crate::shared::quota_helpers::{
-    not_installed_quota_snapshot, remaining_fraction_to_used_percent,
+    QuotaSnapshotParts, finalize_quota_snapshot, not_installed_quota_snapshot,
+    remaining_fraction_to_used_percent, resolve_quota_command,
 };
 
 const ANTIGRAVITY_PRINT_TIMEOUT_SECONDS: u64 = 20;
@@ -423,39 +422,23 @@ pub(crate) fn normalize_antigravity_usage_response(
 
     sort_quota_windows(&mut windows);
 
-    if windows.is_empty() {
-        let reason = if is_common_auth_error(&detail) {
-            ProviderQuotaUnavailableReason::NotSignedIn
-        } else {
-            ProviderQuotaUnavailableReason::ProbeFailed
-        };
+    let empty_reason = if is_common_auth_error(&detail) {
+        ProviderQuotaUnavailableReason::NotSignedIn
+    } else {
+        ProviderQuotaUnavailableReason::ProbeFailed
+    };
 
-        return Ok(ProviderQuotaSnapshot::unavailable(
-            provider_id,
-            HarnessType::Antigravity,
-            Some(source),
-            None,
-            None,
-            checked_at_ms,
-            reason,
-        ));
-    }
-
-    Ok(ProviderQuotaSnapshot {
+    Ok(finalize_quota_snapshot(QuotaSnapshotParts {
         provider_id,
-        provider_type: HarnessType::Antigravity,
-        status: ProviderQuotaStatus::Ok,
-        source: Some(source),
+        harness_type: HarnessType::Antigravity,
+        source,
         plan_type: None,
         email: None,
         windows,
         extra_usage: None,
         checked_at_ms,
-        updated_at_ms: Some(checked_at_ms),
-        unavailable_reason: None,
-        error: None,
-        retry_at_ms: None,
-    })
+        empty_reason,
+    }))
 }
 
 fn build_antigravity_usage_args(timeout_duration: Duration) -> Vec<String> {
@@ -503,10 +486,13 @@ async fn probe_antigravity_quota(
         ));
     }
 
-    let launch_spec = AntigravityConfigOps.build_launch_spec(&ctx.provider.options);
+    let command = resolve_quota_command(
+        &ctx.provider.options,
+        ANTIGRAVITY_DESCRIPTOR.default_command_hint,
+    );
     let mut env = ctx.env.env.clone();
 
-    let Some(resolved) = LoginShellEnv::resolve_executable(&launch_spec.command, &env) else {
+    let Some(resolved) = LoginShellEnv::resolve_executable(command, &env) else {
         return Ok(not_installed_quota_snapshot(
             ctx.provider.id.clone(),
             HarnessType::Antigravity,
@@ -592,6 +578,8 @@ async fn probe_antigravity_quota(
 
 #[cfg(test)]
 mod tests {
+    use nmd_protocol::quota::ProviderQuotaStatus;
+
     use super::*;
 
     #[test]

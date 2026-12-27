@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use futures::stream::{self, StreamExt};
 use nmd_agent_core::agent_client::BoxFuture;
-use nmd_agent_core::harness::{HarnessProbe, OnboardingDetectState, OnboardingHarnessCandidate};
+use nmd_agent_core::harness::{
+    HarnessProbe, HarnessTemplate, OnboardingDetectState, OnboardingHarnessCandidate,
+};
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -13,8 +15,8 @@ use nmd_protocol::provider::{HarnessType, ProviderStatus, ProviderStatusSnapshot
 use nmd_storage::provider::ProviderConfig;
 
 use super::config::AcpConfigOps;
-use super::preset::AcpPresetPlugin;
-use super::presets::{ALL_ACP_PRESETS, find_acp_preset};
+use super::descriptor::acp_capabilities;
+use super::presets::{ACP_TEMPLATES, find_acp_template};
 use crate::shared::probe_helpers::{
     MAX_CONCURRENT_ONBOARDING_PROBES, probe_resolved_cli_version, verify_standard_cli_provider,
 };
@@ -28,12 +30,19 @@ async fn probe_existing_acp_candidate(
         .options
         .preset
         .as_deref()
-        .and_then(find_acp_preset)
-        .map(|plugin| plugin.preset_id());
+        .and_then(find_acp_template)
+        .and_then(|template| template.preset_id);
 
     let provider_env = provider_envs.get(&provider.id).unwrap_or(base_env);
-    let snap =
-        verify_standard_cli_provider(provider, &AcpConfigOps, true, true, provider_env).await;
+
+    let snap = verify_standard_cli_provider(
+        provider,
+        &AcpConfigOps,
+        acp_capabilities().tolerates_version_probe_failure,
+        true,
+        provider_env,
+    )
+    .await;
 
     let detect_state = if snap.installed && snap.status == ProviderStatus::Ready {
         OnboardingDetectState::Installed
@@ -56,27 +65,28 @@ async fn probe_existing_acp_candidate(
 }
 
 async fn probe_acp_preset_candidate(
-    preset: &'static dyn AcpPresetPlugin,
+    template: &'static HarnessTemplate,
+    preset_id: &'static str,
     resolved_path: PathBuf,
     base_env: &BTreeMap<String, String>,
 ) -> OnboardingHarnessCandidate {
-    let synthetic_id = ProviderId::from(preset.preset_id());
+    let synthetic_id = ProviderId::from(preset_id);
 
     let snap = probe_resolved_cli_version(
         &synthetic_id,
         resolved_path,
         Vec::new(),
         base_env,
-        true,
+        acp_capabilities().tolerates_version_probe_failure,
         now_ms(),
     )
     .await;
 
     OnboardingHarnessCandidate {
         existing_provider_id: None,
-        acp_preset_id: Some(preset.preset_id()),
-        name: preset.label().to_string(),
-        icon: preset.icon().to_string(),
+        acp_preset_id: Some(preset_id),
+        name: template.label.to_string(),
+        icon: template.icon.to_string(),
         ty: HarnessType::Acp,
         is_builtin: false,
         detect_state: OnboardingDetectState::Installed,
@@ -98,7 +108,7 @@ impl HarnessProbe for AcpProbe {
         Box::pin(verify_standard_cli_provider(
             provider,
             &AcpConfigOps,
-            true,
+            acp_capabilities().tolerates_version_probe_failure,
             ignore_disabled,
             base_env,
         ))
@@ -144,24 +154,28 @@ impl HarnessProbe for AcpProbe {
                 })
                 .collect();
 
-            let preset_futs: Vec<BoxFuture<'_, OnboardingHarnessCandidate>> = ALL_ACP_PRESETS
+            let preset_futs: Vec<BoxFuture<'_, OnboardingHarnessCandidate>> = ACP_TEMPLATES
                 .iter()
-                .copied()
-                .filter_map(|preset| {
-                    let cmd = preset.default_command().trim();
+                .filter_map(|template| {
+                    let preset_id = template.preset_id?;
+                    let cmd = template.default_command.trim();
 
                     if cmd.is_empty()
-                        || configured_presets.contains(&preset.preset_id().to_ascii_lowercase())
+                        || configured_presets.contains(&preset_id.to_ascii_lowercase())
                         || configured_commands.contains(&cmd.to_ascii_lowercase())
                     {
                         return None;
                     }
 
                     let resolved_path = LoginShellEnv::resolve_executable(cmd, base_env)?;
-                    Some(
-                        Box::pin(probe_acp_preset_candidate(preset, resolved_path, base_env))
-                            as BoxFuture<'_, OnboardingHarnessCandidate>,
-                    )
+
+                    Some(Box::pin(probe_acp_preset_candidate(
+                        template,
+                        preset_id,
+                        resolved_path,
+                        base_env,
+                    ))
+                        as BoxFuture<'_, OnboardingHarnessCandidate>)
                 })
                 .collect();
 

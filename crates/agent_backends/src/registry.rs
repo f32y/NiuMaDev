@@ -1152,4 +1152,46 @@ mod tests {
             "quota cache invalidation must clear cached scoped names"
         );
     }
+
+    #[test]
+    fn acp_templates_are_single_metadata_source_for_all_eleven_presets() {
+        let reg = test_registry();
+        let acp = harness_of(&reg, HarnessType::Acp);
+        let templates = acp.templates();
+        assert_eq!(templates.len(), 11);
+
+        let ops = acp.config_ops();
+
+        for tpl in templates {
+            let preset_id = tpl.preset_id.expect("acp template preset_id");
+            let opts = acp.default_options(Some(preset_id));
+            assert_eq!(opts.preset.as_deref(), Some(preset_id));
+            assert_eq!(opts.command, tpl.default_command);
+
+            let expected_args: Vec<String> =
+                tpl.default_args.iter().map(|a| (*a).to_string()).collect();
+            assert_eq!(opts.args, expected_args);
+
+            let spec = ops.build_launch_spec(&opts);
+            assert_eq!(spec.command, tpl.default_command);
+            assert_eq!(spec.args, expected_args);
+
+            let meta = ops.effective_preset_meta(&opts);
+
+            if preset_id == "custom" {
+                assert_eq!(meta.display_name, "ACP");
+                assert_eq!(meta.default_icon, "acp");
+                assert_eq!(meta.default_command_hint, "command");
+            } else {
+                assert_eq!(meta.display_name, tpl.label);
+                assert_eq!(meta.default_icon, tpl.icon);
+                assert_eq!(meta.default_command_hint, tpl.default_command);
+            }
+        }
+
+        let gemini_opts = acp.default_options(Some("gemini-cli"));
+        let gemini_api = ops.custom_api_spec(&gemini_opts);
+        assert_eq!(gemini_api.default_protocol, ProviderApiProtocol::Gemini);
+        assert_eq!(gemini_api.api_key_env, Some("GEMINI_API_KEY"));
+    }
 }

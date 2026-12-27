@@ -38,10 +38,9 @@ use crate::dsh::normalize::{
     build_dsh_config_options, build_dsh_user_question_outcome,
     extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
     extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
-    is_dsh_auth_error, normalize_dsh_chat_session_stats, normalize_dsh_context_composition,
-    normalize_dsh_context_pressure, normalize_dsh_job_view, normalize_dsh_session_stats_projection,
-    normalize_dsh_todos_to_plan, normalize_dsh_token_usage_breakdown,
-    normalize_dsh_token_usage_projection, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
+    is_dsh_auth_error, normalize_dsh_context_composition, normalize_dsh_context_pressure,
+    normalize_dsh_job_view, normalize_dsh_session_stats, normalize_dsh_todos_to_plan,
+    normalize_dsh_token_usage, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
     resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
@@ -131,7 +130,9 @@ pub(super) fn spawn_server_message_pump(
                                 events_tx.send(ClientEvent::ContextCompositionUpdated(Some(comp)));
                         }
                     } else if key == "tokenUsage" {
-                        if let Some(breakdown) = normalize_dsh_token_usage_breakdown(&value) {
+                        let (breakdown, sample) = normalize_dsh_token_usage(&value);
+
+                        if let Some(breakdown) = breakdown {
                             let usage = {
                                 let mut guard = state.lock();
                                 guard.cumulative_usage = Some(breakdown);
@@ -143,14 +144,16 @@ pub(super) fn spawn_server_message_pump(
                             }
                         }
 
-                        if let Some(sample) = normalize_dsh_token_usage_projection(&value) {
+                        if let Some(sample) = sample {
                             let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                         }
                     } else if key == "sessionStats" {
-                        if let Some(stats) = normalize_dsh_chat_session_stats(&value) {
+                        let (stats, sample) = normalize_dsh_session_stats(&value);
+
+                        if let Some(stats) = stats {
                             let _ = events_tx.send(ClientEvent::SessionStatsUpdated(stats));
                         }
-                        if let Some(sample) = normalize_dsh_session_stats_projection(&value) {
+                        if let Some(sample) = sample {
                             let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
                         }
                     } else if key == "todos" {
@@ -411,9 +414,10 @@ pub(super) fn apply_follow_snapshot(
         let pressure = merged
             .get("contextPressure")
             .and_then(normalize_dsh_context_pressure);
-        let cumulative = merged
+        let (cumulative, token_usage_metrics) = merged
             .get("tokenUsage")
-            .and_then(normalize_dsh_token_usage_breakdown);
+            .map(normalize_dsh_token_usage)
+            .unwrap_or((None, None));
 
         if let Some(p) = pressure {
             guard.context_used_tokens = Some(p.used_tokens);
@@ -428,16 +432,10 @@ pub(super) fn apply_follow_snapshot(
         let composition = merged
             .get("contextBreakdown")
             .and_then(|val| normalize_dsh_context_composition(val, guard.context_window_tokens));
-        let session_stats = merged
+        let (session_stats, session_stats_metrics) = merged
             .get("sessionStats")
-            .and_then(normalize_dsh_chat_session_stats);
-
-        let token_usage_metrics = merged
-            .get("tokenUsage")
-            .and_then(normalize_dsh_token_usage_projection);
-        let session_stats_metrics = merged
-            .get("sessionStats")
-            .and_then(normalize_dsh_session_stats_projection);
+            .map(normalize_dsh_session_stats)
+            .unwrap_or((None, None));
         let plan = merged.get("todos").map(normalize_dsh_todos_to_plan);
         let title = extract_dsh_session_title(&Value::Object(merged));
 

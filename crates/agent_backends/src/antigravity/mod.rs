@@ -12,7 +12,6 @@ mod diagnostics;
 mod dialect;
 mod harness;
 mod paths;
-mod probe;
 mod quota;
 mod session_log;
 mod subagent_loader;

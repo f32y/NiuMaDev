@@ -24,25 +24,24 @@ use super::archive::ClaudeArchive;
 use super::client::{ClaudeClient, ClaudeLaunchConfig};
 use super::config::ClaudeConfigOps;
 use super::descriptor::{CLAUDE_DESCRIPTOR, CLAUDE_TEMPLATES, claude_capabilities};
-use super::probe::ClaudeProbe;
-use super::quota::{ClaudeQuota, ScopedLimitNameCache};
+use super::quota::ScopedLimitNameCache;
 use super::workspace::ClaudeWorkspaceIntegration;
-use crate::shared::probe_helpers::MODEL_DISCOVERY_TIMEOUT;
+use crate::shared::probe_helpers::{MODEL_DISCOVERY_TIMEOUT, NativeCliProbe};
+
+const CLAUDE_PROBE: NativeCliProbe = NativeCliProbe {
+    ty: HarnessType::Claude,
+    config_ops: &ClaudeConfigOps,
+    tolerate_probe_failure: claude_capabilities().tolerates_version_probe_failure,
+};
 
 pub(crate) struct ClaudeHarness {
-    scoped_names: ScopedLimitNameCache,
-    quota: ClaudeQuota,
+    pub(super) scoped_names: ScopedLimitNameCache,
 }
 
 impl ClaudeHarness {
     pub(crate) fn new() -> Self {
         let scoped_names = Arc::new(RwLock::new(HashMap::new()));
-        let quota = ClaudeQuota::new(Arc::clone(&scoped_names));
-
-        Self {
-            scoped_names,
-            quota,
-        }
+        Self { scoped_names }
     }
 
     #[cfg(test)]
@@ -106,11 +105,11 @@ impl Harness for ClaudeHarness {
     }
 
     fn probe(&self) -> &dyn HarnessProbe {
-        &ClaudeProbe
+        &CLAUDE_PROBE
     }
 
     fn quota(&self) -> Option<&dyn HarnessQuota> {
-        Some(&self.quota)
+        Some(self)
     }
 
     fn archive(&self) -> Option<&dyn HarnessSessionArchive> {

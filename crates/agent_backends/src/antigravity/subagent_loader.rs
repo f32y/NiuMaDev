@@ -2,6 +2,7 @@ pub(crate) use super::paths::{is_valid_antigravity_id, resolve_antigravity_roots
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::{
@@ -279,7 +280,11 @@ impl AntigravitySubagentObserver {
 /// bounded by `MAX_DISCOVERY_DEPTH` and `MAX_DISCOVERED_SUBAGENTS`.
 fn walk_antigravity_brain_subagents<F>(roots: &[PathBuf], parent_session_id: &str, mut visit: F)
 where
-    F: FnMut(&fs::DirEntry, Option<&SubagentId>, &mut HashSet<String>) -> Option<String>,
+    F: FnMut(
+        &fs::DirEntry,
+        Option<&SubagentId>,
+        &mut HashSet<String>,
+    ) -> ControlFlow<(), Option<String>>,
 {
     if !is_valid_antigravity_id(parent_session_id) {
         return;
@@ -315,14 +320,42 @@ where
                     continue;
                 }
 
-                if let Some(child_id) = visit(&entry, parent_subagent_id.as_ref(), &mut visited) {
-                    discovered_count += 1;
-                    let child_subagent_id = SubagentId::from(child_id.clone());
-                    queue.push_back((child_id, Some(child_subagent_id), depth + 1));
+                match visit(&entry, parent_subagent_id.as_ref(), &mut visited) {
+                    ControlFlow::Continue(Some(child_id)) => {
+                        discovered_count += 1;
+                        let child_subagent_id = SubagentId::from(child_id.clone());
+                        queue.push_back((child_id, Some(child_subagent_id), depth + 1));
+                    }
+                    ControlFlow::Continue(None) => {}
+                    ControlFlow::Break(()) => return,
                 }
             }
         }
     }
+}
+
+fn read_antigravity_descriptor_entry(
+    entry: &fs::DirEntry,
+    parent: Option<&SubagentId>,
+    visited: &mut HashSet<String>,
+) -> Option<(String, SubagentDelta)> {
+    let path = entry.path();
+    let meta = entry.metadata().ok()?;
+
+    if !meta.is_file() || meta.len() > MAX_DESCRIPTOR_BYTES {
+        return None;
+    }
+
+    let raw = fs::read_to_string(&path).ok()?;
+    let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+    let delta = parse_antigravity_descriptor(&parsed, &path, parent.cloned())?;
+    let child_id = delta.subagent_id.as_str().to_string();
+
+    if !is_valid_antigravity_id(&child_id) || !visited.insert(child_id.clone()) {
+        return None;
+    }
+
+    Some((child_id, delta))
 }
 
 /// Fast scan returning pre-existing subagent IDs under `<ag_root>/brain/<parentId>/.system_generated/subagents/`.
@@ -334,15 +367,18 @@ pub fn discover_antigravity_brain_subagent_ids(
 
     walk_antigravity_brain_subagents(roots, parent_session_id, |entry, _parent, visited| {
         let path = entry.path();
-        let stem = path.file_stem()?.to_str()?;
+
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return ControlFlow::Continue(None);
+        };
 
         if !is_valid_antigravity_id(stem) || !visited.insert(stem.to_string()) {
-            return None;
+            return ControlFlow::Continue(None);
         }
 
         ids.insert(stem.to_string());
 
-        Some(stem.to_string())
+        ControlFlow::Continue(Some(stem.to_string()))
     });
 
     ids
@@ -357,26 +393,15 @@ pub fn discover_antigravity_brain_subagents(
     let mut deltas = Vec::new();
 
     walk_antigravity_brain_subagents(roots, parent_session_id, |entry, parent, visited| {
-        let path = entry.path();
-        let meta = entry.metadata().ok()?;
-
-        if !meta.is_file() || meta.len() > MAX_DESCRIPTOR_BYTES {
-            return None;
-        }
-
-        let raw = fs::read_to_string(&path).ok()?;
-        let parsed = serde_json::from_str::<Value>(&raw).ok()?;
-        let mut delta = parse_antigravity_descriptor(&parsed, &path, parent.cloned())?;
-        let child_id = delta.subagent_id.as_str().to_string();
-
-        if !is_valid_antigravity_id(&child_id) || !visited.insert(child_id.clone()) {
-            return None;
-        }
+        let Some((child_id, mut delta)) = read_antigravity_descriptor_entry(entry, parent, visited)
+        else {
+            return ControlFlow::Continue(None);
+        };
 
         enrich_delta_from_subagent_log(roots, &child_id, &mut delta);
         deltas.push(delta);
 
-        Some(child_id)
+        ControlFlow::Continue(Some(child_id))
     });
 
     deltas
@@ -463,11 +488,26 @@ fn find_antigravity_descriptor(
     parent_session_id: &str,
     subagent_id: &str,
 ) -> Option<SubagentDelta> {
-    is_valid_antigravity_id(parent_session_id).then(|| {
-        discover_antigravity_brain_subagents(roots, parent_session_id)
-            .into_iter()
-            .find(|delta| delta.subagent_id.as_str() == subagent_id)
-    })?
+    let mut found = None;
+
+    walk_antigravity_brain_subagents(roots, parent_session_id, |entry, parent, visited| {
+        let Some((child_id, delta)) = read_antigravity_descriptor_entry(entry, parent, visited)
+        else {
+            return ControlFlow::Continue(None);
+        };
+
+        if child_id == subagent_id {
+            found = Some(delta);
+            return ControlFlow::Break(());
+        }
+
+        ControlFlow::Continue(Some(child_id))
+    });
+
+    let mut delta = found?;
+    enrich_delta_from_subagent_log(roots, subagent_id, &mut delta);
+
+    Some(delta)
 }
 
 fn first_str_in(objs: &[Option<&Map<String, Value>>], keys: &[&str]) -> Option<String> {
@@ -1108,5 +1148,102 @@ mod tests {
             read_antigravity_cached_session_title(&roots, "conv-meta-only").as_deref(),
             Some("Meta Fallback Title")
         );
+    }
+
+    #[test]
+    fn find_antigravity_descriptor_matches_nested_target_and_enriches_target_only() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path().join("antigravity-cli");
+        let parent_id = "parent-conv";
+        let sibling_id = "sibling-sub";
+        let nested_id = "nested-target";
+
+        let parent_subagents = root
+            .join("brain")
+            .join(parent_id)
+            .join(".system_generated")
+            .join("subagents");
+        fs::create_dir_all(&parent_subagents).expect("mkdir parent subagents");
+
+        fs::write(
+            parent_subagents.join(format!("{sibling_id}.json")),
+            serde_json::to_string(&json!({
+                "conversationId": sibling_id,
+                "role": "Sibling Worker",
+                "running": true
+            }))
+            .expect("serialize sibling"),
+        )
+        .expect("write sibling descriptor");
+
+        let sibling_subagents = root
+            .join("brain")
+            .join(sibling_id)
+            .join(".system_generated")
+            .join("subagents");
+        fs::create_dir_all(&sibling_subagents).expect("mkdir sibling subagents");
+
+        // Cycle back to parent must be ignored by `visited`.
+        fs::write(
+            sibling_subagents.join(format!("{parent_id}.json")),
+            serde_json::to_string(&json!({ "conversationId": parent_id }))
+                .expect("serialize cycle"),
+        )
+        .expect("write cycle descriptor");
+
+        fs::write(
+            sibling_subagents.join(format!("{nested_id}.json")),
+            serde_json::to_string(&json!({
+                "conversationId": nested_id,
+                "role": "Nested Target"
+            }))
+            .expect("serialize nested"),
+        )
+        .expect("write nested descriptor");
+
+        // Write target log with completion timestamp and model so enrichment is observable.
+        let nested_logs = root
+            .join("brain")
+            .join(nested_id)
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&nested_logs).expect("mkdir nested logs");
+
+        fs::write(
+            nested_logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": "2026-06-01T12:00:00Z",
+                    "model": "gemini-2.5-pro",
+                    "content": "Done!"
+                })
+            ),
+        )
+        .expect("write nested log");
+
+        let roots = vec![root];
+        let found = find_antigravity_descriptor(&roots, parent_id, nested_id)
+            .expect("nested descriptor found");
+        assert_eq!(found.subagent_id.as_str(), nested_id);
+        assert_eq!(found.label.as_deref(), Some("Nested Target"));
+        assert_eq!(
+            found.parent_subagent_id.as_ref().map(|id| id.as_str()),
+            Some(sibling_id)
+        );
+        assert_eq!(found.model.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(found.status, Some(SubagentStatus::Completed));
+
+        let full = discover_antigravity_brain_subagents(&roots, parent_id);
+        let from_full = full
+            .into_iter()
+            .find(|delta| delta.subagent_id.as_str() == nested_id)
+            .expect("nested descriptor in full scan");
+        assert_eq!(found, from_full);
+        assert!(find_antigravity_descriptor(&roots, parent_id, "missing-sub").is_none());
     }
 }

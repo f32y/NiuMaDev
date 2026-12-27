@@ -14,18 +14,6 @@ impl AcpPresetPlugin for GeminiCliPresetPlugin {
         "gemini-cli"
     }
 
-    fn label(&self) -> &'static str {
-        "Gemini CLI"
-    }
-
-    fn default_command(&self) -> &'static str {
-        "gemini"
-    }
-
-    fn default_args(&self) -> &'static [&'static str] {
-        &["--acp"]
-    }
-
     fn custom_api_spec(&self) -> Option<CustomApiEnvSpec> {
         Some(CustomApiEnvSpec {
             endpoint_env: Some("GOOGLE_GEMINI_BASE_URL"),

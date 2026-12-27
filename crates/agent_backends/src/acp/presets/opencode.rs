@@ -13,18 +13,6 @@ impl AcpPresetPlugin for OpenCodePresetPlugin {
         "opencode"
     }
 
-    fn label(&self) -> &'static str {
-        "OpenCode"
-    }
-
-    fn default_command(&self) -> &'static str {
-        "opencode"
-    }
-
-    fn default_args(&self) -> &'static [&'static str] {
-        &["acp"]
-    }
-
     fn create_hook(&self) -> Option<Arc<dyn AcpDialectHook>> {
         Some(Arc::new(OpenCodeAcpHook))
     }

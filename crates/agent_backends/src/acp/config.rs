@@ -14,7 +14,7 @@ use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
 use super::descriptor::ACP_DESCRIPTOR;
 use super::dialect::acp_default_session_policy;
-use super::presets::find_acp_preset;
+use super::presets::{find_acp_preset_plugin, find_acp_template};
 
 const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
     ("default", "Default", "Standard agent permission mode."),
@@ -30,17 +30,17 @@ pub(crate) struct AcpConfigOps;
 
 impl HarnessConfigOps for AcpConfigOps {
     fn effective_preset_meta(&self, options: &HarnessOptions) -> EffectiveHarnessMeta {
-        let preset = options.preset.as_deref().and_then(find_acp_preset);
+        let template = options.preset.as_deref().and_then(find_acp_template);
 
-        let default_command_hint = preset
-            .map(|plugin| plugin.default_command())
+        let default_command_hint = template
+            .map(|tpl| tpl.default_command)
             .filter(|cmd| !cmd.is_empty())
             .unwrap_or("command");
 
-        match preset {
-            Some(plugin) if plugin.preset_id() != "custom" => EffectiveHarnessMeta {
-                display_name: plugin.label(),
-                default_icon: plugin.icon(),
+        match template {
+            Some(tpl) if tpl.preset_id != Some("custom") => EffectiveHarnessMeta {
+                display_name: tpl.label,
+                default_icon: tpl.icon,
                 default_command_hint,
                 auth_guidance: ACP_DESCRIPTOR.auth_guidance,
             },
@@ -54,21 +54,20 @@ impl HarnessConfigOps for AcpConfigOps {
     }
 
     fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
-        let preset = options.preset.as_deref().and_then(find_acp_preset);
+        let template = options.preset.as_deref().and_then(find_acp_template);
 
         let command = if options.command.trim().is_empty() {
-            preset
-                .map(|plugin| plugin.default_command().to_string())
+            template
+                .map(|tpl| tpl.default_command.to_string())
                 .unwrap_or_default()
         } else {
             options.command.trim().to_string()
         };
 
         let args = if options.args.is_empty() {
-            preset
-                .map(|plugin| {
-                    plugin
-                        .default_args()
+            template
+                .map(|tpl| {
+                    tpl.default_args
                         .iter()
                         .map(|arg| (*arg).to_string())
                         .collect()
@@ -99,7 +98,7 @@ impl HarnessConfigOps for AcpConfigOps {
         options
             .preset
             .as_deref()
-            .and_then(find_acp_preset)
+            .and_then(find_acp_preset_plugin)
             .and_then(|plugin| plugin.custom_api_spec())
             .unwrap_or_default()
     }
