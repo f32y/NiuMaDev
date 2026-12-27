@@ -503,3 +503,221 @@ async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_
         &["from ui thread".to_string()]
     );
 }
+
+#[tokio::test]
+async fn stop_subagent_not_running_settles_stale_active_and_preserves_backend_terminal_status() {
+    use nmd_protocol::chat::SubagentStopOutcome;
+
+    struct NotRunningStopClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+    }
+
+    impl TestAgentClient for NotRunningStopClient {
+        fn stop_subagent(
+            &self,
+            _external_chat_id: ExternalChatId,
+            subagent_id: SubagentId,
+        ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
+            let events_tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                if subagent_id.as_str() == "sub-already-done" {
+                    let _ = events_tx.send(ClientEvent::SubagentUpserted(
+                        SubagentDelta::new(subagent_id).settle(SubagentStatus::Completed, now_ms()),
+                    ));
+                }
+
+                Ok(SubagentStopOutcome::NotRunning)
+            })
+        }
+    }
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let client: SharedAgentClient = Arc::new(NotRunningStopClient {
+        events_tx: events_tx.clone(),
+    });
+
+    let opened = ActiveChatHarness::new("chat-stop-nr", "ws-stop-nr", ProviderType::Codex)
+        .without_seed()
+        .with_provider_id("codex")
+        .with_client(client, events_rx)
+        .with_coalesce_ms(0)
+        .open()
+        .await;
+    let active = opened.active;
+
+    for id in ["sub-stale", "sub-already-done"] {
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(
+            SubagentDelta::new(SubagentId::from(id))
+                .with_label(Some(id.to_string()))
+                .with_status(SubagentStatus::Running)
+                .with_can_stop(true),
+        ));
+    }
+
+    active.drain_pending_events().await;
+
+    // 1. Stale active subagent with NotRunning outcome settles to Stopped instead of staying Running.
+    let stale_outcome = active
+        .stop_subagent(SubagentId::from("sub-stale"))
+        .await
+        .expect("stop stale subagent");
+    assert_eq!(stale_outcome, SubagentStopOutcome::NotRunning);
+
+    // 2. Backend-reconciled Completed event emitted before NotRunning is preserved.
+    let done_outcome = active
+        .stop_subagent(SubagentId::from("sub-already-done"))
+        .await
+        .expect("stop already-done subagent");
+    assert_eq!(done_outcome, SubagentStopOutcome::NotRunning);
+
+    let (snap, _) = active.attach(None).await;
+    let subagents = snap.slots.subagents.as_deref().unwrap_or_default();
+
+    let stale = subagents
+        .iter()
+        .find(|s| s.subagent_id.as_str() == "sub-stale")
+        .expect("sub-stale summary");
+    assert_eq!(stale.status, SubagentStatus::Stopped);
+    assert!(!stale.can_stop);
+
+    let done = subagents
+        .iter()
+        .find(|s| s.subagent_id.as_str() == "sub-already-done")
+        .expect("sub-already-done summary");
+    assert_eq!(done.status, SubagentStatus::Completed);
+    assert!(!done.can_stop);
+
+    active.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evicted_subagent_reopen_aborts_on_flush_failure_and_recovers_without_data_loss() {
+    use crate::agent_client::TranscriptTarget;
+    use crate::subagent_coordinator::MAX_HOT_SUBAGENT_STREAMS;
+
+    struct IdleTestClient;
+
+    impl TestAgentClient for IdleTestClient {}
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+    let opened = ActiveChatHarness::new(
+        "chat-sub-rehydrate-fail",
+        "ws-sub-fail",
+        ProviderType::Codex,
+    )
+    .with_client(Arc::new(IdleTestClient), events_rx)
+    .with_coalesce_ms(0)
+    .open()
+    .await;
+    let active = opened.active;
+    let db = opened.db;
+
+    let victim_id = SubagentId::from("sub-victim-0");
+
+    let _ = events_tx.send(ClientEvent::SubagentUpserted(
+        SubagentDelta::new(victim_id.clone())
+            .with_label(Some("Victim".to_string()))
+            .with_status(SubagentStatus::Running)
+            .with_started_at(Some(1_000)),
+    ));
+
+    let _ = events_tx.send(ClientEvent::Transcript {
+        target: TranscriptTarget::Subagent {
+            subagent_id: victim_id.clone(),
+            parent_subagent_id: None,
+        },
+        event: TranscriptEvent::AssistantTextDelta("saved-text".to_string()),
+    });
+
+    active.drain_pending_events().await;
+    active.checkpoint_to_storage().await;
+
+    // Block subsequent SQLite writes to `subagent_transcript_items` so the newer delta cannot
+    // persist when `sub-victim-0` is LRU-evicted.
+    db.write(|db| {
+        db.execute_batch_for_test(
+            "CREATE TRIGGER fail_sub_ins BEFORE INSERT ON subagent_transcript_items BEGIN SELECT RAISE(ABORT, 'sim'); END;\
+             CREATE TRIGGER fail_sub_upd BEFORE UPDATE ON subagent_transcript_items BEGIN SELECT RAISE(ABORT, 'sim'); END;",
+        )
+    })
+    .await
+    .expect("install failure triggers");
+
+    let _ = events_tx.send(ClientEvent::Transcript {
+        target: TranscriptTarget::Subagent {
+            subagent_id: victim_id.clone(),
+            parent_subagent_id: None,
+        },
+        event: TranscriptEvent::AssistantTextDelta("body-0".to_string()),
+    });
+
+    let _ = events_tx.send(ClientEvent::SubagentUpserted(
+        SubagentDelta::new(victim_id.clone())
+            .with_status(SubagentStatus::Completed)
+            .with_settled_at(Some(2_000)),
+    ));
+
+    // Create enough newer terminal subagents to evict `sub-victim-0` from the hot LRU cache.
+    for idx in 1..=MAX_HOT_SUBAGENT_STREAMS {
+        let id = SubagentId::from(format!("sub-fill-{idx}"));
+
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(
+            SubagentDelta::new(id.clone())
+                .with_label(Some(format!("Fill {idx}")))
+                .with_status(SubagentStatus::Running)
+                .with_started_at(Some(2_000 + idx as u64)),
+        ));
+
+        let _ = events_tx.send(ClientEvent::Transcript {
+            target: TranscriptTarget::Subagent {
+                subagent_id: id.clone(),
+                parent_subagent_id: None,
+            },
+            event: TranscriptEvent::AssistantTextDelta(format!("fill-{idx}")),
+        });
+
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(
+            SubagentDelta::new(id)
+                .with_status(SubagentStatus::Completed)
+                .with_settled_at(Some(3_000 + idx as u64)),
+        ));
+    }
+
+    active.drain_pending_events().await;
+    sleep(Duration::from_millis(80)).await;
+
+    // While SQLite writes still fail, reopening the evicted subagent must abort instead of
+    // loading stale `"saved-text"` and wiping the queued `"saved-textbody-0"` retry persist.
+    assert!(
+        active.open_subagent(&victim_id, Some(50)).await.is_none(),
+        "reopen must abort when flushing pending evicted persist fails"
+    );
+
+    // Once SQLite recovers, reopening must flush the preserved pending persist and return the
+    // full `"saved-textbody-0"` text with zero data loss.
+    db.write(|db| {
+        db.execute_batch_for_test("DROP TRIGGER fail_sub_ins; DROP TRIGGER fail_sub_upd;")
+    })
+    .await
+    .expect("drop failure triggers");
+
+    let (view, _handle, _needs_history) = active
+        .open_subagent(&victim_id, Some(50))
+        .await
+        .expect("reopen should succeed once SQLite recovers");
+
+    let assistant_texts: Vec<&str> = view
+        .view
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant_texts, vec!["saved-textbody-0"]);
+
+    active.close().await;
+}

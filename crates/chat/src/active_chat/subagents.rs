@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
 use nmd_base::FieldPatch;
-use nmd_base::id::{BackgroundTaskId, ExternalChatId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
     SubagentViewSnapshot,
 };
 use nmd_storage::blob_store::BlobStore;
-use tokio::sync::oneshot;
+use nmd_storage::{Database, StorageError};
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 use super::ChatHandle;
@@ -23,8 +24,9 @@ use crate::agent_client::{LoadedSubagentHistory, SharedAgentClient, SubagentDelt
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::subagent_coordinator::{
-    DirtySubagentPersist, SubagentPageLookup, SubagentRehydration, SubagentStreamHandle,
-    load_dormant_subagent_page, load_subagent_tail_window, persist_dirty_subagents,
+    DirtySubagentPersist, FailedSubagentPersist, SubagentPageLookup, SubagentRehydration,
+    SubagentStreamHandle, load_dormant_subagent_page, load_subagent_tail_window,
+    persist_dirty_subagents,
 };
 use crate::time::now_ms;
 
@@ -137,6 +139,98 @@ impl ChatHandle {
     }
 }
 
+async fn persist_dirty_subagents_in_db(
+    db: &Database,
+    chat_id: &ChatId,
+    dirty: Vec<DirtySubagentPersist>,
+) -> Result<Vec<FailedSubagentPersist>, StorageError> {
+    let chat_id = chat_id.clone();
+
+    db.write(move |db| Ok(persist_dirty_subagents(db, &chat_id, dirty)))
+        .await
+}
+
+async fn flush_dirty_subagents_and_notify(
+    db: &Database,
+    chat_id: &ChatId,
+    dirty: Vec<DirtySubagentPersist>,
+    internal_tx: &mpsc::UnboundedSender<InternalEvent>,
+) {
+    match persist_dirty_subagents_in_db(db, chat_id, dirty).await {
+        Ok(failed) if !failed.is_empty() => {
+            let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            warn!(
+                chat_id = chat_id.as_str(),
+                %error,
+                "failed to persist dirty subagent records to SQLite"
+            );
+        }
+    }
+}
+
+async fn load_subagent_tail_rehydration(
+    db: &Database,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+) -> SubagentRehydration {
+    let chat_id_read = chat_id.clone();
+    let sub_id_read = subagent_id.clone();
+
+    match db
+        .read(move |db| load_subagent_tail_window(db, &chat_id_read, &sub_id_read))
+        .await
+    {
+        Ok(window) => SubagentRehydration::Loaded(window),
+        Err(error) => {
+            warn!(
+                chat_id = chat_id.as_str(),
+                subagent_id = subagent_id.as_str(),
+                %error,
+                "failed to rehydrate subagent transcript tail from SQLite"
+            );
+
+            SubagentRehydration::Failed
+        }
+    }
+}
+
+/// Flushes any pending evicted persist before loading the subagent transcript tail from SQLite.
+///
+/// Aborts rehydration with [`SubagentRehydration::Failed`] if the pending flush fails so stale
+/// SQLite rows never overwrite unpersisted in-memory messages or clear the retry queue.
+async fn flush_pending_and_rehydrate_subagent(
+    db: &Database,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+    pending_evicted: Option<DirtySubagentPersist>,
+    internal_tx: &mpsc::UnboundedSender<InternalEvent>,
+) -> SubagentRehydration {
+    if let Some(pending) = pending_evicted {
+        match persist_dirty_subagents_in_db(db, chat_id, vec![pending]).await {
+            Ok(failed) if !failed.is_empty() => {
+                let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
+                return SubagentRehydration::Failed;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(
+                    chat_id = chat_id.as_str(),
+                    subagent_id = subagent_id.as_str(),
+                    %error,
+                    "failed to flush pending evicted subagent persist before rehydration"
+                );
+
+                return SubagentRehydration::Failed;
+            }
+        }
+    }
+
+    load_subagent_tail_rehydration(db, chat_id, subagent_id).await
+}
+
 impl SessionSupervisor {
     pub(super) fn spawn_flush_subagent_persists(&self, dirty: Vec<DirtySubagentPersist>) {
         if dirty.is_empty() {
@@ -148,14 +242,7 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            let failed = db
-                .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, dirty)))
-                .await
-                .unwrap_or_default();
-
-            if !failed.is_empty() {
-                let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
-            }
+            flush_dirty_subagents_and_notify(&db, &chat_id, dirty, &internal_tx).await;
         });
     }
 
@@ -181,41 +268,28 @@ impl SessionSupervisor {
             .subagents
             .take_pending_evicted_persist_for(subagent_id)
         {
-            let chat_id = self.chat_id.clone();
+            match persist_dirty_subagents_in_db(&self.db, &self.chat_id, vec![pending]).await {
+                Ok(failed) if !failed.is_empty() => {
+                    self.subagent
+                        .subagents
+                        .restore_dirty_after_persist_failure(failed);
+                    return SubagentRehydration::Failed;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warn!(
+                        chat_id = self.chat_id.as_str(),
+                        subagent_id = subagent_id.as_str(),
+                        %error,
+                        "failed to flush pending evicted subagent persist before rehydration"
+                    );
 
-            let failed = self
-                .db
-                .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, vec![pending])))
-                .await
-                .unwrap_or_default();
-
-            if !failed.is_empty() {
-                self.subagent
-                    .subagents
-                    .restore_dirty_after_persist_failure(failed);
+                    return SubagentRehydration::Failed;
+                }
             }
         }
 
-        let chat_id = self.chat_id.clone();
-        let sub_id = subagent_id.clone();
-
-        match self
-            .db
-            .read(move |db| load_subagent_tail_window(db, &chat_id, &sub_id))
-            .await
-        {
-            Ok(window) => SubagentRehydration::Loaded(window),
-            Err(error) => {
-                warn!(
-                    chat_id = self.chat_id.as_str(),
-                    subagent_id = subagent_id.as_str(),
-                    %error,
-                    "failed to rehydrate subagent transcript tail from SQLite"
-                );
-
-                SubagentRehydration::Failed
-            }
-        }
+        load_subagent_tail_rehydration(&self.db, &self.chat_id, subagent_id).await
     }
 
     pub(super) async fn prepare_db_for_subagent_rebind(
@@ -232,7 +306,7 @@ impl SessionSupervisor {
         let from_id = from.clone();
         let to_id = to.clone();
 
-        let failed = self
+        match self
             .db
             .write(move |db| {
                 let failed = if dirty.is_empty() {
@@ -246,12 +320,22 @@ impl SessionSupervisor {
                 Ok(failed)
             })
             .await
-            .unwrap_or_default();
-
-        if !failed.is_empty() {
-            self.subagent
-                .subagents
-                .restore_dirty_after_persist_failure(failed);
+        {
+            Ok(failed) if !failed.is_empty() => {
+                self.subagent
+                    .subagents
+                    .restore_dirty_after_persist_failure(failed);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(
+                    chat_id = self.chat_id.as_str(),
+                    from_subagent_id = from.as_str(),
+                    to_subagent_id = to.as_str(),
+                    %error,
+                    "failed to persist dirty subagent records before rebind"
+                );
+            }
         }
     }
 
@@ -281,37 +365,14 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            if let Some(pending) = pending_evicted {
-                let chat_id_flush = chat_id.clone();
-                let failed = db
-                    .write(move |db| Ok(persist_dirty_subagents(db, &chat_id_flush, vec![pending])))
-                    .await
-                    .unwrap_or_default();
-
-                if !failed.is_empty() {
-                    let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
-                }
-            }
-
-            let chat_id_read = chat_id.clone();
-            let sub_id_read = subagent_id.clone();
-
-            let rehydrated = match db
-                .read(move |db| load_subagent_tail_window(db, &chat_id_read, &sub_id_read))
-                .await
-            {
-                Ok(window) => SubagentRehydration::Loaded(window),
-                Err(error) => {
-                    warn!(
-                        chat_id = chat_id.as_str(),
-                        subagent_id = subagent_id.as_str(),
-                        %error,
-                        "failed to rehydrate subagent transcript tail from SQLite"
-                    );
-
-                    SubagentRehydration::Failed
-                }
-            };
+            let rehydrated = flush_pending_and_rehydrate_subagent(
+                &db,
+                &chat_id,
+                &subagent_id,
+                pending_evicted,
+                &internal_tx,
+            )
+            .await;
 
             let _ = internal_tx.send(InternalEvent::SubagentOpenRehydrated {
                 subagent_id,
@@ -340,9 +401,11 @@ impl SessionSupervisor {
             rehydrated,
         );
 
-        let evicted = self.subagent.subagents.take_pending_evicted_persists();
-        self.commit_state_change(true);
-        self.spawn_flush_subagent_persists(evicted);
+        if res.is_some() {
+            let evicted = self.subagent.subagents.take_pending_evicted_persists();
+            self.commit_state_change(true);
+            self.spawn_flush_subagent_persists(evicted);
+        }
 
         let _ = reply.send(res);
     }
@@ -404,37 +467,14 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            if let Some(pending) = pending_evicted {
-                let chat_id_flush = chat_id.clone();
-                let failed = db
-                    .write(move |db| Ok(persist_dirty_subagents(db, &chat_id_flush, vec![pending])))
-                    .await
-                    .unwrap_or_default();
-
-                if !failed.is_empty() {
-                    let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
-                }
-            }
-
-            let chat_id_read = chat_id.clone();
-            let sub_id_read = subagent_id.clone();
-
-            let rehydrated = match db
-                .read(move |db| load_subagent_tail_window(db, &chat_id_read, &sub_id_read))
-                .await
-            {
-                Ok(window) => SubagentRehydration::Loaded(window),
-                Err(error) => {
-                    warn!(
-                        chat_id = chat_id.as_str(),
-                        subagent_id = subagent_id.as_str(),
-                        %error,
-                        "failed to rehydrate subagent transcript tail from SQLite"
-                    );
-
-                    SubagentRehydration::Failed
-                }
-            };
+            let rehydrated = flush_pending_and_rehydrate_subagent(
+                &db,
+                &chat_id,
+                &subagent_id,
+                pending_evicted,
+                &internal_tx,
+            )
+            .await;
 
             let _ = internal_tx.send(InternalEvent::SubagentHistoryRehydrated {
                 subagent_id,
@@ -454,7 +494,7 @@ impl SessionSupervisor {
         rehydrated: SubagentRehydration,
         reply: oneshot::Sender<Option<SubagentViewSnapshot>>,
     ) {
-        if self.conn.closed {
+        if self.conn.closed || matches!(rehydrated, SubagentRehydration::Failed) {
             let _ = reply.send(None);
             return;
         }
@@ -508,15 +548,7 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            let failed = db
-                .write(move |db| Ok(persist_dirty_subagents(db, &chat_id, dirty)))
-                .await
-                .unwrap_or_default();
-
-            if !failed.is_empty() {
-                let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
-            }
-
+            flush_dirty_subagents_and_notify(&db, &chat_id, dirty, &internal_tx).await;
             let _ = reply.send(snap);
         });
     }
@@ -654,7 +686,25 @@ impl SessionSupervisor {
             }
         };
 
-        if outcome != SubagentStopOutcome::Stopped {
+        let should_settle = match outcome {
+            SubagentStopOutcome::Stopped => true,
+            SubagentStopOutcome::NotRunning => match &kind {
+                StopWorkItemKind::Subagent(subagent_id) => self
+                    .subagent
+                    .subagents
+                    .get_summary(subagent_id)
+                    .is_some_and(|summary| summary.status.is_active() && summary.can_stop),
+                StopWorkItemKind::BackgroundTask(task_id) => self
+                    .subagent
+                    .background_tasks
+                    .get(task_id)
+                    .and_then(|slot| slot.task.as_ref())
+                    .is_some_and(|task| task.status.is_active() && task.can_stop == Some(true)),
+            },
+            SubagentStopOutcome::Unsupported => false,
+        };
+
+        if !should_settle {
             let _ = reply.send(Ok(outcome));
             return;
         }
@@ -663,6 +713,12 @@ impl SessionSupervisor {
 
         match kind {
             StopWorkItemKind::Subagent(subagent_id) => {
+                let prev_terminal = self
+                    .subagent
+                    .subagents
+                    .get_summary(&subagent_id)
+                    .is_some_and(|summary| summary.status.is_terminal());
+
                 let main_turn = self.publisher.turn_counter();
                 let mut delta = SubagentDelta::new(subagent_id);
                 delta.status = Some(SubagentStatus::Stopped);
@@ -680,10 +736,13 @@ impl SessionSupervisor {
 
                 self.publisher.flush();
                 self.summary_dirty = true;
-                self.push_domain_event(SessionDomainEvent::SubagentSettled {
-                    subagent_id: summary.subagent_id,
-                    status: summary.status,
-                });
+
+                if !prev_terminal && summary.status.is_terminal() {
+                    self.push_domain_event(SessionDomainEvent::SubagentSettled {
+                        subagent_id: summary.subagent_id,
+                        status: summary.status,
+                    });
+                }
             }
             StopWorkItemKind::BackgroundTask(task_id) => {
                 if let Some(mut task) = self

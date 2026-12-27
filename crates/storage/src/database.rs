@@ -307,6 +307,12 @@ impl<'conn> DbWrite<'conn> {
         self.conn.raw()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn execute_batch_for_test(&mut self, sql: &str) -> Result<(), StorageError> {
+        self.raw().execute_batch(sql)?;
+        Ok(())
+    }
+
     /// Borrows a read-only view on the same writer connection (read-your-own-writes).
     pub fn read(&self) -> DbRead<'_> {
         DbRead { conn: self.conn }
