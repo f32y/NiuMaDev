@@ -314,6 +314,7 @@ impl QuotaProbeBackend for StubQuotaBackend {
                         id: "five_hour".to_string(),
                         window_type: QuotaWindowType::Session,
                         label: "Session".to_string(),
+                        label_i18n_key: None,
                         group: None,
                         group_description: None,
                         used_percent: 20.0,

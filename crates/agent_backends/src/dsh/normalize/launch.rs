@@ -769,10 +769,9 @@ mod command_line_tests {
         use nmd_base::id::ProviderId;
         use nmd_protocol::provider::{
             DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderApiProtocol,
+            ProviderType,
         };
-        use nmd_storage::provider::{
-            DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
-        };
+        use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig};
 
         let provider = ProviderConfig {
             id: ProviderId::from("dsh-proxy"),
@@ -781,13 +780,13 @@ mod command_line_tests {
             accent_color: None,
             enabled: true,
             is_builtin: false,
-            options: ProviderOptions::Dsh(DshProviderOptions {
+            options: HarnessOptions {
                 custom_api: Some(
                     ProviderApiConfig::with_plaintext_key("https://gw.example/v1/", "sk-gw")
                         .with_protocol(Some(ProviderApiProtocol::OpenAi)),
                 ),
-                ..Default::default()
-            }),
+                ..HarnessOptions::default_for(ProviderType::Dsh)
+            },
             env: Vec::new(),
             models: None,
             prompt_cache_ttl: None,

@@ -1,0 +1,150 @@
+[
+  {
+    "id": "antigravity",
+    "iconKey": "antigravity",
+    "displayName": "Antigravity",
+    "exactAliases": ["antigravity", "agy"],
+    "containsAliases": ["antigravity"]
+  },
+  {
+    "id": "claudecode",
+    "iconKey": "claudecode",
+    "displayName": "Claude Code",
+    "exactAliases": ["claudecode", "claude"],
+    "containsAliases": ["claude"]
+  },
+  {
+    "id": "codex",
+    "iconKey": "codex",
+    "displayName": "Codex",
+    "exactAliases": ["codex", "openai"],
+    "containsAliases": ["codex", "openai"]
+  },
+  {
+    "id": "deepseek",
+    "iconKey": "deepseek",
+    "displayName": "DeepSeek Harness",
+    "exactAliases": ["deepseek", "dsh"],
+    "containsAliases": ["deepseek"]
+  },
+  {
+    "id": "geminicli",
+    "iconKey": "geminicli",
+    "displayName": "Gemini CLI",
+    "exactAliases": ["geminicli", "gemini"],
+    "containsAliases": ["gemini"]
+  },
+  {
+    "id": "opencode",
+    "iconKey": "opencode",
+    "displayName": "OpenCode",
+    "exactAliases": ["opencode"],
+    "containsAliases": ["opencode"]
+  },
+  {
+    "id": "cursor",
+    "iconKey": "cursor",
+    "displayName": "Cursor",
+    "exactAliases": ["cursor"],
+    "containsAliases": ["cursor"]
+  },
+  {
+    "id": "githubcopilot",
+    "iconKey": "githubcopilot",
+    "displayName": "GitHub Copilot",
+    "exactAliases": ["githubcopilot", "copilot"],
+    "containsAliases": ["copilot"]
+  },
+  {
+    "id": "kiro",
+    "iconKey": "kiro",
+    "displayName": "Kiro",
+    "exactAliases": ["kiro"],
+    "containsAliases": ["kiro"]
+  },
+  {
+    "id": "goose",
+    "iconKey": "goose",
+    "displayName": "Goose",
+    "exactAliases": ["goose"],
+    "containsAliases": ["goose"]
+  },
+  {
+    "id": "amp",
+    "iconKey": "amp",
+    "displayName": "Amp",
+    "exactAliases": ["amp"],
+    "rawContainsAliases": ["amp-"]
+  },
+  {
+    "id": "cline",
+    "iconKey": "cline",
+    "displayName": "Cline",
+    "exactAliases": ["cline"],
+    "containsAliases": ["cline"]
+  },
+  {
+    "id": "roocode",
+    "iconKey": "roocode",
+    "displayName": "Roo Code",
+    "exactAliases": ["roocode", "roo"],
+    "containsAliases": ["roo"]
+  },
+  {
+    "id": "windsurf",
+    "iconKey": "windsurf",
+    "displayName": "Windsurf",
+    "exactAliases": ["windsurf"],
+    "containsAliases": ["windsurf"]
+  },
+  {
+    "id": "droid",
+    "displayName": "Droid",
+    "exactAliases": ["droid"]
+  },
+  {
+    "id": "grok",
+    "displayName": "Grok",
+    "exactAliases": ["grok"]
+  },
+  {
+    "id": "kimi",
+    "displayName": "Kimi",
+    "exactAliases": ["kimi"]
+  },
+  {
+    "id": "qwen",
+    "displayName": "Qwen",
+    "exactAliases": ["qwen"]
+  },
+  {
+    "id": "openclaw",
+    "displayName": "OpenClaw",
+    "exactAliases": ["openclaw"]
+  },
+  {
+    "id": "hermes",
+    "displayName": "Hermes",
+    "exactAliases": ["hermes"]
+  },
+  {
+    "id": "kilo",
+    "displayName": "Kilo",
+    "exactAliases": ["kilo"]
+  },
+  {
+    "id": "pi",
+    "displayName": "Pi Agent",
+    "exactAliases": ["pi"]
+  },
+  {
+    "id": "codebuff",
+    "displayName": "Codebuff",
+    "exactAliases": ["codebuff"]
+  },
+  {
+    "id": "zcode",
+    "displayName": "ZCode",
+    "exactAliases": ["zcode"]
+  }
+]

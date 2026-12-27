@@ -936,6 +936,7 @@ mod tests {
                 text: reply_text,
                 attachments: Vec::new(),
                 references: None,
+                async_question_replies: None,
                 created_at_ms: 100,
             })),
             TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -958,6 +959,7 @@ mod tests {
                     make_ref("Cargo.toml"),
                     make_ref("README.md"),
                 ]),
+                async_question_replies: None,
                 created_at_ms: 200,
             })),
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -966,6 +968,7 @@ mod tests {
                 text: String::new(),
                 attachments: vec![make_blob("b1")],
                 references: None,
+                async_question_replies: None,
                 created_at_ms: 300,
             })),
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -974,6 +977,7 @@ mod tests {
                 text: String::new(),
                 attachments: vec![make_blob("b2"), make_blob("b3")],
                 references: None,
+                async_question_replies: None,
                 created_at_ms: 400,
             })),
             TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {

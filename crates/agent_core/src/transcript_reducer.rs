@@ -442,6 +442,7 @@ impl TranscriptReducer {
                     text,
                     attachments: stored_images,
                     references: None,
+                    async_question_replies: None,
                     created_at_ms: created_at_ms.unwrap_or(now),
                 };
                 self.publisher
@@ -620,6 +621,11 @@ impl TranscriptReducer {
                         input_text: input_text.filter(|text| !text.trim().is_empty()),
                         output_text: None,
                         exit_code: None,
+                        input_summary: None,
+                        local_image_paths: None,
+                        mcp_target: None,
+                        is_internal_progress: false,
+                        focus_label: None,
                         created_at_ms: now,
                     };
                     normalize_update_focus_tool(&mut item);
@@ -812,6 +818,11 @@ impl TranscriptReducer {
             input_text: update.input_text.filter(|text| !text.trim().is_empty()),
             output_text: update.output_text,
             exit_code: update.exit_code,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: now,
         };
         normalize_update_focus_tool(&mut item);
@@ -897,6 +908,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: u64::from(turn) * 10,
         }))
     }

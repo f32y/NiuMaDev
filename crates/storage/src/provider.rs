@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol, ProviderType};
-use serde::{Deserialize, Serialize};
+use nmd_protocol::provider::{
+    HarnessType, ModelOptionDescriptor, ProviderApiProtocol, ProviderType,
+};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
 
 pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
 pub const BUILTIN_CLAUDE_CODE_PROVIDER_ID: &str = "claude";
@@ -335,8 +338,8 @@ impl PromptCacheTtl {
     }
 }
 
-fn default_allow_bypass_permissions() -> bool {
-    true
+fn default_allow_bypass_for_harness(harness_type: HarnessType) -> bool {
+    harness_type != HarnessType::fallback()
 }
 
 /// Credential state for an API key across unsaved submissions and redacted client views.
@@ -463,194 +466,213 @@ impl ProviderApiConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityProviderOptions {
-    #[serde(default)]
-    pub binary_path: String,
-    #[serde(default = "default_allow_bypass_permissions")]
-    pub allow_bypass_permissions: bool,
-    #[serde(default)]
-    pub auto_allow_mcp_in_auto_mode: bool,
-    #[serde(default)]
-    pub extra_args: Vec<String>,
-    #[serde(default)]
-    pub debug_log: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_api: Option<ProviderApiConfig>,
+/// Declarative control kind for a harness-owned extension setting rendered in Provider Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessSettingKind {
+    Toggle { default: bool },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeProviderOptions {
-    #[serde(default)]
-    pub binary_path: String,
-    #[serde(default)]
-    pub config_dir: String,
-    #[serde(default = "default_allow_bypass_permissions")]
-    pub allow_bypass_permissions: bool,
-    #[serde(default)]
-    pub extra_args: Vec<String>,
-    #[serde(default)]
-    pub debug_log: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_api: Option<ProviderApiConfig>,
+/// Declarative schema entry for a harness-owned extension setting stored in [`HarnessOptions::extensions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HarnessSettingSpec {
+    pub key: &'static str,
+    pub label_i18n_key: &'static str,
+    pub desc_i18n_key: Option<&'static str>,
+    pub kind: HarnessSettingKind,
+    pub requires_restart: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Unified runtime configuration shared across all harnesses, with harness-owned extension values
+/// stored in [`Self::extensions`] and described via [`HarnessSettingSpec`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CodexProviderOptions {
-    #[serde(default)]
-    pub binary_path: String,
-    #[serde(default)]
-    pub home_path: String,
-    #[serde(default = "default_allow_bypass_permissions")]
-    pub allow_bypass_permissions: bool,
-    #[serde(default)]
-    pub extra_args: Vec<String>,
-    #[serde(default)]
-    pub debug_log: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_api: Option<ProviderApiConfig>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DshProviderOptions {
-    #[serde(default)]
-    pub binary_path: String,
-    #[serde(default)]
-    pub home_path: String,
-    #[serde(default = "default_allow_bypass_permissions")]
-    pub allow_bypass_permissions: bool,
-    #[serde(default)]
-    pub extra_args: Vec<String>,
-    #[serde(default)]
-    pub debug_log: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_api: Option<ProviderApiConfig>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpProviderOptions {
+pub struct HarnessOptions {
+    pub harness_type: HarnessType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub config_dir: String,
+    pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub debug_log: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_api: Option<ProviderApiConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "driver", content = "config", rename_all = "lowercase")]
-pub enum ProviderOptions {
-    Antigravity(AntigravityProviderOptions),
-    Claude(ClaudeProviderOptions),
-    Codex(CodexProviderOptions),
-    Dsh(DshProviderOptions),
-    Acp(AcpProviderOptions),
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HarnessOptionsRaw {
+    harness_type: HarnessType,
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    config_dir: String,
+    #[serde(default)]
+    allow_bypass_permissions: Option<bool>,
+    #[serde(default)]
+    debug_log: bool,
+    #[serde(default)]
+    custom_api: Option<ProviderApiConfig>,
+    #[serde(default)]
+    extensions: BTreeMap<String, Value>,
 }
 
-impl ProviderOptions {
-    pub fn ty(&self) -> ProviderType {
-        match self {
-            Self::Antigravity(_) => ProviderType::Antigravity,
-            Self::Claude(_) => ProviderType::Claude,
-            Self::Codex(_) => ProviderType::Codex,
-            Self::Dsh(_) => ProviderType::Dsh,
-            Self::Acp(_) => ProviderType::Acp,
+impl<'de> Deserialize<'de> for HarnessOptions {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = HarnessOptionsRaw::deserialize(deserializer)?;
+
+        Ok(Self {
+            allow_bypass_permissions: raw
+                .allow_bypass_permissions
+                .unwrap_or_else(|| default_allow_bypass_for_harness(raw.harness_type)),
+            harness_type: raw.harness_type,
+            preset: raw.preset,
+            command: raw.command,
+            args: raw.args,
+            config_dir: raw.config_dir,
+            debug_log: raw.debug_log,
+            custom_api: raw.custom_api,
+            extensions: raw.extensions,
+        })
+    }
+}
+
+impl HarnessOptions {
+    /// Creates default options for `harness_type`.
+    pub fn default_for(harness_type: HarnessType) -> Self {
+        Self {
+            harness_type,
+            preset: None,
+            command: String::new(),
+            args: Vec::new(),
+            config_dir: String::new(),
+            allow_bypass_permissions: default_allow_bypass_for_harness(harness_type),
+            debug_log: false,
+            custom_api: None,
+            extensions: BTreeMap::new(),
         }
+    }
+
+    pub fn ty(&self) -> HarnessType {
+        self.harness_type
     }
 
     pub fn custom_api(&self) -> Option<&ProviderApiConfig> {
-        match self {
-            Self::Antigravity(opts) => opts.custom_api.as_ref(),
-            Self::Claude(opts) => opts.custom_api.as_ref(),
-            Self::Codex(opts) => opts.custom_api.as_ref(),
-            Self::Dsh(opts) => opts.custom_api.as_ref(),
-            Self::Acp(opts) => opts.custom_api.as_ref(),
-        }
+        self.custom_api.as_ref()
     }
 
     pub fn custom_api_mut(&mut self) -> &mut Option<ProviderApiConfig> {
-        match self {
-            Self::Antigravity(opts) => &mut opts.custom_api,
-            Self::Claude(opts) => &mut opts.custom_api,
-            Self::Codex(opts) => &mut opts.custom_api,
-            Self::Dsh(opts) => &mut opts.custom_api,
-            Self::Acp(opts) => &mut opts.custom_api,
-        }
+        &mut self.custom_api
     }
 
     pub fn custom_api_endpoint(&self) -> &str {
-        self.custom_api()
+        self.custom_api
+            .as_ref()
             .map(|api| api.endpoint.trim())
             .unwrap_or("")
     }
 
     pub fn custom_api_protocol(&self) -> Option<ProviderApiProtocol> {
-        self.custom_api().and_then(|api| api.protocol)
+        self.custom_api.as_ref().and_then(|api| api.protocol)
     }
 
     pub fn set_custom_api(&mut self, api: Option<ProviderApiConfig>) {
-        *self.custom_api_mut() = api.filter(|cfg| !cfg.is_empty());
+        self.custom_api = api.filter(|cfg| !cfg.is_empty());
     }
 
     pub fn binary_path(&self) -> &str {
-        match self {
-            Self::Antigravity(opts) => &opts.binary_path,
-            Self::Claude(opts) => &opts.binary_path,
-            Self::Codex(opts) => &opts.binary_path,
-            Self::Dsh(opts) => &opts.binary_path,
-            Self::Acp(opts) => &opts.command,
-        }
+        &self.command
     }
 
     pub fn config_dir(&self) -> Option<&str> {
-        match self {
-            Self::Claude(opts) => Some(&opts.config_dir),
-            Self::Codex(opts) => Some(&opts.home_path),
-            Self::Dsh(opts) => Some(&opts.home_path),
-            Self::Antigravity(_) | Self::Acp(_) => None,
-        }
+        (!self.config_dir.is_empty()).then_some(self.config_dir.as_str())
     }
 
     pub fn set_config_dir(&mut self, dir: String) {
-        match self {
-            Self::Claude(opts) => opts.config_dir = dir,
-            Self::Codex(opts) => opts.home_path = dir,
-            Self::Dsh(opts) => opts.home_path = dir,
-            Self::Antigravity(_) | Self::Acp(_) => {}
-        }
+        self.config_dir = dir;
     }
 
     pub fn debug_log(&self) -> bool {
-        match self {
-            Self::Antigravity(opts) => opts.debug_log,
-            Self::Claude(opts) => opts.debug_log,
-            Self::Codex(opts) => opts.debug_log,
-            Self::Dsh(opts) => opts.debug_log,
-            Self::Acp(opts) => opts.debug_log,
-        }
+        self.debug_log
     }
 
     pub fn set_debug_log(&mut self, debug_log: bool) {
-        match self {
-            Self::Antigravity(opts) => opts.debug_log = debug_log,
-            Self::Claude(opts) => opts.debug_log = debug_log,
-            Self::Codex(opts) => opts.debug_log = debug_log,
-            Self::Dsh(opts) => opts.debug_log = debug_log,
-            Self::Acp(opts) => opts.debug_log = debug_log,
+        self.debug_log = debug_log;
+    }
+
+    pub fn ext_bool(&self, key: &str, default: bool) -> bool {
+        self.extensions
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(default)
+    }
+
+    pub fn set_ext_bool(&mut self, key: &str, value: bool, default: bool) {
+        if value == default {
+            self.extensions.remove(key);
+        } else {
+            self.extensions.insert(key.to_string(), Value::Bool(value));
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyHarnessConfigRaw {
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default, alias = "binaryPath")]
+    command: String,
+    #[serde(default, alias = "extraArgs")]
+    args: Vec<String>,
+    #[serde(default, alias = "homePath")]
+    config_dir: String,
+    #[serde(default)]
+    allow_bypass_permissions: Option<bool>,
+    #[serde(default)]
+    debug_log: bool,
+    #[serde(default)]
+    custom_api: Option<ProviderApiConfig>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderConfigRecord {
+    id: ProviderId,
+    name: String,
+    icon: String,
+    #[serde(default)]
+    accent_color: Option<String>,
+    enabled: bool,
+    is_builtin: bool,
+    #[serde(default)]
+    options: Option<HarnessOptions>,
+    #[serde(default)]
+    driver: Option<HarnessType>,
+    #[serde(default)]
+    config: Option<LegacyHarnessConfigRaw>,
+    #[serde(default)]
+    env: Vec<ProviderEnvVar>,
+    #[serde(default)]
+    models: Option<ProviderModelSettings>,
+    #[serde(default)]
+    prompt_cache_ttl: Option<PromptCacheTtl>,
+    sort_order: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
     pub id: ProviderId,
@@ -659,8 +681,7 @@ pub struct ProviderConfig {
     pub accent_color: Option<String>,
     pub enabled: bool,
     pub is_builtin: bool,
-    #[serde(flatten)]
-    pub options: ProviderOptions,
+    pub options: HarnessOptions,
     #[serde(default)]
     pub env: Vec<ProviderEnvVar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -670,38 +691,69 @@ pub struct ProviderConfig {
     pub sort_order: u32,
 }
 
+impl<'de> Deserialize<'de> for ProviderConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let record = ProviderConfigRecord::deserialize(deserializer)?;
+
+        let options = if let Some(opts) = record.options {
+            opts
+        } else if let Some(harness_type) = record.driver {
+            let raw = record.config.unwrap_or_default();
+
+            let extensions = raw
+                .extra
+                .into_iter()
+                .filter(|(_, val)| !val.is_null())
+                .collect();
+
+            HarnessOptions {
+                harness_type,
+                preset: raw.preset,
+                command: raw.command,
+                args: raw.args,
+                config_dir: raw.config_dir,
+                allow_bypass_permissions: raw
+                    .allow_bypass_permissions
+                    .unwrap_or_else(|| default_allow_bypass_for_harness(harness_type)),
+                debug_log: raw.debug_log,
+                custom_api: raw.custom_api,
+                extensions,
+            }
+        } else {
+            return Err(de::Error::missing_field("options"));
+        };
+
+        Ok(Self {
+            id: record.id,
+            name: record.name,
+            icon: record.icon,
+            accent_color: record.accent_color,
+            enabled: record.enabled,
+            is_builtin: record.is_builtin,
+            options,
+            env: record.env,
+            models: record.models,
+            prompt_cache_ttl: record.prompt_cache_ttl,
+            sort_order: record.sort_order,
+        })
+    }
+}
+
 impl ProviderConfig {
-    pub fn ty(&self) -> ProviderType {
+    pub fn ty(&self) -> HarnessType {
         self.options.ty()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn test(id: impl Into<ProviderId>, name: impl Into<String>, ty: ProviderType) -> Self {
-        let (icon, options) = match ty {
-            ProviderType::Antigravity => (
-                "antigravity",
-                ProviderOptions::Antigravity(AntigravityProviderOptions::default()),
-            ),
-            ProviderType::Claude => (
-                "claude",
-                ProviderOptions::Claude(ClaudeProviderOptions::default()),
-            ),
-            ProviderType::Codex => (
-                "codex",
-                ProviderOptions::Codex(CodexProviderOptions::default()),
-            ),
-            ProviderType::Dsh => ("dsh", ProviderOptions::Dsh(DshProviderOptions::default())),
-            ProviderType::Acp => ("acp", ProviderOptions::Acp(AcpProviderOptions::default())),
-        };
-
         Self {
             id: id.into(),
             name: name.into(),
-            icon: icon.to_string(),
+            icon: ty.as_str().to_string(),
             accent_color: None,
             enabled: true,
             is_builtin: true,
-            options,
+            options: HarnessOptions::default_for(ty),
             env: Vec::new(),
             models: None,
             prompt_cache_ttl: None,
@@ -783,11 +835,178 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_options_defaults_auto_allow_mcp_in_auto_mode_to_false() {
-        let legacy_json =
-            r#"{"binaryPath":"agy","allowBypassPermissions":true,"extraArgs":[],"debugLog":false}"#;
-        let decoded: AntigravityProviderOptions =
-            serde_json::from_str(legacy_json).expect("deserialize legacy antigravity options");
-        assert!(!decoded.auto_allow_mcp_in_auto_mode);
+    fn provider_config_record_deserializes_legacy_formats_and_preserves_redacted_secrets() {
+        let legacy_claude = r##"{
+            "id": "claude-1",
+            "name": "Claude",
+            "icon": "claude",
+            "accentColor": "#d97757",
+            "enabled": true,
+            "isBuiltin": true,
+            "driver": "claude",
+            "config": {
+                "binaryPath": "/usr/local/bin/claude",
+                "configDir": "/custom/claude",
+                "allowBypassPermissions": true,
+                "extraArgs": ["--verbose"],
+                "debugLog": true,
+                "customApi": {
+                    "endpoint": "https://proxy.example/anthropic",
+                    "apiKeyRedacted": true,
+                    "protocol": "anthropic"
+                }
+            },
+            "env": [],
+            "sortOrder": 1
+        }"##;
+
+        let decoded: ProviderConfig =
+            serde_json::from_str(legacy_claude).expect("deserialize legacy claude");
+        assert_eq!(decoded.ty(), HarnessType::Claude);
+        assert_eq!(decoded.options.command, "/usr/local/bin/claude");
+        assert_eq!(decoded.options.config_dir, "/custom/claude");
+        assert_eq!(decoded.options.args, vec!["--verbose"]);
+        assert!(decoded.options.allow_bypass_permissions);
+        assert!(decoded.options.debug_log);
+        assert!(decoded.options.extensions.is_empty());
+
+        let api = decoded.options.custom_api().expect("custom api");
+        assert_eq!(api.endpoint, "https://proxy.example/anthropic");
+        assert_eq!(api.api_key, SecretFieldValue::StoredRedacted);
+        assert_eq!(api.protocol, Some(ProviderApiProtocol::Anthropic));
+
+        // Round-trip through the new explicit `"options"` format preserves `StoredRedacted`.
+        let encoded = serde_json::to_string(&decoded).expect("serialize new format");
+        assert!(encoded.contains("\"options\""));
+        assert!(!encoded.contains("\"driver\""));
+        let roundtripped: ProviderConfig =
+            serde_json::from_str(&encoded).expect("deserialize new format");
+        assert_eq!(roundtripped, decoded);
+        assert_eq!(
+            roundtripped.options.custom_api().unwrap().api_key,
+            SecretFieldValue::StoredRedacted
+        );
+    }
+
+    #[test]
+    fn provider_config_record_preserves_legacy_extensions_home_path_and_acp_defaults() {
+        let legacy_ag = r#"{
+            "id": "ag-1",
+            "name": "Antigravity",
+            "icon": "antigravity",
+            "accentColor": null,
+            "enabled": true,
+            "isBuiltin": true,
+            "driver": "antigravity",
+            "config": {
+                "binaryPath": "agy",
+                "allowBypassPermissions": true,
+                "autoAllowMcpInAutoMode": true,
+                "extraArgs": [],
+                "debugLog": false
+            },
+            "sortOrder": 0
+        }"#;
+        let ag: ProviderConfig = serde_json::from_str(legacy_ag).expect("legacy ag");
+
+        assert_eq!(ag.ty(), HarnessType::Antigravity);
+        assert!(ag.options.ext_bool("autoAllowMcpInAutoMode", false));
+
+        let legacy_codex = r#"{
+            "id": "codex-1",
+            "name": "Codex",
+            "icon": "codex",
+            "accentColor": null,
+            "enabled": true,
+            "isBuiltin": true,
+            "driver": "codex",
+            "config": {
+                "binaryPath": "codex",
+                "homePath": "/opt/codex",
+                "extraArgs": ["--profile", "dev"],
+                "debugLog": false
+            },
+            "sortOrder": 2
+        }"#;
+        let codex: ProviderConfig = serde_json::from_str(legacy_codex).expect("legacy codex");
+
+        assert_eq!(codex.ty(), HarnessType::Codex);
+        assert_eq!(codex.options.config_dir, "/opt/codex");
+        assert!(codex.options.allow_bypass_permissions);
+
+        let legacy_acp = r#"{
+            "id": "acp-1",
+            "name": "OpenCode",
+            "icon": "opencode",
+            "accentColor": null,
+            "enabled": true,
+            "isBuiltin": false,
+            "driver": "acp",
+            "config": {
+                "preset": "opencode",
+                "command": "opencode",
+                "args": ["acp"],
+                "debugLog": false
+            },
+            "sortOrder": 5
+        }"#;
+        let acp: ProviderConfig = serde_json::from_str(legacy_acp).expect("legacy acp");
+
+        assert_eq!(acp.ty(), HarnessType::Acp);
+        assert_eq!(acp.options.preset.as_deref(), Some("opencode"));
+        assert_eq!(acp.options.command, "opencode");
+        assert_eq!(acp.options.args, vec!["acp"]);
+        assert!(!acp.options.allow_bypass_permissions);
+    }
+
+    #[test]
+    fn harness_options_unifies_missing_allow_bypass_defaults_and_preserves_false_extensions() {
+        let new_acp_omitting_bypass = r#"{
+            "harnessType": "acp",
+            "preset": "opencode",
+            "command": "opencode",
+            "args": ["acp"]
+        }"#;
+        let acp_opts: HarnessOptions =
+            serde_json::from_str(new_acp_omitting_bypass).expect("deserialize new acp");
+
+        assert!(!acp_opts.allow_bypass_permissions);
+        assert_eq!(
+            acp_opts.allow_bypass_permissions,
+            HarnessOptions::default_for(HarnessType::Acp).allow_bypass_permissions
+        );
+
+        let new_claude_omitting_bypass = r#"{
+            "harnessType": "claude",
+            "command": "claude"
+        }"#;
+        let claude_opts: HarnessOptions =
+            serde_json::from_str(new_claude_omitting_bypass).expect("deserialize new claude");
+        assert!(claude_opts.allow_bypass_permissions);
+
+        let legacy_with_false_ext = r#"{
+            "id": "ag-2",
+            "name": "Antigravity",
+            "icon": "antigravity",
+            "accentColor": null,
+            "enabled": true,
+            "isBuiltin": false,
+            "driver": "antigravity",
+            "config": {
+                "binaryPath": "agy",
+                "defaultTrueFlag": false,
+                "nullFlag": null
+            },
+            "sortOrder": 1
+        }"#;
+        let decoded: ProviderConfig =
+            serde_json::from_str(legacy_with_false_ext).expect("legacy false ext");
+
+        assert!(!decoded.options.ext_bool("defaultTrueFlag", true));
+        assert_eq!(
+            decoded.options.extensions.get("defaultTrueFlag"),
+            Some(&Value::Bool(false))
+        );
+        assert!(!decoded.options.extensions.contains_key("nullFlag"));
     }
 }

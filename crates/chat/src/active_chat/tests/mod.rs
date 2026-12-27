@@ -501,6 +501,7 @@ pub(super) fn user_msg_item(id: &str, turn: u32, text: &str, created_at_ms: u64)
         text: text.to_string(),
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms,
     }))
 }

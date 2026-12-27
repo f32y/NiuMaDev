@@ -37,6 +37,7 @@ pub fn render_external_sync_banner(
         Some(ExternalChatSource::Antigravity) => "Antigravity",
         Some(ExternalChatSource::Claude) => "Claude Code",
         Some(ExternalChatSource::Codex) => "Codex",
+        Some(ExternalChatSource::Dsh) => "DeepSeek",
         Some(ExternalChatSource::Acp) | None => "External CLI",
     };
 

@@ -308,7 +308,7 @@ mod tests {
     use nmd_chat::runtime::default_builtin_providers;
     use nmd_protocol::provider::ProviderType;
     use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus};
-    use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar, ProviderOptions};
+    use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar};
 
     use super::*;
 
@@ -324,6 +324,7 @@ mod tests {
                 id: "five_hour".to_string(),
                 window_type: QuotaWindowType::Session,
                 label: "Session".to_string(),
+                label_i18n_key: None,
                 group: None,
                 group_description: None,
                 used_percent: 30.0,
@@ -386,9 +387,9 @@ mod tests {
         if let Some(agy) = providers
             .iter_mut()
             .find(|p| p.ty() == ProviderType::Antigravity)
-            && let ProviderOptions::Antigravity(ref mut opts) = agy.options
         {
-            opts.extra_args
+            agy.options
+                .args
                 .push("--cloud_code_endpoint=https://custom-agy.example".to_string());
         }
 

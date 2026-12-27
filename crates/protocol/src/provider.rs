@@ -6,10 +6,11 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(rename = "ProviderType"))]
 #[serde(rename_all = "lowercase")]
-pub enum ProviderType {
+pub enum HarnessType {
     Antigravity,
     Claude,
     Codex,
@@ -17,13 +18,39 @@ pub enum ProviderType {
     Acp,
 }
 
-impl_str_enum!(ProviderType, parse => Option {
+pub type ProviderType = HarnessType;
+
+impl_str_enum!(HarnessType, parse => Option {
     Antigravity => "antigravity",
     Claude => "claude",
     Codex => "codex",
     Dsh => "dsh",
     Acp => "acp",
 });
+
+impl HarnessType {
+    pub const COUNT: usize = 5;
+
+    pub const ALL: &'static [Self; Self::COUNT] = &[
+        Self::Antigravity,
+        Self::Claude,
+        Self::Codex,
+        Self::Dsh,
+        Self::Acp,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn fallback() -> Self {
+        Self::Acp
+    }
+
+    pub fn parse_or_fallback(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_else(Self::fallback)
+    }
+}
 
 /// HTTP API dialect used when querying a provider's custom endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -570,6 +570,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: u64::from(turn) * 10,
         }))
     }

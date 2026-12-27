@@ -1,4 +1,5 @@
 pub mod bot;
+pub mod brand_catalog;
 pub mod chat;
 pub mod chat_recap;
 #[cfg(any(test, feature = "test-support"))]

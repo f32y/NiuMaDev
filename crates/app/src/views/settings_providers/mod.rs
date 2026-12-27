@@ -1295,7 +1295,8 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use nmd_storage::provider::{CustomModelEntry, ProviderOptions};
+    use nmd_protocol::provider::ProviderType;
+    use nmd_storage::provider::CustomModelEntry;
 
     use super::*;
     use crate::views::settings_dialog::SettingsSection;
@@ -1399,7 +1400,7 @@ mod tests {
                 let draft = p.provider_draft.as_ref().unwrap();
                 assert_ne!(draft.inputs.dir, input);
                 assert!(input.read(cx).text().is_empty());
-                assert_eq!(draft.base.options.config_dir(), Some(""));
+                assert_eq!(draft.base.options.config_dir(), None);
                 assert!(draft.inputs.dir.read(cx).text().is_empty());
             });
 
@@ -1487,11 +1488,10 @@ mod tests {
         assert!(
             pump_until(h.visual_cx, |vcx| {
                 store.read_with(vcx, |s, _| {
-                    matches!(
-                        s.provider_by_id(&claude_id).map(|p| &p.options),
-                        Some(ProviderOptions::Claude(opts))
-                            if opts.config_dir == chosen_cfg.to_string_lossy()
-                    )
+                    s.provider_by_id(&claude_id).is_some_and(|p| {
+                        p.ty() == ProviderType::Claude
+                            && p.options.config_dir == chosen_cfg.to_string_lossy()
+                    })
                 })
             })
             .await,

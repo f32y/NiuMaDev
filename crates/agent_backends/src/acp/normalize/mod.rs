@@ -187,6 +187,7 @@ pub fn normalize_session_setup_config(
                 option_type: ChatConfigOptionType::Select,
                 current_value: mode_state.current_mode_id.to_string(),
                 options: choices,
+                presentation: None,
             },
         );
     }
@@ -523,6 +524,7 @@ pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOptio
                 option_type,
                 current_value,
                 options: choices,
+                presentation: None,
             })
         })
         .collect()

@@ -184,6 +184,7 @@ fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
             text: "First".to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 10_000,
         })),
         TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -211,6 +212,7 @@ fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
             text: "Second".to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 45_000,
         })),
     ];
@@ -343,4 +345,127 @@ fn precomputed_tool_diff_content_hash_serializes_as_js_safe_string_and_accepts_l
     let decoded_float: PrecomputedToolDiff =
         serde_json::from_str(legacy_js_float).expect("deserialize legacy float contentHash");
     assert_eq!(decoded_float.content_hash, u64::MAX);
+}
+
+#[test]
+fn normalized_protocol_extension_fields_are_backwards_compatible_and_omit_defaults() {
+    use nmd_base::id::{ToolCallId, TranscriptItemId};
+
+    use super::{
+        AsyncQuestionAnswer, ChatConfigOption, ConfigOptionPresentation, ConfigSelectOption,
+        McpToolTarget, QueuedPromptItem, ToolCallItem, ToolCallStatus, ToolCallType,
+        UserMessageItem,
+    };
+
+    let legacy_tool_json = r#"{
+        "id": "tc-1",
+        "turn": 1,
+        "toolCallId": "call-1",
+        "name": "read_file",
+        "title": "Read main.rs",
+        "toolType": "read",
+        "status": "completed",
+        "createdAtMs": 1000
+    }"#;
+    let legacy_tool: ToolCallItem =
+        serde_json::from_str(legacy_tool_json).expect("deserialize legacy tool");
+
+    assert_eq!(legacy_tool.input_summary, None);
+    assert_eq!(legacy_tool.local_image_paths, None);
+    assert_eq!(legacy_tool.mcp_target, None);
+    assert!(!legacy_tool.is_internal_progress);
+    assert_eq!(legacy_tool.focus_label, None);
+
+    let encoded_default = serde_json::to_value(&legacy_tool).expect("serialize default tool");
+    assert!(encoded_default.get("inputSummary").is_none());
+    assert!(encoded_default.get("localImagePaths").is_none());
+    assert!(encoded_default.get("mcpTarget").is_none());
+    assert!(encoded_default.get("isInternalProgress").is_none());
+    assert!(encoded_default.get("focusLabel").is_none());
+
+    let enriched_tool = ToolCallItem {
+        id: TranscriptItemId::from("tc-2"),
+        turn: 1,
+        tool_call_id: ToolCallId::from("call-2"),
+        name: "call_mcp_tool".to_string(),
+        title: "Render HTML".to_string(),
+        tool_type: ToolCallType::Other,
+        status: ToolCallStatus::Completed,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render: None,
+        input_text: None,
+        output_text: None,
+        exit_code: Some(0),
+        input_summary: Some("chart.html".to_string()),
+        local_image_paths: Some(vec!["/tmp/a.png".to_string()]),
+        mcp_target: McpToolTarget::new("niumadev_ui", Some("html_render".to_string())),
+        is_internal_progress: true,
+        focus_label: Some("Rendering diagram".to_string()),
+        created_at_ms: 2000,
+    };
+
+    let roundtrip_tool: ToolCallItem = serde_json::from_value(
+        serde_json::to_value(&enriched_tool).expect("serialize enriched tool"),
+    )
+    .expect("deserialize enriched tool");
+    assert_eq!(roundtrip_tool, enriched_tool);
+
+    let answer = AsyncQuestionAnswer {
+        source_message_id: "msg-1".to_string(),
+        question_index: 0,
+        question: "Proceed?".to_string(),
+        answer: "Yes".to_string(),
+    };
+
+    let user = UserMessageItem {
+        id: TranscriptItemId::from("u-1"),
+        turn: 2,
+        text: "Yes".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        async_question_replies: Some(vec![answer.clone()]),
+        created_at_ms: 3000,
+    };
+
+    let roundtrip_user: UserMessageItem =
+        serde_json::from_value(serde_json::to_value(&user).expect("serialize user"))
+            .expect("deserialize user");
+    assert_eq!(roundtrip_user, user);
+
+    let queued = QueuedPromptItem {
+        id: "q-1".to_string(),
+        text: "Yes".to_string(),
+        async_question_message_id: Some("msg-1".to_string()),
+        async_question_replies: Some(vec![answer]),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 3001,
+        editing: None,
+    };
+
+    let roundtrip_queued: QueuedPromptItem =
+        serde_json::from_value(serde_json::to_value(&queued).expect("serialize queued"))
+            .expect("deserialize queued");
+    assert_eq!(roundtrip_queued, queued);
+
+    let opt = ChatConfigOption::select(
+        "service_tier",
+        "Service Tier",
+        "default",
+        vec![ConfigSelectOption::new("default", "Default")],
+    )
+    .with_presentation(ConfigOptionPresentation {
+        show_in_summary_pill: true,
+        hide_summary_when_default: true,
+    });
+    let opt_json = serde_json::to_value(&opt).expect("serialize config option");
+
+    assert_eq!(opt_json["presentation"]["showInSummaryPill"], true);
+    assert_eq!(opt_json["presentation"]["hideSummaryWhenDefault"], true);
+
+    let roundtrip_opt: ChatConfigOption =
+        serde_json::from_value(opt_json).expect("deserialize config option");
+    assert_eq!(roundtrip_opt, opt);
 }

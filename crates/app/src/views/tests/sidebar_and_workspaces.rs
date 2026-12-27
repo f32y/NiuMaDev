@@ -21,7 +21,6 @@ use nmd_protocol::terminal::{
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::preferences::AppPreferencesPatch;
-use nmd_storage::provider::ProviderOptions;
 use nmd_storage::records::ChatRecordPatch;
 use nmd_ui::{CollapsibleMotion, OverlayMotion};
 use tempfile::TempDir;
@@ -471,9 +470,7 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         .find(|p| p.ty() == ProviderType::Codex)
         .expect("builtin codex provider");
 
-    if let ProviderOptions::Codex(ref mut opts) = codex_provider.options {
-        opts.home_path = custom_codex_home.to_string_lossy().to_string();
-    }
+    codex_provider.options.config_dir = custom_codex_home.to_string_lossy().to_string();
 
     let prepared = h
         .runtime

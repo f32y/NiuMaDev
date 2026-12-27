@@ -180,6 +180,7 @@ mod tests {
                 absolute_path: "/repo/src/main.rs".to_string(),
                 reference_type: FileReferenceType::File,
             }]),
+            async_question_replies: None,
             created_at_ms: 1_700_000_000_000,
         }));
         let u_stats = extract_recap_item_stats(&user).expect("user stats");
@@ -238,6 +239,11 @@ mod tests {
             input_text: None,
             output_text: None,
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_700_000_002_000,
         }));
         let stats = extract_recap_item_stats(&item).expect("tool stats");

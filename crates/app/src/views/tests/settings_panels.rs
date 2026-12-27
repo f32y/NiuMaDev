@@ -16,7 +16,7 @@ use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::preferences::{
     AppPreferencesPatch, FontAntialiasing, StatusBarItemId, ThemePreference,
 };
-use nmd_storage::provider::{ProviderApiConfig, ProviderOptions};
+use nmd_storage::provider::ProviderApiConfig;
 use nmd_storage::records::ChatRecord;
 use nmd_storage::theme::DiffPalettePreference;
 use nmd_ui::{ActiveTheme, OverlayMotion, set_system_font_catalog};
@@ -533,14 +533,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     h.visual_cx.run_until_parked();
 
     let before_switch_cmd = store.read_with(h.visual_cx, |s, _| {
-        match &s
-            .provider_by_id(&created_id)
+        s.provider_by_id(&created_id)
             .expect("provider present")
             .options
-        {
-            ProviderOptions::Acp(opts) => opts.command.clone(),
-            _ => String::new(),
-        }
+            .command
+            .clone()
     });
 
     assert_ne!(
@@ -554,10 +551,9 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     assert!(
         pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
-                matches!(
-                    s.provider_by_id(&created_id).map(|p| &p.options),
-                    Some(ProviderOptions::Acp(opts)) if opts.command == "gemini-custom-cmd"
-                )
+                s.provider_by_id(&created_id).is_some_and(|p| {
+                    p.ty() == ProviderType::Acp && p.options.command == "gemini-custom-cmd"
+                })
             })
         })
         .await,
@@ -565,14 +561,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     let after_switch_cmd = store.read_with(h.visual_cx, |s, _| {
-        match &s
-            .provider_by_id(&created_id)
+        s.provider_by_id(&created_id)
             .expect("provider present")
             .options
-        {
-            ProviderOptions::Acp(opts) => opts.command.clone(),
-            _ => String::new(),
-        }
+            .command
+            .clone()
     });
 
     assert_eq!(
@@ -630,10 +623,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     assert!(
         pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
-                matches!(
-                    s.provider_by_id(&ProviderId::from("claude")).map(|p| &p.options),
-                    Some(ProviderOptions::Claude(opts)) if opts.binary_path == "/opt/bin/claude-custom"
-                )
+                s.provider_by_id(&ProviderId::from("claude"))
+                    .is_some_and(|p| {
+                        p.ty() == ProviderType::Claude
+                            && p.options.command == "/opt/bin/claude-custom"
+                    })
             })
         })
         .await,
@@ -641,14 +635,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     );
 
     let claude_bin_after_close = store.read_with(h.visual_cx, |s, _| {
-        match &s
-            .provider_by_id(&ProviderId::from("claude"))
+        s.provider_by_id(&ProviderId::from("claude"))
             .expect("claude present")
             .options
-        {
-            ProviderOptions::Claude(opts) => opts.binary_path.clone(),
-            _ => String::new(),
-        }
+            .command
+            .clone()
     });
 
     assert_eq!(
@@ -1806,10 +1797,9 @@ async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_cle
     assert!(
         pump_until(h.visual_cx, |vcx| {
             store.read_with(vcx, |s, _| {
-                matches!(
-                    s.provider_by_id(&codex_id).map(|p| &p.options),
-                    Some(ProviderOptions::Codex(opts)) if opts.binary_path == "codex-custom"
-                )
+                s.provider_by_id(&codex_id).is_some_and(|p| {
+                    p.ty() == ProviderType::Codex && p.options.command == "codex-custom"
+                })
             })
         })
         .await,

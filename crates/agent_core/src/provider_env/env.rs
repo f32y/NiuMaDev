@@ -6,7 +6,7 @@ pub use nmd_platform::login_env::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
-use nmd_storage::provider::{ProviderConfig, ProviderEnvVar, ProviderOptions};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
 use url::Url;
@@ -38,14 +38,14 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
 /// Returns the `(endpoint_env_var, api_key_env_var)` names mapped from a provider's dedicated
 /// Custom API endpoint / Custom API key fields.
 pub fn provider_custom_api_env_names(
-    options: &ProviderOptions,
+    options: &HarnessOptions,
 ) -> (Option<&'static str>, Option<&'static str>) {
     driver_for_kind(options.ty()).custom_api_env_names(options)
 }
 
 /// Returns the effective HTTP API protocol for a provider's custom endpoint,
 /// falling back to the driver's default protocol when no override is configured.
-pub fn resolve_provider_api_protocol(options: &ProviderOptions) -> ProviderApiProtocol {
+pub fn resolve_provider_api_protocol(options: &HarnessOptions) -> ProviderApiProtocol {
     options
         .custom_api_protocol()
         .unwrap_or_else(|| driver_for_kind(options.ty()).default_api_protocol(options))
@@ -237,7 +237,7 @@ fn apply_preview_env_entries(
 /// Resolves preview environment entries in runtime precedence order:
 /// global env -> provider env -> Custom API endpoint & key -> driver config directory.
 pub(super) fn resolve_preview_provider_env(
-    options: &ProviderOptions,
+    options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
     case_insensitive: bool,
@@ -437,7 +437,7 @@ pub fn resolve_effective_provider_env(
 
 /// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 /// `DSH_HOME`) onto a child process environment map.
-pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
+pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &HarnessOptions) {
     driver_for_kind(options.ty()).apply_dir_env(base, options);
 }
 
@@ -462,17 +462,28 @@ pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) 
         && (!models_affect_runtime || left.models == right.models)
 }
 
-fn is_provider_options_runtime_equal(left: &ProviderOptions, right: &ProviderOptions) -> bool {
-    match (left, right) {
-        (ProviderOptions::Antigravity(a), ProviderOptions::Antigravity(b)) => {
-            a.binary_path == b.binary_path
-                && a.allow_bypass_permissions == b.allow_bypass_permissions
-                && a.extra_args == b.extra_args
-                && a.debug_log == b.debug_log
-                && a.custom_api == b.custom_api
-        }
-        _ => left == right,
+fn is_provider_options_runtime_equal(left: &HarnessOptions, right: &HarnessOptions) -> bool {
+    if left.harness_type != right.harness_type {
+        return false;
     }
+
+    if left.harness_type == ProviderType::Antigravity {
+        return left.command == right.command
+            && left.allow_bypass_permissions == right.allow_bypass_permissions
+            && left.args == right.args
+            && left.debug_log == right.debug_log
+            && left.custom_api == right.custom_api
+            && left
+                .extensions
+                .iter()
+                .filter(|(k, _)| k.as_str() != "autoAllowMcpInAutoMode")
+                .eq(right
+                    .extensions
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "autoAllowMcpInAutoMode"));
+    }
+
+    left == right
 }
 
 /// Heuristic detecting environment variable names that typically hold credentials or secrets.

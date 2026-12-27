@@ -17,9 +17,8 @@ use nmd_chat::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
 use nmd_chat::runtime::DefaultAgentClientFactory;
 use nmd_chat::stdio_transport::{StdioTransportConfig, WriteCancelOutcome};
 use nmd_protocol::chat::{ToolDiffChangeType, TranscriptItem};
-use nmd_storage::provider::{
-    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
-};
+use nmd_protocol::provider::ProviderType;
+use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -99,14 +98,12 @@ fn make_codex_provider(
         "codex",
         true,
         2,
-        ProviderOptions::Codex(CodexProviderOptions {
-            binary_path: "codex".to_string(),
-            home_path: home_path.to_string(),
+        HarnessOptions {
+            command: "codex".to_string(),
+            config_dir: home_path.to_string(),
             allow_bypass_permissions,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        },
         env,
     )
 }

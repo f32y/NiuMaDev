@@ -867,6 +867,7 @@ mod tests {
                     text: format!("Message line {idx}"),
                     attachments: Vec::new(),
                     references: None,
+                    async_question_replies: None,
                     created_at_ms: 1000 + idx as u64,
                 }))
             })

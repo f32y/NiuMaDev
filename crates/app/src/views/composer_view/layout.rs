@@ -244,14 +244,12 @@ mod tests {
     use nmd_base::id::ProviderId;
     use nmd_protocol::chat::ChatPhase;
     use nmd_protocol::provider::ProviderType;
-    use nmd_storage::provider::{
-        AcpProviderOptions, ClaudeProviderOptions, ProviderConfig, ProviderOptions,
-    };
+    use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
     use super::super::{ComposerSessionState, compute_composer_height_with_prompt_state};
     use super::estimate_expanded_queued_row_height;
 
-    fn test_provider(id: &str, name: &str, icon: &str, options: ProviderOptions) -> ProviderConfig {
+    fn test_provider(id: &str, name: &str, icon: &str, options: HarnessOptions) -> ProviderConfig {
         ProviderConfig {
             id: ProviderId::from(id),
             name: name.to_string(),
@@ -312,27 +310,18 @@ mod tests {
             "claude",
             "Claude Code",
             "claudecode",
-            ProviderOptions::Claude(ClaudeProviderOptions {
-                binary_path: String::new(),
-                config_dir: String::new(),
-                allow_bypass_permissions: true,
-                extra_args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
+            HarnessOptions::default_for(ProviderType::Claude),
         );
 
         let acp = test_provider(
             "gemini-acp",
             "Gemini CLI",
             "geminicli",
-            ProviderOptions::Acp(AcpProviderOptions {
+            HarnessOptions {
                 preset: Some("gemini-cli".to_string()),
                 command: "gemini".to_string(),
-                args: Vec::new(),
-                debug_log: false,
-                custom_api: None,
-            }),
+                ..HarnessOptions::default_for(ProviderType::Acp)
+            },
         );
 
         let error_session = ComposerSessionState {

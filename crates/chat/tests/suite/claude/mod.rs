@@ -15,8 +15,9 @@ use nmd_protocol::chat::{
     ChatPhase, FileReference, FileReferenceType, PermissionOptionType, RewindScope,
     SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem,
 };
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
-use nmd_storage::provider::{ClaudeProviderOptions, ProviderOptions};
+use nmd_storage::provider::HarnessOptions;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -52,11 +53,11 @@ async fn setup_claude_harness() -> ClaudeHarness {
         "claude",
         true,
         1,
-        ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: "claude".to_string(),
+        HarnessOptions {
+            command: "claude".to_string(),
             allow_bypass_permissions: true,
-            ..ClaudeProviderOptions::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        },
         Vec::new(),
     );
 

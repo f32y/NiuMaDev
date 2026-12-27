@@ -1845,6 +1845,7 @@ mod tests {
                 id: "five_hour".into(),
                 window_type: QuotaWindowType::Session,
                 label: "Session".into(),
+                label_i18n_key: None,
                 group: None,
                 group_description: None,
                 used_percent,
@@ -2269,6 +2270,7 @@ mod tests {
                     text: "Explain the right sidebar architecture".into(),
                     attachments: Vec::new(),
                     references: None,
+                    async_question_replies: None,
                     created_at_ms: 1_000,
                 }))],
             )

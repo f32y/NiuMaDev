@@ -296,6 +296,8 @@ pub struct UserMessageItem {
     pub attachments: Vec<BlobRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<FileReference>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_question_replies: Option<Vec<super::interactions::AsyncQuestionAnswer>>,
     pub created_at_ms: u64,
 }
 
@@ -350,6 +352,16 @@ pub struct ToolCallItem {
     pub output_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_image_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_target: Option<super::interactions::McpToolTarget>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub is_internal_progress: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_label: Option<String>,
     pub created_at_ms: u64,
 }
 
@@ -723,10 +735,22 @@ impl TranscriptItem {
                         .sum()
                 });
 
+                let replies = item.async_question_replies.as_ref().map_or(0, |list| {
+                    list.iter()
+                        .map(|r| {
+                            size_of::<super::interactions::AsyncQuestionAnswer>()
+                                + r.source_message_id.capacity()
+                                + r.question.capacity()
+                                + r.answer.capacity()
+                        })
+                        .sum()
+                });
+
                 size_of::<UserMessageItem>()
                     + item.text.capacity()
                     + blobs_bytes(&item.attachments)
                     + refs
+                    + replies
             }
             Self::AssistantMessage(item) => {
                 let async_q_bytes = item.async_questions.as_ref().map_or(0, |aq| {
@@ -764,6 +788,17 @@ impl TranscriptItem {
                     .as_ref()
                     .map_or(0, |r| size_of::<HtmlRenderRef>() + r.title.capacity());
 
+                let local_imgs = item.local_image_paths.as_ref().map_or(0, |paths| {
+                    paths
+                        .iter()
+                        .map(|p| size_of::<String>() + p.capacity())
+                        .sum()
+                });
+
+                let mcp = item.mcp_target.as_ref().map_or(0, |target| {
+                    target.server_name.capacity() + opt_str_cap(&target.tool_name)
+                });
+
                 size_of::<ToolCallItem>()
                     + item.name.capacity()
                     + item.title.capacity()
@@ -773,6 +808,10 @@ impl TranscriptItem {
                     + render
                     + opt_str_cap(&item.input_text)
                     + opt_str_cap(&item.output_text)
+                    + opt_str_cap(&item.input_summary)
+                    + local_imgs
+                    + mcp
+                    + opt_str_cap(&item.focus_label)
             }
             Self::QuestionAnswer(item) => {
                 let entries: usize = item

@@ -215,6 +215,7 @@ fn quota_remote_commands_and_events_round_trip() {
             id: "primary".to_string(),
             window_type: QuotaWindowType::Session,
             label: "Session".to_string(),
+            label_i18n_key: None,
             group: None,
             group_description: None,
             used_percent: 33.5,

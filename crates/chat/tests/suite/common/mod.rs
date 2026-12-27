@@ -24,7 +24,7 @@ use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::mcp::McpServerConfig;
-use nmd_storage::provider::{ProviderConfig, ProviderEnvVar, ProviderOptions};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
@@ -267,7 +267,7 @@ pub fn make_provider(
     icon: &str,
     is_builtin: bool,
     sort_order: u32,
-    options: ProviderOptions,
+    options: HarnessOptions,
     env: Vec<ProviderEnvVar>,
 ) -> ProviderConfig {
     ProviderConfig {

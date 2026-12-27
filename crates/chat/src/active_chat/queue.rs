@@ -125,6 +125,7 @@ impl SessionSupervisor {
                 async_question_message_id: async_question
                     .as_ref()
                     .map(|source| source.message_id.clone()),
+                async_question_replies: None,
                 attachments,
                 references: refs_opt,
                 created_at_ms: now_ms(),
@@ -213,6 +214,7 @@ impl SessionSupervisor {
             text,
             attachments,
             references: (!references.is_empty()).then_some(references.clone()),
+            async_question_replies: None,
             created_at_ms: started_at_ms,
         };
 
@@ -945,6 +947,7 @@ impl SessionSupervisor {
             id: Uuid::new_v4().to_string(),
             text,
             async_question_message_id: None,
+            async_question_replies: None,
             attachments,
             references: (!references.is_empty()).then_some(references),
             created_at_ms: now_ms(),
@@ -1128,6 +1131,7 @@ impl SessionSupervisor {
                     text,
                     attachments,
                     references,
+                    async_question_replies: None,
                     created_at_ms,
                 });
 
@@ -1200,6 +1204,7 @@ impl SessionSupervisor {
                         id: Uuid::new_v4().to_string(),
                         text,
                         async_question_message_id: None,
+                        async_question_replies: None,
                         attachments,
                         references: (!references.is_empty()).then_some(references),
                         created_at_ms: now_ms(),

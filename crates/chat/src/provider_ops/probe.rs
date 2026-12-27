@@ -8,7 +8,7 @@ use nmd_agent_core::utils::{BoundedCommandError, BoundedCommandSpec, run_bounded
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot, ProviderType};
-use nmd_storage::provider::{AcpProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use uuid::Uuid;
 
@@ -119,7 +119,7 @@ pub fn build_acp_preset_provider_config(
         accent_color: None,
         enabled: true,
         is_builtin: false,
-        options: ProviderOptions::Acp(AcpProviderOptions {
+        options: HarnessOptions {
             preset: Some(preset.id.to_string()),
             command: preset.default_command.to_string(),
             args: preset
@@ -127,9 +127,8 @@ pub fn build_acp_preset_provider_config(
                 .iter()
                 .map(|arg| (*arg).to_string())
                 .collect(),
-            debug_log: false,
-            custom_api: None,
-        }),
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        },
         env: Vec::new(),
         models: None,
         prompt_cache_ttl: None,
@@ -184,8 +183,8 @@ pub(crate) async fn verify_provider_draft_with_base_env(
     apply_resolved_env(&mut full_env, &resolved_env);
     apply_driver_dir_env(&mut full_env, &provider.options);
 
-    if let ProviderOptions::Dsh(opts) = &provider.options {
-        let parsed = resolve_dsh_command(&opts.binary_path);
+    if provider.ty() == ProviderType::Dsh {
+        let parsed = resolve_dsh_command(&provider.options.command);
 
         if parsed.executable.is_empty() {
             return ProviderStatusSnapshot {
@@ -390,14 +389,14 @@ pub async fn detect_onboarding_harnesses_with_env(
     let mut configured_acp_commands: HashSet<String> = HashSet::new();
 
     for provider in &providers {
-        if let ProviderOptions::Acp(opts) = &provider.options {
-            if let Some(preset) = opts.preset.as_deref()
+        if provider.ty() == ProviderType::Acp {
+            if let Some(preset) = provider.options.preset.as_deref()
                 && !preset.trim().is_empty()
             {
                 configured_acp_presets.insert(preset.trim().to_ascii_lowercase());
             }
 
-            let cmd = opts.command.trim();
+            let cmd = provider.options.command.trim();
 
             if !cmd.is_empty() {
                 configured_acp_commands.insert(cmd.to_ascii_lowercase());
@@ -495,18 +494,19 @@ async fn detect_existing_provider_candidate(
     global_env: &[ResolvedEnvVar],
     base_env: &BTreeMap<String, String>,
 ) -> OnboardingHarnessCandidate {
-    let acp_preset_id = match &provider.options {
-        ProviderOptions::Acp(opts) => opts.preset.as_deref().and_then(|id| {
+    let acp_preset_id = if provider.ty() == ProviderType::Acp {
+        provider.options.preset.as_deref().and_then(|id| {
             ACP_PRESETS
                 .iter()
                 .find(|entry| entry.id == id)
                 .map(|entry| entry.id)
-        }),
-        _ => None,
+        })
+    } else {
+        None
     };
 
-    if let ProviderOptions::Dsh(opts) = &provider.options {
-        let parsed = resolve_dsh_command(&opts.binary_path);
+    if provider.ty() == ProviderType::Dsh {
+        let parsed = resolve_dsh_command(&provider.options.command);
 
         if parsed.is_npx {
             let resolved_env =

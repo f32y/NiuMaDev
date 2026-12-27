@@ -1293,6 +1293,7 @@ impl SubagentCoordinator {
                     text: prompt,
                     attachments: Vec::new(),
                     references: None,
+                    async_question_replies: None,
                     created_at_ms: entry.summary.started_at_ms.min(now),
                 };
 

@@ -13,10 +13,9 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatus, ProviderType,
 };
 use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    CustomModelEntry, DshProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
+    CustomModelEntry, HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
     PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderEnvVar, ProviderModelSettings,
-    ProviderOptions, ThoughtLevelOption,
+    ThoughtLevelOption,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
@@ -47,7 +46,7 @@ fn test_provider(
     icon: &str,
     is_builtin: bool,
     sort_order: u32,
-    options: ProviderOptions,
+    options: HarnessOptions,
 ) -> ProviderConfig {
     ProviderConfig {
         id: ProviderId::from(id),
@@ -71,14 +70,11 @@ fn sample_claude_provider() -> ProviderConfig {
         "claudecode",
         true,
         1,
-        ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: String::new(),
+        HarnessOptions {
             config_dir: "/tmp/claude-cfg".to_string(),
-            allow_bypass_permissions: true,
-            extra_args: vec!["--verbose".to_string()],
-            debug_log: false,
-            custom_api: None,
-        }),
+            args: vec!["--verbose".to_string()],
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        },
     );
     cfg.accent_color = Some("#d97706".to_string());
 
@@ -462,10 +458,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
     );
 
     let mut missing = sample_claude_provider();
-
-    if let ProviderOptions::Claude(ref mut opts) = missing.options {
-        opts.binary_path = "/nonexistent/path/nmd-missing-cli-binary".to_string();
-    }
+    missing.options.command = "/nonexistent/path/nmd-missing-cli-binary".to_string();
 
     let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;
     assert_eq!(snap.status, ProviderStatus::NotFound);
@@ -480,10 +473,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
         fs::write(&script, "#!/bin/sh\necho '2.4.1 (Fake Claude)'\n").expect("write script");
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
         let mut ready = sample_claude_provider();
-
-        if let ProviderOptions::Claude(ref mut opts) = ready.options {
-            opts.binary_path = script.to_string_lossy().into_owned();
-        }
+        ready.options.command = script.to_string_lossy().into_owned();
 
         let snap = verify_provider_draft(&ready, &empty_secrets, &[], true).await;
         assert_eq!(snap.status, ProviderStatus::Ready);
@@ -495,10 +485,7 @@ async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
 #[test]
 fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay() {
     let mut claude = sample_claude_provider();
-
-    if let ProviderOptions::Claude(ref mut opts) = claude.options {
-        opts.allow_bypass_permissions = false;
-    }
+    claude.options.allow_bypass_permissions = false;
 
     claude.models = Some(ProviderModelSettings {
         default_mode: None,
@@ -627,10 +614,7 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         "codex",
         true,
         2,
-        ProviderOptions::Codex(CodexProviderOptions {
-            allow_bypass_permissions: true,
-            ..Default::default()
-        }),
+        HarnessOptions::default_for(ProviderType::Codex),
     );
     let codex_opts = build_prestart_config_options(&codex, &[], None, None, None, None);
     assert!(opt_values(find_opt(&codex_opts, "mode")).contains(&"full-access"));
@@ -641,7 +625,7 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         "deepseek",
         true,
         3,
-        ProviderOptions::Dsh(DshProviderOptions::default()),
+        HarnessOptions::default_for(ProviderType::Dsh),
     );
     let dsh_opts = build_prestart_config_options(&dsh, &[], None, None, None, None);
     assert_eq!(find_opt(&dsh_opts, "mode").current_value, "workspace-write");
@@ -751,10 +735,7 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
         "antigravity",
         true,
         0,
-        ProviderOptions::Antigravity(AntigravityProviderOptions {
-            allow_bypass_permissions: true,
-            ..Default::default()
-        }),
+        HarnessOptions::default_for(ProviderType::Antigravity),
     );
 
     antigravity.models = Some(ProviderModelSettings {
@@ -781,10 +762,10 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
         "acp",
         false,
         5,
-        ProviderOptions::Acp(AcpProviderOptions {
+        HarnessOptions {
             command: "agent".to_string(),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        },
     );
 
     for (provider, expected_mode) in [
@@ -863,14 +844,10 @@ fn build_acp_preset_provider_config_validates_presets() {
     assert!(gemini.enabled && !gemini.is_builtin);
     assert_eq!(gemini.sort_order, 4);
 
-    match &gemini.options {
-        ProviderOptions::Acp(opts) => {
-            assert_eq!(opts.preset.as_deref(), Some("gemini-cli"));
-            assert_eq!(opts.command, "gemini");
-            assert_eq!(opts.args, ["--acp"]);
-        }
-        other => panic!("expected ACP options, got {other:?}"),
-    }
+    assert_eq!(gemini.ty(), ProviderType::Acp);
+    assert_eq!(gemini.options.preset.as_deref(), Some("gemini-cli"));
+    assert_eq!(gemini.options.command, "gemini");
+    assert_eq!(gemini.options.args, ["--acp"]);
 
     for invalid in ["custom", "nonexistent"] {
         assert!(build_acp_preset_provider_config(invalid, 5).is_none());
@@ -1013,14 +990,13 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         "codex",
         false,
         2,
-        ProviderOptions::Codex(CodexProviderOptions {
-            allow_bypass_permissions: true,
+        HarnessOptions {
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://codex-gw.example/v1",
                 true,
             )),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        },
     );
 
     codex.env = vec![
@@ -1043,11 +1019,10 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         "deepseek",
         false,
         3,
-        ProviderOptions::Dsh(DshProviderOptions {
-            allow_bypass_permissions: true,
+        HarnessOptions {
             custom_api: Some(api_cfg("https://ds-gw.example", "sk-ds-gw")),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Dsh)
+        },
     );
     let dsh_secrets = ResolvedProviderSecrets::from_unsaved_provider(&dsh);
 
@@ -1094,23 +1069,22 @@ fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
         }
     }
 
-    let agy_opts = ProviderOptions::Antigravity(AntigravityProviderOptions {
-        allow_bypass_permissions: true,
+    let agy_opts = HarnessOptions {
         custom_api: Some(api_cfg("https://agy-gw.example", "sk-agy")),
-        ..Default::default()
-    });
+        ..HarnessOptions::default_for(ProviderType::Antigravity)
+    };
 
     assert_eq!(
         resolve_provider_command(&agy_opts).1,
         ["acp", "--cloud_code_endpoint", "https://agy-gw.example"]
     );
 
-    let gemini_acp = ProviderOptions::Acp(AcpProviderOptions {
+    let gemini_acp = HarnessOptions {
         preset: Some("gemini-cli".to_string()),
         command: "gemini".to_string(),
         args: vec!["--acp".to_string()],
-        ..Default::default()
-    });
+        ..HarnessOptions::default_for(ProviderType::Acp)
+    };
 
     assert_eq!(
         provider_custom_api_env_names(&gemini_acp),
@@ -1180,7 +1154,7 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     let codex_base = builtins
         .iter()
-        .find(|p| matches!(p.options, ProviderOptions::Codex(_)))
+        .find(|p| p.ty() == ProviderType::Codex)
         .expect("codex builtin")
         .clone();
     let mut codex_env = codex_base.clone();
@@ -1193,15 +1167,13 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
 
     let agy_base = builtins
         .iter()
-        .find(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
+        .find(|p| p.ty() == ProviderType::Antigravity)
         .expect("antigravity builtin")
         .clone();
 
     let agy_args = |args: &[&str]| {
         let mut cfg = agy_base.clone();
-        if let ProviderOptions::Antigravity(ref mut opts) = cfg.options {
-            opts.extra_args = args.iter().map(|s| (*s).to_string()).collect();
-        }
+        cfg.options.args = args.iter().map(|s| (*s).to_string()).collect();
         cfg
     };
 
@@ -1274,10 +1246,10 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         "codex",
         false,
         1,
-        ProviderOptions::Codex(CodexProviderOptions {
+        HarnessOptions {
             custom_api: Some(api_cfg("https://proxy.example/v1", "sk-test")),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        },
     );
     let mut codex_with_manual = codex_custom.clone();
 
@@ -1295,10 +1267,10 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         "deepseek",
         false,
         2,
-        ProviderOptions::Dsh(DshProviderOptions {
+        HarnessOptions {
             custom_api: Some(api_cfg("https://ds.example/v1", "sk-ds")),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Dsh)
+        },
     );
 
     let discovered = vec![

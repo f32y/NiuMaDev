@@ -7,11 +7,9 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nmd_base::id::{ProviderId, WorkspaceId};
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
-use nmd_storage::provider::{
-    AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions, ProviderConfig,
-    ProviderOptions,
-};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::WorkspaceConfig;
 
 pub(super) fn sample_workspace(root: &Path) -> WorkspaceConfig {
@@ -39,14 +37,10 @@ pub(super) fn claude_provider(id: &str, config_dir: &Path) -> ProviderConfig {
         accent_color: None,
         enabled: true,
         is_builtin: true,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: String::new(),
+        options: HarnessOptions {
             config_dir: config_dir.to_string_lossy().to_string(),
-            allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        },
         env: Vec::new(),
         models: None,
         prompt_cache_ttl: None,
@@ -62,14 +56,10 @@ pub(super) fn codex_provider(id: &str, home_path: &Path) -> ProviderConfig {
         accent_color: None,
         enabled: true,
         is_builtin: true,
-        options: ProviderOptions::Codex(CodexProviderOptions {
-            binary_path: String::new(),
-            home_path: home_path.to_string_lossy().to_string(),
-            allow_bypass_permissions: true,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
+        options: HarnessOptions {
+            config_dir: home_path.to_string_lossy().to_string(),
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        },
         env: Vec::new(),
         models: None,
         prompt_cache_ttl: None,
@@ -85,14 +75,7 @@ pub(super) fn antigravity_provider(id: &str) -> ProviderConfig {
         accent_color: None,
         enabled: true,
         is_builtin: true,
-        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
-            binary_path: String::new(),
-            allow_bypass_permissions: true,
-            auto_allow_mcp_in_auto_mode: false,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
+        options: HarnessOptions::default_for(ProviderType::Antigravity),
         env: Vec::new(),
         models: None,
         prompt_cache_ttl: None,

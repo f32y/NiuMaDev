@@ -15,8 +15,9 @@ use nmd_chat::dsh::{DshClient, DshProcessPool, DshSharedServer, parse_http_url};
 use nmd_chat::mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmd_chat::runtime::DefaultAgentClientFactory;
 use nmd_protocol::chat::{BackgroundTaskStatus, NoticeType, SlashCommandType, TranscriptItem};
+use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmd_storage::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
@@ -88,14 +89,12 @@ fn make_dsh_provider(
         "dsh",
         true,
         3,
-        ProviderOptions::Dsh(DshProviderOptions {
-            binary_path: "dsh".to_string(),
-            home_path: home_path.to_string(),
+        HarnessOptions {
+            command: "dsh".to_string(),
+            config_dir: home_path.to_string(),
             allow_bypass_permissions,
-            extra_args: Vec::new(),
-            debug_log: false,
-            custom_api: None,
-        }),
+            ..HarnessOptions::default_for(ProviderType::Dsh)
+        },
         env,
     )
 }

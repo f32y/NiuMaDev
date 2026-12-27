@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use nmd_base::format::sanitize_ascii_ident;
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionDescriptor};
+use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionDescriptor, ProviderType};
 use nmd_storage::mcp::McpServerConfig;
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -256,19 +256,20 @@ impl DefaultAgentClientFactory {
 fn claude_launch_config_from_request(
     request: ClientSpawnRequest,
 ) -> Result<ClaudeLaunchConfig, ChatError> {
-    let ProviderOptions::Claude(opts) = &request.provider.options else {
+    if request.provider.ty() != ProviderType::Claude {
         return Err(ChatError::invalid_request(
             "Expected Claude provider options",
         ));
-    };
+    }
 
+    let opts = &request.provider.options;
     let config_dir = (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
 
     Ok(ClaudeLaunchConfig {
-        binary_path: opts.binary_path.clone(),
+        binary_path: opts.command.clone(),
         config_dir,
         allow_bypass_permissions: true,
-        extra_args: opts.extra_args.clone(),
+        extra_args: opts.args.clone(),
         cwd: request.cwd,
         env_overrides: request.env_overrides,
         unset_env: request.unset_env,
@@ -278,18 +279,20 @@ fn claude_launch_config_from_request(
 }
 
 fn codex_pool_key_from_request(request: &ClientSpawnRequest) -> Result<CodexPoolKey, ChatError> {
-    let ProviderOptions::Codex(opts) = &request.provider.options else {
+    if request.provider.ty() != ProviderType::Codex {
         return Err(ChatError::invalid_request(
             "Expected Codex provider options",
         ));
-    };
+    }
+
+    let opts = &request.provider.options;
 
     Ok(CodexPoolKey {
         provider_id: request.provider.id.clone(),
-        binary_path: opts.binary_path.clone(),
-        home_path: opts.home_path.clone(),
+        binary_path: opts.command.clone(),
+        home_path: opts.config_dir.clone(),
         allow_bypass_permissions: true,
-        extra_args: opts.extra_args.clone(),
+        extra_args: opts.args.clone(),
         env_overrides: request.env_overrides.clone(),
         unset_env: request.unset_env.clone(),
         debug_log: opts.debug_log,
@@ -299,12 +302,13 @@ fn codex_pool_key_from_request(request: &ClientSpawnRequest) -> Result<CodexPool
 fn build_dsh_pool_key(
     request: &ClientSpawnRequest,
 ) -> Result<(DshPoolKey, Option<DshCustomEndpointPatch>), ChatError> {
-    let ProviderOptions::Dsh(opts) = &request.provider.options else {
+    if request.provider.ty() != ProviderType::Dsh {
         return Err(ChatError::invalid_request(
             "Expected DeepSeek provider options",
         ));
-    };
+    }
 
+    let opts = &request.provider.options;
     let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
 
     let custom_endpoint = build_dsh_custom_endpoint_patch(
@@ -317,10 +321,10 @@ fn build_dsh_pool_key(
 
     let key = DshPoolKey {
         provider_id: request.provider.id.clone(),
-        binary_path: opts.binary_path.clone(),
-        home_path: opts.home_path.clone(),
+        binary_path: opts.command.clone(),
+        home_path: opts.config_dir.clone(),
         allow_bypass_permissions: true,
-        extra_args: opts.extra_args.clone(),
+        extra_args: opts.args.clone(),
         env_overrides: request.env_overrides.clone(),
         unset_env: request.unset_env.clone(),
         mcp_fingerprint,
@@ -344,14 +348,14 @@ impl AgentClientFactory for DefaultAgentClientFactory {
     ) -> BoxFuture<'_, Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>>
     {
         Box::pin(async move {
-            match &request.provider.options {
-                ProviderOptions::Claude(_) => {
+            match request.provider.ty() {
+                ProviderType::Claude => {
                     let telemetry = request.telemetry.clone();
                     let launch = claude_launch_config_from_request(request)?;
                     let (client, events_rx) = ClaudeClient::new_with_telemetry(launch, telemetry);
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Codex(_) => {
+                ProviderType::Codex => {
                     let key = codex_pool_key_from_request(&request)?;
                     let server = self
                         .codex_pool
@@ -360,7 +364,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         CodexClient::new_with_telemetry(server, request.telemetry);
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Dsh(_) => {
+                ProviderType::Dsh => {
                     let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
 
                     let server = self.dsh_pool.acquire_with_options(
@@ -372,7 +376,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let (client, events_rx) = DshClient::new(server);
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
+                ProviderType::Antigravity | ProviderType::Acp => {
                     let launch = build_acp_launch_config(&request, self.client_identity.clone())?;
                     let (client, events_rx) = AcpClient::spawn(launch).await?;
                     Ok((client as SharedAgentClient, events_rx))
@@ -386,8 +390,8 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         request: ClientSpawnRequest,
     ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, ChatError>> {
         Box::pin(async move {
-            match &request.provider.options {
-                ProviderOptions::Codex(_) => {
+            match request.provider.ty() {
+                ProviderType::Codex => {
                     let key = codex_pool_key_from_request(&request)?;
 
                     let server = self
@@ -403,7 +407,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
 
                     Ok(codex_models_to_discovered(&catalog.models))
                 }
-                ProviderOptions::Dsh(_) => {
+                ProviderType::Dsh => {
                     let (key, custom_endpoint) = build_dsh_pool_key(&request)?;
 
                     let server = self.dsh_pool.acquire_with_options(
@@ -425,7 +429,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         .map(dsh_catalog_to_discovered)
                         .unwrap_or_default())
                 }
-                ProviderOptions::Claude(_) => {
+                ProviderType::Claude => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
                     let launch = claude_launch_config_from_request(request)?;
                     let (claude_client, _events_rx) = ClaudeClient::new(launch);
@@ -454,7 +458,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         Err(_) => Err(ChatError::internal("Timed out discovering Claude models")),
                     }
                 }
-                ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
+                ProviderType::Antigravity | ProviderType::Acp => {
                     let cwd = request.cwd.to_string_lossy().into_owned();
                     let (client, _events_rx) = self.spawn_client(request).await?;
                     discover_models_via_spawned_client(client, cwd).await
@@ -469,7 +473,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         timeout_duration: Duration,
     ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
         Box::pin(async move {
-            if !matches!(request.provider.options, ProviderOptions::Codex(_)) {
+            if request.provider.ty() != ProviderType::Codex {
                 return Ok((None, None));
             }
 
@@ -529,8 +533,8 @@ pub(crate) fn build_acp_launch_config(
 ) -> Result<AcpLaunchConfig, ChatError> {
     let ty = request.provider.ty();
 
-    match &request.provider.options {
-        ProviderOptions::Antigravity(_) => {
+    match ty {
+        ProviderType::Antigravity => {
             let spec = driver_for_kind(ty).build_launch_spec(&request.provider.options);
             let mut args = spec.args;
             let cwd_str = request.cwd.to_string_lossy();
@@ -561,7 +565,7 @@ pub(crate) fn build_acp_launch_config(
                 debug_log_path: request.debug_log_path.clone(),
             })
         }
-        ProviderOptions::Acp(opts) => {
+        ProviderType::Acp => {
             let spec = driver_for_kind(ty).build_launch_spec(&request.provider.options);
 
             if spec.command.trim().is_empty() {
@@ -570,7 +574,7 @@ pub(crate) fn build_acp_launch_config(
                 ));
             }
 
-            let dialect = match opts.preset.as_deref() {
+            let dialect = match request.provider.options.preset.as_deref() {
                 Some("opencode") => AcpDialect::OpenCode,
                 _ => AcpDialect::Generic,
             };
@@ -587,7 +591,7 @@ pub(crate) fn build_acp_launch_config(
                 debug_log_path: request.debug_log_path.clone(),
             })
         }
-        ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
+        ProviderType::Claude | ProviderType::Codex | ProviderType::Dsh => {
             Err(ChatError::unsupported(format!(
                 "Provider backend '{}' does not use ACP transport",
                 ty.as_str()
@@ -600,16 +604,13 @@ pub(crate) fn provider_auto_allow_mcp_in_auto_mode(provider: &ProviderConfig) ->
     driver_for_kind(provider.ty())
         .capabilities()
         .supports_mcp_auto_allow_in_auto_mode
-        && matches!(
-            &provider.options,
-            ProviderOptions::Antigravity(opts) if opts.auto_allow_mcp_in_auto_mode
-        )
+        && provider.options.ext_bool("autoAllowMcpInAutoMode", false)
 }
 
 #[cfg(test)]
 mod tests {
     use nmd_protocol::provider::ProviderType;
-    use nmd_storage::provider::{DshProviderOptions, ProviderApiConfig};
+    use nmd_storage::provider::{HarnessOptions, ProviderApiConfig};
 
     use super::*;
 
@@ -617,13 +618,13 @@ mod tests {
     fn build_dsh_pool_key_includes_custom_endpoint_fingerprint() {
         let mut provider = ProviderConfig::test("dsh-1", "DeepSeek", ProviderType::Dsh);
 
-        provider.options = ProviderOptions::Dsh(DshProviderOptions {
+        provider.options = HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://proxy.example/v1",
                 "sk-dsh-1",
             )),
-            ..DshProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Dsh)
+        };
 
         let mut env_overrides = BTreeMap::new();
         env_overrides.insert(

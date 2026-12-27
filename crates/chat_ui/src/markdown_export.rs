@@ -472,6 +472,7 @@ mod tests {
                     absolute_path: "/tmp/src/login.rs".to_string(),
                     reference_type: FileReferenceType::File,
                 }]),
+                async_question_replies: None,
                 created_at_ms: 1_000,
             })),
             TranscriptItem::Thought(Box::new(ThoughtItem {
@@ -506,6 +507,11 @@ mod tests {
                 input_text: None,
                 output_text: Some("example:\n```rust\nfn main() {}\n```".to_string()),
                 exit_code: Some(0),
+                input_summary: None,
+                local_image_paths: None,
+                mcp_target: None,
+                is_internal_progress: false,
+                focus_label: None,
                 created_at_ms: 1_200,
             })),
             TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {

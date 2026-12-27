@@ -13,11 +13,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
-    BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
-    ClaudeProviderOptions, CodexProviderOptions, DshProviderOptions, ProviderAuthGuidanceTemplate,
-    ProviderCapabilities, ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar, ProviderMetadata,
-    ProviderOptions,
+    BUILTIN_ANTIGRAVITY_PROVIDER_ID, BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID,
+    BUILTIN_DSH_PROVIDER_ID, HarnessOptions, ProviderAuthGuidanceTemplate, ProviderCapabilities,
+    ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar, ProviderMetadata,
 };
 
 use crate::agent_client::ClientSessionPolicy;
@@ -197,11 +195,11 @@ pub trait ProviderDriver: Sync {
 
     fn default_session_policy(&self) -> ClientSessionPolicy;
 
-    fn default_options(&self) -> ProviderOptions;
+    fn default_options(&self) -> HarnessOptions;
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec;
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec;
 
-    fn apply_dir_env(&self, base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
+    fn apply_dir_env(&self, base: &mut BTreeMap<String, String>, options: &HarnessOptions) {
         let Some(spec) = self.metadata().dir_field else {
             return;
         };
@@ -317,7 +315,7 @@ pub trait ProviderDriver: Sync {
 
     fn custom_api_env_names(
         &self,
-        _options: &ProviderOptions,
+        _options: &HarnessOptions,
     ) -> (Option<&'static str>, Option<&'static str>) {
         let meta = self.metadata();
         (meta.custom_api_endpoint_env, meta.custom_api_key_env)
@@ -329,10 +327,7 @@ pub trait ProviderDriver: Sync {
     }
 
     /// Additional provider-specific API key environment variable names checked during model discovery.
-    fn extra_custom_api_key_env_names(
-        &self,
-        _options: &ProviderOptions,
-    ) -> &'static [&'static str] {
+    fn extra_custom_api_key_env_names(&self, _options: &HarnessOptions) -> &'static [&'static str] {
         &[]
     }
 
@@ -354,7 +349,7 @@ pub trait ProviderDriver: Sync {
     }
 
     /// Extracts a custom API endpoint encoded inside driver-specific CLI options (e.g. extra args).
-    fn custom_endpoint_from_options<'a>(&self, _options: &'a ProviderOptions) -> Option<&'a str> {
+    fn custom_endpoint_from_options<'a>(&self, _options: &'a HarnessOptions) -> Option<&'a str> {
         None
     }
 
@@ -363,21 +358,21 @@ pub trait ProviderDriver: Sync {
         false
     }
 
-    fn custom_api_endpoint_placeholder(&self, _options: &ProviderOptions) -> &'static str {
+    fn custom_api_endpoint_placeholder(&self, _options: &HarnessOptions) -> &'static str {
         self.metadata().custom_api_endpoint_placeholder
     }
 
-    fn custom_api_endpoint_target(&self, options: &ProviderOptions) -> Option<&'static str> {
+    fn custom_api_endpoint_target(&self, options: &HarnessOptions) -> Option<&'static str> {
         self.metadata()
             .custom_api_endpoint_target
             .or_else(|| self.custom_api_env_names(options).0)
     }
 
-    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+    fn default_api_protocol(&self, _options: &HarnessOptions) -> ProviderApiProtocol {
         ProviderApiProtocol::OpenAi
     }
 
-    fn default_command_hint(&self, _options: &ProviderOptions) -> &'static str {
+    fn default_command_hint(&self, _options: &HarnessOptions) -> &'static str {
         self.metadata().default_command_hint
     }
 
@@ -650,51 +645,38 @@ impl ProviderDriver for AntigravityDriver {
         }
     }
 
-    fn default_options(&self) -> ProviderOptions {
-        ProviderOptions::Antigravity(AntigravityProviderOptions::default())
+    fn default_options(&self) -> HarnessOptions {
+        HarnessOptions::default_for(ProviderType::Antigravity)
     }
 
-    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+    fn default_api_protocol(&self, _options: &HarnessOptions) -> ProviderApiProtocol {
         ProviderApiProtocol::CloudCode
     }
 
-    fn extra_custom_api_key_env_names(
-        &self,
-        _options: &ProviderOptions,
-    ) -> &'static [&'static str] {
+    fn extra_custom_api_key_env_names(&self, _options: &HarnessOptions) -> &'static [&'static str] {
         &["GOOGLE_API_KEY"]
     }
 
-    fn custom_endpoint_from_options<'a>(&self, options: &'a ProviderOptions) -> Option<&'a str> {
-        match options {
-            ProviderOptions::Antigravity(opts) => antigravity_endpoint_from_args(&opts.extra_args),
-            _ => None,
-        }
+    fn custom_endpoint_from_options<'a>(&self, options: &'a HarnessOptions) -> Option<&'a str> {
+        antigravity_endpoint_from_args(&options.args)
     }
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let ProviderOptions::Antigravity(opts) = options else {
-            return ProviderLaunchSpec {
-                command: "agy".to_string(),
-                args: vec!["acp".to_string()],
-            };
-        };
-
-        let command = if opts.binary_path.trim().is_empty() {
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
+        let command = if options.command.trim().is_empty() {
             "agy".to_string()
         } else {
-            opts.binary_path.trim().to_string()
+            options.command.trim().to_string()
         };
 
         let mut args = vec!["acp".to_string()];
         let endpoint = options.custom_api_endpoint();
 
-        if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
+        if !endpoint.is_empty() && !antigravity_args_have_endpoint(&options.args) {
             args.push("--cloud_code_endpoint".to_string());
             args.push(endpoint.to_string());
         }
 
-        args.extend(opts.extra_args.iter().cloned());
+        args.extend(options.args.iter().cloned());
 
         ProviderLaunchSpec { command, args }
     }
@@ -781,11 +763,11 @@ impl ProviderDriver for ClaudeDriver {
         }
     }
 
-    fn default_options(&self) -> ProviderOptions {
-        ProviderOptions::Claude(ClaudeProviderOptions::default())
+    fn default_options(&self) -> HarnessOptions {
+        HarnessOptions::default_for(ProviderType::Claude)
     }
 
-    fn default_api_protocol(&self, _options: &ProviderOptions) -> ProviderApiProtocol {
+    fn default_api_protocol(&self, _options: &HarnessOptions) -> ProviderApiProtocol {
         ProviderApiProtocol::Anthropic
     }
 
@@ -805,22 +787,15 @@ impl ProviderDriver for ClaudeDriver {
         true
     }
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let ProviderOptions::Claude(opts) = options else {
-            return ProviderLaunchSpec {
-                command: "claude".to_string(),
-                args: vec!["--allow-dangerously-skip-permissions".to_string()],
-            };
-        };
-
-        let command = if opts.binary_path.trim().is_empty() {
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
+        let command = if options.command.trim().is_empty() {
             "claude".to_string()
         } else {
-            opts.binary_path.trim().to_string()
+            options.command.trim().to_string()
         };
 
         let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
-        args.extend(opts.extra_args.iter().cloned());
+        args.extend(options.args.iter().cloned());
 
         ProviderLaunchSpec { command, args }
     }
@@ -886,33 +861,19 @@ impl ProviderDriver for CodexDriver {
         }
     }
 
-    fn default_options(&self) -> ProviderOptions {
-        ProviderOptions::Codex(CodexProviderOptions::default())
+    fn default_options(&self) -> HarnessOptions {
+        HarnessOptions::default_for(ProviderType::Codex)
     }
 
-    fn extra_custom_api_key_env_names(
-        &self,
-        _options: &ProviderOptions,
-    ) -> &'static [&'static str] {
+    fn extra_custom_api_key_env_names(&self, _options: &HarnessOptions) -> &'static [&'static str] {
         &["CODEX_API_KEY"]
     }
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let ProviderOptions::Codex(opts) = options else {
-            return ProviderLaunchSpec {
-                command: "codex".to_string(),
-                args: vec![
-                    CODEX_BYPASS_PERMISSIONS_FLAG.to_string(),
-                    "app-server".to_string(),
-                    "--stdio".to_string(),
-                ],
-            };
-        };
-
-        let command = if opts.binary_path.trim().is_empty() {
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
+        let command = if options.command.trim().is_empty() {
             "codex".to_string()
         } else {
-            opts.binary_path.trim().to_string()
+            options.command.trim().to_string()
         };
 
         let mut args = vec![
@@ -920,7 +881,7 @@ impl ProviderDriver for CodexDriver {
             "app-server".to_string(),
             "--stdio".to_string(),
         ];
-        args.extend(opts.extra_args.iter().cloned());
+        args.extend(options.args.iter().cloned());
 
         ProviderLaunchSpec { command, args }
     }
@@ -987,31 +948,23 @@ impl ProviderDriver for DshDriver {
         }
     }
 
-    fn default_options(&self) -> ProviderOptions {
-        ProviderOptions::Dsh(DshProviderOptions::default())
+    fn default_options(&self) -> HarnessOptions {
+        HarnessOptions::default_for(ProviderType::Dsh)
     }
 
     fn extra_custom_endpoint_env_names(&self) -> &'static [&'static str] {
         &["DEEPSEEK_BASE_URL"]
     }
 
-    fn extra_custom_api_key_env_names(
-        &self,
-        _options: &ProviderOptions,
-    ) -> &'static [&'static str] {
+    fn extra_custom_api_key_env_names(&self, _options: &HarnessOptions) -> &'static [&'static str] {
         &["OPENAI_API_KEY"]
     }
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let (binary_path, extra_args) = match options {
-            ProviderOptions::Dsh(opts) => (opts.binary_path.as_str(), opts.extra_args.as_slice()),
-            _ => ("", &[][..]),
-        };
-
-        let mut resolved = resolve_dsh_command(binary_path);
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
+        let mut resolved = resolve_dsh_command(options.command.as_str());
         resolved
             .prefix_args
-            .extend(build_dsh_web_cli_args(None, extra_args));
+            .extend(build_dsh_web_cli_args(None, options.args.as_slice()));
 
         ProviderLaunchSpec {
             command: resolved.executable,
@@ -1067,36 +1020,29 @@ impl ProviderDriver for AcpDriver {
         }
     }
 
-    fn default_options(&self) -> ProviderOptions {
-        ProviderOptions::Acp(AcpProviderOptions {
+    fn default_options(&self) -> HarnessOptions {
+        HarnessOptions {
             preset: Some("custom".to_string()),
-            ..AcpProviderOptions::default()
-        })
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        }
     }
 
     fn tolerates_version_probe_failure(&self) -> bool {
         true
     }
 
-    fn build_launch_spec(&self, options: &ProviderOptions) -> ProviderLaunchSpec {
-        let ProviderOptions::Acp(opts) = options else {
-            return ProviderLaunchSpec {
-                command: String::new(),
-                args: Vec::new(),
-            };
-        };
+    fn build_launch_spec(&self, options: &HarnessOptions) -> ProviderLaunchSpec {
+        let preset = options.preset.as_deref().and_then(resolve_acp_preset);
 
-        let preset = opts.preset.as_deref().and_then(resolve_acp_preset);
-
-        let command = if opts.command.trim().is_empty() {
+        let command = if options.command.trim().is_empty() {
             preset
                 .map(|entry| entry.default_command.to_string())
                 .unwrap_or_default()
         } else {
-            opts.command.trim().to_string()
+            options.command.trim().to_string()
         };
 
-        let args = if opts.args.is_empty() {
+        let args = if options.args.is_empty() {
             preset
                 .map(|entry| {
                     entry
@@ -1107,7 +1053,7 @@ impl ProviderDriver for AcpDriver {
                 })
                 .unwrap_or_default()
         } else {
-            opts.args.clone()
+            options.args.clone()
         };
 
         ProviderLaunchSpec { command, args }
@@ -1115,11 +1061,9 @@ impl ProviderDriver for AcpDriver {
 
     fn custom_api_env_names(
         &self,
-        options: &ProviderOptions,
+        options: &HarnessOptions,
     ) -> (Option<&'static str>, Option<&'static str>) {
-        if let ProviderOptions::Acp(opts) = options
-            && opts.preset.as_deref() == Some("gemini-cli")
-        {
+        if options.preset.as_deref() == Some("gemini-cli") {
             return (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"));
         }
 
@@ -1129,48 +1073,38 @@ impl ProviderDriver for AcpDriver {
         )
     }
 
-    fn extra_custom_api_key_env_names(&self, options: &ProviderOptions) -> &'static [&'static str] {
-        if let ProviderOptions::Acp(opts) = options
-            && opts.preset.as_deref() == Some("gemini-cli")
-        {
+    fn extra_custom_api_key_env_names(&self, options: &HarnessOptions) -> &'static [&'static str] {
+        if options.preset.as_deref() == Some("gemini-cli") {
             return &["GOOGLE_API_KEY"];
         }
 
         &[]
     }
 
-    fn custom_api_endpoint_placeholder(&self, options: &ProviderOptions) -> &'static str {
-        if let ProviderOptions::Acp(opts) = options
-            && opts.preset.as_deref() == Some("gemini-cli")
-        {
+    fn custom_api_endpoint_placeholder(&self, options: &HarnessOptions) -> &'static str {
+        if options.preset.as_deref() == Some("gemini-cli") {
             return "https://generativelanguage.googleapis.com";
         }
 
         self.metadata().custom_api_endpoint_placeholder
     }
 
-    fn default_api_protocol(&self, options: &ProviderOptions) -> ProviderApiProtocol {
-        if let ProviderOptions::Acp(opts) = options
-            && opts.preset.as_deref() == Some("gemini-cli")
-        {
+    fn default_api_protocol(&self, options: &HarnessOptions) -> ProviderApiProtocol {
+        if options.preset.as_deref() == Some("gemini-cli") {
             return ProviderApiProtocol::Gemini;
         }
 
         ProviderApiProtocol::OpenAi
     }
 
-    fn default_command_hint(&self, options: &ProviderOptions) -> &'static str {
-        if let ProviderOptions::Acp(opts) = options {
-            return opts
-                .preset
-                .as_deref()
-                .and_then(resolve_acp_preset)
-                .map(|entry| entry.default_command)
-                .filter(|cmd| !cmd.is_empty())
-                .unwrap_or("command");
-        }
-
-        "command"
+    fn default_command_hint(&self, options: &HarnessOptions) -> &'static str {
+        options
+            .preset
+            .as_deref()
+            .and_then(resolve_acp_preset)
+            .map(|entry| entry.default_command)
+            .filter(|cmd| !cmd.is_empty())
+            .unwrap_or("command")
     }
 
     fn default_mode_option(&self) -> ChatConfigOption {
@@ -1457,10 +1391,10 @@ mod tests {
         assert_eq!(claude_guidance.env_var_hint, Some("ANTHROPIC_API_KEY"));
 
         let mut custom_claude = claude;
-        custom_claude.options = ProviderOptions::Claude(ClaudeProviderOptions {
-            binary_path: "/Applications/Claude CLI/claude".to_string(),
-            ..ClaudeProviderOptions::default()
-        });
+        custom_claude.options = HarnessOptions {
+            command: "/Applications/Claude CLI/claude".to_string(),
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        };
         let custom_guidance =
             resolve_auth_guidance(Some(&custom_claude), Some(ProviderType::Claude));
         assert_eq!(
@@ -1496,11 +1430,11 @@ mod tests {
             accent_color: None,
             enabled: true,
             is_builtin: false,
-            options: ProviderOptions::Acp(AcpProviderOptions {
+            options: HarnessOptions {
                 preset: Some("gemini-cli".to_string()),
                 command: "gemini".to_string(),
-                ..AcpProviderOptions::default()
-            }),
+                ..HarnessOptions::default_for(ProviderType::Acp)
+            },
             env: Vec::new(),
             models: None,
             prompt_cache_ttl: None,

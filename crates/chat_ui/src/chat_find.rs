@@ -782,6 +782,7 @@ mod tests {
                 text: "Search TestFlight here".to_string(),
                 attachments: Vec::new(),
                 references: None,
+                async_question_replies: None,
                 created_at_ms: 1_000,
             })),
             assistant_item("a-find", 1, "No hits in this reply.", 1_100),

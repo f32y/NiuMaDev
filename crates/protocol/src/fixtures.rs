@@ -40,6 +40,7 @@ pub fn user_msg_at(
         text: text.into(),
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms,
     }))
 }
@@ -118,6 +119,11 @@ pub fn tool_call(
         input_text: None,
         output_text: None,
         exit_code: None,
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
         created_at_ms: u64::from(turn) * 1_000 + 75,
     }))
 }
@@ -149,6 +155,11 @@ pub fn tool_call_at(
         input_text: None,
         output_text: Some("ok\n".to_string()),
         exit_code: Some(0),
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
         created_at_ms,
     }))
 }
@@ -177,6 +188,11 @@ pub fn html_tool_call_at(
         input_text: None,
         output_text,
         exit_code: Some(0),
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
         created_at_ms,
     }))
 }
@@ -309,6 +325,7 @@ pub fn user_msg_with_attachments(
         text: text.into(),
         attachments,
         references: None,
+        async_question_replies: None,
         created_at_ms: u64::from(turn) * 1_000,
     }))
 }

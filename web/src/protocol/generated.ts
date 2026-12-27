@@ -40,6 +40,13 @@ export interface AssistantMessageItem {
   createdAtMs: number;
 }
 
+export interface AsyncQuestionAnswer {
+  sourceMessageId: string;
+  questionIndex: number;
+  question: string;
+  answer: string;
+}
+
 export interface AsyncQuestionAttachment {
   messageId: string;
   questions: QuestionField[];
@@ -210,6 +217,7 @@ export interface ChatConfigOption {
   type: ChatConfigOptionType;
   currentValue: string;
   options: ConfigSelectOption[];
+  presentation?: ConfigOptionPresentation;
 }
 
 export type ChatConfigOptionCategory = "mode" | "model" | "thought_level" | "other";
@@ -324,6 +332,11 @@ export type ClientConnectionState =
   | { status: "refused" }
   | { status: "version_mismatch"; hostMajor: number }
   | { status: "unreachable"; message: string };
+
+export interface ConfigOptionPresentation {
+  showInSummaryPill: boolean;
+  hideSummaryWhenDefault: boolean;
+}
 
 export interface ConfigSelectOption {
   value: string;
@@ -716,6 +729,7 @@ export interface QueuedPromptItem {
   id: string;
   text: string;
   asyncQuestionMessageId?: string;
+  asyncQuestionReplies?: AsyncQuestionAnswer[];
   attachments: BlobRef[];
   references?: FileReference[];
   createdAtMs: number;
@@ -744,6 +758,7 @@ export interface QuotaWindow {
   id: string;
   windowType: QuotaWindowType;
   label: string;
+  labelI18nKey?: string;
   group?: string;
   groupDescription?: string;
   usedPercent: number;
@@ -1265,6 +1280,11 @@ export interface ToolCallItem {
   inputText?: string;
   outputText?: string;
   exitCode?: number;
+  inputSummary?: string;
+  localImagePaths?: string[];
+  mcpTarget?: McpPermissionTarget;
+  isInternalProgress?: boolean;
+  focusLabel?: string;
   createdAtMs: number;
 }
 
@@ -1389,6 +1409,7 @@ export interface UserMessageItem {
   text: string;
   attachments: BlobRef[];
   references?: FileReference[];
+  asyncQuestionReplies?: AsyncQuestionAnswer[];
   createdAtMs: number;
 }
 

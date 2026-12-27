@@ -13,7 +13,7 @@ use nmd_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, Vie
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch};
 use nmd_storage::{CoalesceKey, TranscriptStorageTarget};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
@@ -153,7 +153,7 @@ impl ChatRuntime {
 
         // DSH mounts MCP servers once when launching its shared web server, so concurrent chats
         // sharing the same workspace reuse one scoped token to keep process pooling intact.
-        let endpoint = if matches!(provider.options, ProviderOptions::Dsh(_)) {
+        let endpoint = if provider.ty() == ProviderType::Dsh {
             let roots_key = workspace_roots_raw.join("\0");
 
             let scope_key = match &grant.bot_context {

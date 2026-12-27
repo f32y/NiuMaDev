@@ -108,7 +108,7 @@ impl CandidateSearchText {
 
 #[derive(Default)]
 struct FilteredSessionsMeta {
-    source_counts: [usize; 5],
+    source_counts: [usize; 6],
     has_provider_by_kind: [bool; 5],
     importable_all_count: usize,
 }
@@ -119,6 +119,7 @@ const fn source_count_index(source: ExternalChatSource) -> usize {
         ExternalChatSource::Claude => 2,
         ExternalChatSource::Codex => 3,
         ExternalChatSource::Acp => 4,
+        ExternalChatSource::Dsh => 5,
     }
 }
 
@@ -1364,7 +1365,14 @@ fn render_filter_toolbar_sides(
     meta: &FilteredSessionsMeta,
     cx: &Context<ExternalSessionsSettingsPanel>,
 ) -> (AnyElement, AnyElement) {
-    let [count_all, count_ag, count_claude, count_codex, count_acp] = meta.source_counts;
+    let [
+        count_all,
+        count_ag,
+        count_claude,
+        count_codex,
+        count_acp,
+        _count_dsh,
+    ] = meta.source_counts;
 
     let pills: [(SourceFilter, SharedString, usize); 5] = [
         (

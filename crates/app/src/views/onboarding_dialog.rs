@@ -17,7 +17,6 @@ use nmd_chat::provider_ops::{
 use nmd_i18n::tr;
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::preferences::{LocalePreference, ThemePreference};
-use nmd_storage::provider::ProviderOptions;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, Icon, IconButton, IconName, ModalDialog,
     ProviderIcon, ScrollArea, SegmentOption, SegmentedControl, SettingGroup, SettingRow, Spinner,
@@ -452,13 +451,10 @@ impl OnboardingDialog {
                     };
 
                     // Deduplicate against store in case a matching ACP preset was added concurrently.
-                    let already_present = existing_providers.iter().find_map(|entry| match &entry
-                        .options
-                    {
-                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some(preset_id) => {
-                            Some(entry.id.clone())
-                        }
-                        _ => None,
+                    let already_present = existing_providers.iter().find_map(|entry| {
+                        (entry.ty() == ProviderType::Acp
+                            && entry.options.preset.as_deref() == Some(preset_id))
+                        .then(|| entry.id.clone())
                     });
 
                     if let Some(existing_id) = already_present {

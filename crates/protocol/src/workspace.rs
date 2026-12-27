@@ -4,24 +4,9 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::provider::ProviderType;
+use crate::provider::{HarnessType, ProviderType};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ExternalChatSource {
-    Antigravity,
-    Claude,
-    Codex,
-    Acp,
-}
-
-impl_str_enum!(ExternalChatSource, parse => Acp {
-    Antigravity => "antigravity",
-    Claude => "claude",
-    Codex => "codex",
-    Acp => "acp",
-});
+pub type ExternalChatSource = HarnessType;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]

@@ -309,6 +309,7 @@ fn normalize_buckets(
             id,
             window_type: spec.ty,
             label: spec.label,
+            label_i18n_key: None,
             group: group_name.map(str::to_string),
             group_description: group_description.map(str::to_string),
             used_percent: clamp_quota_percent((1.0 - remaining_fraction) * 100.0),

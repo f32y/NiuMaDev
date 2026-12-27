@@ -131,7 +131,7 @@ impl PermissionPrompt {
     }
 }
 
-/// Structured MCP server/tool attribution attached to a `PermissionPrompt`.
+/// Structured MCP server/tool attribution shared between `PermissionPrompt` and `ToolCallItem`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +140,8 @@ pub struct McpPermissionTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
 }
+
+pub type McpToolTarget = McpPermissionTarget;
 
 impl McpPermissionTarget {
     pub fn new(server_name: impl Into<String>, tool_name: Option<String>) -> Option<Self> {
@@ -252,6 +254,18 @@ pub enum QuestionPromptSource {
 pub struct AsyncQuestionAttachment {
     pub message_id: String,
     pub questions: Vec<QuestionField>,
+}
+
+/// Protocol-neutral structured answer to an asynchronous assistant question, stored alongside
+/// outbound queued prompts and user messages so UI, queue, preview, and history stay backend-independent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AsyncQuestionAnswer {
+    pub source_message_id: String,
+    pub question_index: usize,
+    pub question: String,
+    pub answer: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

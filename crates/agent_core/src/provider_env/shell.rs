@@ -2,14 +2,14 @@ pub use nmd_base::shell::{format_shell_args, parse_shell_args, parse_shell_args_
 
 use nmd_base::shell::quote_shell_token;
 use nmd_storage::provider::{
-    ProviderConfig, ProviderEnvVar, ProviderOptions, is_valid_provider_env_name,
+    HarnessOptions, ProviderConfig, ProviderEnvVar, is_valid_provider_env_name,
 };
 
 use super::env::{PreviewEnvValue, resolve_preview_provider_env};
 use crate::drivers::driver_for_kind;
 
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
-pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<String>) {
+pub fn resolve_provider_command(options: &HarnessOptions) -> (String, Vec<String>) {
     let spec = driver_for_kind(options.ty()).build_launch_spec(options);
     (spec.command, spec.args)
 }
@@ -22,7 +22,7 @@ pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEn
 /// Builds a shell launch preview directly from `options` and `provider_env` without requiring a
 /// full `ProviderConfig` clone (skipping unrelated model catalogs and metadata).
 pub fn build_command_preview_from_parts(
-    options: &ProviderOptions,
+    options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
 ) -> String {
@@ -43,7 +43,7 @@ pub fn build_command_preview_for_platform(
 }
 
 fn build_command_preview_parts_for_platform(
-    options: &ProviderOptions,
+    options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
@@ -201,11 +201,8 @@ fn strip_inline_comment(raw: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use nmd_storage::provider::{
-        AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
-        CodexProviderOptions, DshProviderOptions, ProviderApiConfig, ProviderEnvVar,
-        ProviderOptions,
-    };
+    use nmd_protocol::provider::ProviderType;
+    use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderEnvVar};
 
     use super::build_command_preview_parts_for_platform;
 
@@ -235,13 +232,13 @@ mod tests {
 
     #[test]
     fn command_preview_includes_custom_api_endpoint_and_redacted_key() {
-        let claude_opts = ProviderOptions::Claude(ClaudeProviderOptions {
+        let claude_opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://proxy.example/anthropic",
                 "sk-ant-super-secret",
             )),
-            ..ClaudeProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        };
         let unix_preview = build_command_preview_parts_for_platform(&claude_opts, &[], &[], false);
 
         assert!(
@@ -257,46 +254,46 @@ mod tests {
             "preview leaked secret: {unix_preview}"
         );
 
-        let codex_opts = ProviderOptions::Codex(CodexProviderOptions {
+        let codex_opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://proxy.example/openai/v1",
                 true,
             )),
-            ..CodexProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        };
         let codex_preview = build_command_preview_parts_for_platform(&codex_opts, &[], &[], false);
         assert!(codex_preview.contains("OPENAI_BASE_URL=https://proxy.example/openai/v1"));
         assert!(codex_preview.contains("OPENAI_API_KEY=***"));
 
-        let dsh_opts = ProviderOptions::Dsh(DshProviderOptions {
+        let dsh_opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://proxy.example/deepseek",
                 true,
             )),
-            ..DshProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Dsh)
+        };
         let dsh_preview = build_command_preview_parts_for_platform(&dsh_opts, &[], &[], false);
         assert!(dsh_preview.contains("DSH_BASE_URL=https://proxy.example/deepseek"));
         assert!(dsh_preview.contains("DEEPSEEK_API_KEY=***"));
 
-        let agy_opts = ProviderOptions::Antigravity(AntigravityProviderOptions {
+        let agy_opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://proxy.example/agy",
                 true,
             )),
-            ..AntigravityProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Antigravity)
+        };
         let agy_preview = build_command_preview_parts_for_platform(&agy_opts, &[], &[], false);
         assert!(agy_preview.contains("GEMINI_API_KEY=***"));
 
-        let gemini_acp = ProviderOptions::Acp(AcpProviderOptions {
+        let gemini_acp = HarnessOptions {
             preset: Some("gemini-cli".to_string()),
             custom_api: Some(ProviderApiConfig::redacted(
                 "https://proxy.example/gemini",
                 true,
             )),
-            ..AcpProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        };
         let gemini_preview = build_command_preview_parts_for_platform(&gemini_acp, &[], &[], false);
         assert!(gemini_preview.contains("GOOGLE_GEMINI_BASE_URL=https://proxy.example/gemini"));
         assert!(gemini_preview.contains("GEMINI_API_KEY=***"));
@@ -310,13 +307,13 @@ mod tests {
         ];
         let provider_env = vec![unset_env("p1", "DROP_ME")];
 
-        let opts = ProviderOptions::Claude(ClaudeProviderOptions {
+        let opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://fresh.example",
                 "sk-secret-key",
             )),
-            ..ClaudeProviderOptions::default()
-        });
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        };
 
         let win_preview =
             build_command_preview_parts_for_platform(&opts, &provider_env, &global, true);

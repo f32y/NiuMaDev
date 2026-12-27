@@ -275,6 +275,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             references: refs,
+            async_question_replies: None,
             created_at_ms: u64::from(turn) * 1000,
         }))
     }

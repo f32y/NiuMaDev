@@ -17,11 +17,9 @@ use nmd_protocol::chat::{
     FileReferenceType, UserMessageItem,
 };
 use nmd_protocol::fixtures::TINY_PNG;
+use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
-use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    CustomModelEntry, ProviderModelSettings, ProviderOptions,
-};
+use nmd_storage::provider::{CustomModelEntry, HarnessOptions, ProviderModelSettings};
 use nmd_storage::records::ChatRecordPatch;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -54,7 +52,7 @@ fn test_provider(
     name: &str,
     icon: &str,
     is_builtin: bool,
-    options: ProviderOptions,
+    options: HarnessOptions,
     models: Option<ProviderModelSettings>,
     sort_order: u32,
 ) -> ProviderConfig {
@@ -85,47 +83,28 @@ fn select_opt(id: &str, name: &str, current: &str, choices: &[(&str, &str)]) -> 
     )
 }
 
-fn claude_options(binary_path: &str) -> ProviderOptions {
-    ProviderOptions::Claude(ClaudeProviderOptions {
-        binary_path: binary_path.to_string(),
-        config_dir: String::new(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        debug_log: false,
-        custom_api: None,
-    })
+fn claude_options(binary_path: &str) -> HarnessOptions {
+    HarnessOptions {
+        command: binary_path.to_string(),
+        ..HarnessOptions::default_for(ProviderType::Claude)
+    }
 }
 
-fn codex_options() -> ProviderOptions {
-    ProviderOptions::Codex(CodexProviderOptions {
-        binary_path: String::new(),
-        home_path: String::new(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        debug_log: false,
-        custom_api: None,
-    })
+fn codex_options() -> HarnessOptions {
+    HarnessOptions::default_for(ProviderType::Codex)
 }
 
-fn antigravity_options() -> ProviderOptions {
-    ProviderOptions::Antigravity(AntigravityProviderOptions {
-        binary_path: String::new(),
-        allow_bypass_permissions: true,
-        auto_allow_mcp_in_auto_mode: false,
-        extra_args: Vec::new(),
-        debug_log: false,
-        custom_api: None,
-    })
+fn antigravity_options() -> HarnessOptions {
+    HarnessOptions::default_for(ProviderType::Antigravity)
 }
 
-fn acp_options(preset: &str, command: &str, args: Vec<String>) -> ProviderOptions {
-    ProviderOptions::Acp(AcpProviderOptions {
+fn acp_options(preset: &str, command: &str, args: Vec<String>) -> HarnessOptions {
+    HarnessOptions {
         preset: Some(preset.to_string()),
         command: command.to_string(),
         args,
-        debug_log: false,
-        custom_api: None,
-    })
+        ..HarnessOptions::default_for(ProviderType::Acp)
+    }
 }
 
 fn sample_antigravity_live_options() -> Vec<ChatConfigOption> {
@@ -773,6 +752,7 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
                 ConfigSelectOption::new("medium", "Medium"),
                 ConfigSelectOption::new("high", "High"),
             ],
+            presentation: None,
         },
     ];
 
@@ -961,6 +941,7 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
                     text: "Check Tokio offload".to_string(),
                     attachments: Vec::new(),
                     references: None,
+                    async_question_replies: None,
                     created_at_ms: 1_100,
                 })),
                 TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {

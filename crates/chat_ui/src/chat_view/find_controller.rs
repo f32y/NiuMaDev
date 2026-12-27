@@ -872,6 +872,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms,
         }))
     }
@@ -1262,6 +1263,11 @@ mod tests {
                     diffs: None,
                     images: None,
                     html_render: None,
+                    input_summary: None,
+                    local_image_paths: None,
+                    mcp_target: None,
+                    is_internal_progress: false,
+                    focus_label: None,
                     created_at_ms: 1_050,
                 })),
                 thought_item("th-2", 1, "Second semantic group needle_wg hit", 1_100),

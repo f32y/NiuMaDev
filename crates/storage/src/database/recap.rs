@@ -550,7 +550,11 @@ fn query_harnesses(
            SELECT
              CASE WHEN p.id IS NOT NULL THEN 'provider:' || p.id ELSE 'kind:' || c.provider_kind END AS hkey,
              p.id AS prov_id,
-             json_extract(p.payload_json, '$.driver') AS prov_kind,
+             COALESCE(
+               json_extract(p.payload_json, '$.options.harnessType'),
+               json_extract(p.payload_json, '$.driver'),
+               c.provider_kind
+             ) AS prov_kind,
              json_extract(p.payload_json, '$.name') AS prov_name,
              json_extract(p.payload_json, '$.icon') AS prov_icon,
              c.provider_kind AS chat_kind, NULLIF(TRIM(COALESCE(c.last_model_id, '')), '') AS model_id,
@@ -793,7 +797,12 @@ fn query_top_sessions(
            w.id IS NOT NULL, COALESCE(json_extract(w.payload_json, '$.name'), ''),
            COALESCE(w.root_path, ''), c.cwd,
            c.title, c.custom_title, c.lifecycle, c.chat_kind,
-           c.provider_kind, p.id, json_extract(p.payload_json, '$.driver'),
+           c.provider_kind, p.id,
+           COALESCE(
+             json_extract(p.payload_json, '$.options.harnessType'),
+             json_extract(p.payload_json, '$.driver'),
+             c.provider_kind
+           ),
            json_extract(p.payload_json, '$.name'), json_extract(p.payload_json, '$.icon'),
            NULLIF(TRIM(COALESCE(c.last_model_id, '')), ''),
            COUNT(*) FILTER (WHERE s.kind = 'user_message') AS prompts,

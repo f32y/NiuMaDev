@@ -20,7 +20,7 @@ use nmd_storage::mcp::{
     McpKeyValueEntry, McpManagedLaunch, McpServerConfig, McpServerScope, McpTransportConfig,
 };
 use nmd_storage::preferences::{LocalePreference, ThemePreference, create_default_preferences};
-use nmd_storage::provider::{CodexProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecordPatch, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
@@ -416,10 +416,10 @@ fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
 fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
     let _ = Database::open_in_memory_and_hydrate(|db| {
         let provider = ProviderConfig {
-            options: ProviderOptions::Codex(CodexProviderOptions {
+            options: HarnessOptions {
                 allow_bypass_permissions: true,
-                ..CodexProviderOptions::default()
-            }),
+                ..HarnessOptions::default_for(ProviderType::Codex)
+            },
             sort_order: 2,
             ..ProviderConfig::test("codex", "Codex", ProviderType::Codex)
         };

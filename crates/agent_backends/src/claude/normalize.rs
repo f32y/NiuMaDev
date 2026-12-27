@@ -245,6 +245,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             option_type: ChatConfigOptionType::Boolean,
             current_value: snapshot.fast_mode.to_string(),
             options: Vec::new(),
+            presentation: None,
         });
 
         if matched_model.is_none_or(|model| model.supports_adaptive_thinking) {
@@ -257,6 +258,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
                 option_type: ChatConfigOptionType::Boolean,
                 current_value: snapshot.thinking_enabled.to_string(),
                 options: Vec::new(),
+                presentation: None,
             });
         }
     }

@@ -251,6 +251,13 @@ struct AssistantMessageItem: Codable, Hashable, Sendable {
     let createdAtMs: UInt64
 }
 
+struct AsyncQuestionAnswer: Codable, Hashable, Sendable {
+    let sourceMessageId: String
+    let questionIndex: Int
+    let question: String
+    let answer: String
+}
+
 struct AsyncQuestionAttachment: Codable, Hashable, Sendable {
     let messageId: String
     let questions: [QuestionField]
@@ -652,6 +659,7 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
     let type: ChatConfigOptionType
     let currentValue: String
     let options: [ConfigSelectOption]
+    let presentation: ConfigOptionPresentation?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -662,6 +670,7 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
         case type
         case currentValue
         case options
+        case presentation
     }
 
     init(
@@ -672,7 +681,8 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
         description: String? = nil,
         type: ChatConfigOptionType,
         currentValue: String,
-        options: [ConfigSelectOption]
+        options: [ConfigSelectOption],
+        presentation: ConfigOptionPresentation? = nil
     ) {
         self.id = id
         self.name = name
@@ -682,6 +692,7 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
         self.type = type
         self.currentValue = currentValue
         self.options = options
+        self.presentation = presentation
     }
 
     init(from decoder: Decoder) throws {
@@ -695,6 +706,7 @@ struct ChatConfigOption: Codable, Hashable, Sendable {
         type = try container.decode(ChatConfigOptionType.self, forKey: .type)
         currentValue = try container.decode(String.self, forKey: .currentValue)
         options = try container.decodeIfPresent([ConfigSelectOption].self, forKey: .options) ?? []
+        presentation = try container.decodeIfPresent(ConfigOptionPresentation.self, forKey: .presentation)
     }
 }
 
@@ -1212,6 +1224,27 @@ enum ClientConnectionState: Codable, Hashable, Sendable {
         case .unknown(let status):
             try container.encode(status, forKey: .status)
         }
+    }
+}
+
+struct ConfigOptionPresentation: Codable, Hashable, Sendable {
+    let showInSummaryPill: Bool
+    let hideSummaryWhenDefault: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case showInSummaryPill
+        case hideSummaryWhenDefault
+    }
+
+    init(showInSummaryPill: Bool, hideSummaryWhenDefault: Bool) {
+        self.showInSummaryPill = showInSummaryPill
+        self.hideSummaryWhenDefault = hideSummaryWhenDefault
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        showInSummaryPill = try container.decodeIfPresent(Bool.self, forKey: .showInSummaryPill) ?? true
+        hideSummaryWhenDefault = try container.decodeIfPresent(Bool.self, forKey: .hideSummaryWhenDefault) ?? false
     }
 }
 
@@ -2909,6 +2942,7 @@ struct QueuedPromptItem: Codable, Hashable, Sendable {
     let id: String
     let text: String
     let asyncQuestionMessageId: String?
+    let asyncQuestionReplies: [AsyncQuestionAnswer]?
     let attachments: [BlobRef]
     let references: [FileReference]?
     let createdAtMs: UInt64
@@ -2918,6 +2952,7 @@ struct QueuedPromptItem: Codable, Hashable, Sendable {
         case id
         case text
         case asyncQuestionMessageId
+        case asyncQuestionReplies
         case attachments
         case references
         case createdAtMs
@@ -2928,6 +2963,7 @@ struct QueuedPromptItem: Codable, Hashable, Sendable {
         id: String,
         text: String,
         asyncQuestionMessageId: String? = nil,
+        asyncQuestionReplies: [AsyncQuestionAnswer]? = nil,
         attachments: [BlobRef],
         references: [FileReference]? = nil,
         createdAtMs: UInt64,
@@ -2936,6 +2972,7 @@ struct QueuedPromptItem: Codable, Hashable, Sendable {
         self.id = id
         self.text = text
         self.asyncQuestionMessageId = asyncQuestionMessageId
+        self.asyncQuestionReplies = asyncQuestionReplies
         self.attachments = attachments
         self.references = references
         self.createdAtMs = createdAtMs
@@ -2948,6 +2985,7 @@ struct QueuedPromptItem: Codable, Hashable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         text = try container.decode(String.self, forKey: .text)
         asyncQuestionMessageId = try container.decodeIfPresent(String.self, forKey: .asyncQuestionMessageId)
+        asyncQuestionReplies = try container.decodeIfPresent([AsyncQuestionAnswer].self, forKey: .asyncQuestionReplies)
         attachments = try container.decodeIfPresent([BlobRef].self, forKey: .attachments) ?? []
         references = try container.decodeIfPresent([FileReference].self, forKey: .references)
         createdAtMs = try container.decode(UInt64.self, forKey: .createdAtMs)
@@ -3026,6 +3064,7 @@ struct QuotaWindow: Codable, Hashable, Sendable {
     let id: String
     let windowType: QuotaWindowType
     let label: String
+    let labelI18nKey: String?
     let group: String?
     let groupDescription: String?
     let usedPercent: Double
@@ -4558,6 +4597,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
     let inputText: String?
     let outputText: String?
     let exitCode: Int32?
+    let inputSummary: String?
+    let localImagePaths: [String]?
+    let mcpTarget: McpPermissionTarget?
+    let isInternalProgress: Bool?
+    let focusLabel: String?
     let createdAtMs: UInt64
 
     private enum CodingKeys: String, CodingKey {
@@ -4575,6 +4619,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         case inputText
         case outputText
         case exitCode
+        case inputSummary
+        case localImagePaths
+        case mcpTarget
+        case isInternalProgress
+        case focusLabel
         case createdAtMs
     }
 
@@ -4593,6 +4642,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         inputText: String? = nil,
         outputText: String? = nil,
         exitCode: Int32? = nil,
+        inputSummary: String? = nil,
+        localImagePaths: [String]? = nil,
+        mcpTarget: McpPermissionTarget? = nil,
+        isInternalProgress: Bool? = nil,
+        focusLabel: String? = nil,
         createdAtMs: UInt64
     ) {
         self.id = id
@@ -4609,6 +4663,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         self.inputText = inputText
         self.outputText = outputText
         self.exitCode = exitCode
+        self.inputSummary = inputSummary
+        self.localImagePaths = localImagePaths
+        self.mcpTarget = mcpTarget
+        self.isInternalProgress = isInternalProgress
+        self.focusLabel = focusLabel
         self.createdAtMs = createdAtMs
     }
 
@@ -4629,6 +4688,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         inputText = try container.decodeIfPresent(String.self, forKey: .inputText)
         outputText = try container.decodeIfPresent(String.self, forKey: .outputText)
         exitCode = try container.decodeIfPresent(Int32.self, forKey: .exitCode)
+        inputSummary = try container.decodeIfPresent(String.self, forKey: .inputSummary)
+        localImagePaths = try container.decodeIfPresent([String].self, forKey: .localImagePaths)
+        mcpTarget = try container.decodeIfPresent(McpPermissionTarget.self, forKey: .mcpTarget)
+        isInternalProgress = try container.decodeIfPresent(Bool.self, forKey: .isInternalProgress)
+        focusLabel = try container.decodeIfPresent(String.self, forKey: .focusLabel)
         createdAtMs = try container.decode(UInt64.self, forKey: .createdAtMs)
     }
 }
@@ -5042,6 +5106,7 @@ struct UserMessageItem: Codable, Hashable, Sendable {
     let text: String
     let attachments: [BlobRef]
     let references: [FileReference]?
+    let asyncQuestionReplies: [AsyncQuestionAnswer]?
     let createdAtMs: UInt64
 
     private enum CodingKeys: String, CodingKey {
@@ -5050,6 +5115,7 @@ struct UserMessageItem: Codable, Hashable, Sendable {
         case text
         case attachments
         case references
+        case asyncQuestionReplies
         case createdAtMs
     }
 
@@ -5059,6 +5125,7 @@ struct UserMessageItem: Codable, Hashable, Sendable {
         text: String,
         attachments: [BlobRef],
         references: [FileReference]? = nil,
+        asyncQuestionReplies: [AsyncQuestionAnswer]? = nil,
         createdAtMs: UInt64
     ) {
         self.id = id
@@ -5066,6 +5133,7 @@ struct UserMessageItem: Codable, Hashable, Sendable {
         self.text = text
         self.attachments = attachments
         self.references = references
+        self.asyncQuestionReplies = asyncQuestionReplies
         self.createdAtMs = createdAtMs
     }
 
@@ -5077,6 +5145,7 @@ struct UserMessageItem: Codable, Hashable, Sendable {
         text = try container.decode(String.self, forKey: .text)
         attachments = try container.decodeIfPresent([BlobRef].self, forKey: .attachments) ?? []
         references = try container.decodeIfPresent([FileReference].self, forKey: .references)
+        asyncQuestionReplies = try container.decodeIfPresent([AsyncQuestionAnswer].self, forKey: .asyncQuestionReplies)
         createdAtMs = try container.decode(UInt64.self, forKey: .createdAtMs)
     }
 }

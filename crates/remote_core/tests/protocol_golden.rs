@@ -353,6 +353,7 @@ fn sample_view_slots(phase: ChatPhase) -> ViewSlots {
                         is_elevated_permission: true,
                     },
                 ],
+                presentation: None,
             },
             ChatConfigOption {
                 id: "fast_mode".to_string(),
@@ -363,6 +364,7 @@ fn sample_view_slots(phase: ChatPhase) -> ViewSlots {
                 option_type: ChatConfigOptionType::Boolean,
                 current_value: "true".to_string(),
                 options: Vec::new(),
+                presentation: None,
             },
         ],
         commands: vec![
@@ -487,6 +489,7 @@ fn sample_view_slots(phase: ChatPhase) -> ViewSlots {
             id: "queue-1".to_string(),
             text: "Follow up after approval".to_string(),
             async_question_message_id: None,
+            async_question_replies: None,
             attachments: Vec::new(),
             references: Some(sample_file_references()),
             created_at_ms: 1_750_000_008_500,
@@ -515,6 +518,7 @@ fn sample_chat_snapshot(phase: ChatPhase) -> ChatSnapshot {
             text: "Inspect the schema and prepare a plan.".to_string(),
             attachments: vec![sample_blob_ref()],
             references: Some(sample_file_references()),
+            async_question_replies: None,
             created_at_ms: 1_750_000_000_000,
         })),
         TranscriptItem::Thought(Box::new(ThoughtItem {
@@ -549,6 +553,11 @@ fn sample_chat_snapshot(phase: ChatPhase) -> ChatSnapshot {
             input_text: Some("{\"path\":\"crates/protocol/src/chat/transcript.rs\"}".to_string()),
             output_text: Some("Updated 1 hunk".to_string()),
             exit_code: Some(0),
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_750_000_001_000,
         })),
         TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -707,6 +716,11 @@ fn sample_chat_snapshot(phase: ChatPhase) -> ChatSnapshot {
             input_text: None,
             output_text: Some("ok".to_string()),
             exit_code: Some(0),
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_750_000_006_000,
         })),
         TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -715,6 +729,7 @@ fn sample_chat_snapshot(phase: ChatPhase) -> ChatSnapshot {
             text: "Proceed with permission check.".to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_008_000,
         })),
     ];
@@ -810,6 +825,7 @@ fn sample_host_info() -> RemoteHostInfo {
                     id: "five_hour".to_string(),
                     window_type: QuotaWindowType::Session,
                     label: "5h Session".to_string(),
+                    label_i18n_key: None,
                     group: None,
                     group_description: None,
                     used_percent: 42.5,

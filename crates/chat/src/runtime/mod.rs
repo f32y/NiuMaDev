@@ -1941,7 +1941,7 @@ mod tests {
     use nmd_base::id::BotId;
     use nmd_protocol::workspace::WorkspaceType;
     use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
-    use nmd_storage::provider::{AcpProviderOptions, ProviderOptions};
+    use nmd_storage::provider::HarnessOptions;
     use rmcp::model::{CallToolResult, JsonObject, Tool};
     use serde_json::{Map, Value, json};
     use tempfile::TempDir;
@@ -2013,12 +2013,10 @@ mod tests {
 
         let mut antigravity = default_builtin_providers()
             .into_iter()
-            .find(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
+            .find(|p| p.ty() == ProviderType::Antigravity)
             .expect("antigravity builtin");
 
-        if let ProviderOptions::Antigravity(ref mut opts) = antigravity.options {
-            opts.debug_log = true;
-        }
+        antigravity.options.debug_log = true;
 
         let log_dir = PathBuf::from("/tmp/nmd-logs");
         let log_path = resolve_provider_debug_log_path(Some(&log_dir), &antigravity, 12345)
@@ -2065,13 +2063,11 @@ mod tests {
             accent_color: None,
             enabled: true,
             is_builtin: false,
-            options: ProviderOptions::Acp(AcpProviderOptions {
-                preset: None,
+            options: HarnessOptions {
                 command: "my-acp".to_string(),
                 args: vec!["--stdio".to_string()],
-                debug_log: false,
-                custom_api: None,
-            }),
+                ..HarnessOptions::default_for(ProviderType::Acp)
+            },
             env: Vec::new(),
             models: None,
             prompt_cache_ttl: None,
@@ -2511,6 +2507,7 @@ mod tests {
                 text: text.to_string(),
                 attachments: Vec::new(),
                 references: None,
+                async_question_replies: None,
                 created_at_ms: u64::from(turn) * 100,
             }))
         };

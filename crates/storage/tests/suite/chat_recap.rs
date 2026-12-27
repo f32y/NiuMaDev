@@ -10,7 +10,7 @@ use nmd_protocol::workspace::{ChatLifecycle, WorkspaceType};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 use super::sqlite_fixtures::make_subagent_summary;
@@ -96,6 +96,11 @@ fn tool_item(
         input_text: None,
         output_text: None,
         exit_code: None,
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
         created_at_ms: ts,
     }))
 }
@@ -567,4 +572,120 @@ async fn migrates_v13_database_and_backfills_historical_stats_with_fork_and_zero
     assert_eq!(snap.top_harness().unwrap().name, "DeepSeek Harness");
 
     upgraded.shutdown().await;
+}
+
+#[tokio::test]
+async fn recap_reads_provider_harness_type_from_new_options_format_and_legacy_driver_format() {
+    let temp = TempDir::new().expect("temp dir");
+    let db_path = temp.path().join("recap_harness_type.sqlite");
+    let db = Database::open(&db_path).expect("open db");
+
+    db.write(|tx| {
+        tx.upsert_workspace(
+            &recap_workspace("ws-recap", "Recap", "/repo/recap", WorkspaceType::Standard),
+            None,
+        )?;
+
+        let mut new_claude = ProviderConfig::test("prov-new-claude", "", ProviderType::Claude);
+        new_claude.icon.clear();
+        tx.upsert_provider(&new_claude, BASE_DAY_MS)?;
+
+        tx.upsert_chat(&recap_chat(
+            "chat-new-claude",
+            "ws-recap",
+            Some("prov-new-claude"),
+            ProviderType::Claude,
+            "New Options Claude Chat",
+            ChatLifecycle::Open,
+            Some("claude-sonnet-4-6"),
+            BASE_DAY_MS + 100,
+        ))?;
+
+        tx.append_transcript_items(
+            &ChatId::from("chat-new-claude"),
+            0,
+            &[
+                user_msg_at("u-new-1", 1, "hello", BASE_DAY_MS + 100),
+                assistant_msg_at("a-new-1", 1, "world", false, BASE_DAY_MS + 200),
+            ],
+        )?;
+
+        Ok(())
+    })
+    .await
+    .expect("seed new-format provider");
+
+    // Seed a legacy `$.driver` provider row directly in SQLite to verify fallback compatibility.
+    {
+        let raw = Connection::open(&db_path).expect("open raw sqlite");
+
+        raw.execute(
+            "INSERT INTO providers (id, sort_order, payload_json, updated_at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "prov-legacy-codex",
+                1_i64,
+                r#"{"id":"prov-legacy-codex","name":"","icon":"","enabled":true,"isBuiltin":false,"driver":"codex","config":{},"sortOrder":1}"#,
+                BASE_DAY_MS as i64,
+            ],
+        )
+        .expect("insert legacy provider row");
+    }
+
+    db.write(|tx| {
+        tx.upsert_chat(&recap_chat(
+            "chat-legacy-codex",
+            "ws-recap",
+            Some("prov-legacy-codex"),
+            ProviderType::Codex,
+            "Legacy Driver Codex Chat",
+            ChatLifecycle::Open,
+            Some("gpt-5.4"),
+            BASE_DAY_MS + 300,
+        ))?;
+
+        tx.append_transcript_items(
+            &ChatId::from("chat-legacy-codex"),
+            0,
+            &[
+                user_msg_at("u-leg-1", 1, "legacy", BASE_DAY_MS + 300),
+                assistant_msg_at("a-leg-1", 1, "ok", false, BASE_DAY_MS + 400),
+            ],
+        )?;
+
+        Ok(())
+    })
+    .await
+    .expect("seed legacy-format chat");
+
+    let query = day_recap_query();
+    let snap = db
+        .read(move |rx| rx.query_chat_recap(&query))
+        .await
+        .expect("query recap");
+
+    let claude_row = snap
+        .harnesses
+        .iter()
+        .find(|row| row.provider_id.as_ref().map(|id| id.as_str()) == Some("prov-new-claude"))
+        .expect("new claude harness row");
+    assert_eq!(claude_row.icon_key, "claude");
+    assert_eq!(claude_row.name, "Claude Code");
+
+    let codex_row = snap
+        .harnesses
+        .iter()
+        .find(|row| row.provider_id.as_ref().map(|id| id.as_str()) == Some("prov-legacy-codex"))
+        .expect("legacy codex harness row");
+    assert_eq!(codex_row.icon_key, "codex");
+    assert_eq!(codex_row.name, "Codex");
+
+    let claude_session = snap
+        .top_sessions
+        .iter()
+        .find(|row| row.chat_id.as_str() == "chat-new-claude")
+        .expect("new claude top session");
+    assert_eq!(claude_session.harness_icon_key, "claude");
+    assert_eq!(claude_session.harness_name, "Claude Code");
+
+    db.shutdown().await;
 }

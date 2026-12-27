@@ -48,6 +48,7 @@ impl PromptQueue {
             id,
             text,
             async_question_message_id: None,
+            async_question_replies: None,
             attachments,
             references,
             created_at_ms,

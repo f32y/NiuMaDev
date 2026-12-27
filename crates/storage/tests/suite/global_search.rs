@@ -52,6 +52,11 @@ fn tool_call_msg(id: &str, turn: u32, title: &str, output: &str, ts: u64) -> Tra
         input_text: None,
         output_text: Some(output.to_string()),
         exit_code: Some(0),
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
         created_at_ms: ts,
     }))
 }

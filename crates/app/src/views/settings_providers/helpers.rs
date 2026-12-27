@@ -19,8 +19,8 @@ use nmd_protocol::provider::{
     ProviderType,
 };
 use nmd_storage::provider::{
-    ModelThoughtLevelsPolicy, ProviderApiConfig, ProviderConfig, ProviderModelSettings,
-    ProviderOptions, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
+    HarnessOptions, ModelThoughtLevelsPolicy, ProviderApiConfig, ProviderConfig,
+    ProviderModelSettings, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
     thought_level_sort_rank,
 };
 use nmd_ui::{
@@ -151,7 +151,7 @@ pub(super) struct ProviderFormField {
 
 pub(super) struct ProviderRuntimeFieldsSpec<'a> {
     pub(super) mode: RuntimeFieldsMode,
-    pub(super) options: &'a ProviderOptions,
+    pub(super) options: &'a HarnessOptions,
     pub(super) inputs: &'a ProviderRuntimeInputs,
     pub(super) protocol_value: Option<ProviderApiProtocol>,
     pub(super) api_key_control: AnyElement,
@@ -203,7 +203,7 @@ pub(super) fn build_provider_runtime_fields(
         ),
     };
 
-    let is_acp = matches!(spec.options, ProviderOptions::Acp(_));
+    let is_acp = spec.options.ty() == ProviderType::Acp;
 
     let (binary_label, args_label) = if is_acp {
         (
@@ -434,11 +434,11 @@ pub(super) fn driver_display_label(ty: ProviderType) -> &'static str {
     driver_for_kind(ty).metadata().display_name
 }
 
-pub(super) fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
+pub(super) fn custom_api_endpoint_placeholder(options: &HarnessOptions) -> &'static str {
     driver_for_kind(options.ty()).custom_api_endpoint_placeholder(options)
 }
 
-fn custom_api_field_labels(options: &ProviderOptions, cx: &App) -> (SharedString, SharedString) {
+fn custom_api_field_labels(options: &HarnessOptions, cx: &App) -> (SharedString, SharedString) {
     let endpoint_label = match driver_for_kind(options.ty()).custom_api_endpoint_target(options) {
         Some(target) => tr!(
             cx,
@@ -461,7 +461,7 @@ fn custom_api_field_labels(options: &ProviderOptions, cx: &App) -> (SharedString
 }
 
 fn build_api_protocol_select_options(
-    options: &ProviderOptions,
+    options: &HarnessOptions,
     cx: &App,
 ) -> (Vec<Option<ProviderApiProtocol>>, Vec<SelectOption>) {
     let default_proto = driver_for_kind(options.ty()).default_api_protocol(options);

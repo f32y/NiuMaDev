@@ -13,9 +13,7 @@ use nmd_base::id::ProviderId;
 use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot, ProviderType};
-use nmd_storage::provider::{
-    AcpProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
-};
+use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
     Scrollbar, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
@@ -146,13 +144,13 @@ pub(super) enum WizardTemplate {
 }
 
 impl WizardTemplate {
-    pub(super) fn default_options(self) -> ProviderOptions {
+    pub(super) fn default_options(self) -> HarnessOptions {
         match self {
             Self::Native(ty) => driver_for_kind(ty).default_options(),
-            Self::Acp(preset) => ProviderOptions::Acp(AcpProviderOptions {
+            Self::Acp(preset) => HarnessOptions {
                 preset: Some(preset.id.to_string()),
-                ..AcpProviderOptions::default()
-            }),
+                ..HarnessOptions::default_for(ProviderType::Acp)
+            },
         }
     }
 }
@@ -355,14 +353,7 @@ impl ProvidersSettingsPanel {
         };
 
         let mut options = template.default_options();
-
-        match &mut options {
-            ProviderOptions::Antigravity(o) => o.allow_bypass_permissions = true,
-            ProviderOptions::Claude(o) => o.allow_bypass_permissions = true,
-            ProviderOptions::Codex(o) => o.allow_bypass_permissions = true,
-            ProviderOptions::Dsh(o) => o.allow_bypass_permissions = true,
-            ProviderOptions::Acp(_) => {}
-        }
+        options.allow_bypass_permissions = options.ty() != ProviderType::Acp;
 
         if let Some(proto) = wizard.api_protocol {
             options.set_custom_api(Some(

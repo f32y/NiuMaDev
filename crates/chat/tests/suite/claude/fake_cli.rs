@@ -8,7 +8,7 @@ use nmd_chat::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStrea
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmd_chat::stdio_transport::StdioTransportConfig;
-use nmd_storage::provider::ProviderOptions;
+use nmd_protocol::provider::ProviderType;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -92,10 +92,8 @@ impl AgentClientFactory for InMemoryClaudeFactory {
     ) -> BoxFuture<'_, Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError>>
     {
         let state = Arc::clone(&self.state);
-        let allow_bypass = matches!(
-            &request.provider.options,
-            ProviderOptions::Claude(opts) if opts.allow_bypass_permissions
-        );
+        let allow_bypass = request.provider.ty() == ProviderType::Claude
+            && request.provider.options.allow_bypass_permissions;
 
         Box::pin(async move {
             let connector: Arc<dyn ClaudeStreamConnector> =

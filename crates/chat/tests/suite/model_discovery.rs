@@ -4,14 +4,12 @@ use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig, CreateChatRequest};
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt};
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-use nmd_protocol::provider::{ModelDiscoverySource, ModelOptionDescriptor};
+use nmd_protocol::provider::{ModelDiscoverySource, ModelOptionDescriptor, ProviderType};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
-use nmd_storage::provider::{
-    AcpProviderOptions, CodexProviderOptions, ProviderApiConfig, ProviderConfig, ProviderOptions,
-};
+use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig};
 use nmd_storage::records::WorkspaceConfig;
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -19,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-fn make_provider(id: &str, options: ProviderOptions) -> ProviderConfig {
+fn make_provider(id: &str, options: HarnessOptions) -> ProviderConfig {
     ProviderConfig {
         id: ProviderId::from(id),
         name: id.to_string(),
@@ -154,10 +152,10 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
 
     let provider_ok = make_provider(
         "codex-ep",
-        ProviderOptions::Codex(CodexProviderOptions {
+        HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(ok_url, "sk-ep")),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Codex)
+        },
     );
 
     runtime
@@ -238,12 +236,12 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
 
     let provider_404 = make_provider(
         "acp-404",
-        ProviderOptions::Acp(AcpProviderOptions {
+        HarnessOptions {
             preset: Some("custom".to_string()),
             command: "my-acp".to_string(),
             custom_api: Some(ProviderApiConfig::with_plaintext_key(missing_url, "sk-404")),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        },
     );
 
     runtime

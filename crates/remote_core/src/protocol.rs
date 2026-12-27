@@ -9,6 +9,7 @@ use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_base::utils::{FieldPatch, is_false};
+use nmd_protocol::brand_catalog;
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
@@ -41,77 +42,9 @@ pub fn is_valid_remote_device_id(value: &str) -> bool {
 
 /// Resolves a canonical provider logo key from a provider type, icon hint, or display name.
 ///
-/// Returned keys match the bundled provider SVG basenames (`claudecode`, `codex`, `antigravity`,
-/// `deepseek`, `geminicli`, `githubcopilot`, `opencode`, `cursor`, `kiro`, `goose`, `amp`,
-/// `cline`, `roocode`, `windsurf`).
+/// Backed by the shared compile-time [`brand_catalog`].
 pub fn normalize_provider_logo_key(raw: &str) -> Option<&'static str> {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let compact: String = trimmed
-        .chars()
-        .filter(|ch| !matches!(ch, '-' | '_') && !ch.is_whitespace())
-        .map(|ch| ch.to_ascii_lowercase())
-        .collect();
-
-    let exact = match compact.as_str() {
-        "amp" => Some("amp"),
-        "antigravity" | "agy" => Some("antigravity"),
-        "claudecode" | "claude" => Some("claudecode"),
-        "cline" => Some("cline"),
-        "codex" | "openai" => Some("codex"),
-        "cursor" => Some("cursor"),
-        "deepseek" | "dsh" => Some("deepseek"),
-        "geminicli" | "gemini" => Some("geminicli"),
-        "githubcopilot" | "copilot" => Some("githubcopilot"),
-        "goose" => Some("goose"),
-        "kiro" => Some("kiro"),
-        "opencode" => Some("opencode"),
-        "roocode" | "roo" => Some("roocode"),
-        "windsurf" => Some("windsurf"),
-        _ => None,
-    };
-
-    if exact.is_some() {
-        return exact;
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-
-    if compact.contains("antigravity") {
-        Some("antigravity")
-    } else if compact.contains("claude") {
-        Some("claudecode")
-    } else if compact.contains("codex") || compact.contains("openai") {
-        Some("codex")
-    } else if compact.contains("deepseek") {
-        Some("deepseek")
-    } else if compact.contains("gemini") {
-        Some("geminicli")
-    } else if compact.contains("opencode") {
-        Some("opencode")
-    } else if compact.contains("cursor") {
-        Some("cursor")
-    } else if compact.contains("copilot") {
-        Some("githubcopilot")
-    } else if compact.contains("kiro") {
-        Some("kiro")
-    } else if compact.contains("goose") {
-        Some("goose")
-    } else if lower.contains("amp-") {
-        Some("amp")
-    } else if compact.contains("cline") {
-        Some("cline")
-    } else if compact.contains("roo") {
-        Some("roocode")
-    } else if compact.contains("windsurf") {
-        Some("windsurf")
-    } else {
-        None
-    }
+    brand_catalog::resolve_icon_key(raw)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1150,7 +1150,6 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     use nmd_chat::error::ChatError;
     use nmd_chat::provider_ops::{OnboardingDetectState, OnboardingHarnessCandidate};
     use nmd_chat::runtime::ClientSpawnRequest;
-    use nmd_storage::provider::ProviderOptions;
     use tokio::sync::mpsc;
 
     struct OnboardingDiscoveryFactory;
@@ -1357,10 +1356,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
             s.providers()
                 .iter()
                 .find(|p| {
-                    matches!(
-                        &p.options,
-                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli")
-                    )
+                    p.ty() == ProviderType::Acp && p.options.preset.as_deref() == Some("gemini-cli")
                 })
                 .is_some_and(|p| {
                     !s.provider_models(&p.id).is_empty()
@@ -1424,10 +1420,7 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
                 .providers()
                 .iter()
                 .filter(|p| {
-                    matches!(
-                        &p.options,
-                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli")
-                    )
+                    p.ty() == ProviderType::Acp && p.options.preset.as_deref() == Some("gemini-cli")
                 })
                 .map(|p| p.id.clone())
                 .collect();

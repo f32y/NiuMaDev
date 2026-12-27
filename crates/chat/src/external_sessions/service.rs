@@ -109,6 +109,7 @@ pub(super) fn scan_external_summary<S: ExternalSessionSource>(
         ExternalChatSource::Claude => (ProviderType::Claude, true, false),
         ExternalChatSource::Codex => (ProviderType::Codex, true, true),
         ExternalChatSource::Antigravity => (ProviderType::Antigravity, false, false),
+        ExternalChatSource::Dsh => (ProviderType::Dsh, false, false),
         ExternalChatSource::Acp => (ProviderType::Acp, false, false),
     };
 
@@ -221,6 +222,7 @@ pub(super) fn hydrate_external_file<S: ExternalSessionSource>(
         ExternalChatSource::Claude => "claude",
         ExternalChatSource::Codex => "codex",
         ExternalChatSource::Antigravity => "ag",
+        ExternalChatSource::Dsh => "dsh",
         ExternalChatSource::Acp => "acp",
     };
 
@@ -747,7 +749,7 @@ pub fn preview_external_chat_file(
                 .unwrap_or_default();
             preview_antigravity_file(file_path, external_chat_id, &cwd_index, limit)
         }
-        ExternalChatSource::Acp => None,
+        ExternalChatSource::Dsh | ExternalChatSource::Acp => None,
     }
 }
 
@@ -761,7 +763,7 @@ pub fn hydrate_external_chat_file(
         ExternalChatSource::Claude => hydrate_claude_file(file_path, blobs),
         ExternalChatSource::Codex => hydrate_codex_file(file_path, blobs),
         ExternalChatSource::Antigravity => hydrate_antigravity_file(file_path, blobs),
-        ExternalChatSource::Acp => Vec::new(),
+        ExternalChatSource::Dsh | ExternalChatSource::Acp => Vec::new(),
     }
 }
 

@@ -11,11 +11,8 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol};
-use nmd_storage::provider::{
-    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
-    DshProviderOptions, ProviderApiConfig, ProviderConfig, ProviderEnvVar, ProviderOptions,
-};
+use nmd_protocol::provider::{ModelOptionDescriptor, ProviderApiProtocol, ProviderType};
+use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig, ProviderEnvVar};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -29,7 +26,7 @@ use super::protocols::{
 };
 use super::*;
 
-fn make_provider(id: &str, options: ProviderOptions) -> ProviderConfig {
+fn make_provider(id: &str, options: HarnessOptions) -> ProviderConfig {
     ProviderConfig {
         id: ProviderId::from(id),
         name: id.to_string(),
@@ -317,13 +314,13 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
 fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
     let claude = make_provider(
         "claude-custom",
-        ProviderOptions::Claude(ClaudeProviderOptions {
+        HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://proxy.example",
                 "sk-ant-1",
             )),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        },
     );
 
     let env = EffectiveProviderEnv::default();
@@ -361,14 +358,14 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
 
     let gemini_acp = make_provider(
         "gemini-acp",
-        ProviderOptions::Acp(AcpProviderOptions {
+        HarnessOptions {
             preset: Some("gemini-cli".to_string()),
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://gemini-proxy.example",
                 "gm-key",
             )),
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Acp)
+        },
     );
     let gemini_target =
         resolve_endpoint_target(&gemini_acp, &env, Some("gm-key"), &shell).expect("gemini target");
@@ -376,23 +373,20 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
 
     let agy = make_provider(
         "agy-custom",
-        ProviderOptions::Antigravity(AntigravityProviderOptions {
-            extra_args: vec![
+        HarnessOptions {
+            args: vec![
                 "--cloud_code_endpoint".to_string(),
                 "https://cc.example".to_string(),
             ],
-            ..Default::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Antigravity)
+        },
     );
     let agy_target = resolve_endpoint_target(&agy, &env, None, &shell).expect("agy target");
 
     assert_eq!(agy_target.protocol, ProviderApiProtocol::CloudCode);
     assert_eq!(agy_target.base_url, "https://cc.example");
 
-    let mut dsh = make_provider(
-        "dsh-env",
-        ProviderOptions::Dsh(DshProviderOptions::default()),
-    );
+    let mut dsh = make_provider("dsh-env", HarnessOptions::default_for(ProviderType::Dsh));
 
     dsh.env.push(ProviderEnvVar {
         id: "e1".to_string(),
@@ -417,10 +411,8 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
     assert_eq!(dsh_target.base_url, "https://ds-proxy.example/v1");
     assert_eq!(dsh_target.auth, EndpointAuth::Bearer("sk-ds".to_string()));
 
-    let codex_no_endpoint = make_provider(
-        "codex",
-        ProviderOptions::Codex(CodexProviderOptions::default()),
-    );
+    let codex_no_endpoint =
+        make_provider("codex", HarnessOptions::default_for(ProviderType::Codex));
     assert!(resolve_endpoint_target(&codex_no_endpoint, &env, None, &shell).is_none());
 }
 

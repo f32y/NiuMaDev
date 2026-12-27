@@ -354,6 +354,7 @@ async fn discarded_pending_steer_and_failed_queued_start_release_async_question_
         id: "queued-fail".into(),
         text: "Reply".into(),
         async_question_message_id: Some("msg-1".into()),
+        async_question_replies: None,
         attachments: Vec::new(),
         references: None,
         created_at_ms: 1,

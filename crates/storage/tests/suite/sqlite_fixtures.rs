@@ -13,8 +13,8 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::provider::{
-    ClaudeProviderOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, PromptCacheTtl,
-    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
+    HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, PromptCacheTtl,
+    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ThoughtLevelOption,
 };
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, DbWrite, StorageError};
@@ -48,10 +48,10 @@ pub(super) fn make_claude_provider(id: &str) -> ProviderConfig {
     ProviderConfig {
         accent_color: Some("#d97757".to_string()),
         is_builtin: false,
-        options: ProviderOptions::Claude(ClaudeProviderOptions {
+        options: HarnessOptions {
             allow_bypass_permissions: true,
-            ..ClaudeProviderOptions::default()
-        }),
+            ..HarnessOptions::default_for(ProviderType::Claude)
+        },
         models: Some(ProviderModelSettings {
             default_model: Some("claude-opus-4-6".to_string()),
             default_thought_level: Some("high".to_string()),

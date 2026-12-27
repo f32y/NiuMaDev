@@ -8,6 +8,7 @@ use nmd_base::impl_str_enum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::interactions::AsyncQuestionAnswer;
 use super::transcript::{BlobRef, FileReference, TurnOutcome};
 use crate::bot::BotSessionMeta;
 use crate::provider::ProviderType;
@@ -218,6 +219,30 @@ pub enum ChatConfigOptionType {
     Boolean,
 }
 
+fn default_show_in_summary_pill() -> bool {
+    true
+}
+
+/// Declarative composer summary-pill presentation hints supplied by the backend for an option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigOptionPresentation {
+    #[serde(default = "default_show_in_summary_pill")]
+    pub show_in_summary_pill: bool,
+    #[serde(default)]
+    pub hide_summary_when_default: bool,
+}
+
+impl Default for ConfigOptionPresentation {
+    fn default() -> Self {
+        Self {
+            show_in_summary_pill: true,
+            hide_summary_when_default: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +260,8 @@ pub struct ChatConfigOption {
     pub current_value: String,
     #[serde(default)]
     pub options: Vec<ConfigSelectOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<ConfigOptionPresentation>,
 }
 
 impl ChatConfigOption {
@@ -258,7 +285,13 @@ impl ChatConfigOption {
             option_type: ChatConfigOptionType::Select,
             current_value: current_value.into(),
             options,
+            presentation: None,
         }
+    }
+
+    pub fn with_presentation(mut self, presentation: ConfigOptionPresentation) -> Self {
+        self.presentation = Some(presentation);
+        self
     }
 
     /// Returns the semantic category of this option, falling back to `id`/`category` inference
@@ -564,6 +597,8 @@ pub struct QueuedPromptItem {
     /// Identifies a pending reply without parsing its message body on the UI thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_question_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
     #[serde(default)]
     pub attachments: Vec<BlobRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

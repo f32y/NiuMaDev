@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::database::{RemoteHostConfigPayload, RowCursor, StoredWtCertPayload};
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 16;
+pub const CURRENT_SCHEMA_VERSION: u32 = 17;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
@@ -128,6 +128,29 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "bot_automation_runs",
     "bot_memory_history",
 ];
+
+const EXTERNAL_CHAT_CACHE_SCHEMA: TableSchema = TableSchema {
+    name: "external_chat_cache",
+    body_sql: "
+      file_path        TEXT PRIMARY KEY,
+      source           TEXT NOT NULL CHECK (source IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
+      provider_kind    TEXT NOT NULL CHECK (provider_kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
+      external_chat_id TEXT NOT NULL,
+      mtime_ms         INTEGER NOT NULL,
+      size_bytes       INTEGER NOT NULL,
+      cwd              TEXT,
+      title            TEXT NOT NULL,
+      preview_snippet  TEXT,
+      message_count    INTEGER NOT NULL DEFAULT 0,
+      created_at_ms    INTEGER NOT NULL,
+      updated_at_ms    INTEGER NOT NULL,
+      skipped          INTEGER NOT NULL DEFAULT 0 CHECK (skipped IN (0, 1)),
+      cached_at_ms     INTEGER NOT NULL",
+    indexes_sql: "CREATE INDEX idx_external_cache_source
+      ON external_chat_cache(source, updated_at_ms DESC);
+    CREATE INDEX idx_external_cache_external
+      ON external_chat_cache(provider_kind, external_chat_id);",
+};
 
 const PROVIDERS_SCHEMA: TableSchema = TableSchema {
     name: "providers",
@@ -448,7 +471,7 @@ CREATE TABLE app_state (
 
 CREATE TABLE external_chat_cache (
   file_path        TEXT PRIMARY KEY,
-  source           TEXT NOT NULL CHECK (source IN ('antigravity', 'claude', 'codex', 'acp')),
+  source           TEXT NOT NULL CHECK (source IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
   provider_kind    TEXT NOT NULL CHECK (provider_kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
   external_chat_id TEXT NOT NULL,
   mtime_ms         INTEGER NOT NULL,
@@ -644,6 +667,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     }),
     step(14, 15, true, apply_v14_to_v15_migration),
     step(15, 16, true, apply_v15_to_v16_migration),
+    step(16, 17, false, apply_v16_to_v17_migration),
 ];
 
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
@@ -1292,4 +1316,27 @@ fn apply_v15_to_v16_migration(conn: &Connection) -> Result<(), StorageError> {
          )
          FROM bot_automation_runs;",
     )
+}
+
+fn apply_v16_to_v17_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_table(conn, "external_chat_cache")? {
+        return EXTERNAL_CHAT_CACHE_SCHEMA.create(conn);
+    }
+
+    EXTERNAL_CHAT_CACHE_SCHEMA.rebuild(conn, |conn, staging| {
+        conn.execute_batch(&format!(
+            "INSERT INTO {staging} (
+               file_path, source, provider_kind, external_chat_id, mtime_ms, size_bytes,
+               cwd, title, preview_snippet, message_count, created_at_ms, updated_at_ms,
+               skipped, cached_at_ms
+             )
+             SELECT
+               file_path, source, provider_kind, external_chat_id, mtime_ms, size_bytes,
+               cwd, title, preview_snippet, message_count, created_at_ms, updated_at_ms,
+               skipped, cached_at_ms
+             FROM external_chat_cache;"
+        ))?;
+
+        Ok(())
+    })
 }

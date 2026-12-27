@@ -136,6 +136,7 @@ async fn main() {
                 .to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_733_920_200_000,
         })),
         TranscriptItem::ToolCall(Box::new(ToolCallItem {
@@ -158,6 +159,11 @@ async fn main() {
                     .to_string(),
             ),
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_733_920_210_000,
         })),
         TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {

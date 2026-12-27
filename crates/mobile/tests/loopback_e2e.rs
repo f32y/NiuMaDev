@@ -180,6 +180,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 text: "Inspect MCP tools and summarize".to_string(),
                 attachments: Vec::new(),
                 references: None,
+                async_question_replies: None,
                 created_at_ms: 1000,
             })),
             TranscriptItem::ToolCall(Box::new(ToolCallItem {
@@ -197,6 +198,11 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 input_text: Some("{\"query\":\"ios companion\",\"state\":\"open\"}".to_string()),
                 output_text: Some("Found 2 matching issues".to_string()),
                 exit_code: None,
+                input_summary: None,
+                local_image_paths: None,
+                mcp_target: None,
+                is_internal_progress: false,
+                focus_label: None,
                 created_at_ms: 1100,
             })),
             TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {

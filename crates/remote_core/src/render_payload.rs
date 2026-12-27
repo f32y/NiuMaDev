@@ -366,6 +366,11 @@ mod tests {
             input_text: Some("{\"q\":\"ios\"}".to_string()),
             output_text: Some("ok".to_string()),
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 10,
         };
 

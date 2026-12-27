@@ -18,7 +18,8 @@ use nmd_protocol::chat::{
     ChatPhase, ChatSnapshot, PermissionPrompt, QuestionPrompt, QueuePauseReason, ToolCallStatus,
     TranscriptItem, TurnOutcome,
 };
-use nmd_storage::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_protocol::provider::ProviderType;
+use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::ChatRecord;
 use serde_json::Value;
 
@@ -742,7 +743,7 @@ async fn scripted_agent_lifecycle_conformance() {
         "claude",
         false,
         0,
-        ProviderOptions::Claude(ClaudeProviderOptions::default()),
+        HarnessOptions::default_for(ProviderType::Claude),
         Vec::new(),
     );
 

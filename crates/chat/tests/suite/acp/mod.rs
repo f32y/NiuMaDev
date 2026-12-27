@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use nmd_chat::mcp::post_mcp_loopback_request;
 use nmd_protocol::chat::{ChatPhase, ContextUsage, PermissionOptionType, TranscriptItem};
-use nmd_storage::provider::{AntigravityProviderOptions, ProviderOptions};
+use nmd_protocol::provider::ProviderType;
+use nmd_storage::provider::HarnessOptions;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -33,10 +34,10 @@ async fn setup_test_harness(coalesce_ms: u64) -> AcpHarness {
         "antigravity",
         true,
         0,
-        ProviderOptions::Antigravity(AntigravityProviderOptions {
-            binary_path: "agy".to_string(),
-            ..AntigravityProviderOptions::default()
-        }),
+        HarnessOptions {
+            command: "agy".to_string(),
+            ..HarnessOptions::default_for(ProviderType::Antigravity)
+        },
         Vec::new(),
     );
 

@@ -52,6 +52,7 @@ async fn clicking_transcript_image_then_releasing_or_moving_below_never_selects_
                 byte_length: TINY_PNG.len() as u64,
             }],
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_000,
         })),
         assistant_item(
@@ -268,6 +269,7 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
             text: seven_lines,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_000_000,
         })),
         TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -276,6 +278,7 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
             text: eight_lines,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_001_000,
         })),
         TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -284,6 +287,7 @@ fn user_bubble_clamps_wrapped_single_paragraph_without_newlines_and_toggles_expa
             text: single_long_paragraph,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_002_000,
         })),
     ];
@@ -487,6 +491,7 @@ fn user_bubble_recomputes_visual_line_clamp_when_width_changes(cx: &mut TestAppC
         text: responsive_paragraph,
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_000_000,
     }))];
 
@@ -558,6 +563,7 @@ fn user_bubble_collapsed_clips_selection_bounds_and_auto_expands_on_find(cx: &mu
         text: lines.join("\n"),
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_000_000,
     }))];
 
@@ -625,6 +631,7 @@ fn user_bubble_expand_snaps_immediately_under_reduce_motion(cx: &mut TestAppCont
         text: long_text,
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_000_000,
     }))];
 
@@ -708,6 +715,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
             text: diagnostic_msg,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_000_000,
         })),
         TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -716,6 +724,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
             text: narrow_msg,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_001_000,
         })),
         TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -724,6 +733,7 @@ fn user_bubble_keeps_stable_width_across_expand_and_collapse(cx: &mut TestAppCon
             text: large_paste_msg,
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms: 1_750_000_002_000,
         })),
     ];

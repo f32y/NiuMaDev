@@ -170,6 +170,11 @@ mod tests {
             input_text: None,
             output_text: None,
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 0,
         };
 
@@ -202,6 +207,11 @@ mod tests {
             input_text: Some(serde_json::json!({ "focus": long_focus }).to_string()),
             output_text: None,
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 0,
         };
 

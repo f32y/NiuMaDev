@@ -1,5 +1,5 @@
 use nmd_base::id::ExternalChatId;
-use nmd_protocol::provider::ProviderType;
+use nmd_protocol::provider::{HarnessType, ProviderType};
 use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{Result as SqliteResult, Row, params};
 
@@ -15,8 +15,8 @@ const EXTERNAL_CACHE_SELECT_COLUMNS: &str = "file_path, source, provider_kind, e
 fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord> {
     let mut c = RowCursor::new(row);
     let file_path = c.text()?;
-    let source = ExternalChatSource::parse(&c.text()?);
-    let provider_type = ProviderType::parse(&c.text()?).unwrap_or(ProviderType::Acp);
+    let source = HarnessType::parse_or_fallback(&c.text()?);
+    let provider_type = HarnessType::parse_or_fallback(&c.text()?);
     let external_chat_id: ExternalChatId = c.id()?;
     let mtime_ms: i64 = c.next()?;
     let size_bytes = c.u64_ms()?;

@@ -55,6 +55,8 @@ pub struct QuotaWindow {
     pub window_type: QuotaWindowType,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_i18n_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_description: Option<String>,
@@ -357,6 +359,10 @@ pub fn merge_quota_windows(
                 id: incoming.id.clone(),
                 window_type: incoming.window_type,
                 label: incoming.label.clone(),
+                label_i18n_key: incoming
+                    .label_i18n_key
+                    .clone()
+                    .or_else(|| prev.label_i18n_key.clone()),
                 group: incoming.group.clone().or_else(|| prev.group.clone()),
                 group_description: incoming
                     .group_description
@@ -371,6 +377,7 @@ pub fn merge_quota_windows(
                 id: incoming.id.clone(),
                 window_type: incoming.window_type,
                 label: incoming.label.clone(),
+                label_i18n_key: incoming.label_i18n_key.clone(),
                 group: incoming.group.clone(),
                 group_description: incoming.group_description.clone(),
                 used_percent: clamp_quota_percent(incoming.used_percent),
@@ -454,6 +461,7 @@ mod tests {
             id: id.to_string(),
             window_type: ty,
             label: id.to_string(),
+            label_i18n_key: None,
             group: None,
             group_description: None,
             used_percent,

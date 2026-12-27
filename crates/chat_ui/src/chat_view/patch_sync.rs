@@ -531,6 +531,7 @@ impl ChatView {
             text,
             attachments,
             references: (!references.is_empty()).then_some(references),
+            async_question_replies: None,
             created_at_ms: created_at,
         });
 
@@ -2546,6 +2547,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             references: None,
+            async_question_replies: None,
             created_at_ms,
         }))
     }

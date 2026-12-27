@@ -624,6 +624,7 @@ async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut T
                         text: "Stream slowly".to_string(),
                         attachments: Vec::new(),
                         references: None,
+                        async_question_replies: None,
                         created_at_ms: 1_700_000_000_000,
                     })),
                     TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -1923,6 +1924,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                             text: "First prompt".to_string(),
                             attachments: Vec::new(),
                             references: None,
+                            async_question_replies: None,
                             created_at_ms: t_user_1,
                         }))],
                     },
@@ -2005,6 +2007,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                             text: "Second prompt".to_string(),
                             attachments: Vec::new(),
                             references: None,
+                            async_question_replies: None,
                             created_at_ms: t_user_2,
                         }))],
                     },

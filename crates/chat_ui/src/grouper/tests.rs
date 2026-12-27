@@ -1003,6 +1003,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         text: "Optimistic prompt".to_string(),
         attachments: Vec::new(),
         references: None,
+        async_question_replies: None,
         created_at_ms: 4_000,
     };
 

@@ -1014,6 +1014,11 @@ mod tests {
             input_text: None,
             output_text: None,
             exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 100,
         }
     }

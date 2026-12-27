@@ -514,6 +514,7 @@ fn resolve_effective_thought_option_inner(
         option_type: ChatConfigOptionType::Select,
         current_value,
         options: select_choices,
+        presentation: None,
     })
 }
 

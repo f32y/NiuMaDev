@@ -16,7 +16,7 @@ use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_platform::path::resolve_home_dir;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSource;
-use nmd_storage::provider::{ProviderConfig, ProviderOptions};
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 
 use super::jsonl::FileWatermark;
@@ -228,7 +228,7 @@ pub fn resolve_antigravity_scan_roots(
                 path,
                 provider_ids: providers
                     .iter()
-                    .filter(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
+                    .filter(|p| p.ty() == ProviderType::Antigravity)
                     .map(|p| p.id.clone())
                     .collect(),
             })
@@ -239,7 +239,7 @@ pub fn resolve_antigravity_scan_roots(
     let mut roots = Vec::new();
 
     for provider in providers {
-        if matches!(provider.options, ProviderOptions::Antigravity(_)) {
+        if provider.ty() == ProviderType::Antigravity {
             let mut env_overrides = BTreeMap::new();
 
             for key in [
@@ -287,14 +287,14 @@ pub fn file_stem_lossy(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nmd_storage::provider::{AntigravityProviderOptions, ProviderEnvVar};
+    use nmd_storage::provider::{HarnessOptions, ProviderEnvVar};
 
     use super::*;
 
     #[test]
     fn resolve_antigravity_scan_roots_honors_ag_home_and_antigravity_home() {
         let mut provider = ProviderConfig::test("p-ag", "Antigravity", ProviderType::Antigravity);
-        provider.options = ProviderOptions::Antigravity(AntigravityProviderOptions::default());
+        provider.options = HarnessOptions::default_for(ProviderType::Antigravity);
 
         provider.env = vec![
             ProviderEnvVar {

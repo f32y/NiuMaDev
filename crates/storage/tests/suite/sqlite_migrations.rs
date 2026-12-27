@@ -21,7 +21,7 @@ use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, WorkspaceType};
 use nmd_storage::Database;
 use nmd_storage::mcp::McpServerScope;
-use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
+use nmd_storage::provider::{PromptCacheTtl, ProviderApiConfig};
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, GlobalSearchQuery, GlobalSearchScope,
     RemoteDeviceHandshakeUpdate, RepoScriptTrustRecord, StoredRemotePairedDevice,
@@ -1124,13 +1124,11 @@ fn v15_to_v16_migration_roundtrips_all_eight_tables_and_preserves_fks() {
                         .and_then(|m| m.default_model.as_deref()),
                     Some("claude-opus-4-6")
                 );
-                assert!(matches!(
-                    &claude.options,
-                    ProviderOptions::Claude(opts) if opts.binary_path == "/usr/local/bin/claude"
-                        && opts.config_dir == "/cfg"
-                        && opts.extra_args == vec!["--verbose"]
-                        && opts.debug_log
-                ));
+                assert_eq!(claude.options.harness_type, ProviderType::Claude);
+                assert_eq!(claude.options.command, "/usr/local/bin/claude");
+                assert_eq!(claude.options.config_dir, "/cfg");
+                assert_eq!(claude.options.args, vec!["--verbose"]);
+                assert!(claude.options.debug_log);
                 assert_eq!(rx.get_provider_model_cache(&claude.id)?.unwrap().len(), 1);
 
                 // 2. Workspaces (active, removed, temp, bot_home) + search + recap
@@ -1464,4 +1462,172 @@ fn v15_to_v16_migration_roundtrips_all_eight_tables_and_preserves_fks() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
+}
+
+#[test]
+fn upgrades_v16_external_chat_cache_to_v17_preserving_rows_and_allowing_all_harness_types() {
+    use nmd_base::id::ExternalChatId;
+    use nmd_protocol::provider::HarnessType;
+    use nmd_storage::records::ExternalChatCacheRecord;
+
+    run_migration_roundtrip(
+        "upgrade-v16-v17.db",
+        |db| {
+            db.upsert_external_chat_cache(&[ExternalChatCacheRecord {
+                file_path: "/tmp/claude-1.jsonl".to_string(),
+                source: HarnessType::Claude,
+                provider_type: HarnessType::Claude,
+                external_chat_id: ExternalChatId::from("ext-1"),
+                mtime_ms: 1_700_000_000_000,
+                size_bytes: 2048,
+                cwd: Some("/repo".to_string()),
+                title: "Existing Claude Cache".to_string(),
+                preview_snippet: Some("hello".to_string()),
+                message_count: 3,
+                created_at_ms: 1_000,
+                updated_at_ms: 2_000,
+                skipped: false,
+                cached_at_ms: 3_000,
+            }])?;
+
+            Ok(())
+        },
+        "DROP TABLE external_chat_cache;
+         CREATE TABLE external_chat_cache (
+           file_path        TEXT PRIMARY KEY,
+           source           TEXT NOT NULL CHECK (source IN ('antigravity', 'claude', 'codex', 'acp')),
+           provider_kind    TEXT NOT NULL CHECK (provider_kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
+           external_chat_id TEXT NOT NULL,
+           mtime_ms         INTEGER NOT NULL,
+           size_bytes       INTEGER NOT NULL,
+           cwd              TEXT,
+           title            TEXT NOT NULL,
+           preview_snippet  TEXT,
+           message_count    INTEGER NOT NULL DEFAULT 0,
+           created_at_ms    INTEGER NOT NULL,
+           updated_at_ms    INTEGER NOT NULL,
+           skipped          INTEGER NOT NULL DEFAULT 0 CHECK (skipped IN (0, 1)),
+           cached_at_ms     INTEGER NOT NULL
+         );
+         INSERT INTO external_chat_cache (
+           file_path, source, provider_kind, external_chat_id, mtime_ms, size_bytes,
+           cwd, title, preview_snippet, message_count, created_at_ms, updated_at_ms,
+           skipped, cached_at_ms
+         ) VALUES (
+           '/tmp/claude-1.jsonl', 'claude', 'claude', 'ext-1', 1700000000000, 2048,
+           '/repo', 'Existing Claude Cache', 'hello', 3, 1000, 2000, 0, 3000
+         );
+         PRAGMA user_version = 16;",
+        |db| {
+            let existing = db.read().list_external_chat_cache(None)?;
+            assert_eq!(existing.len(), 1);
+            assert_eq!(existing[0].title, "Existing Claude Cache");
+            assert_eq!(existing[0].source, HarnessType::Claude);
+
+            db.upsert_external_chat_cache(&[ExternalChatCacheRecord {
+                file_path: "/tmp/dsh-1.jsonl".to_string(),
+                source: HarnessType::Dsh,
+                provider_type: HarnessType::Dsh,
+                external_chat_id: ExternalChatId::from("dsh-ext-1"),
+                mtime_ms: 1_700_000_001_000,
+                size_bytes: 512,
+                cwd: Some("/repo".to_string()),
+                title: "DSH Session".to_string(),
+                preview_snippet: None,
+                message_count: 1,
+                created_at_ms: 4_000,
+                updated_at_ms: 5_000,
+                skipped: false,
+                cached_at_ms: 6_000,
+            }])?;
+
+            let dsh_rows = db.read().list_external_chat_cache(Some(HarnessType::Dsh))?;
+            assert_eq!(dsh_rows.len(), 1);
+            assert_eq!(dsh_rows[0].title, "DSH Session");
+
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn legacy_v16_provider_payload_preserves_encrypted_custom_api_key_through_save_roundtrip() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("legacy-secret.db");
+    let cipher = SecretCipher::new(&[0x5Au8; 32]);
+
+    // Seed a real encrypted secret for custom_api_key alongside a provider row.
+    {
+        let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
+            let mut initial = make_claude_provider("prov-legacy-secret");
+
+            initial
+                .options
+                .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+                    "https://proxy.example/v1",
+                    "sk-super-secret",
+                )));
+
+            db.save_provider_with_secrets(&initial, &cipher, 1_000)?;
+
+            Ok(())
+        })
+        .expect("seed initial secret");
+        drop(db);
+    }
+
+    // Overwrite `payload_json` with legacy v16 `"driver"+"config"` format to simulate an existing DB.
+    let legacy_payload = r##"{
+        "id": "prov-legacy-secret",
+        "name": "Claude Legacy",
+        "icon": "claude",
+        "accentColor": "#d97757",
+        "enabled": true,
+        "isBuiltin": false,
+        "driver": "claude",
+        "config": {
+            "binaryPath": "claude",
+            "configDir": "/legacy/cfg",
+            "allowBypassPermissions": true,
+            "extraArgs": [],
+            "debugLog": false,
+            "customApi": {
+                "endpoint": "https://proxy.example/v1",
+                "apiKeyRedacted": true
+            }
+        },
+        "env": [],
+        "sortOrder": 1
+    }"##;
+
+    let raw = Connection::open(&db_path).expect("open raw");
+
+    raw.execute(
+        "UPDATE providers SET payload_json = ?1 WHERE id = 'prov-legacy-secret'",
+        [legacy_payload],
+    )
+    .expect("overwrite legacy payload");
+
+    drop(raw);
+
+    let (_db, ()) = Database::open_and_hydrate(&db_path, |db| {
+        let loaded = db
+            .read()
+            .get_provider_redacted(&ProviderId::from("prov-legacy-secret"))?
+            .expect("provider exists");
+        assert_eq!(loaded.options.config_dir, "/legacy/cfg");
+        assert!(loaded.options.custom_api().unwrap().is_redacted());
+
+        // Saving the redacted provider back must NOT wipe the stored encrypted API key.
+        let saved = db.save_provider_with_secrets(&loaded, &cipher, 2_000)?;
+        assert!(!saved.secrets_changed);
+
+        let resolved = db
+            .read()
+            .resolve_provider_secrets(&saved.redacted, &cipher)?;
+        assert_eq!(resolved.custom_api_key.as_deref(), Some("sk-super-secret"));
+
+        Ok(())
+    })
+    .expect("verify legacy roundtrip");
 }

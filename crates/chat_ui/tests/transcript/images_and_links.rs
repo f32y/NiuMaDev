@@ -168,6 +168,11 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             diffs: None,
             images: None,
             html_render: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_500,
         })),
         TranscriptItem::ToolCall(Box::new(ToolCallItem {
@@ -188,6 +193,11 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             diffs: None,
             images: None,
             html_render: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_600,
         })),
         TranscriptItem::ToolCall(Box::new(ToolCallItem {
@@ -208,6 +218,11 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             diffs: None,
             images: None,
             html_render: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_700,
         })),
         TranscriptItem::ToolCall(Box::new(ToolCallItem {
@@ -232,6 +247,11 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
                 byte_length: TINY_PNG.len() as u64,
             }]),
             html_render: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
             created_at_ms: 1_800,
         })),
         assistant_item("a1", 1, "Reviewed.", false, 2_000),
@@ -1204,6 +1224,7 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
         text: String::new(),
         attachments: vec![make_blob("blob-single", png_len)],
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_000_000,
     }));
 
@@ -1217,6 +1238,7 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
             make_blob("blob-c2", png_len),
         ],
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_001_000,
     }));
 
@@ -1232,6 +1254,7 @@ fn user_bubble_standalone_media_and_collage_layout(cx: &mut TestAppContext) {
             make_blob("blob-f4", png_len),
         ],
         references: None,
+        async_question_replies: None,
         created_at_ms: 1_750_000_002_000,
     }));
 

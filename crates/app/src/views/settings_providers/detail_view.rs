@@ -7,8 +7,8 @@ use gpui::{
 use nmd_chat::drivers::driver_for_kind;
 use nmd_chat::provider_ops::{default_mode_option_for_provider, resolve_provider_default_mode};
 use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
-use nmd_storage::provider::{PromptCacheTtl, ProviderOptions};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus, ProviderType};
+use nmd_storage::provider::PromptCacheTtl;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
     ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
@@ -366,7 +366,7 @@ impl ProvidersSettingsPanel {
                 .control(draft.inputs.name.clone()),
         );
 
-        if matches!(draft.base.options, ProviderOptions::Acp(_)) {
+        if draft.base.ty() == ProviderType::Acp {
             let mut icon_row = h_wrap(6.0).w_full();
 
             for (index, &logo) in ProviderLogo::ALL.iter().enumerate() {
@@ -518,18 +518,23 @@ impl ProvidersSettingsPanel {
             ),
         );
 
-        if let ProviderOptions::Antigravity(opts) = &draft.base.options {
+        if draft.base.ty() == ProviderType::Antigravity {
+            let auto_allow_mcp = draft.base.options.ext_bool("autoAllowMcpInAutoMode", false);
+
             group = group.row(toggle_setting_row(
                 "provider-antigravity-auto-allow-mcp",
                 tr!(cx, "providers_page.antigravity_auto_allow_mcp"),
                 None,
-                opts.auto_allow_mcp_in_auto_mode,
+                auto_allow_mcp,
                 Some("provider-antigravity-auto-allow-mcp"),
                 cx.listener(|this, &checked, _window, cx| {
                     if let Some(draft) = &mut this.provider_draft
-                        && let ProviderOptions::Antigravity(opts) = &mut draft.base.options
+                        && draft.base.ty() == ProviderType::Antigravity
                     {
-                        opts.auto_allow_mcp_in_auto_mode = checked;
+                        draft
+                            .base
+                            .options
+                            .set_ext_bool("autoAllowMcpInAutoMode", checked, false);
                         this.save_discrete_provider_change(cx);
                     }
                 }),
