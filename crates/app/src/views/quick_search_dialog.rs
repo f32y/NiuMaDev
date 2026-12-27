@@ -26,10 +26,11 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
-use super::settings_helpers::{
-    picker_empty_state, picker_modal_dialog, provider_leading_icon, reopen_chat_and_dismiss,
-    reset_and_focus_search_input, resolve_chat_provider_meta,
+use super::picker_helpers::{
+    picker_empty_state, picker_modal_dialog, provider_leading_icon, reset_and_focus_search_input,
+    resolve_chat_provider_meta,
 };
+use super::settings_helpers::reopen_chat_and_dismiss;
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
 

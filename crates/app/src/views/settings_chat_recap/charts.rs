@@ -8,22 +8,18 @@ use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::chat_recap::{RecapBucketPoint, RecapCoreSummary, RecapGranularity};
 use nmd_ui::{
     ActiveTheme, HeatmapCell, IntensityHeatmapCard, ProportionBarCard, ProportionLegendLayout,
-    ProportionSegment, SegmentOption, SegmentedControl, StackedBarChartCard, StackedBarColumn,
-    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow,
-    compute_heatmap_intensity, h_stack, h_wrap,
+    ProportionSegment, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
+    StructuredTooltipFooterRow, StructuredTooltipRow, compute_heatmap_intensity, h_stack, h_wrap,
 };
 
 use super::helpers::format_peak_bucket_label;
+use crate::views::settings_helpers::enum_segmented_control;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RecapChartMode {
     #[default]
     Activity,
     Characters,
-}
-
-impl RecapChartMode {
-    pub(super) const ALL: [Self; 2] = [Self::Activity, Self::Characters];
 }
 
 fn should_show_x_label(granularity: RecapGranularity, idx: usize, total: usize) -> bool {
@@ -153,25 +149,22 @@ pub(super) fn render_activity_chart(
         })
         .collect();
 
-    let selected_mode_idx = RecapChartMode::ALL
-        .iter()
-        .position(|&m| m == mode)
-        .unwrap_or(0);
-
-    let mode_control = SegmentedControl::new(
+    let mode_control = enum_segmented_control(
         "chat-recap-chart-mode",
-        vec![
-            SegmentOption::text(tr!(cx, "chat_recap.chart_mode_activity")),
-            SegmentOption::text(tr!(cx, "chat_recap.chart_mode_chars")),
+        &[
+            (
+                RecapChartMode::Activity,
+                tr!(cx, "chat_recap.chart_mode_activity"),
+            ),
+            (
+                RecapChartMode::Characters,
+                tr!(cx, "chat_recap.chart_mode_chars"),
+            ),
         ],
-        selected_mode_idx,
+        mode,
+        on_mode_change,
     )
-    .compact(true)
-    .on_select(move |&idx: &usize, window, cx| {
-        if let Some(&next) = RecapChartMode::ALL.get(idx) {
-            on_mode_change(next, window, cx);
-        }
-    });
+    .compact(true);
 
     let (title, subtitle) = match granularity {
         RecapGranularity::Day => (

@@ -8,7 +8,7 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::state::UpdateChannel;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, SettingRow, StyledExt, UiSize, UiTone, h_between,
+    ActiveTheme, Badge, Banner, Button, IconName, SettingRow, StyledExt, UiSize, UiTone, h_between,
     h_stack, h_wrap, text_el, v_stack,
 };
 
@@ -196,39 +196,12 @@ impl AboutSettingsPanel {
             group = group.row(
                 div()
                     .debug_selector(|| "about-not-writable-banner".to_string())
-                    .flex()
-                    .items_start()
-                    .gap(px(10.0))
                     .w_full()
-                    .pad_xy(16.0, 12.0)
-                    .bg(theme.warn.opacity(0.10))
                     .child(
-                        div().pt(px(1.0)).child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(15.0))
-                                .color(theme.warn),
-                        ),
-                    )
-                    .child(
-                        v_stack(8.0)
-                            .flex_min_w_0()
-                            .child(
-                                text_el(
-                                    12.5,
-                                    theme.fg_primary,
-                                    tr!(cx, "updates.not_writable_title"),
-                                )
-                                .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                text_el(
-                                    12.0,
-                                    theme.fg_secondary,
-                                    tr!(cx, "updates.not_writable_desc"),
-                                )
-                                .line_height(px(17.0)),
-                            )
-                            .child(h_stack(8.0).child(render_update_button(
+                        Banner::new(UiTone::Warn, tr!(cx, "updates.not_writable_desc"))
+                            .title(tr!(cx, "updates.not_writable_title"))
+                            .flat()
+                            .action(render_update_button(
                                 UpdateButtonSpec::action(
                                     "about-not-writable-manual-btn",
                                     tr!(cx, "updates.download_manually"),
@@ -238,7 +211,7 @@ impl AboutSettingsPanel {
                                     UpdateAction::OpenUrl(manual_url),
                                 ),
                                 &self.updater,
-                            ))),
+                            )),
                     ),
             );
         }

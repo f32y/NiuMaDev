@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
-    canvas, div, fill, hsla, point, px, size,
+    App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div, fill, hsla,
+    point, px, size,
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::DeviceId;
@@ -28,7 +28,8 @@ use qrcode::{Color, QrCode};
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, PrefsBinder, observe_settings_section, rounded_text_input, settings_group,
+    OverlayToastExt, PrefsBinder, copy_to_clipboard_toast, masked_text_input,
+    observe_settings_section, rounded_text_input, settings_group, spawn_active_interval_poll,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
@@ -106,12 +107,8 @@ impl RemoteSettingsPanel {
             cx,
         );
 
-        let relay_key_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .masked(true)
-                .placeholder(tr!(cx, "settings.remote_relay_key_placeholder"))
-        });
+        let relay_key_input =
+            masked_text_input(tr!(cx, "settings.remote_relay_key_placeholder"), "", cx);
 
         let subscriptions = observe_settings_section(
             &store,
@@ -161,23 +158,16 @@ impl RemoteSettingsPanel {
     }
 
     fn start_status_poller(&mut self, cx: &mut Context<Self>) {
-        self.poll_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-
-                let keep_going = weak
-                    .update(cx, |this, cx| {
-                        if this.status_task.is_none() {
-                            this.refresh_status(cx);
-                        }
-                    })
-                    .is_ok();
-
-                if !keep_going {
-                    break;
+        self.poll_task = Some(spawn_active_interval_poll(
+            Duration::from_secs(1),
+            cx,
+            |this, cx| {
+                if this.status_task.is_none() {
+                    this.refresh_status(cx);
                 }
-            }
-        }));
+                true
+            },
+        ));
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -412,9 +402,8 @@ impl RemoteSettingsPanel {
     }
 
     fn copy_text(&self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let title = tr!(cx, "settings.remote_copied");
-        self.overlays.toast_ok(title, None, cx);
+        copy_to_clipboard_toast(&self.overlays, text, title, cx);
     }
 
     #[cfg(test)]

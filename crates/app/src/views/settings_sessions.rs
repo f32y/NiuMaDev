@@ -20,7 +20,7 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, EmptyState, FilterChipBar, FilterChipItem,
-    Icon, IconName, MasterDetailLayout, ProviderIcon, Select, SelectAlign, SelectOption, Spinner,
+    Icon, IconName, MasterDetailLayout, ProviderIcon, SelectAlign, SelectOption, Spinner,
     StyledExt, TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
     h_between_gap, h_stack, h_wrap, text_el, trunc_text, v_flex, v_stack,
 };
@@ -29,8 +29,9 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
     IndexedFilterCache, MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts,
-    SETTINGS_SELECT_PRIORITY, format_compact_byte_size, new_search_input_with_locale,
-    observe_section_revisions, tokens_match_any,
+    SeqGuard, default_workspace_id, format_compact_byte_size,
+    observe_section_revisions_with_locale, open_or_reopen_chat_and_dismiss,
+    open_provider_settings_or_first, search_text_input, tokens_match_any, value_select,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, format_relative_time};
@@ -89,13 +90,6 @@ struct FilteredSessionsMeta {
     counts_by_type: BTreeMap<ProviderType, usize>,
     enabled_provider_types: HashSet<ProviderType>,
     importable_all_count: usize,
-}
-
-fn resolve_fallback_workspace_id(store: &AppState) -> Option<WorkspaceId> {
-    store
-        .active_workspace_id()
-        .cloned()
-        .or_else(|| store.workspaces().first().map(|ws| ws.id.clone()))
 }
 
 fn refresh_filtered_sessions<'a>(
@@ -177,7 +171,7 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     preview_loading_key: Option<CandidateKey>,
     chosen_provider_by_kind: HashMap<ProviderType, ProviderId>,
     tombstone_count: u64,
-    tombstone_refresh_gen: u64,
+    tombstone_refresh_gen: SeqGuard,
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -189,10 +183,9 @@ impl ExternalSessionsSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_workspace_id = resolve_fallback_workspace_id(store.read(cx));
+        let initial_workspace_id = default_workspace_id(store.read(cx));
 
-        let (search_input, locale_placeholder_sub) =
-            new_search_input_with_locale("external_sessions.search_placeholder", |_| false, cx);
+        let search_input = search_text_input(tr!(cx, "external_sessions.search_placeholder"), cx);
 
         let search_sub = cx.subscribe(&search_input, |this, _input, event, cx| match event {
             TextInputEvent::Changed(value) => {
@@ -203,7 +196,7 @@ impl ExternalSessionsSettingsPanel {
             TextInputEvent::Submit(_) | TextInputEvent::Escape => {}
         });
 
-        let mut subscriptions = observe_section_revisions(
+        let mut subscriptions = observe_section_revisions_with_locale(
             &store,
             &overlays,
             SettingsSection::Sessions,
@@ -217,14 +210,19 @@ impl ExternalSessionsSettingsPanel {
                     .as_ref()
                     .is_none_or(|id| !store_ref.workspaces().iter().any(|ws| &ws.id == id))
                 {
-                    this.target_workspace_id = resolve_fallback_workspace_id(store_ref);
+                    this.target_workspace_id = default_workspace_id(store_ref);
                 }
 
                 this.refresh_tombstone_count_async(cx);
             },
+            |this, cx| {
+                let placeholder = tr!(cx, "external_sessions.search_placeholder");
+                this.search_input
+                    .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+            },
         );
 
-        subscriptions.extend([search_sub, locale_placeholder_sub]);
+        subscriptions.push(search_sub);
 
         Self {
             store,
@@ -249,7 +247,7 @@ impl ExternalSessionsSettingsPanel {
             preview_loading_key: None,
             chosen_provider_by_kind: HashMap::new(),
             tombstone_count: 0,
-            tombstone_refresh_gen: 0,
+            tombstone_refresh_gen: SeqGuard::default(),
             list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -257,15 +255,16 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn refresh_tombstone_count_async(&mut self, cx: &mut Context<Self>) {
-        self.tombstone_refresh_gen = self.tombstone_refresh_gen.wrapping_add(1);
-        let generation = self.tombstone_refresh_gen;
+        let generation = self.tombstone_refresh_gen.next();
         let bridge = self.store.read(cx).runtime().clone();
 
         cx.spawn(async move |this, cx| {
             let count = bridge.deleted_tombstone_count().await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.tombstone_refresh_gen == generation && this.tombstone_count != count {
+                if this.tombstone_refresh_gen.is_current(generation)
+                    && this.tombstone_count != count
+                {
                     this.tombstone_count = count;
                     cx.notify();
                 }
@@ -285,7 +284,7 @@ impl ExternalSessionsSettingsPanel {
             let store_ref = self.store.read(cx);
             workspace_id
                 .filter(|id| store_ref.workspaces().iter().any(|ws| &ws.id == id))
-                .or_else(|| resolve_fallback_workspace_id(store_ref))
+                .or_else(|| default_workspace_id(store_ref))
         };
 
         if !entering && self.target_workspace_id == resolved_ws {
@@ -655,22 +654,14 @@ impl ExternalSessionsSettingsPanel {
             && candidate.has_external_update != Some(true)
             && let Some(chat_id) = candidate.existing_chat_id.clone()
         {
-            match candidate.existing_lifecycle {
-                Some(ChatLifecycle::Open) => {
-                    self.store.update(cx, |store, cx| {
-                        store.select_chat(&chat_id, cx);
-                    });
-                }
-                Some(ChatLifecycle::Closed) | Some(ChatLifecycle::Archived) | None => {
-                    self.store
-                        .update(cx, |store, cx| store.reopen_chat_from_history(&chat_id, cx))
-                        .detach();
-                }
-            }
-
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.dismiss_dialogs(cx);
-            });
+            open_or_reopen_chat_and_dismiss(
+                &self.store,
+                &self.overlays,
+                &chat_id,
+                candidate.existing_lifecycle == Some(ChatLifecycle::Open),
+                "resume.restore_failed",
+                cx,
+            );
 
             return;
         }
@@ -888,19 +879,18 @@ impl ExternalSessionsSettingsPanel {
             .or_else(|| workspace_ids.first().cloned())
             .unwrap_or_else(|| WorkspaceId::from(""));
 
-        let ws_select = Select::for_value(
+        let ws_select = value_select(
             "external-sessions-workspace-select",
             workspace_ids,
             ws_options,
             &current_ws,
+            px(176.0),
             cx.listener(|this, id: &WorkspaceId, _window, cx| {
                 this.activate(Some(id.clone()), false, cx);
             }),
         )
         .align(SelectAlign::Left)
-        .compact(true)
-        .priority(SETTINGS_SELECT_PRIORITY)
-        .min_width(px(176.0));
+        .compact(true);
 
         let all_folders_cb = div()
             .debug_selector(|| "external-sessions-all-folders-toggle".to_string())
@@ -1122,14 +1112,8 @@ impl ExternalSessionsSettingsPanel {
         };
 
         let action_bar: AnyElement = if matching.is_empty() && !candidate.already_imported {
+            let store = self.store.clone();
             let overlays = self.overlays.clone();
-
-            let fallback_provider_id = self
-                .store
-                .read(cx)
-                .providers()
-                .first()
-                .map(|p| p.id.clone());
 
             h_between_gap(10.0)
                 .pad_xy(16.0, 10.0)
@@ -1148,11 +1132,7 @@ impl ExternalSessionsSettingsPanel {
                     .size(UiSize::Sm)
                     .outline()
                     .on_click(move |_ev, _window, cx| {
-                        if let Some(pid) = fallback_provider_id.clone() {
-                            overlays.update(cx, |overlays, cx| {
-                                overlays.open_provider_settings(pid, cx);
-                            });
-                        }
+                        open_provider_settings_or_first(&store, &overlays, None, cx);
                     }),
                 )
                 .into_any_element()
@@ -1178,11 +1158,12 @@ impl ExternalSessionsSettingsPanel {
                         tr!(cx, "external_sessions.target_provider"),
                     ))
                     .child(
-                        Select::for_value(
+                        value_select(
                             "external-sessions-provider-select",
                             provider_ids,
                             provider_options,
                             &current_id,
+                            px(150.0),
                             cx.listener(move |this, next_id: &ProviderId, _window, cx| {
                                 if this.chosen_provider_by_kind.get(&ty) != Some(next_id) {
                                     this.chosen_provider_by_kind.insert(ty, next_id.clone());
@@ -1191,9 +1172,7 @@ impl ExternalSessionsSettingsPanel {
                             }),
                         )
                         .align(SelectAlign::Left)
-                        .compact(true)
-                        .priority(SETTINGS_SELECT_PRIORITY)
-                        .min_width(px(150.0)),
+                        .compact(true),
                     );
             } else if let Some(provider) = chosen.as_ref() {
                 left_controls =
@@ -1493,18 +1472,8 @@ fn render_candidate_list_content(
     if filtered_indices.is_empty() {
         return list
             .child(
-                v_stack(6.0)
-                    .items_center()
-                    .pad_xy(16.0, 48.0)
-                    .child(
-                        text_el(13.0, theme.fg_secondary, tr!(cx, "external_sessions.empty"))
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(text_el(
-                        12.0,
-                        theme.fg_muted,
-                        tr!(cx, "external_sessions.empty_hint"),
-                    )),
+                EmptyState::new(IconName::History, tr!(cx, "external_sessions.empty"))
+                    .description(tr!(cx, "external_sessions.empty_hint")),
             )
             .into_any_element();
     }

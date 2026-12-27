@@ -18,9 +18,11 @@ use nmd_ui::{
 };
 use uuid::Uuid;
 
-use super::helpers::{note_box, push_provider_error_async, quick_add_env_presets, section_block};
-use super::{PROVIDERS_SELECT_PRIORITY, ProvidersSettingsPanel, ProvidersSubmodal};
-use crate::views::settings_helpers::rounded_text_input;
+use super::helpers::{note_box, push_provider_error_async, quick_add_env_presets};
+use super::{ProvidersSettingsPanel, ProvidersSubmodal};
+use crate::views::settings_helpers::{
+    SETTINGS_SELECT_PRIORITY, rounded_text_input, section_block, settings_textarea,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EnvEditorTarget {
@@ -522,14 +524,8 @@ impl ProvidersSettingsPanel {
     }
 
     pub(super) fn open_paste_env_modal(&mut self, target: EnvEditorTarget, cx: &mut Context<Self>) {
-        let placeholder = tr!(cx, "providers_page.paste_env_placeholder");
-
-        let textarea = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(6)
-                .max_lines(12)
-                .placeholder(placeholder)
-        });
+        let textarea =
+            settings_textarea(6, 12, tr!(cx, "providers_page.paste_env_placeholder"), cx);
 
         let sub = cx.subscribe(&textarea, |this, _area, event, cx| {
             if let TextInputEvent::Changed(text) = event {
@@ -799,7 +795,7 @@ impl ProvidersSettingsPanel {
                     .align(SelectAlign::Left)
                     .min_width(px(240.0))
                     .menu_width(px(300.0))
-                    .priority(PROVIDERS_SELECT_PRIORITY)
+                    .priority(SETTINGS_SELECT_PRIORITY)
                     .on_select(cx.listener(
                         move |this, &index: &usize, _window, cx| {
                             this.set_selected_env_preset_index(target, index, cx);
@@ -969,7 +965,7 @@ impl ProvidersSettingsPanel {
                                 .align(SelectAlign::Left)
                                 .min_width(px(92.0))
                                 .menu_width(px(236.0))
-                                .priority(PROVIDERS_SELECT_PRIORITY)
+                                .priority(SETTINGS_SELECT_PRIORITY)
                                 .on_select(cx.listener(
                                     move |this, &selected: &usize, _window, cx| {
                                         this.set_env_row_unset(target, &id_type, selected == 1, cx);

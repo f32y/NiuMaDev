@@ -5,25 +5,26 @@ pub(super) use crate::settings_group;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, ElementId, Entity,
-    FileDialogFilter, Focusable, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    Entity, FileDialogFilter, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, WeakEntity, Window, div, px,
 };
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_chat_ui::{ImageActionNotice, ProviderIcon, ProviderLogo};
+use nmd_chat_ui::ImageActionNotice;
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus, ProviderType};
+use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus};
 use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut};
-use nmd_storage::records::ChatRecord;
 use nmd_ui::{
-    Button, Disableable, Icon, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG_SELECT,
-    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, StyledExt,
-    TextInputView, Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap,
-    h_stack, text_el,
+    ActiveTheme, Button, Card, Disableable, Divider, Icon, IconName,
+    OVERLAY_PRIORITY_DIALOG_SELECT, RailItem, RailSectionLabel, SegmentOption, SegmentedControl,
+    Select, SelectAlign, SelectOption, SettingRow, Spinner, StyledExt, TextAreaView, TextInputView,
+    Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap, h_stack,
+    text_el, v_stack,
 };
 use tokio::sync::watch;
 
@@ -31,7 +32,6 @@ use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use crate::app_state::{AppState, ProviderModelNotice};
 use crate::shortcuts::send_shortcut_label;
-use crate::utils::{resolve_provider_config_logo, resolve_provider_logo};
 
 pub(super) const SETTINGS_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG_SELECT;
 
@@ -202,22 +202,15 @@ pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
 pub(super) fn toggle_setting_row(
     id: &'static str,
     title: impl Into<SharedString>,
-    description: Option<SharedString>,
     checked: bool,
-    debug_selector: Option<&'static str>,
+    opts: RowOpts,
     on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> SettingRow {
-    let toggle = ToggleSwitch::new(id, checked).on_toggle(on_toggle);
+    let toggle = ToggleSwitch::new(id, checked)
+        .disabled(opts.disabled)
+        .on_toggle(on_toggle);
 
-    build_setting_row(
-        title,
-        toggle.into_any_element(),
-        RowOpts {
-            description,
-            debug_selector,
-            ..RowOpts::default()
-        },
-    )
+    build_setting_row(title, toggle.into_any_element(), opts)
 }
 
 type PatchDispatcher<P> = Rc<dyn Fn(P, &mut Window, &mut App)>;
@@ -690,6 +683,15 @@ pub(super) fn value_select<T: PartialEq + 'static>(
         .priority(SETTINGS_SELECT_PRIORITY)
 }
 
+/// Creates a search-styled `TextInputView` initialized with `placeholder`.
+pub(super) fn search_text_input(
+    placeholder: impl Into<SharedString>,
+    cx: &mut App,
+) -> Entity<TextInputView> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| TextInputView::new(cx).search().placeholder(placeholder))
+}
+
 /// Creates a rounded-rectangle `TextInputView` initialized with `placeholder` and `value`.
 pub(super) fn rounded_text_input(
     placeholder: impl Into<SharedString>,
@@ -705,6 +707,82 @@ pub(super) fn rounded_text_input(
             .placeholder(placeholder)
             .value(initial)
     })
+}
+
+/// Creates a compact (`UiSize::Sm`) rounded-rectangle `TextInputView`.
+pub(super) fn small_text_input(
+    placeholder: impl Into<SharedString>,
+    value: impl AsRef<str>,
+    cx: &mut App,
+) -> Entity<TextInputView> {
+    let placeholder = placeholder.into();
+    let initial = value.as_ref().to_string();
+
+    cx.new(|cx| {
+        TextInputView::new(cx)
+            .rounded_rect()
+            .height(UiSize::Sm.height())
+            .placeholder(placeholder)
+            .value(initial)
+    })
+}
+
+/// Creates a masked rounded-rectangle `TextInputView` for secrets and keys.
+pub(super) fn masked_text_input(
+    placeholder: impl Into<SharedString>,
+    value: impl AsRef<str>,
+    cx: &mut App,
+) -> Entity<TextInputView> {
+    let placeholder = placeholder.into();
+    let initial = value.as_ref().to_string();
+
+    cx.new(|cx| {
+        TextInputView::new(cx)
+            .rounded_rect()
+            .placeholder(placeholder)
+            .value(initial)
+            .masked(true)
+    })
+}
+
+/// Creates a multiline `TextAreaView` configured with line bounds and placeholder text.
+pub(super) fn settings_textarea(
+    min_lines: usize,
+    max_lines: usize,
+    placeholder: impl Into<SharedString>,
+    cx: &mut App,
+) -> Entity<TextAreaView> {
+    let placeholder = placeholder.into();
+
+    cx.new(|cx| {
+        TextAreaView::new(cx)
+            .min_lines(min_lines)
+            .max_lines(max_lines)
+            .placeholder(placeholder)
+    })
+}
+
+/// Wraps an inline text input with `up`/`down` arrow key stepping and a stable debug selector.
+pub(super) fn steppable_input_box(
+    debug_id: &'static str,
+    width: Pixels,
+    input: Entity<TextInputView>,
+    on_step: impl Fn(i32, bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .debug_selector(move || debug_id.to_string())
+        .w(width)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let dir = match event.keystroke.key.as_str() {
+                "up" => 1,
+                "down" => -1,
+                _ => return,
+            };
+
+            cx.stop_propagation();
+            on_step(dir, event.keystroke.modifiers.shift, window, cx);
+        })
+        .child(input)
 }
 
 /// Prompts for a single file (`files = true`) or directory (`files = false`) and writes it to `input`.
@@ -769,11 +847,13 @@ pub(super) fn icon_choice_chip(
     chip.into_any_element()
 }
 
-/// Subscribes a settings panel to `Theme` and `UiLocale` updates only while `section` is active.
-pub(super) fn observe_section_theme_and_locale<V: 'static>(
+/// Subscribes a settings panel to `Theme` and `UiLocale`, invoking `on_locale` on every locale
+/// change and notifying the view only while `section` is active.
+pub(super) fn observe_section_theme_and_locale_with<V: 'static>(
     overlays: &Entity<ShellOverlayState>,
     section: SettingsSection,
     cx: &mut Context<V>,
+    mut on_locale: impl FnMut(&mut V, &mut Context<V>) + 'static,
 ) -> [Subscription; 2] {
     let overlays_for_theme = overlays.clone();
     let overlays_for_locale = overlays.clone();
@@ -787,7 +867,9 @@ pub(super) fn observe_section_theme_and_locale<V: 'static>(
         }
     });
 
-    let locale_sub = cx.observe_global::<UiLocale>(move |_this, cx| {
+    let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
+        on_locale(this, cx);
+
         if overlays_for_locale
             .read(cx)
             .is_settings_section_active(section)
@@ -910,9 +992,36 @@ pub(super) fn observe_section_revisions<V: 'static, E: 'static, R: Copy + Partia
     cx: &mut Context<V>,
     on_change: impl FnMut(&mut V, &Entity<E>, &mut Context<V>) + 'static,
 ) -> Vec<Subscription> {
+    observe_section_revisions_with_locale(
+        entity,
+        overlays,
+        section,
+        read_rev,
+        cx,
+        on_change,
+        |_, _| {},
+    )
+}
+
+/// Like [`observe_section_revisions`], plus a locale-change hook sharing the single `UiLocale`
+/// subscription (for refreshing child input placeholders without registering a second observer).
+pub(super) fn observe_section_revisions_with_locale<
+    V: 'static,
+    E: 'static,
+    R: Copy + PartialEq + 'static,
+>(
+    entity: &Entity<E>,
+    overlays: &Entity<ShellOverlayState>,
+    section: SettingsSection,
+    read_rev: fn(&E) -> R,
+    cx: &mut Context<V>,
+    on_change: impl FnMut(&mut V, &Entity<E>, &mut Context<V>) + 'static,
+    on_locale: impl FnMut(&mut V, &mut Context<V>) + 'static,
+) -> Vec<Subscription> {
     let entity_sub =
         observe_section_entity_revisions(entity, overlays, section, Some(read_rev), cx, on_change);
-    let [theme_sub, locale_sub] = observe_section_theme_and_locale(overlays, section, cx);
+    let [theme_sub, locale_sub] =
+        observe_section_theme_and_locale_with(overlays, section, cx, on_locale);
     vec![entity_sub, theme_sub, locale_sub]
 }
 
@@ -999,6 +1108,16 @@ impl<T: Copy + PartialEq> ValidatedInputSlot<T> {
         });
 
         Some(parsed)
+    }
+
+    pub(super) fn reset_to_saved(
+        &mut self,
+        saved: T,
+        format: impl FnOnce(T) -> String,
+        cx: &mut App,
+    ) {
+        self.invalid = true;
+        self.sync_from_saved(saved, format, cx);
     }
 
     pub(super) fn clear_invalid(&mut self) -> bool {
@@ -1261,203 +1380,240 @@ pub(super) fn inline_drawer_footer(
     .into_any_element()
 }
 
-/// Wraps a list selection index by `delta` within `0..count` (or `0` when empty).
-pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -> usize {
-    if count == 0 {
-        return 0;
+/// Monotonic generation guard for dropping stale async results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SeqGuard(u64);
+
+impl SeqGuard {
+    pub(super) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
     }
-    let clamped = current.min(count - 1) as isize;
-    (clamped + delta).rem_euclid(count as isize) as usize
-}
 
-/// Creates a search `TextInputView` paired with a `UiLocale` subscription that refreshes its
-/// translated placeholder whenever the active locale changes, skipping parent redraws while
-/// `is_visible` returns `false`.
-pub(super) fn new_search_input_with_locale<V: 'static>(
-    placeholder_key: &'static str,
-    is_visible: fn(&V) -> bool,
-    cx: &mut Context<V>,
-) -> (Entity<TextInputView>, Subscription) {
-    let search_input = cx.new(|cx| {
-        TextInputView::new(cx)
-            .search()
-            .placeholder(translate_in_app(cx, placeholder_key))
-    });
-    let input_for_locale = search_input.clone();
+    pub(super) fn current(&self) -> u64 {
+        self.0
+    }
 
-    let locale_sub = cx.observe_global::<UiLocale>(move |this, cx| {
-        let placeholder = translate_in_app(cx, placeholder_key);
-        input_for_locale.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-
-        if is_visible(this) {
-            cx.notify();
-        }
-    });
-
-    (search_input, locale_sub)
-}
-
-/// Clears a search input and moves window focus to it.
-pub(super) fn reset_and_focus_search_input(
-    input: &Entity<TextInputView>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    input.update(cx, |input, cx| {
-        input.clear(window, cx);
-        let handle = input.focus_handle(cx);
-        window.focus(&handle, cx);
-    });
-}
-
-/// Resolves display name, logo, and optional accent color for a chat record's provider.
-pub(super) fn resolve_chat_provider_meta(
-    store: &AppState,
-    provider_id: Option<&ProviderId>,
-    provider_kind: ProviderType,
-) -> (String, Option<ProviderLogo>, Option<String>) {
-    let provider = provider_id.and_then(|id| store.provider_by_id(id));
-    let name = provider
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| provider_kind.as_str().to_string());
-
-    let logo = provider
-        .and_then(resolve_provider_config_logo)
-        .or_else(|| resolve_provider_logo(Some(provider_kind), None));
-
-    let accent = provider.and_then(|p| p.accent_color.clone());
-    (name, logo, accent)
-}
-
-/// Renders a 15px provider icon with `IconName::Bot` fallback when no provider logo is resolved.
-pub(super) fn provider_leading_icon(
-    logo: Option<ProviderLogo>,
-    color: Hsla,
-    accent: Option<&str>,
-) -> AnyElement {
-    if logo.is_some() || accent.is_some() {
-        ProviderIcon::new(logo)
-            .size(px(15.0))
-            .color(color)
-            .accent_css(accent)
-            .into_any_element()
-    } else {
-        Icon::new(IconName::Bot)
-            .size(px(15.0))
-            .color(color)
-            .into_any_element()
+    pub(super) fn is_current(&self, seq: u64) -> bool {
+        self.0 == seq
     }
 }
 
-/// Renders a centered muted empty-state placeholder inside a picker modal.
-pub(super) fn picker_empty_state(
-    label: SharedString,
-    height: Pixels,
-    debug_id: Option<&'static str>,
+/// Centered hairline loading card with spinner, title, and optional description.
+pub(super) fn loading_card(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    padding: f32,
     theme: &Theme,
 ) -> AnyElement {
-    let mut el = center_box()
-        .h(height)
-        .text_size(px(13.0))
-        .text_color(theme.fg_muted)
-        .child(label);
+    let mut content = v_stack(8.0)
+        .items_center()
+        .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
+        .child(text_el(13.0, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD));
 
-    if let Some(selector) = debug_id {
-        el = el.debug_selector(move || selector.to_string());
+    if let Some(desc) = description {
+        content = content.child(text_el(11.5, theme.fg_muted, desc));
     }
 
-    el.into_any_element()
+    Card::new()
+        .hairline()
+        .padding(padding)
+        .child(content)
+        .into_any_element()
 }
 
-/// Builds a standard picker `ModalDialog` wired to dismiss dialogs via `ShellOverlayState`.
-///
-/// Passing `None` for `title` builds a headerless command-palette modal with bleed body styling.
-pub(super) fn picker_modal_dialog(
-    id: &'static str,
-    width: Pixels,
-    open: bool,
-    title: impl Into<Option<SharedString>>,
+/// Horizontal row that stretches equal-width flex children to a uniform height.
+pub(super) fn equal_width_row(gap: f32, items: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    let mut row = div().flex().items_stretch().gap(px(gap)).w_full();
+
+    for item in items {
+        row = row.child(div().flex().items_stretch().flex_min_w_0().child(item));
+    }
+
+    row.into_any_element()
+}
+
+/// Two-column horizontal split with custom flex weights and uniform stretched height.
+pub(super) fn weighted_split_row(
+    gap: f32,
+    left: (f32, AnyElement),
+    right: (f32, AnyElement),
+) -> AnyElement {
+    let slot = |(weight, el): (f32, AnyElement)| {
+        div()
+            .flex()
+            .items_stretch()
+            .flex_grow(weight)
+            .flex_basis(px(0.0))
+            .min_w_0()
+            .child(el)
+    };
+
+    div()
+        .flex()
+        .items_stretch()
+        .gap(px(gap))
+        .w_full()
+        .child(slot(left))
+        .child(slot(right))
+        .into_any_element()
+}
+
+/// Standard settings section header with title, optional muted subtitle, and optional trailing slot.
+pub(super) fn section_header_block(
+    title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
+    trailing: Option<AnyElement>,
+    theme: &Theme,
+) -> AnyElement {
+    let title_el = text_el(12.5, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD);
+
+    let left: AnyElement = match subtitle {
+        Some(sub) => v_stack(2.0)
+            .flex_min_w_0()
+            .child(title_el)
+            .child(text_el(11.5, theme.fg_muted, sub))
+            .into_any_element(),
+        None => title_el.into_any_element(),
+    };
+
+    match trailing {
+        Some(right) => h_between_gap(8.0)
+            .w_full()
+            .child(left)
+            .child(right)
+            .into_any_element(),
+        None => left,
+    }
+}
+
+/// Standard settings section stack pairing [`section_header_block`] with a body element.
+pub(super) fn section_block(
+    title: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
     body: impl IntoElement,
-    overlays: Entity<ShellOverlayState>,
-) -> ModalDialog {
-    let mut dialog = ModalDialog::new(id)
-        .width(width)
-        .open(open)
-        .body(body)
-        .on_close(move |_window, cx| {
-            overlays.update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+    theme: &Theme,
+) -> AnyElement {
+    v_stack(8.0)
+        .w_full()
+        .child(section_header_block(title, None, trailing, theme))
+        .child(body)
+        .into_any_element()
+}
+
+/// Appends the shared bottom section (divider, label, and selectable item) to a master-detail rail.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_shared_rail_section(
+    list: Div,
+    id: &'static str,
+    label: SharedString,
+    icon: IconName,
+    selected: bool,
+    trailing: Option<AnyElement>,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let theme = cx.theme();
+
+    let mut row = RailItem::new(id, label)
+        .debug_selector(move || id.to_string())
+        .selected(selected)
+        .muted(!selected)
+        .leading(Icon::new(icon).size(px(15.0)).color(if selected {
+            theme.fg_primary
+        } else {
+            theme.fg_muted
+        }))
+        .on_click(on_click);
+
+    if let Some(trailing) = trailing {
+        row = row.trailing(trailing);
+    }
+
+    list.child(div().my(px(6.0)).child(Divider::horizontal()))
+        .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
+        .child(row)
+}
+
+/// Writes `text` to the system clipboard and pushes a success toast with `toast_title`.
+pub(super) fn copy_to_clipboard_toast(
+    overlays: &Entity<ShellOverlayState>,
+    text: impl Into<String>,
+    toast_title: impl Into<SharedString>,
+    cx: &mut App,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    overlays.toast_ok(toast_title, None, cx);
+}
+
+/// Returns the active workspace ID, falling back to the first configured workspace.
+pub(super) fn default_workspace_id(store: &AppState) -> Option<WorkspaceId> {
+    store
+        .active_workspace_id()
+        .cloned()
+        .or_else(|| store.workspaces().first().map(|ws| ws.id.clone()))
+}
+
+/// Navigates to Provider settings targeting `provider_id` (or the first configured provider).
+pub(super) fn open_provider_settings_or_first(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    provider_id: Option<ProviderId>,
+    cx: &mut App,
+) {
+    let target_id =
+        provider_id.or_else(|| store.read(cx).providers().first().map(|p| p.id.clone()));
+
+    if let Some(pid) = target_id {
+        overlays.update(cx, |overlays, cx| {
+            overlays.open_provider_settings(pid, cx);
+        });
+    }
+}
+
+/// Spawns a periodic timer task that runs `on_tick` until the view is dropped or `on_tick` returns
+/// `false`. Drop the returned `Task` on panel deactivation to stop polling immediately.
+pub(super) fn spawn_active_interval_poll<V: 'static>(
+    interval: Duration,
+    cx: &mut Context<V>,
+    mut on_tick: impl FnMut(&mut V, &mut Context<V>) -> bool + 'static,
+) -> Task<()> {
+    cx.spawn(async move |weak, cx| {
+        loop {
+            cx.background_executor().timer(interval).await;
+
+            let keep_going = weak
+                .update(cx, |this, cx| on_tick(this, cx))
+                .unwrap_or(false);
+
+            if !keep_going {
+                break;
+            }
+        }
+    })
+}
+
+/// Selects an already-open chat or reopens a historical chat, dismissing modal dialogs afterward.
+pub(super) fn open_or_reopen_chat_and_dismiss<V: 'static>(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    chat_id: &ChatId,
+    is_open: bool,
+    error_title_key: &'static str,
+    cx: &mut Context<V>,
+) {
+    if is_open {
+        store.update(cx, |store, cx| {
+            store.select_chat(chat_id, cx);
+        });
+        overlays.update(cx, |overlays, cx| {
+            overlays.dismiss_dialogs(cx);
         });
 
-    if let Some(title) = title.into() {
-        dialog = dialog.title(title);
-        if let Some(sub) = subtitle {
-            dialog = dialog.subtitle(sub);
-        }
-    } else {
-        dialog = dialog.show_close_button(false).bleed_body();
+        return;
     }
 
-    dialog
-}
-
-/// Resolves the display name of `workspace_id` from `AppState`, if present.
-pub(super) fn resolve_workspace_name(
-    store: &AppState,
-    workspace_id: Option<&WorkspaceId>,
-) -> Option<String> {
-    let ws_id = workspace_id?;
-    store
-        .workspaces()
-        .iter()
-        .find(|ws| &ws.id == ws_id)
-        .map(|ws| ws.name.clone())
-}
-
-/// Generation-guarded loader for `list_workspace_chat_history` shared across workspace history
-/// and `/resume` picker modals.
-#[derive(Default)]
-pub(super) struct WorkspaceHistoryLoader {
-    generation: u64,
-    task: Option<Task<()>>,
-}
-
-impl WorkspaceHistoryLoader {
-    pub(super) fn cancel(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.task = None;
-    }
-
-    pub(super) fn reload<V: 'static>(
-        &mut self,
-        store: &Entity<AppState>,
-        workspace_id: WorkspaceId,
-        cx: &mut Context<V>,
-        mut on_loaded: impl FnMut(&mut V, u64, WorkspaceId, Vec<ChatRecord>, &mut Context<V>) + 'static,
-    ) {
-        self.generation = self.generation.wrapping_add(1);
-        let expected_gen = self.generation;
-        let bridge = store.read(cx).runtime().clone();
-
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let records = bridge
-                .list_workspace_chat_history(&workspace_id)
-                .await
-                .unwrap_or_default();
-
-            let _ = this.update(cx, |this, cx| {
-                on_loaded(this, expected_gen, workspace_id, records, cx);
-            });
-        }));
-    }
-
-    pub(super) fn accept(&mut self, expected_generation: u64) -> bool {
-        if self.generation != expected_generation {
-            return false;
-        }
-        self.task = None;
-        true
-    }
+    reopen_chat_and_dismiss(store, overlays, chat_id, None, None, error_title_key, cx);
 }
 
 /// Reopens a historical chat (optionally replacing an empty source tab), dismisses active modal

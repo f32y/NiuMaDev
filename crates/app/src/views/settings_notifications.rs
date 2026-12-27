@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div, px,
+    ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_platform::timezone::resolve_local_timezone;
@@ -15,15 +15,18 @@ use nmd_protocol::remote::{
 };
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
+#[cfg(test)]
+use nmd_ui::TextInputView;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Selectable, SettingRow, StyledExt, TextInputEvent, TextInputView,
-    UiSize, UiTone, h_stack, h_wrap, text_el,
+    ActiveTheme, Badge, Button, Selectable, SettingRow, StyledExt, TextInputEvent, UiSize, UiTone,
+    h_stack, h_wrap, text_el,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    PrefsBinder, ValidatedInputSlot, observe_settings_section, settings_group,
+    PrefsBinder, ValidatedInputSlot, observe_settings_section, settings_group, small_text_input,
+    steppable_input_box,
 };
 use crate::app_state::AppState;
 
@@ -142,13 +145,11 @@ impl NotificationsSettingsPanel {
         let time_slots = QuietTimeSlot::ALL.map(|slot| {
             let initial = slot.read_minute(initial_quiet_hours);
 
-            let input = cx.new(|cx| {
-                TextInputView::new(cx)
-                    .rounded_rect()
-                    .height(UiSize::Sm.height())
-                    .placeholder(format_time_of_day(slot.default_minute()))
-                    .value(format_time_of_day(initial))
-            });
+            let input = small_text_input(
+                format_time_of_day(slot.default_minute()),
+                format_time_of_day(initial),
+                cx,
+            );
 
             ValidatedInputSlot::new(input, initial)
         });
@@ -319,18 +320,14 @@ impl NotificationsSettingsPanel {
 
     fn revert_time_input(&mut self, slot: QuietTimeSlot, cx: &mut Context<Self>) {
         let current = slot.read_minute(self.quiet_hours(cx));
-        let state = &mut self.time_slots[slot.index()];
-        state.invalid = true;
-        state.sync_from_saved(current, format_time_of_day, cx);
+        self.time_slots[slot.index()].reset_to_saved(current, format_time_of_day, cx);
     }
 
     fn step_time_slot(&mut self, slot: QuietTimeSlot, delta_minutes: i32, cx: &mut Context<Self>) {
         let current = slot.read_minute(self.quiet_hours(cx));
         let next =
             ((i32::from(current) + delta_minutes).rem_euclid(i32::from(MINUTES_PER_DAY))) as u16;
-        let state = &mut self.time_slots[slot.index()];
-        state.invalid = true;
-        state.sync_from_saved(next, format_time_of_day, cx);
+        self.time_slots[slot.index()].reset_to_saved(next, format_time_of_day, cx);
         self.patch_quiet_hours(slot.patch_minute(next), cx);
     }
 
@@ -341,29 +338,17 @@ impl NotificationsSettingsPanel {
     }
 
     fn render_time_input_box(&self, slot: QuietTimeSlot, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(move || slot.debug_id().to_string())
-            .w(px(76.0))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
-                let step = if event.keystroke.modifiers.shift {
-                    15
-                } else {
-                    1
-                };
+        let panel = cx.entity().clone();
 
-                match event.keystroke.key.as_str() {
-                    "up" => {
-                        cx.stop_propagation();
-                        this.step_time_slot(slot, step, cx);
-                    }
-                    "down" => {
-                        cx.stop_propagation();
-                        this.step_time_slot(slot, -step, cx);
-                    }
-                    _ => {}
-                }
-            }))
-            .child(self.time_slots[slot.index()].input.clone())
+        steppable_input_box(
+            slot.debug_id(),
+            px(76.0),
+            self.time_slots[slot.index()].input.clone(),
+            move |dir, shift, _window, cx| {
+                let delta = dir * if shift { 15 } else { 1 };
+                panel.update(cx, |this, cx| this.step_time_slot(slot, delta, cx));
+            },
+        )
     }
 
     #[cfg(test)]

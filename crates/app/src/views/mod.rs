@@ -17,6 +17,7 @@ mod confirm_overlays;
 mod feed_view;
 mod onboarding_dialog;
 mod overlay_host_view;
+mod picker_helpers;
 mod quick_search_dialog;
 mod quota_helpers;
 mod right_sidebar;

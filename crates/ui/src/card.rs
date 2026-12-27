@@ -369,6 +369,7 @@ pub struct Banner {
     icon: Option<IconName>,
     title: Option<SharedString>,
     message: SharedString,
+    action: Option<AnyElement>,
     compact: bool,
     flat: bool,
 }
@@ -385,6 +386,7 @@ impl Banner {
             icon: None,
             title: None,
             message,
+            action: None,
             compact: false,
             flat: false,
         }
@@ -402,6 +404,11 @@ impl Banner {
     #[inline(never)]
     fn title_inner(mut self, title: SharedString) -> Self {
         self.title = Some(title);
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
         self
     }
 
@@ -445,11 +452,13 @@ impl RenderOnce for Banner {
             );
         }
 
-        text_col = text_col.child(text_el(
-            if self.compact { 11.5 } else { 12.0 },
-            theme.fg_primary,
-            self.message,
-        ));
+        if !self.message.is_empty() {
+            text_col = text_col.child(text_el(
+                if self.compact { 11.5 } else { 12.0 },
+                theme.fg_primary,
+                self.message,
+            ));
+        }
 
         let (pad_x, pad_y, gap, icon_sz) = if self.compact {
             (10.0, 6.0, 8.0, 13.5)
@@ -468,13 +477,19 @@ impl RenderOnce for Banner {
                 .border_color(fg.opacity(0.22));
         }
 
-        banner
+        banner = banner
             .child(
                 div()
                     .flex_shrink_0()
                     .child(Icon::new(icon).size(px(icon_sz)).color(fg)),
             )
-            .child(text_col)
+            .child(text_col);
+
+        if let Some(action) = self.action {
+            banner = banner.child(div().flex_shrink_0().child(action));
+        }
+
+        banner
     }
 }
 
@@ -582,6 +597,7 @@ pub struct EmptyState {
     icon: IconName,
     title: SharedString,
     description: Option<SharedString>,
+    action: Option<AnyElement>,
 }
 
 impl EmptyState {
@@ -590,11 +606,17 @@ impl EmptyState {
             icon,
             title: title.into(),
             description: None,
+            action: None,
         }
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
         self
     }
 }
@@ -619,6 +641,10 @@ impl RenderOnce for EmptyState {
 
         if let Some(description) = self.description {
             column = column.child(text_el(12.0, theme.fg_muted, description));
+        }
+
+        if let Some(action) = self.action {
+            column = column.child(div().pt(px(4.0)).child(action));
         }
 
         column

@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Window, div, px,
 };
 use nmd_base::FieldPatch;
 use nmd_i18n::{ActiveLocale, tr};
@@ -25,7 +25,7 @@ use super::super::ShellOverlayState;
 use super::super::settings_dialog::SettingsSection;
 use super::super::settings_helpers::{
     PrefsBinder, SETTINGS_SELECT_PRIORITY, ValidatedInputSlot, observe_settings_section,
-    settings_group,
+    settings_group, steppable_input_box,
 };
 use crate::app_state::AppState;
 
@@ -390,15 +390,20 @@ impl TypographySection {
 
     fn revert_font_size_input(&mut self, slot: FontSizeSlot, cx: &mut Context<Self>) {
         let current = slot.read_pref(self.store.read(cx));
-        let state = &mut self.font_sizes[slot.index()];
-        state.invalid = true;
-        state.sync_from_saved(current, |size| format_font_size(slot, size), cx);
+        self.font_sizes[slot.index()].reset_to_saved(
+            current,
+            |size| format_font_size(slot, size),
+            cx,
+        );
     }
 
     fn set_font_size_value(&mut self, slot: FontSizeSlot, target: f32, cx: &mut Context<Self>) {
-        let state = &mut self.font_sizes[slot.index()];
-        state.invalid = true;
-        state.sync_from_saved(target, |size| format_font_size(slot, size), cx);
+        self.font_sizes[slot.index()].reset_to_saved(
+            target,
+            |size| format_font_size(slot, size),
+            cx,
+        );
+
         self.store
             .update(cx, |store, cx| slot.write_pref(store, target, cx));
     }
@@ -418,26 +423,18 @@ impl TypographySection {
     ) -> ValueStepper {
         let (min, max, _, default) = slot.bounds();
         let (stepper_id, debug_id) = slot.ids();
+        let section = cx.entity().clone();
 
         ValueStepper::custom(
             stepper_id,
-            div()
-                .debug_selector(move || debug_id.to_string())
-                .w(px(80.0))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "up" => {
-                            cx.stop_propagation();
-                            this.step_font_size(slot, 1, cx);
-                        }
-                        "down" => {
-                            cx.stop_propagation();
-                            this.step_font_size(slot, -1, cx);
-                        }
-                        _ => {}
-                    }
-                }))
-                .child(self.font_sizes[slot.index()].input.clone()),
+            steppable_input_box(
+                debug_id,
+                px(80.0),
+                self.font_sizes[slot.index()].input.clone(),
+                move |dir, _shift, _window, cx| {
+                    section.update(cx, |this, cx| this.step_font_size(slot, dir, cx));
+                },
+            ),
         )
         .decrement_disabled(value <= min + f32::EPSILON)
         .increment_disabled(value >= max - f32::EPSILON)

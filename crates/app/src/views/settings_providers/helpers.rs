@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AsyncApp, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
 use nmd_chat::harness::HarnessRegistry;
@@ -24,14 +24,14 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     Banner, Button, Disableable, Icon, IconName, OVERLAY_PRIORITY_SUBMODAL_SELECT, PathInputField,
-    Select, SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
-    h_between_gap, text_el, v_stack,
+    SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
 };
 
-use super::PROVIDERS_SELECT_PRIORITY;
 use super::models_section::ResolvedModelRow;
 use crate::views::ShellOverlayState;
-use crate::views::settings_helpers::rounded_text_input;
+use crate::views::settings_helpers::{
+    SETTINGS_SELECT_PRIORITY, masked_text_input, rounded_text_input, value_select,
+};
 
 type DirBrowseHandler = Box<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 
@@ -102,13 +102,7 @@ impl ProviderRuntimeInputs {
                 provider.map_or("", |cfg| cfg.options.custom_api_endpoint()),
                 cx,
             ),
-            api_key: cx.new(|cx| {
-                TextInputView::new(cx)
-                    .rounded_rect()
-                    .placeholder(key_ph)
-                    .value(key_val)
-                    .masked(true)
-            }),
+            api_key: masked_text_input(key_ph, key_val, cx),
             args: rounded_text_input(tr!(cx, "providers_page.args_placeholder"), args_val, cx),
         }
     }
@@ -196,7 +190,7 @@ pub(super) fn build_provider_runtime_fields(
             Some("provider-api-protocol"),
             SelectAlign::Right,
             px(184.0),
-            PROVIDERS_SELECT_PRIORITY,
+            SETTINGS_SELECT_PRIORITY,
         ),
         RuntimeFieldsMode::Wizard => (
             "wizard-browse-dir",
@@ -269,15 +263,15 @@ pub(super) fn build_provider_runtime_fields(
         build_api_protocol_select_options(spec.harnesses, spec.options, cx);
     let on_select = spec.on_select_protocol;
 
-    let protocol_select = Select::for_value(
+    let protocol_select = value_select(
         proto_id,
         protocol_values,
         protocol_options,
         &spec.protocol_value,
+        proto_w,
         move |chosen, window, cx| on_select(chosen, window, cx),
     )
     .align(proto_align)
-    .min_width(proto_w)
     .priority(proto_prio);
 
     fields.push(field(
@@ -325,30 +319,6 @@ pub(super) fn verify_action_button(
     .icon(IconName::Play)
     .disabled(verifying)
     .on_click(on_click)
-}
-
-pub(super) fn section_block(
-    title: SharedString,
-    header_actions: Option<AnyElement>,
-    body: impl IntoElement,
-    theme: &Theme,
-) -> AnyElement {
-    let title_el = text_el(12.5, theme.fg_primary, title).font_weight(FontWeight::SEMIBOLD);
-
-    let header: AnyElement = match header_actions {
-        Some(actions) => h_between_gap(8.0)
-            .w_full()
-            .child(title_el)
-            .child(actions)
-            .into_any_element(),
-        None => title_el.into_any_element(),
-    };
-
-    v_stack(8.0)
-        .w_full()
-        .child(header)
-        .child(body)
-        .into_any_element()
 }
 
 pub(super) fn note_box(

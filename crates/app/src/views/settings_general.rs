@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Entity, IntoElement, Render, Subscription, Window, px};
 #[cfg(windows)]
-use gpui::{InteractiveElement, ParentElement, SharedString, div};
+use gpui::SharedString;
+use gpui::{Context, Entity, IntoElement, Render, Subscription, Window, px};
 use nmd_i18n::tr;
 #[cfg(windows)]
 use nmd_platform::shell_integration::{
@@ -15,18 +15,16 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_ui::SelectOption;
 #[cfg(windows)]
-use nmd_ui::{Disableable, SettingRow, ToggleSwitch};
-#[cfg(windows)]
 use tracing::warn;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
-#[cfg(windows)]
-use super::settings_helpers::OverlayToastExt;
 use super::settings_helpers::{
     AUTO_PRE_TRUST_PREF, MONITOR_EXTERNAL_SESSIONS_PREF, PrefsBinder, observe_settings_section,
     send_shortcut_row, settings_group,
 };
+#[cfg(windows)]
+use super::settings_helpers::{OverlayToastExt, RowOpts, SeqGuard, toggle_setting_row};
 #[cfg(windows)]
 use crate::app_identity::APP_SHELL_INTEGRATION_SPEC;
 use crate::app_state::AppState;
@@ -40,7 +38,7 @@ pub(crate) struct GeneralSettingsPanel {
     #[cfg(windows)]
     windows_context_menu_busy: bool,
     #[cfg(windows)]
-    windows_context_menu_seq: u64,
+    windows_context_menu_seq: SeqGuard,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -67,7 +65,7 @@ impl GeneralSettingsPanel {
             #[cfg(windows)]
             windows_context_menu_busy: false,
             #[cfg(windows)]
-            windows_context_menu_seq: 0,
+            windows_context_menu_seq: SeqGuard::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -83,8 +81,7 @@ impl GeneralSettingsPanel {
             return;
         }
 
-        self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
-        let seq = self.windows_context_menu_seq;
+        let seq = self.windows_context_menu_seq.next();
 
         cx.spawn(async move |this, cx| {
             let registered = cx
@@ -93,7 +90,7 @@ impl GeneralSettingsPanel {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.windows_context_menu_seq != seq {
+                if !this.windows_context_menu_seq.is_current(seq) {
                     return;
                 }
                 if this.windows_context_menu_enabled != registered {
@@ -112,8 +109,7 @@ impl GeneralSettingsPanel {
         }
 
         self.windows_context_menu_busy = true;
-        self.windows_context_menu_seq = self.windows_context_menu_seq.wrapping_add(1);
-        let seq = self.windows_context_menu_seq;
+        let seq = self.windows_context_menu_seq.next();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -132,7 +128,7 @@ impl GeneralSettingsPanel {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.windows_context_menu_seq != seq {
+                if !this.windows_context_menu_seq.is_current(seq) {
                     return;
                 }
 
@@ -210,26 +206,20 @@ impl Render for GeneralSettingsPanel {
         };
 
         #[cfg(windows)]
-        let group = group.row(
-            SettingRow::new(tr!(cx, "settings.windows_context_menu"))
-                .description(tr!(cx, "settings.windows_context_menu_desc"))
-                .control(
-                    div()
-                        .debug_selector(|| "settings-windows-context-menu".to_string())
-                        .child(
-                            ToggleSwitch::new(
-                                "settings-windows-context-menu",
-                                self.windows_context_menu_enabled,
-                            )
-                            .disabled(self.windows_context_menu_busy)
-                            .on_toggle(cx.listener(
-                                |this, &checked: &bool, _window, cx| {
-                                    this.toggle_windows_context_menu(checked, cx);
-                                },
-                            )),
-                        ),
-                ),
-        );
+        let group = group.row(toggle_setting_row(
+            "settings-windows-context-menu",
+            tr!(cx, "settings.windows_context_menu"),
+            self.windows_context_menu_enabled,
+            RowOpts {
+                description: Some(tr!(cx, "settings.windows_context_menu_desc")),
+                debug_selector: Some("settings-windows-context-menu"),
+                disabled: self.windows_context_menu_busy,
+                ..RowOpts::default()
+            },
+            cx.listener(|this, &checked: &bool, _window, cx| {
+                this.toggle_windows_context_menu(checked, cx);
+            }),
+        ));
 
         group
     }

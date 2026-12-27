@@ -10,16 +10,16 @@ use gpui::{
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SettingGroup,
-    StyledExt, TextInputEvent, TextInputView, UiSize, UiTone, h_between_gap, h_stack, text_el,
-    v_stack,
+    ActiveTheme, Badge, Banner, Button, Disableable, EmptyState, IconButton, IconName, Kbd,
+    SettingGroup, StyledExt, TextInputEvent, TextInputView, UiSize, UiTone, h_between_gap, h_stack,
+    text_el, v_stack,
 };
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    IndexedFilterCache, PrefsBinder, enum_segmented_control, new_search_input_with_locale,
-    observe_settings_section, send_shortcut_row, tokens_match_any,
+    IndexedFilterCache, PrefsBinder, enum_segmented_control, observe_section_revisions_with_locale,
+    search_text_input, send_shortcut_row, tokens_match_any,
 };
 use crate::app_state::AppState;
 use crate::shortcuts::{
@@ -112,8 +112,7 @@ impl ShortcutsSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (search_input, locale_placeholder_sub) =
-            new_search_input_with_locale("shortcuts.search_placeholder", |_| false, cx);
+        let search_input = search_text_input(tr!(cx, "shortcuts.search_placeholder"), cx);
 
         let search_sub = cx.subscribe(&search_input, |_this, _input, event, cx| {
             if matches!(event, TextInputEvent::Changed(_)) {
@@ -121,12 +120,18 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        let mut subscriptions = observe_settings_section(
+        let mut subscriptions = observe_section_revisions_with_locale(
             &store,
             &overlays,
             SettingsSection::Shortcuts,
+            AppState::settings_revision,
             cx,
             |_, _, _| {},
+            |this, cx| {
+                let placeholder = tr!(cx, "shortcuts.search_placeholder");
+                this.search_input
+                    .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+            },
         );
 
         // Intercept keystrokes before GPUI's keymap runs so recording an already-bound global
@@ -151,12 +156,7 @@ impl ShortcutsSettingsPanel {
             }
         });
 
-        subscriptions.extend([
-            search_sub,
-            locale_placeholder_sub,
-            keystroke_sub,
-            release_sub,
-        ]);
+        subscriptions.extend([search_sub, keystroke_sub, release_sub]);
 
         Self {
             store,
@@ -462,17 +462,9 @@ impl Render for ShortcutsSettingsPanel {
 
         if self.recording_action.is_some() {
             root = root.child(
-                h_stack(8.0)
-                    .pad_xy(12.0, 8.0)
-                    .surface(10.0, theme.accent_border, theme.accent_soft)
-                    .text_size(px(12.5))
-                    .text_color(theme.accent_fg)
-                    .child(
-                        Icon::new(IconName::Keyboard)
-                            .size(px(14.0))
-                            .color(theme.accent),
-                    )
-                    .child(tr!(cx, "shortcuts.recording_hint")),
+                Banner::new(UiTone::Accent, tr!(cx, "shortcuts.recording_hint"))
+                    .icon(IconName::Keyboard)
+                    .compact(),
             );
         }
 
@@ -617,16 +609,10 @@ impl Render for ShortcutsSettingsPanel {
         }
 
         if !any_visible {
-            root = root.child(
-                div()
-                    .py(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "shortcuts.empty_filter")),
-            );
+            root = root.child(EmptyState::new(
+                IconName::Keyboard,
+                tr!(cx, "shortcuts.empty_filter"),
+            ));
         }
 
         root

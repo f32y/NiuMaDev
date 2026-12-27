@@ -12,14 +12,14 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    OVERLAY_PRIORITY_SUBMODAL_SELECT, Select, SelectAlign, SelectOption, StyledExt, TextInputEvent,
+    OVERLAY_PRIORITY_SUBMODAL_SELECT, SelectAlign, SelectOption, StyledExt, TextInputEvent,
     TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use super::helpers::{extract_discovered_thought_levels, note_box, replace_slug_in_vec};
 use super::models_section::ResolvedModelRow;
 use super::{ProvidersSettingsPanel, ProvidersSubmodal};
-use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input};
+use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input, value_select};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelThoughtPolicyMode {
@@ -693,11 +693,12 @@ impl ProvidersSettingsPanel {
 
             body = body.child(FormField::new(
                 tr!(cx, "providers_page.model_default_effort_label"),
-                Select::for_value(
+                value_select(
                     "edit-model-default-effort",
                     default_values,
                     default_options,
                     &dialog.default_level,
+                    px(220.0),
                     cx.listener(|this, next: &Option<String>, _window, cx| {
                         if let Some(ProvidersSubmodal::EditModel(dialog)) = &mut this.submodal
                             && dialog.default_level != *next
@@ -708,7 +709,6 @@ impl ProvidersSettingsPanel {
                     }),
                 )
                 .align(SelectAlign::Left)
-                .min_width(px(220.0))
                 .priority(OVERLAY_PRIORITY_SUBMODAL_SELECT),
             ));
         }

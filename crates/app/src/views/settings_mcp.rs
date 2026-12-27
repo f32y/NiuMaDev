@@ -23,8 +23,8 @@ use nmd_storage::mcp::{
     McpServerTransport, McpSharedIdleShutdown, McpTransportConfig, normalize_mcp_server_key,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, FilterChipBar, FilterChipItem, Icon, IconButton,
-    IconName, SelectOption, SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView,
+    ActiveTheme, Badge, Button, Disableable, EmptyState, FilterChipBar, FilterChipItem, Icon,
+    IconButton, IconName, SelectOption, SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView,
     TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap,
     text_el, tooltip_text, v_stack,
 };
@@ -32,9 +32,9 @@ use nmd_ui::{
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    IndexedFilterCache, OverlayToastExt, PrefsBinder, enum_segmented_control, inline_drawer_footer,
-    observe_settings_section, rounded_text_input, settings_group, spawn_section_watch,
-    toggle_setting_row, value_select,
+    IndexedFilterCache, OverlayToastExt, PrefsBinder, RowOpts, SeqGuard, enum_segmented_control,
+    inline_drawer_footer, observe_settings_section, rounded_text_input, settings_group,
+    settings_textarea, spawn_section_watch, toggle_setting_row, value_select,
 };
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
 use crate::app_state::AppState;
@@ -86,7 +86,7 @@ pub(crate) struct McpSettingsPanel {
     import_strategy: McpImportConflictStrategy,
     import_json_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
-    import_parse_seq: u64,
+    import_parse_seq: SeqGuard,
     discovered: Vec<DiscoveredExternalMcp>,
     always_allowed: Arc<[McpServerApproval]>,
     shared_statuses: Arc<[SharedMcpStatus]>,
@@ -107,26 +107,15 @@ impl McpSettingsPanel {
             rounded_text_input("-y @modelcontextprotocol/server-filesystem /path", "", cx);
         let editor_url_input = rounded_text_input("http://localhost:3000/mcp", "", cx);
 
-        let editor_kv_input = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(3)
-                .max_lines(6)
-                .placeholder("KEY=value")
-        });
+        let editor_kv_input = settings_textarea(3, 6, "KEY=value", cx);
+        let editor_launch_env_input = settings_textarea(2, 5, "KEY=value", cx);
 
-        let editor_launch_env_input = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(2)
-                .max_lines(5)
-                .placeholder("KEY=value")
-        });
-
-        let import_json_input = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(5)
-                .max_lines(10)
-                .placeholder(r#"{ "mcpServers": { "name": { "command": "npx", "args": [] } } }"#)
-        });
+        let import_json_input = settings_textarea(
+            5,
+            10,
+            r#"{ "mcpServers": { "name": { "command": "npx", "args": [] } } }"#,
+            cx,
+        );
 
         let mut subscriptions: Vec<Subscription> = [
             &editor_name_input,
@@ -217,7 +206,7 @@ impl McpSettingsPanel {
             import_strategy: McpImportConflictStrategy::Overwrite,
             import_json_input,
             import_error: None,
-            import_parse_seq: 0,
+            import_parse_seq: SeqGuard::default(),
             discovered: Vec::new(),
             always_allowed,
             shared_statuses,
@@ -287,7 +276,14 @@ impl McpSettingsPanel {
         bridge.discover_external_mcp(active_ws, cx, move |discovered, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.discovered = discovered;
-                cx.notify();
+
+                if this
+                    .overlays
+                    .read(cx)
+                    .is_settings_section_active(SettingsSection::Mcp)
+                {
+                    cx.notify();
+                }
             });
         });
     }
@@ -515,7 +511,14 @@ impl McpSettingsPanel {
             let _ = weak.update(cx, |this, cx| {
                 this.verify_states
                     .insert(server_id, McpVerifyState::Done(outcome));
-                cx.notify();
+
+                if this
+                    .overlays
+                    .read(cx)
+                    .is_settings_section_active(SettingsSection::Mcp)
+                {
+                    cx.notify();
+                }
             });
         });
 
@@ -665,8 +668,7 @@ impl McpSettingsPanel {
             None => (McpServerScope::Global, None),
         };
 
-        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-        let seq = self.import_parse_seq;
+        let seq = self.import_parse_seq.next();
         let now = now_ms();
 
         cx.spawn(async move |this, cx| {
@@ -677,7 +679,7 @@ impl McpSettingsPanel {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.import_parse_seq != seq {
+                if !this.import_parse_seq.is_current(seq) {
                     return;
                 }
 
@@ -809,9 +811,11 @@ impl McpSettingsPanel {
                     .row(toggle_setting_row(
                         "mcp-editor-share-http",
                         tr!(cx, "mcp.field_share_via_http"),
-                        Some(tr!(cx, "mcp.field_share_via_http_desc")),
                         self.editor_share_via_http,
-                        None,
+                        RowOpts {
+                            description: Some(tr!(cx, "mcp.field_share_via_http_desc")),
+                            ..RowOpts::default()
+                        },
                         cx.listener(|this, &checked: &bool, _window, cx| {
                             if this.editor_share_via_http != checked {
                                 this.editor_share_via_http = checked;
@@ -836,9 +840,11 @@ impl McpSettingsPanel {
                     .row(toggle_setting_row(
                         "mcp-editor-managed-launch",
                         tr!(cx, "mcp.field_managed_launch"),
-                        Some(tr!(cx, "mcp.field_managed_launch_desc")),
                         self.editor_managed_launch,
-                        None,
+                        RowOpts {
+                            description: Some(tr!(cx, "mcp.field_managed_launch_desc")),
+                            ..RowOpts::default()
+                        },
                         cx.listener(|this, &checked: &bool, _window, cx| {
                             if this.editor_managed_launch != checked {
                                 this.editor_managed_launch = checked;
@@ -1330,21 +1336,9 @@ impl Render for McpSettingsPanel {
         }
 
         if filtered_indices.is_empty() {
-            col = col.child(
-                v_stack(6.0)
-                    .py(px(28.0))
-                    .items_center()
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_muted)
-                    .child(
-                        Icon::new(IconName::Wrench)
-                            .size(px(20.0))
-                            .color(theme.fg_muted),
-                    )
-                    .child(tr!(cx, "mcp.empty")),
-            );
-
-            return col.child(approvals_section);
+            return col
+                .child(EmptyState::new(IconName::Wrench, tr!(cx, "mcp.empty")))
+                .child(approvals_section);
         }
 
         let mut list_group = SettingGroup::new();

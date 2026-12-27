@@ -17,13 +17,13 @@ use nmd_ui::{
 };
 
 use super::super::settings_helpers::{
-    eq_trimmed_ascii_lower, tokenize_search_query, tokens_match_any,
+    SETTINGS_SELECT_PRIORITY, eq_trimmed_ascii_lower, section_block, tokenize_search_query,
+    tokens_match_any,
 };
 use super::helpers::{
-    collect_provider_effort_choices, compact_row_icon_button, note_box, section_block,
-    toggle_in_vec,
+    collect_provider_effort_choices, compact_row_icon_button, note_box, toggle_in_vec,
 };
-use super::{PROVIDERS_SELECT_PRIORITY, ProviderDraft, ProvidersSettingsPanel};
+use super::{ProviderDraft, ProvidersSettingsPanel};
 use crate::app_state::ProviderModelNotice;
 
 pub(super) type ResolvedModelRow = CuratedProviderModel;
@@ -324,7 +324,7 @@ impl ProvidersSettingsPanel {
         )
         .align(SelectAlign::Left)
         .min_width(px(200.0))
-        .priority(PROVIDERS_SELECT_PRIORITY)
+        .priority(SETTINGS_SELECT_PRIORITY)
         .on_select(cx.listener(|this, &index: &usize, _window, cx| {
             if let Some(chosen) = this
                 .models_cache
@@ -343,7 +343,7 @@ impl ProvidersSettingsPanel {
         )
         .align(SelectAlign::Right)
         .min_width(px(164.0))
-        .priority(PROVIDERS_SELECT_PRIORITY)
+        .priority(SETTINGS_SELECT_PRIORITY)
         .on_select(cx.listener(|this, &index: &usize, _window, cx| {
             if let Some(chosen) = this
                 .models_cache

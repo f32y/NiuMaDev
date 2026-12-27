@@ -12,7 +12,7 @@ use nmd_i18n::tr;
 use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
     RailSectionLabel, SelectOption, SettingGroup, SettingRow, StyledExt, TextInputEvent,
     TextInputView, UiSize, UiTone, dismiss_active_select, h_between_gap, h_stack, text_el,
     tooltip_text, trunc_text, v_stack,
@@ -22,8 +22,9 @@ use super::ShellOverlayState;
 use super::app_actions::AppActions;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, enum_segmented_control,
-    observe_settings_section, pick_single_path, rounded_text_input, value_select,
+    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, append_shared_rail_section,
+    default_workspace_id, enum_segmented_control, observe_settings_section, pick_single_path,
+    rounded_text_input, value_select,
 };
 use crate::app_state::AppState;
 
@@ -43,13 +44,6 @@ pub(crate) struct WorkspacesSettingsPanel {
     renaming: bool,
     rename_input: Entity<TextInputView>,
     _subscriptions: Vec<Subscription>,
-}
-
-fn default_workspace_id(store: &AppState) -> Option<WorkspaceId> {
-    store
-        .active_workspace_id()
-        .cloned()
-        .or_else(|| store.workspaces().first().map(|ws| ws.id.clone()))
 }
 
 impl WorkspacesSettingsPanel {
@@ -374,30 +368,19 @@ impl WorkspacesSettingsPanel {
 
         let global_selected = self.selection == WorkspaceRailSelection::GlobalDefaults;
 
-        let global_row = RailItem::new(
+        append_shared_rail_section(
+            list,
             "workspace-rail-global",
             tr!(cx, "settings.workspace_global_defaults"),
+            IconName::Shield,
+            global_selected,
+            None,
+            cx,
+            cx.listener(|this, _event, _window, cx| {
+                this.select_global_defaults(cx);
+            }),
         )
-        .debug_selector(|| "workspace-rail-global".to_string())
-        .selected(global_selected)
-        .muted(!global_selected)
-        .leading(
-            Icon::new(IconName::Shield)
-                .size(px(15.0))
-                .color(if global_selected {
-                    theme.fg_primary
-                } else {
-                    theme.fg_muted
-                }),
-        )
-        .on_click(cx.listener(|this, _event, _window, cx| {
-            this.select_global_defaults(cx);
-        }));
-
-        list.child(div().my(px(6.0)).child(Divider::horizontal()))
-            .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
-            .child(global_row)
-            .into_any_element()
+        .into_any_element()
     }
 
     fn render_workspace_detail(&self, ws: WorkspaceConfig, cx: &Context<Self>) -> AnyElement {

@@ -4,9 +4,8 @@ use std::fs;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_base::FieldPatch;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
@@ -26,22 +25,21 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, InlineImportDrawer, OVERLAY_PRIORITY_DIALOG_SELECT, SelectAlign,
-    SelectOption, SettingRow, StyledExt, TextAreaView, TextInputView, Theme, UiSize, UiTone,
-    dismiss_active_select, h_between, h_stack, h_wrap, parse_css_color, text_el, v_stack,
+    IconButton, IconName, InlineImportDrawer, SelectAlign, SelectOption, SettingRow, StyledExt,
+    TextAreaView, TextInputView, Theme, UiSize, UiTone, dismiss_active_select, h_between, h_stack,
+    h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
 
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, PrefsBinder, SelectOpenChangeHandler, StepperSpec, enum_segmented_control,
-    observe_section_revisions, patch_terminal_prefs, pick_single_path, rounded_text_input,
-    settings_group,
+    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, SeqGuard,
+    StepperSpec, copy_to_clipboard_toast, enum_segmented_control, observe_section_revisions,
+    patch_terminal_prefs, pick_single_path, rounded_text_input, settings_group, settings_textarea,
+    small_text_input,
 };
 use crate::app_state::AppState;
-
-const TERMINAL_APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG_SELECT;
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
     min: TERMINAL_FONT_SIZE_MIN,
@@ -182,15 +180,7 @@ impl SchemeEditorState {
         let mut color_inputs = Vec::with_capacity(20);
 
         for &field in all_fields {
-            let initial_hex = field.read_from(base).to_string();
-
-            let input = cx.new(|cx| {
-                TextInputView::new(cx)
-                    .rounded_rect()
-                    .height(UiSize::Sm.height())
-                    .placeholder("#000000")
-                    .value(initial_hex)
-            });
+            let input = small_text_input("#000000", field.read_from(base), cx);
             color_inputs.push((field, input));
         }
 
@@ -310,7 +300,7 @@ pub(crate) struct TerminalAppearanceSection {
     import_open: bool,
     import_input: Entity<TextAreaView>,
     import_error: Option<SharedString>,
-    import_parse_seq: u64,
+    import_parse_seq: SeqGuard,
     editor: Option<SchemeEditorState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -340,15 +330,11 @@ impl TerminalAppearanceSection {
             .align(SelectAlign::Right)
             .min_width(px(176.0))
             .menu_width(px(284.0))
-            .priority(TERMINAL_APPEARANCE_SELECT_PRIORITY)
+            .priority(SETTINGS_SELECT_PRIORITY)
         });
 
-        let import_input = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(5)
-                .max_lines(10)
-                .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
-        });
+        let import_input =
+            settings_textarea(5, 10, tr!(cx, "terminal_appearance.import_placeholder"), cx);
 
         let mut subscriptions = observe_section_revisions(
             &store,
@@ -392,7 +378,7 @@ impl TerminalAppearanceSection {
             import_open: false,
             import_input,
             import_error: None,
-            import_parse_seq: 0,
+            import_parse_seq: SeqGuard::default(),
             editor: None,
             _subscriptions: subscriptions,
         }
@@ -577,14 +563,13 @@ impl TerminalAppearanceSection {
 
     fn export_scheme_to_clipboard(&self, scheme: &TerminalColorScheme, cx: &mut Context<Self>) {
         let json = export_terminal_color_scheme_to_json(scheme);
-        cx.write_to_clipboard(ClipboardItem::new_string(json));
 
         let title = tr!(
             cx,
             "terminal_appearance.export_copied_toast",
             name = scheme.name.as_str()
         );
-        self.overlays.toast_ok(title, None, cx);
+        copy_to_clipboard_toast(&self.overlays, json, title, cx);
     }
 
     fn apply_import_text(
@@ -593,8 +578,7 @@ impl TerminalAppearanceSection {
         fallback_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-        let seq = self.import_parse_seq;
+        let seq = self.import_parse_seq.next();
 
         cx.spawn(async move |this, cx| {
             let parsed = cx
@@ -607,7 +591,7 @@ impl TerminalAppearanceSection {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.import_parse_seq != seq {
+                if !this.import_parse_seq.is_current(seq) {
                     return;
                 }
                 this.finish_import_schemes(parsed, cx);
@@ -630,12 +614,8 @@ impl TerminalAppearanceSection {
 
                 self.import_open = false;
                 self.import_error = None;
-
-                self.import_input = cx.new(|cx| {
-                    TextAreaView::new(cx)
-                        .min_lines(5)
-                        .max_lines(10)
-                        .placeholder(tr!(cx, "terminal_appearance.import_placeholder"))
+                self.import_input.update(cx, |input, cx| {
+                    input.set_text_and_emit("", None, cx);
                 });
 
                 let title = tr!(
@@ -654,8 +634,7 @@ impl TerminalAppearanceSection {
     }
 
     fn pick_import_file(&mut self, cx: &mut Context<Self>) {
-        self.import_parse_seq = self.import_parse_seq.wrapping_add(1);
-        let seq = self.import_parse_seq;
+        let seq = self.import_parse_seq.next();
 
         pick_single_path(
             true,
@@ -685,7 +664,7 @@ impl TerminalAppearanceSection {
                         .await;
 
                     let _ = this.update(cx, |this, cx| {
-                        if this.import_parse_seq == seq {
+                        if this.import_parse_seq.is_current(seq) {
                             this.finish_import_schemes(parsed, cx);
                         }
                     });
@@ -1112,10 +1091,10 @@ impl TerminalAppearanceSection {
         settings_group! { bind, cx, title: "terminal_appearance.schemes_group";
             select("settings-terminal-light-scheme", light_scheme_id, "terminal_appearance.light_scheme",
                 cache.scheme_ids.clone(), cache.scheme_options.clone(), selected: cache.light_selected_idx,
-                min_width: px(196.0), priority: TERMINAL_APPEARANCE_SELECT_PRIORITY, on_open_change: Rc::clone(&close_font));
+                min_width: px(196.0), on_open_change: Rc::clone(&close_font));
             select("settings-terminal-dark-scheme", dark_scheme_id, "terminal_appearance.dark_scheme",
                 cache.scheme_ids.clone(), cache.scheme_options.clone(), selected: cache.dark_selected_idx,
-                min_width: px(196.0), priority: TERMINAL_APPEARANCE_SELECT_PRIORITY, on_open_change: close_font);
+                min_width: px(196.0), on_open_change: close_font);
             row(body);
         }
         .into_any_element()

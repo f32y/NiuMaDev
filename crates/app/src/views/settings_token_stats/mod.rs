@@ -7,7 +7,6 @@ mod daily_chart;
 mod overview_widgets;
 
 use chrono::{Local, NaiveDate};
-use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, px,
@@ -21,9 +20,7 @@ use nmd_protocol::token_usage::{
 };
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
-    OVERLAY_PRIORITY_DIALOG_SELECT, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Spinner, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el,
-    v_flex, v_stack,
+    SelectOption, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, v_stack,
 };
 
 use self::breakdown_sessions::{
@@ -37,7 +34,10 @@ use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
-use crate::views::settings_helpers::observe_section_revisions;
+use crate::views::settings_helpers::{
+    enum_segmented_control, equal_width_row, loading_card, observe_section_revisions,
+    section_header_block, value_select, weighted_split_row,
+};
 use crate::views::token_stats_helpers::{
     TokenStatsViewModel, build_token_stats_view_model, format_usd_cost,
 };
@@ -169,36 +169,34 @@ impl Render for TokenStatsSettingsPanel {
             .and_then(|ms| format_exact_timestamp(ms, now_ms()))
             .map(|time| tr!(cx, "token_usage.last_updated", time = time.as_ref()))
             .unwrap_or_else(|| tr!(cx, "token_usage.not_scanned_yet"));
-        let selected_range_idx = RANGE_DAY_OPTIONS
+
+        let range_items: Vec<_> = RANGE_DAY_OPTIONS
             .iter()
-            .position(|&days| days == self.range_days)
-            .unwrap_or(RANGE_DAY_OPTIONS.len() - 1);
+            .map(|&days| {
+                let label = if days == 1 {
+                    tr!(cx, "token_usage.range_today_label")
+                } else {
+                    tr!(cx, "token_usage.range_days_label", days = days)
+                };
 
-        let range_control = SegmentedControl::new(
+                (days, label)
+            })
+            .collect();
+
+        let panel_for_range = cx.entity().clone();
+
+        let range_control = enum_segmented_control(
             "token-stats-range-control",
-            RANGE_DAY_OPTIONS
-                .iter()
-                .map(|&days| {
-                    let label = if days == 1 {
-                        tr!(cx, "token_usage.range_today_label")
-                    } else {
-                        tr!(cx, "token_usage.range_days_label", days = days)
-                    };
-
-                    SegmentOption::text(label)
-                })
-                .collect(),
-            selected_range_idx,
+            &range_items,
+            self.range_days,
+            move |days, _window, cx| {
+                panel_for_range.update(cx, |this, cx| {
+                    this.range_days = days;
+                    cx.notify();
+                });
+            },
         )
-        .compact(true)
-        .on_select(cx.listener(|this, &idx: &usize, _window, cx| {
-            if let Some(&days) = RANGE_DAY_OPTIONS.get(idx)
-                && this.range_days != days
-            {
-                this.range_days = days;
-                cx.notify();
-            }
-        }));
+        .compact(true);
 
         // Build agent filter options: Overview ("all") + detected agents.
         let mut agent_values = vec!["all".to_string()];
@@ -216,28 +214,25 @@ impl Render for TokenStatsSettingsPanel {
             );
         }
 
-        let selected_agent_idx = agent_values
+        let current_agent = agent_values
             .iter()
-            .position(|val| val.eq_ignore_ascii_case(&view_model.effective_agent))
-            .unwrap_or(0);
-        let agent_values_for_select = agent_values;
+            .find(|val| val.eq_ignore_ascii_case(&view_model.effective_agent))
+            .cloned()
+            .unwrap_or_else(|| "all".to_string());
 
-        let agent_select = Select::auto(
+        let agent_select = value_select(
             "token-stats-agent-select",
+            agent_values,
             agent_options,
-            selected_agent_idx,
-        )
-        .align(SelectAlign::Right)
-        .min_width(px(148.0))
-        .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
-        .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            if let Some(value) = agent_values_for_select.get(idx)
-                && this.selected_agent != *value
-            {
-                this.selected_agent = value.clone();
-                cx.notify();
-            }
-        }));
+            &current_agent,
+            px(148.0),
+            cx.listener(|this, value: &String, _window, cx| {
+                if this.selected_agent != *value {
+                    this.selected_agent = value.clone();
+                    cx.notify();
+                }
+            }),
+        );
 
         let refresh_btn = Button::new(
             "token-stats-refresh",
@@ -302,16 +297,9 @@ impl Render for TokenStatsSettingsPanel {
         if snapshot_status == TokenUsageStatus::Unavailable && !has_any_snapshot_data {
             root = root.child(
                 Card::new().hairline().padding(24.0).child(
-                    v_stack(12.0)
-                        .items_center()
-                        .child(
-                            EmptyState::new(
-                                IconName::Terminal,
-                                tr!(cx, "token_usage.unavailable_title"),
-                            )
-                            .description(tr!(cx, "token_usage.unavailable_desc")),
-                        )
-                        .child(
+                    EmptyState::new(IconName::Terminal, tr!(cx, "token_usage.unavailable_title"))
+                        .description(tr!(cx, "token_usage.unavailable_desc"))
+                        .action(
                             Button::new(
                                 "token-stats-unavailable-retry",
                                 tr!(cx, "token_usage.retry"),
@@ -332,37 +320,9 @@ impl Render for TokenStatsSettingsPanel {
         }
         if snapshot_status == TokenUsageStatus::Error && !has_any_snapshot_data {
             root = root.child(
-                h_between_gap(12.0)
-                    .pad_xy(14.0, 12.0)
-                    .surface(12.0, theme.danger.opacity(0.28), theme.danger.opacity(0.08))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(10.0))
-                            .min_w_0()
-                            .child(
-                                Icon::new(IconName::CircleAlert)
-                                    .size(px(15.0))
-                                    .color(theme.danger),
-                            )
-                            .child(
-                                v_stack(2.0)
-                                    .min_w_0()
-                                    .child(
-                                        text_el(
-                                            12.0,
-                                            theme.fg_primary,
-                                            tr!(cx, "token_usage.error_title"),
-                                        )
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .when_some(snapshot_error.clone(), |el, err| {
-                                        el.child(text_el(11.0, theme.fg_muted, err))
-                                    }),
-                            ),
-                    )
-                    .child(
+                Banner::new(UiTone::Danger, snapshot_error.unwrap_or_default())
+                    .title(tr!(cx, "token_usage.error_title"))
+                    .action(
                         Button::new("token-stats-error-retry", tr!(cx, "token_usage.retry"))
                             .outline()
                             .size(UiSize::Sm)
@@ -376,22 +336,12 @@ impl Render for TokenStatsSettingsPanel {
             return root;
         }
         if is_fetching && !has_any_snapshot_data {
-            root = root.child(
-                Card::new().hairline().padding(28.0).child(
-                    v_stack(8.0)
-                        .items_center()
-                        .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
-                        .child(
-                            text_el(13.0, theme.fg_primary, tr!(cx, "token_usage.loading_title"))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(text_el(
-                            11.5,
-                            theme.fg_muted,
-                            tr!(cx, "token_usage.loading_desc"),
-                        )),
-                ),
-            );
+            root = root.child(loading_card(
+                tr!(cx, "token_usage.loading_title"),
+                Some(tr!(cx, "token_usage.loading_desc")),
+                28.0,
+                &theme,
+            ));
 
             return root;
         }
@@ -433,67 +383,43 @@ impl Render for TokenStatsSettingsPanel {
             None => tr!(cx, "token_usage.not_available").to_string(),
         };
 
-        let kpi_row = div()
-            .flex()
-            .items_stretch()
-            .gap(px(10.0))
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_stat_card(
-                        "total-tokens",
-                        tr!(cx, "token_usage.kpi_total_tokens"),
-                        format_compact_token_count(view_model.totals.total_tokens),
-                        today_hint,
-                        IconName::Sparkles,
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_stat_card(
-                        "est-cost",
-                        tr!(cx, "token_usage.kpi_est_cost"),
-                        format_usd_cost(view_model.totals.total_cost),
-                        None,
-                        IconName::Coins,
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_stat_card(
-                        "active-days",
-                        tr!(cx, "token_usage.kpi_active_days"),
-                        view_model.active_days.to_string(),
-                        None,
-                        IconName::CalendarDays,
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_stat_card(
-                        "cache-share",
-                        tr!(cx, "token_usage.kpi_cache_share"),
-                        cache_share_text,
-                        None,
-                        IconName::DatabaseZap,
-                        &theme,
-                    )),
-            );
+        let kpi_row = equal_width_row(
+            10.0,
+            [
+                render_stat_card(
+                    "total-tokens",
+                    tr!(cx, "token_usage.kpi_total_tokens"),
+                    format_compact_token_count(view_model.totals.total_tokens),
+                    today_hint,
+                    IconName::Sparkles,
+                    &theme,
+                ),
+                render_stat_card(
+                    "est-cost",
+                    tr!(cx, "token_usage.kpi_est_cost"),
+                    format_usd_cost(view_model.totals.total_cost),
+                    None,
+                    IconName::Coins,
+                    &theme,
+                ),
+                render_stat_card(
+                    "active-days",
+                    tr!(cx, "token_usage.kpi_active_days"),
+                    view_model.active_days.to_string(),
+                    None,
+                    IconName::CalendarDays,
+                    &theme,
+                ),
+                render_stat_card(
+                    "cache-share",
+                    tr!(cx, "token_usage.kpi_cache_share"),
+                    cache_share_text,
+                    None,
+                    IconName::DatabaseZap,
+                    &theme,
+                ),
+            ],
+        );
         root = root.child(kpi_row);
 
         // Overview row: multi-day ranges pair Heatmap (~58%) + Token mix (~42%);
@@ -506,37 +432,25 @@ impl Render for TokenStatsSettingsPanel {
                     .child(render_token_mix_bar(&view_model.totals, cx)),
             );
         } else {
-            let overview_row = div()
+            let heatmap_card = div()
+                .debug_selector(|| "token-stats-heatmap-card".to_string())
                 .flex()
                 .items_stretch()
-                .gap(px(12.0))
                 .w_full()
-                .child(
-                    div()
-                        .debug_selector(|| "token-stats-heatmap-card".to_string())
-                        .flex()
-                        .items_stretch()
-                        .flex_grow(1.2)
-                        .flex_basis(px(0.0))
-                        .min_w_0()
-                        .child(render_daily_intensity_grid(
-                            &view_model.heatmap_days,
-                            view_model.best_day.as_ref(),
-                            self.range_days,
-                            locale,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_stretch()
-                        .flex_grow(0.8)
-                        .flex_basis(px(0.0))
-                        .min_w_0()
-                        .child(render_token_mix_bar(&view_model.totals, cx)),
-                );
-            root = root.child(overview_row);
+                .child(render_daily_intensity_grid(
+                    &view_model.heatmap_days,
+                    view_model.best_day.as_ref(),
+                    self.range_days,
+                    locale,
+                    cx,
+                ))
+                .into_any_element();
+
+            root = root.child(weighted_split_row(
+                12.0,
+                (1.2, heatmap_card),
+                (0.8, render_token_mix_bar(&view_model.totals, cx)),
+            ));
         }
 
         // 10-day stacked daily chart.
@@ -556,31 +470,7 @@ impl Render for TokenStatsSettingsPanel {
 
         // Agent breakdown section (only on Overview when agents are present).
         if view_model.effective_agent == "all" && !view_model.agent_rows.is_empty() {
-            let mut section_header = h_between_gap(12.0).child(
-                v_flex()
-                    .child(
-                        text_el(
-                            12.0,
-                            theme.fg_primary,
-                            tr!(cx, "token_usage.providers_section_title"),
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        text_el(
-                            11.0,
-                            theme.fg_muted,
-                            tr!(
-                                cx,
-                                "token_usage.providers_summary",
-                                count = view_model.agent_rows.len()
-                            ),
-                        )
-                        .mt(px(2.0)),
-                    ),
-            );
-
-            if snapshot_sessions_loaded {
+            let sessions_badge = snapshot_sessions_loaded.then(|| {
                 let badge_text = if view_model.recent_sessions.len() == 1 {
                     tr!(cx, "token_usage.sessions_badge_one")
                 } else {
@@ -591,21 +481,31 @@ impl Render for TokenStatsSettingsPanel {
                     )
                 };
 
-                section_header = section_header.child(
-                    h_stack(4.0)
-                        .pad_xy(8.0, 2.0)
-                        .surface(6.0, theme.border_subtle, theme.bg_frame)
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_muted)
-                        .child(
-                            Icon::new(IconName::Activity)
-                                .size(px(11.0))
-                                .color(theme.fg_muted),
-                        )
-                        .child(badge_text),
-                );
-            }
+                h_stack(4.0)
+                    .pad_xy(8.0, 2.0)
+                    .surface(6.0, theme.border_subtle, theme.bg_frame)
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_muted)
+                    .child(
+                        Icon::new(IconName::Activity)
+                            .size(px(11.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(badge_text)
+                    .into_any_element()
+            });
+
+            let section_header = section_header_block(
+                tr!(cx, "token_usage.providers_section_title"),
+                Some(tr!(
+                    cx,
+                    "token_usage.providers_summary",
+                    count = view_model.agent_rows.len()
+                )),
+                sessions_badge,
+                &theme,
+            );
 
             let mut cards_grid = v_stack(10.0);
 

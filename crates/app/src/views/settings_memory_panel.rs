@@ -22,7 +22,10 @@ use nmd_ui::{
 
 use super::ShellOverlayState;
 use super::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
-use super::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
+use super::settings_helpers::{
+    OverlayToastExt, SeqGuard, observe_active_theme_locale, section_header_block,
+    spawn_active_interval_poll,
+};
 use super::workspace_view::WorkspaceView;
 use crate::app_runtime::StorageDiagnosticsSnapshot;
 use crate::app_state::AppState;
@@ -79,7 +82,7 @@ pub(crate) struct MemoryDiagnosticsPanel {
     sort: TabMemorySort,
     expanded_keys: HashSet<String>,
     active: bool,
-    sample_gen: u64,
+    sample_gen: SeqGuard,
     sample_task: Option<Task<()>>,
     poll_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -107,7 +110,7 @@ impl MemoryDiagnosticsPanel {
             sort: TabMemorySort::Total,
             expanded_keys: HashSet::new(),
             active: false,
-            sample_gen: 0,
+            sample_gen: SeqGuard::default(),
             sample_task: None,
             poll_task: None,
             _subscriptions: vec![theme_sub, locale_sub],
@@ -139,7 +142,9 @@ impl MemoryDiagnosticsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
                 this.storage_snapshot = snapshot;
-                cx.notify();
+                if this.active {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -216,8 +221,7 @@ impl MemoryDiagnosticsPanel {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.sample_gen = self.sample_gen.wrapping_add(1);
-        let generation = self.sample_gen;
+        let generation = self.sample_gen.next();
         let workspace_entity = self.workspace.upgrade();
 
         let input = {
@@ -234,11 +238,15 @@ impl MemoryDiagnosticsPanel {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.sample_gen != generation {
+                if !this.sample_gen.is_current(generation) {
                     return;
                 }
+
                 this.snapshot = Some(snapshot);
-                cx.notify();
+
+                if this.active {
+                    cx.notify();
+                }
             });
         }));
     }
@@ -249,26 +257,18 @@ impl MemoryDiagnosticsPanel {
         }
 
         // Only poll while Settings -> Diagnostics is visible; dropped immediately on deactivation.
-        self.poll_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(MEMORY_POLL_INTERVAL).await;
-
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        if !this.active {
-                            this.poll_task = None;
-                            return false;
-                        }
-                        this.refresh(cx);
-                        true
-                    })
-                    .unwrap_or(false);
-
-                if !keep_going {
-                    break;
+        self.poll_task = Some(spawn_active_interval_poll(
+            MEMORY_POLL_INTERVAL,
+            cx,
+            |this, cx| {
+                if !this.active {
+                    this.poll_task = None;
+                    return false;
                 }
-            }
-        }));
+                this.refresh(cx);
+                true
+            },
+        ));
     }
 
     fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
@@ -1147,20 +1147,12 @@ impl MemoryDiagnosticsPanel {
     fn render_memory_section(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
-        let header = v_stack(3.0)
-            .child(
-                text_el(
-                    14.0,
-                    theme.fg_primary,
-                    tr!(cx, "settings.memory_panel_title"),
-                )
-                .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(text_el(
-                12.0,
-                theme.fg_muted,
-                tr!(cx, "settings.memory_panel_subtitle"),
-            ));
+        let header = section_header_block(
+            tr!(cx, "settings.memory_panel_title"),
+            Some(tr!(cx, "settings.memory_panel_subtitle")),
+            None,
+            theme,
+        );
 
         let mut card = v_flex()
             .w_full()

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
 use gpui::{
-    ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
@@ -24,9 +24,8 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, OVERLAY_PRIORITY_DIALOG_SELECT, ProviderLogo, SegmentOption, SegmentedControl,
-    Select, SelectAlign, SelectOption, Spinner, StyledExt, UiSize, UiTone, h_between,
-    h_between_gap, h_stack, h_wrap, text_el, v_stack,
+    Memoized, ProviderLogo, SelectAlign, SelectOption, StyledExt, UiSize, UiTone, h_between,
+    h_between_gap, h_stack, h_wrap, v_stack,
 };
 
 use self::breakdowns::{
@@ -42,7 +41,11 @@ use self::helpers::{
 };
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
-use crate::views::settings_helpers::{OverlayToastExt, observe_active_theme_locale_with};
+use crate::views::settings_helpers::{
+    SeqGuard, copy_to_clipboard_toast, enum_segmented_control, equal_width_row, loading_card,
+    observe_active_theme_locale_with, open_or_reopen_chat_and_dismiss, value_select,
+    weighted_split_row,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedRecapDerivedKey {
@@ -76,7 +79,7 @@ pub(crate) struct ChatRecapSettingsPanel {
     cached_derived: Memoized<CachedRecapDerivedKey, CachedRecapDerived>,
     loading: bool,
     error: Option<String>,
-    request_seq: u64,
+    request_seq: SeqGuard,
     backfill_poll_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -106,7 +109,7 @@ impl ChatRecapSettingsPanel {
             cached_derived: Memoized::new(),
             loading: false,
             error: None,
-            request_seq: 0,
+            request_seq: SeqGuard::default(),
             backfill_poll_task: None,
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -129,7 +132,7 @@ impl ChatRecapSettingsPanel {
     pub(crate) fn on_deactivated(&mut self) {
         self.active = false;
         self.backfill_poll_task = None;
-        self.request_seq = self.request_seq.wrapping_add(1);
+        self.request_seq.next();
     }
 
     #[cfg(test)]
@@ -170,8 +173,7 @@ impl ChatRecapSettingsPanel {
             top_sessions_limit: CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT,
         };
 
-        self.request_seq = self.request_seq.wrapping_add(1);
-        let seq = self.request_seq;
+        let seq = self.request_seq.next();
         let runtime = self.store.read(cx).runtime().clone();
         self.backfill_poll_task = None;
 
@@ -189,7 +191,7 @@ impl ChatRecapSettingsPanel {
             let result = runtime.query_chat_recap(query).await;
 
             let _ = this.update(cx, |this, cx| {
-                if !this.active || this.request_seq != seq {
+                if !this.active || !this.request_seq.is_current(seq) {
                     return;
                 }
 
@@ -233,7 +235,7 @@ impl ChatRecapSettingsPanel {
     }
 
     fn schedule_backfill_refresh(&mut self, cx: &mut Context<Self>) {
-        let seq = self.request_seq;
+        let seq = self.request_seq.current();
 
         self.backfill_poll_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -241,7 +243,7 @@ impl ChatRecapSettingsPanel {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.active && this.request_seq == seq {
+                if this.active && this.request_seq.is_current(seq) {
                     this.reload_inner(true, cx);
                 }
             });
@@ -309,48 +311,19 @@ impl ChatRecapSettingsPanel {
         let locale = cx.global::<UiLocale>().0;
         let period_title = format_period_title(self.granularity, self.anchor_date, locale);
         let markdown = build_markdown_recap(snapshot, &period_title, locale);
-        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
-        self.overlays
-            .toast_ok(tr!(cx, "chat_recap.copied_toast"), None, cx);
+        let title = tr!(cx, "chat_recap.copied_toast");
+        copy_to_clipboard_toast(&self.overlays, markdown, title, cx);
     }
 
     fn open_session(&mut self, session: RecapSessionRow, cx: &mut Context<Self>) {
-        let reopen_task = self.store.update(cx, |store, cx| {
-            if session.lifecycle == ChatLifecycle::Open {
-                store.select_chat(&session.chat_id, cx);
-                None
-            } else {
-                Some(store.reopen_chat_from_history(&session.chat_id, cx))
-            }
-        });
-
-        if let Some(task) = reopen_task {
-            let overlays = self.overlays.clone();
-
-            cx.spawn(async move |_this, cx| {
-                let res = task.await;
-
-                cx.update(|cx| match res {
-                    Ok(_) => {
-                        overlays.update(cx, |overlays, cx| {
-                            overlays.dismiss_dialogs(cx);
-                        });
-                    }
-                    Err(err) => {
-                        overlays.toast_err(
-                            tr!(cx, "resume.restore_failed"),
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .detach();
-        } else {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.dismiss_dialogs(cx);
-            });
-        }
+        open_or_reopen_chat_and_dismiss(
+            &self.store,
+            &self.overlays,
+            &session.chat_id,
+            session.lifecycle == ChatLifecycle::Open,
+            "resume.restore_failed",
+            cx,
+        );
     }
 }
 
@@ -374,30 +347,31 @@ impl Render for ChatRecapSettingsPanel {
         };
 
         // 1. Period granularity + calendar navigation bar.
-        let selected_granularity_idx = RecapGranularity::ALL
-            .iter()
-            .position(|&g| g == self.granularity)
-            .unwrap_or(1);
+        let panel_for_granularity = cx.entity().clone();
 
-        let granularity_control = SegmentedControl::new(
+        let granularity_control = enum_segmented_control(
             "chat-recap-granularity",
-            vec![
-                SegmentOption::text(tr!(cx, "chat_recap.granularity_day")),
-                SegmentOption::text(tr!(cx, "chat_recap.granularity_week")),
-                SegmentOption::text(tr!(cx, "chat_recap.granularity_month")),
+            &[
+                (RecapGranularity::Day, tr!(cx, "chat_recap.granularity_day")),
+                (
+                    RecapGranularity::Week,
+                    tr!(cx, "chat_recap.granularity_week"),
+                ),
+                (
+                    RecapGranularity::Month,
+                    tr!(cx, "chat_recap.granularity_month"),
+                ),
             ],
-            selected_granularity_idx,
+            self.granularity,
+            move |next, _window, cx| {
+                panel_for_granularity.update(cx, |this, cx| {
+                    this.granularity = next;
+                    this.sessions_expanded = false;
+                    this.reload(cx);
+                });
+            },
         )
-        .compact(true)
-        .on_select(cx.listener(|this, &idx: &usize, _window, cx| {
-            if let Some(&next) = RecapGranularity::ALL.get(idx)
-                && this.granularity != next
-            {
-                this.granularity = next;
-                this.sessions_expanded = false;
-                this.reload(cx);
-            }
-        }));
+        .compact(true);
 
         let current_jump_label = match self.granularity {
             RecapGranularity::Day => tr!(cx, "chat_recap.jump_today"),
@@ -478,28 +452,21 @@ impl Render for ChatRecapSettingsPanel {
             }
         }
 
-        let selected_harness_idx = harness_keys
-            .iter()
-            .position(|k| k == &self.harness_filter)
-            .unwrap_or(0);
-
-        let harness_select = Select::auto(
+        let harness_select = value_select(
             "chat-recap-harness-select",
+            harness_keys,
             harness_options,
-            selected_harness_idx,
+            &self.harness_filter,
+            px(142.0),
+            cx.listener(|this, next: &Option<String>, _window, cx| {
+                if &this.harness_filter != next {
+                    this.harness_filter.clone_from(next);
+                    this.sessions_expanded = false;
+                    this.reload(cx);
+                }
+            }),
         )
-        .align(SelectAlign::Left)
-        .min_width(px(142.0))
-        .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
-        .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-            if let Some(next) = harness_keys.get(idx).cloned()
-                && this.harness_filter != next
-            {
-                this.harness_filter = next;
-                this.sessions_expanded = false;
-                this.reload(cx);
-            }
-        }));
+        .align(SelectAlign::Left);
 
         let mut ws_keys: Vec<Option<WorkspaceId>> = vec![None];
         let mut ws_options = vec![
@@ -513,24 +480,21 @@ impl Render for ChatRecapSettingsPanel {
             }
         }
 
-        let selected_ws_idx = ws_keys
-            .iter()
-            .position(|k| k == &self.workspace_filter)
-            .unwrap_or(0);
-
-        let ws_select = Select::auto("chat-recap-workspace-select", ws_options, selected_ws_idx)
-            .align(SelectAlign::Left)
-            .min_width(px(142.0))
-            .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
-            .on_select(cx.listener(move |this, &idx: &usize, _window, cx| {
-                if let Some(next) = ws_keys.get(idx).cloned()
-                    && this.workspace_filter != next
-                {
-                    this.workspace_filter = next;
+        let ws_select = value_select(
+            "chat-recap-workspace-select",
+            ws_keys,
+            ws_options,
+            &self.workspace_filter,
+            px(142.0),
+            cx.listener(|this, next: &Option<WorkspaceId>, _window, cx| {
+                if &this.workspace_filter != next {
+                    this.workspace_filter.clone_from(next);
                     this.sessions_expanded = false;
                     this.reload(cx);
                 }
-            }));
+            }),
+        )
+        .align(SelectAlign::Left);
 
         let bots_toggle_bg = if self.include_bots {
             theme.accent.opacity(0.14)
@@ -642,17 +606,12 @@ impl Render for ChatRecapSettingsPanel {
 
         let Some(snapshot) = self.snapshot.as_ref() else {
             if self.loading {
-                root = root.child(
-                    Card::new().hairline().padding(28.0).child(
-                        v_stack(8.0)
-                            .items_center()
-                            .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
-                            .child(
-                                text_el(12.5, theme.fg_muted, tr!(cx, "chat_recap.loading"))
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    ),
-                );
+                root = root.child(loading_card(
+                    tr!(cx, "chat_recap.loading"),
+                    None,
+                    28.0,
+                    &theme,
+                ));
             }
 
             return root;
@@ -692,82 +651,58 @@ impl Render for ChatRecapSettingsPanel {
             top_harness_name.unwrap_or_else(|| tr!(cx, "token_usage.not_available").to_string());
         let top_harness_hint = top_harness_share;
 
-        let kpi_row_1 = div()
-            .flex()
-            .items_stretch()
-            .gap(px(10.0))
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "prompts",
-                            label: tr!(cx, "chat_recap.kpi_prompts"),
-                            value: format_integer_grouped(s.prompt_count),
-                            hint: None,
-                            delta: format_delta_badge(s.prompt_count, prev.prompt_count),
-                            icon: IconName::Sparkles,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "tools",
-                            label: tr!(cx, "chat_recap.kpi_tool_calls"),
-                            value: format_integer_grouped(s.tool_call_count),
-                            hint: tools_hint,
-                            delta: format_delta_badge(s.tool_call_count, prev.tool_call_count),
-                            icon: IconName::Wrench,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "sessions",
-                            label: tr!(cx, "chat_recap.kpi_sessions"),
-                            value: format_integer_grouped(s.active_session_count),
-                            hint: new_sessions_hint,
-                            delta: format_delta_badge(
-                                s.active_session_count,
-                                prev.active_session_count,
-                            ),
-                            icon: IconName::History,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "top-harness",
-                            label: tr!(cx, "chat_recap.kpi_top_harness"),
-                            value: top_harness_val,
-                            hint: top_harness_hint,
-                            delta: None,
-                            icon: IconName::Layers,
-                        },
-                        &theme,
-                    )),
-            );
+        let kpi_row_1 = equal_width_row(
+            10.0,
+            [
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "prompts",
+                        label: tr!(cx, "chat_recap.kpi_prompts"),
+                        value: format_integer_grouped(s.prompt_count),
+                        hint: None,
+                        delta: format_delta_badge(s.prompt_count, prev.prompt_count),
+                        icon: IconName::Sparkles,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "tools",
+                        label: tr!(cx, "chat_recap.kpi_tool_calls"),
+                        value: format_integer_grouped(s.tool_call_count),
+                        hint: tools_hint,
+                        delta: format_delta_badge(s.tool_call_count, prev.tool_call_count),
+                        icon: IconName::Wrench,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "sessions",
+                        label: tr!(cx, "chat_recap.kpi_sessions"),
+                        value: format_integer_grouped(s.active_session_count),
+                        hint: new_sessions_hint,
+                        delta: format_delta_badge(
+                            s.active_session_count,
+                            prev.active_session_count,
+                        ),
+                        icon: IconName::History,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "top-harness",
+                        label: tr!(cx, "chat_recap.kpi_top_harness"),
+                        value: top_harness_val,
+                        hint: top_harness_hint,
+                        delta: None,
+                        icon: IconName::Layers,
+                    },
+                    &theme,
+                ),
+            ],
+        );
 
         // KPI Row 2: Input Chars, Output Chars, Code Diffs, AI Turn Duration.
         let output_ratio_hint = s
@@ -806,79 +741,55 @@ impl Render for ChatRecapSettingsPanel {
             )
         });
 
-        let kpi_row_2 = div()
-            .flex()
-            .items_stretch()
-            .gap(px(10.0))
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "input-chars",
-                            label: tr!(cx, "chat_recap.kpi_input_chars"),
-                            value: format_compact_tokens(s.input_chars),
-                            hint: None,
-                            delta: format_delta_badge(s.input_chars, prev.input_chars),
-                            icon: IconName::ArrowUp,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "output-chars",
-                            label: tr!(cx, "chat_recap.kpi_output_chars"),
-                            value: format_compact_tokens(s.output_chars),
-                            hint: output_ratio_hint,
-                            delta: format_delta_badge(s.output_chars, prev.output_chars),
-                            icon: IconName::ArrowDown,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "code-diffs",
-                            label: tr!(cx, "chat_recap.kpi_code_diffs"),
-                            value: diff_value,
-                            hint: diff_hint,
-                            delta: None,
-                            icon: IconName::Code2,
-                        },
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_min_w_0()
-                    .child(render_kpi_card(
-                        KpiCardProps {
-                            debug_key: "ai-time",
-                            label: tr!(cx, "chat_recap.kpi_ai_time"),
-                            value: duration_value,
-                            hint: duration_hint,
-                            delta: None,
-                            icon: IconName::Clock,
-                        },
-                        &theme,
-                    )),
-            );
+        let kpi_row_2 = equal_width_row(
+            10.0,
+            [
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "input-chars",
+                        label: tr!(cx, "chat_recap.kpi_input_chars"),
+                        value: format_compact_tokens(s.input_chars),
+                        hint: None,
+                        delta: format_delta_badge(s.input_chars, prev.input_chars),
+                        icon: IconName::ArrowUp,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "output-chars",
+                        label: tr!(cx, "chat_recap.kpi_output_chars"),
+                        value: format_compact_tokens(s.output_chars),
+                        hint: output_ratio_hint,
+                        delta: format_delta_badge(s.output_chars, prev.output_chars),
+                        icon: IconName::ArrowDown,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "code-diffs",
+                        label: tr!(cx, "chat_recap.kpi_code_diffs"),
+                        value: diff_value,
+                        hint: diff_hint,
+                        delta: None,
+                        icon: IconName::Code2,
+                    },
+                    &theme,
+                ),
+                render_kpi_card(
+                    KpiCardProps {
+                        debug_key: "ai-time",
+                        label: tr!(cx, "chat_recap.kpi_ai_time"),
+                        value: duration_value,
+                        hint: duration_hint,
+                        delta: None,
+                        icon: IconName::Clock,
+                    },
+                    &theme,
+                ),
+            ],
+        );
         root = root.child(kpi_row_1).child(kpi_row_2);
 
         // Activity chart (24h for Day, 7d for Week, daily for Month).
@@ -905,39 +816,22 @@ impl Render for ChatRecapSettingsPanel {
         if snapshot.granularity == RecapGranularity::Day {
             root = root.child(render_text_mix_card(s, cx));
         } else {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .gap(px(12.0))
-                    .w_full()
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .flex_grow(1.15)
-                            .flex_basis(px(0.0))
-                            .min_w_0()
-                            .child(render_rhythm_heatmap_card(
-                                snapshot.granularity,
-                                &snapshot.buckets,
-                                snapshot.active_days,
-                                snapshot.longest_streak_days,
-                                peak_bucket.as_ref(),
-                                locale,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .flex_grow(0.85)
-                            .flex_basis(px(0.0))
-                            .min_w_0()
-                            .child(render_text_mix_card(s, cx)),
+            root = root.child(weighted_split_row(
+                12.0,
+                (
+                    1.15,
+                    render_rhythm_heatmap_card(
+                        snapshot.granularity,
+                        &snapshot.buckets,
+                        snapshot.active_days,
+                        snapshot.longest_streak_days,
+                        peak_bucket.as_ref(),
+                        locale,
+                        cx,
                     ),
-            );
+                ),
+                (0.85, render_text_mix_card(s, cx)),
+            ));
         }
 
         // Row: Harnesses (left) + Tools Breakdown (right).
@@ -962,21 +856,7 @@ impl Render for ChatRecapSettingsPanel {
             render_tool_breakdown_card(s, &snapshot.tool_types, &snapshot.top_tools, cx);
 
         if let Some(harness_el) = harness_card {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .gap(px(12.0))
-                    .w_full()
-                    .child(
-                        div()
-                            .flex()
-                            .items_stretch()
-                            .flex_min_w_0()
-                            .child(harness_el),
-                    )
-                    .child(div().flex().items_stretch().flex_min_w_0().child(tool_card)),
-            );
+            root = root.child(equal_width_row(12.0, [harness_el, tool_card]));
         } else {
             root = root.child(tool_card);
         }
@@ -1001,21 +881,7 @@ impl Render for ChatRecapSettingsPanel {
 
         let model_card = render_model_breakdown_card(&snapshot.models, cx);
 
-        root = root.child(
-            div()
-                .flex()
-                .items_stretch()
-                .gap(px(12.0))
-                .w_full()
-                .child(div().flex().items_stretch().flex_min_w_0().child(ws_card))
-                .child(
-                    div()
-                        .flex()
-                        .items_stretch()
-                        .flex_min_w_0()
-                        .child(model_card),
-                ),
-        );
+        root = root.child(equal_width_row(12.0, [ws_card, model_card]));
 
         // Top active sessions table (clickable to jump to chat).
         let panel_weak_open = cx.weak_entity();

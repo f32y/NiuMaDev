@@ -1,31 +1,32 @@
 //! Toolbar, master rail, provider identity/runtime detail sections, and confirm submodals.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Styled, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Styled, div, px,
 };
 use nmd_chat::provider_ops::resolve_provider_default_mode_with_ops;
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{HarnessSettingKind, PromptCacheTtl};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
-    ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
-    SelectOption, SettingGroup, SettingRow, StatusDot, StyledExt, ToggleSwitch, UiSize, UiTone,
-    h_stack, h_wrap, text_el, trunc_text, v_stack,
+    ActiveTheme, Badge, Button, ConfirmDialog, IconButton, IconName, ProviderIcon, ProviderLogo,
+    RailItem, RailSectionLabel, SecretInputField, SelectOption, SettingGroup, SettingRow,
+    StatusDot, StyledExt, ToggleSwitch, UiSize, UiTone, h_stack, h_wrap, text_el, trunc_text,
+    v_stack,
 };
 
 use super::env_editor::EnvEditorTarget;
 use super::helpers::{
     ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
-    driver_display_label, render_verify_banner, section_block, verify_action_button,
+    driver_display_label, render_verify_banner, verify_action_button,
 };
 use super::{ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_config_logo;
 use crate::views::settings_helpers::{
-    OverlayToastExt, icon_choice_chip, toggle_setting_row, value_select,
+    RowOpts, append_shared_rail_section, copy_to_clipboard_toast, enum_segmented_control,
+    icon_choice_chip, section_block, toggle_setting_row, value_select,
 };
 
 impl ProvidersSettingsPanel {
@@ -187,35 +188,25 @@ impl ProvidersSettingsPanel {
 
         let global_selected = self.selection == RailSelection::GlobalEnv;
 
-        let mut global_row = RailItem::new(
+        let global_badge = (global_env_active_count > 0).then(|| {
+            Badge::new(global_env_active_count.to_string())
+                .tone(UiTone::Neutral)
+                .into_any_element()
+        });
+
+        append_shared_rail_section(
+            list,
             "provider-rail-global-env",
             tr!(cx, "providers_page.global_env"),
+            IconName::KeyRound,
+            global_selected,
+            global_badge,
+            cx,
+            cx.listener(|this, _event, _window, cx| {
+                this.select_global_env(cx);
+            }),
         )
-        .debug_selector(|| "provider-rail-global-env".to_string())
-        .selected(global_selected)
-        .muted(!global_selected)
-        .leading(
-            Icon::new(IconName::KeyRound)
-                .size(px(15.0))
-                .color(if global_selected {
-                    theme.fg_primary
-                } else {
-                    theme.fg_muted
-                }),
-        )
-        .on_click(cx.listener(|this, _event, _window, cx| {
-            this.select_global_env(cx);
-        }));
-
-        if global_env_active_count > 0 {
-            global_row = global_row
-                .trailing(Badge::new(global_env_active_count.to_string()).tone(UiTone::Neutral));
-        }
-
-        list.child(div().my(px(6.0)).child(Divider::horizontal()))
-            .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
-            .child(global_row)
-            .into_any_element()
+        .into_any_element()
     }
 
     pub(super) fn render_provider_detail(&self, cx: &Context<Self>) -> AnyElement {
@@ -532,9 +523,12 @@ impl ProvidersSettingsPanel {
                         group = group.row(toggle_setting_row(
                             key,
                             cx.t(setting.label_i18n_key),
-                            desc,
                             checked,
-                            Some(key),
+                            RowOpts {
+                                description: desc,
+                                debug_selector: Some(key),
+                                ..RowOpts::default()
+                            },
                             cx.listener(move |this, &checked, _window, cx| {
                                 if let Some(draft) = &mut this.provider_draft {
                                     draft.base.options.set_ext_bool(key, checked, default);
@@ -551,9 +545,8 @@ impl ProvidersSettingsPanel {
         group = group.row(toggle_setting_row(
             "provider-debug-log",
             tr!(cx, "providers_page.debug_log"),
-            None,
             draft.base.options.debug_log(),
-            None,
+            RowOpts::default(),
             cx.listener(|this, &checked, _window, cx| {
                 if let Some(draft) = &mut this.provider_draft {
                     draft.base.options.set_debug_log(checked);
@@ -579,11 +572,14 @@ impl ProvidersSettingsPanel {
                         .ghost()
                         .icon(IconName::Copy)
                         .on_click(cx.listener(move |this, _event, _window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy_preview.to_string(),
-                            ));
                             let title = tr!(cx, "providers_page.toast_command_copied");
-                            this.overlays.toast_ok(title, None, cx);
+
+                            copy_to_clipboard_toast(
+                                &this.overlays,
+                                copy_preview.as_ref(),
+                                title,
+                                cx,
+                            );
                         })),
                 )
                 .control(
@@ -621,21 +617,23 @@ impl ProvidersSettingsPanel {
             Some(PromptCacheTtl::Custom { .. }) => 3,
         };
 
+        let panel = cx.entity().clone();
+
         let mut group = SettingGroup::new().row(
             SettingRow::new(tr!(cx, "providers_page.section_cache")).control(
-                SegmentedControl::new(
+                enum_segmented_control(
                     "provider-cache-ttl",
-                    vec![
-                        SegmentOption::text(tr!(cx, "providers_page.cache_off")),
-                        SegmentOption::text(tr!(cx, "providers_page.cache_5m")),
-                        SegmentOption::text(tr!(cx, "providers_page.cache_1h")),
-                        SegmentOption::text(tr!(cx, "providers_page.cache_custom")),
+                    &[
+                        (0usize, tr!(cx, "providers_page.cache_off")),
+                        (1, tr!(cx, "providers_page.cache_5m")),
+                        (2, tr!(cx, "providers_page.cache_1h")),
+                        (3, tr!(cx, "providers_page.cache_custom")),
                     ],
                     ttl_index,
-                )
-                .on_select(cx.listener(|this, &index, _window, cx| {
-                    this.select_cache_ttl(index, cx);
-                })),
+                    move |index, _window, cx| {
+                        panel.update(cx, |this, cx| this.select_cache_ttl(index, cx));
+                    },
+                ),
             ),
         );
 

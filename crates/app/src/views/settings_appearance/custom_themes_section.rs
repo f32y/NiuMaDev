@@ -3,8 +3,8 @@
 use std::fs;
 
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, Entity, FileDialogFilter, FontWeight,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext, Context, Entity, FileDialogFilter, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_ui::{
@@ -15,7 +15,10 @@ use nmd_ui::{
 use super::super::ShellOverlayState;
 use super::super::app_actions::open_target;
 use super::super::settings_dialog::SettingsSection;
-use super::super::settings_helpers::{OverlayToastExt, observe_settings_section, pick_single_path};
+use super::super::settings_helpers::{
+    OverlayToastExt, SeqGuard, copy_to_clipboard_toast, observe_settings_section, pick_single_path,
+    settings_textarea,
+};
 use crate::app_state::AppState;
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
@@ -52,6 +55,7 @@ pub(super) struct CustomThemesSection {
     theme_json_open: bool,
     theme_json_input: Entity<TextAreaView>,
     theme_json_error: Option<SharedString>,
+    import_seq: SeqGuard,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,12 +65,8 @@ impl CustomThemesSection {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_json_input = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .min_lines(6)
-                .max_lines(12)
-                .placeholder(tr!(cx, "settings.custom_theme_json_placeholder"))
-        });
+        let theme_json_input =
+            settings_textarea(6, 12, tr!(cx, "settings.custom_theme_json_placeholder"), cx);
 
         let subscriptions = observe_settings_section(
             &store,
@@ -82,6 +82,7 @@ impl CustomThemesSection {
             theme_json_open: false,
             theme_json_input,
             theme_json_error: None,
+            import_seq: SeqGuard::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -163,6 +164,7 @@ impl CustomThemesSection {
             return;
         }
 
+        let seq = self.import_seq.next();
         let bridge = self.store.read(cx).runtime().clone();
         let import_task = cx.background_spawn(async move {
             bridge.import_custom_theme(&raw).map_err(|e| e.to_string())
@@ -171,28 +173,34 @@ impl CustomThemesSection {
         cx.spawn(async move |weak, cx| {
             let result = import_task.await;
 
-            let _ = weak.update(cx, |this, cx| match result {
-                Ok(imported) => {
-                    let theme = this.store.update(cx, |store, cx| {
-                        store.apply_custom_theme_import(imported, cx)
-                    });
-                    this.theme_json_open = false;
-                    this.theme_json_error = None;
-                    this.theme_json_input.update(cx, |input, cx| {
-                        input.set_text_and_emit("", None, cx);
-                    });
-
-                    let title = tr!(
-                        cx,
-                        "settings.custom_theme_imported",
-                        name = theme.name.as_str()
-                    );
-                    this.overlays.toast_ok(title, None, cx);
-                    cx.notify();
+            let _ = weak.update(cx, |this, cx| {
+                if !this.import_seq.is_current(seq) {
+                    return;
                 }
-                Err(err) => {
-                    this.theme_json_error = Some(SharedString::from(err));
-                    cx.notify();
+
+                match result {
+                    Ok(imported) => {
+                        let theme = this.store.update(cx, |store, cx| {
+                            store.apply_custom_theme_import(imported, cx)
+                        });
+                        this.theme_json_open = false;
+                        this.theme_json_error = None;
+                        this.theme_json_input.update(cx, |input, cx| {
+                            input.set_text_and_emit("", None, cx);
+                        });
+
+                        let title = tr!(
+                            cx,
+                            "settings.custom_theme_imported",
+                            name = theme.name.as_str()
+                        );
+                        this.overlays.toast_ok(title, None, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        this.theme_json_error = Some(SharedString::from(err));
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -240,11 +248,8 @@ impl CustomThemesSection {
                 .ghost()
                 .icon(IconName::Copy)
                 .on_click(cx.listener(|this, _event, _window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        CUSTOM_THEME_TEMPLATE.to_string(),
-                    ));
                     let title = tr!(cx, "settings.custom_theme_template_copied");
-                    this.overlays.toast_ok(title, None, cx);
+                    copy_to_clipboard_toast(&this.overlays, CUSTOM_THEME_TEMPLATE, title, cx);
                 })),
             )
             .child(

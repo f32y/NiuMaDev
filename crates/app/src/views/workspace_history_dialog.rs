@@ -21,13 +21,15 @@ use nmd_ui::{
 };
 
 use super::ShellOverlayState;
+use super::picker_helpers::{
+    WorkspaceHistoryLoader, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
+    provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
+    resolve_workspace_name, wrap_selection_index,
+};
 #[cfg(test)]
 use super::settings_helpers::tokenize_search_query;
 use super::settings_helpers::{
-    IndexedFilterCache, WorkspaceHistoryLoader, enum_segmented_control,
-    new_search_input_with_locale, picker_empty_state, picker_modal_dialog, provider_leading_icon,
-    reopen_chat_and_dismiss, reset_and_focus_search_input, resolve_chat_provider_meta,
-    resolve_workspace_name, tokens_match_any, wrap_selection_index,
+    IndexedFilterCache, enum_segmented_control, reopen_chat_and_dismiss, tokens_match_any,
 };
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};

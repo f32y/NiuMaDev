@@ -12,8 +12,8 @@ mod wizard_modal;
 use std::fmt::Display;
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString,
-    Subscription, WeakEntity, Window, px,
+    App, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window, px,
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, point};
@@ -41,13 +41,11 @@ use self::wizard_modal::AddProviderWizard;
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
-    OverlayToastExt, SETTINGS_SELECT_PRIORITY, observe_section_entity_revisions,
-    observe_section_revisions, pick_single_path, probe_provider_and_warm_models,
-    rounded_text_input,
+    OverlayToastExt, observe_section_entity_revisions, observe_section_revisions, pick_single_path,
+    probe_provider_and_warm_models, rounded_text_input, search_text_input,
 };
 use crate::app_state::{AppState, ProviderModelNotice};
 
-const PROVIDERS_SELECT_PRIORITY: usize = SETTINGS_SELECT_PRIORITY;
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_SUBMODAL;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -367,9 +365,7 @@ impl ProvidersSettingsPanel {
 
         let cache_minutes_input = rounded_text_input("15", cache_minutes_text, cx);
 
-        let search_ph = tr!(cx, "providers_page.search_models");
-        let model_search_input =
-            cx.new(|cx| TextInputView::new(cx).search().placeholder(search_ph));
+        let model_search_input = search_text_input(tr!(cx, "providers_page.search_models"), cx);
 
         let mut subs = Vec::with_capacity(8);
 

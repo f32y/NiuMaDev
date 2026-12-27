@@ -31,7 +31,9 @@ use super::quota_helpers::{
     format_quota_reset_duration, format_quota_window_label, group_quota_windows,
 };
 use super::settings_dialog::SettingsSection;
-use super::settings_helpers::{PrefsBinder, observe_section_revisions};
+use super::settings_helpers::{
+    PrefsBinder, observe_section_revisions, open_provider_settings_or_first,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::utils::{resolve_provider_config_logo, schedule_relative_time_refresh};
@@ -158,19 +160,7 @@ impl UsageSettingsPanel {
     }
 
     fn open_providers_section(&self, provider_id: Option<ProviderId>, cx: &mut Context<Self>) {
-        let target_id = provider_id.or_else(|| {
-            self.store
-                .read(cx)
-                .providers()
-                .first()
-                .map(|p| p.id.clone())
-        });
-
-        if let Some(pid) = target_id {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.open_provider_settings(pid, cx);
-            });
-        }
+        open_provider_settings_or_first(&self.store, &self.overlays, provider_id, cx);
     }
 
     fn ensure_view_cache(&mut self, cx: &App) -> Rc<UsageViewCache> {
@@ -503,32 +493,9 @@ impl UsageSettingsPanel {
             let pid_retry = card_data.provider_id.clone();
             let store_retry = self.store.clone();
 
-            let mut msg_col = v_flex().min_w_0().child(
-                text_el(12.0, theme.fg_primary, tr!(cx, "quota.status_error_title"))
-                    .font_weight(FontWeight::MEDIUM),
-            );
-
-            if let Some(err) = card_data.error.clone() {
-                msg_col = msg_col.child(text_el(11.0, theme.fg_muted, err).mt(px(2.0)));
-            }
-
-            h_between_gap(12.0)
-                .surface(8.0, theme.danger.opacity(0.28), theme.danger.opacity(0.08))
-                .pad_xy(12.0, 10.0)
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            Icon::new(IconName::CircleAlert)
-                                .size(px(15.0))
-                                .color(theme.danger),
-                        )
-                        .child(msg_col),
-                )
-                .child(
+            Banner::new(UiTone::Danger, card_data.error.clone().unwrap_or_default())
+                .title(tr!(cx, "quota.status_error_title"))
+                .action(
                     Button::new(
                         SharedString::from(format!(
                             "usage-error-retry-{}",
@@ -757,8 +724,6 @@ impl UsageSettingsPanel {
         reason: Option<ProviderQuotaUnavailableReason>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-
         let (title, desc, icon, opens_providers) =
             match reason.unwrap_or(ProviderQuotaUnavailableReason::ProbeFailed) {
                 ProviderQuotaUnavailableReason::NotSignedIn => (
@@ -830,27 +795,10 @@ impl UsageSettingsPanel {
             })
         };
 
-        h_between_gap(12.0)
-            .surface(8.0, theme.border_subtle, theme.bg_panel)
-            .pad_xy(12.0, 10.0)
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.0))
-                    .min_w_0()
-                    .child(Icon::new(icon).size(px(15.0)).color(theme.fg_muted))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(
-                                text_el(12.0, theme.fg_primary, title)
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(text_el(11.0, theme.fg_muted, desc).mt(px(2.0))),
-                    ),
-            )
-            .child(action_btn)
+        Banner::new(UiTone::Neutral, desc)
+            .icon(icon)
+            .title(title)
+            .action(action_btn)
             .into_any_element()
     }
 }
@@ -932,13 +880,9 @@ impl Render for UsageSettingsPanel {
         if cache.cards.is_empty() {
             root = root.child(
                 Card::new().hairline().padding(16.0).child(
-                    v_stack(12.0)
-                        .items_center()
-                        .child(
-                            EmptyState::new(IconName::Gauge, tr!(cx, "quota.empty_title"))
-                                .description(tr!(cx, "quota.empty_desc")),
-                        )
-                        .child(
+                    EmptyState::new(IconName::Gauge, tr!(cx, "quota.empty_title"))
+                        .description(tr!(cx, "quota.empty_desc"))
+                        .action(
                             Button::new(
                                 "usage-empty-open-providers",
                                 tr!(cx, "quota.open_providers"),
