@@ -307,6 +307,25 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
         return;
     }
 
+    let has_images = tool.images.as_deref().is_some_and(|imgs| !imgs.is_empty());
+
+    // Return before cloning or formatting input/output previews because non-image `Read` steps
+    // render only file paths, line hints, and status.
+    if tool.tool_type == ToolCallType::Read && !tool.locations.is_empty() && !has_images {
+        for (idx, loc) in tool.locations.iter().enumerate() {
+            out.push(WorkStep::Read {
+                id: SharedString::from(format!("{base_id}-read-{idx}")),
+                path: SharedString::from(loc.path.clone()),
+                display_name: short_display_path(&loc.path),
+                line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
+                icon: FileIconId::from_file_path(&loc.path),
+                status: tool.status,
+            });
+        }
+
+        return;
+    }
+
     let non_empty = |opt: &Option<String>| {
         opt.as_ref()
             .filter(|text| !text.trim().is_empty())
@@ -332,18 +351,6 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 output_display: tool_output_display,
                 images: tool_images,
             });
-        }
-        ToolCallType::Read if !tool.locations.is_empty() && tool_images.is_empty() => {
-            for (idx, loc) in tool.locations.iter().enumerate() {
-                out.push(WorkStep::Read {
-                    id: SharedString::from(format!("{base_id}-read-{idx}")),
-                    path: SharedString::from(loc.path.clone()),
-                    display_name: short_display_path(&loc.path),
-                    line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
-                    icon: FileIconId::from_file_path(&loc.path),
-                    status: tool.status,
-                });
-            }
         }
         _ => {
             let local_image_paths = if tool_images.is_empty() {
