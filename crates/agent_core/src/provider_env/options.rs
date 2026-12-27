@@ -3,14 +3,12 @@ use std::collections::{HashMap, HashSet};
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
 };
-use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderType,
-};
+use nmd_protocol::provider::{DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor};
 use nmd_storage::provider::{ModelThoughtLevelsPolicy, ProviderConfig, ProviderModelSettings};
 
-use crate::drivers::{driver_for_kind, is_elevated_permission_mode};
-use crate::normalize_common::DSH_CUSTOM_PROVIDER_ID;
-use crate::provider_env::provider_has_custom_endpoint;
+use crate::harness::HarnessConfigOps;
+use crate::normalize_common::is_elevated_permission_mode;
+use crate::provider_env::provider_has_custom_endpoint_with_ops;
 use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 
 /// Extracts a single `thought_level` `ModelOptionDescriptor` from live `ChatConfigOption` slots.
@@ -171,70 +169,21 @@ pub fn ensure_full_access_mode_choice_with_option(
     true
 }
 
-pub fn ensure_full_access_mode_choice(
-    opt: &mut ChatConfigOption,
-    provider_kind: ProviderType,
-) -> bool {
-    ensure_full_access_mode_choice_with_option(
-        opt,
-        driver_for_kind(provider_kind).full_access_mode_choice(),
-    )
-}
-
-pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {
-    driver_for_kind(provider.ty()).default_mode_option()
-}
-
-/// Normalizes legacy provider-specific mode identifiers (for example Antigravity's old `"ask"`
-/// placeholder into its real `"default"` ACP mode).
-pub fn normalize_provider_mode_id(provider_kind: ProviderType, raw_mode: &str) -> Option<String> {
-    driver_for_kind(provider_kind).normalize_mode_id(raw_mode)
-}
-
-/// Resolves the effective default permission mode for a provider.
-pub fn resolve_provider_default_mode(provider: &ProviderConfig) -> Option<String> {
-    let driver = driver_for_kind(provider.ty());
-
+/// Resolves the effective default permission mode for a provider using its harness config ops.
+pub fn resolve_provider_default_mode_with_ops(
+    provider: &ProviderConfig,
+    config_ops: &dyn HarnessConfigOps,
+) -> Option<String> {
     if let Some(configured) = provider
         .models
         .as_ref()
         .and_then(|s| s.default_mode.as_deref())
-        .and_then(|raw| driver.normalize_mode_id(raw))
+        .and_then(|raw| config_ops.normalize_mode_id(raw))
     {
         return Some(configured);
     }
 
-    driver.implicit_default_mode().map(str::to_string)
-}
-
-/// Resolves a persisted `last_model_id` against a list of available model choices.
-/// Handles Antigravity imported slugs that include a trailing effort suffix (such as
-/// `"gemini-4-neon-xhigh"` matching `"gemini-4-neon"`).
-pub fn resolve_saved_model_choice<'a>(
-    provider_kind: ProviderType,
-    saved_model: &str,
-    choices: &'a [ConfigSelectOption],
-) -> Option<&'a str> {
-    let trimmed = saved_model.trim();
-
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(exact) = choices.iter().find(|choice| choice.value == trimmed) {
-        return Some(exact.value.as_str());
-    }
-
-    if provider_kind == ProviderType::Antigravity {
-        for suffix in ["-xhigh", "-high", "-medium", "-low", "-max", "-minimal"] {
-            if let Some(base) = trimmed.strip_suffix(suffix)
-                && let Some(matched) = choices.iter().find(|choice| choice.value == base)
-            {
-                return Some(matched.value.as_str());
-            }
-        }
-    }
-
-    None
+    config_ops.implicit_default_mode().map(str::to_string)
 }
 
 fn is_mode_opt(opt: &ChatConfigOption) -> bool {
@@ -764,15 +713,15 @@ fn discovered_models_to_select_choices(
 
 /// Applies provider settings curation (ensuring Full access mode availability, custom models,
 /// model order, favorites, hidden models, and per-model thinking intensity policy) onto a set
-/// of composer `ChatConfigOption` slots.
-pub fn apply_provider_model_curation(
+/// of composer `ChatConfigOption` slots using `config_ops`.
+pub fn apply_provider_model_curation_with_ops(
     options: Vec<ChatConfigOption>,
     provider: &ProviderConfig,
     discovered_models: &[DiscoveredProviderModel],
+    config_ops: &dyn HarnessConfigOps,
 ) -> Vec<ChatConfigOption> {
-    let provider_kind = provider.ty();
     let settings = provider.models.as_ref();
-    let has_custom_endpoint = provider_has_custom_endpoint(provider);
+    let has_custom_endpoint = provider_has_custom_endpoint_with_ops(provider, config_ops);
     let use_discovered_catalog = has_custom_endpoint && !discovered_models.is_empty();
     let mut active_model_slug: Option<String> = None;
 
@@ -780,7 +729,10 @@ pub fn apply_provider_model_curation(
         .into_iter()
         .map(|mut opt| {
             if is_mode_opt(&opt) {
-                ensure_full_access_mode_choice(&mut opt, provider_kind);
+                ensure_full_access_mode_choice_with_option(
+                    &mut opt,
+                    config_ops.full_access_mode_choice(),
+                );
             } else if is_model_opt(&opt) {
                 let discovered_choices = if use_discovered_catalog {
                     discovered_models_to_select_choices(discovered_models)
@@ -788,16 +740,16 @@ pub fn apply_provider_model_curation(
                     Vec::new()
                 };
 
-                if use_discovered_catalog
-                    && provider_kind == ProviderType::Dsh
-                    && let Some(stripped) = opt
-                        .current_value
-                        .strip_prefix(&format!("{DSH_CUSTOM_PROVIDER_ID}/"))
-                    && discovered_choices
-                        .iter()
-                        .any(|choice| choice.value == stripped)
-                {
-                    opt.current_value = stripped.to_string();
+                if use_discovered_catalog {
+                    let normalized = config_ops.normalize_current_model_slug(&opt.current_value);
+
+                    if normalized != opt.current_value
+                        && discovered_choices
+                            .iter()
+                            .any(|choice| choice.value == normalized)
+                    {
+                        opt.current_value = normalized;
+                    }
                 }
 
                 let base_choices: &[ConfigSelectOption] = if use_discovered_catalog {
@@ -867,16 +819,16 @@ pub fn apply_provider_model_curation(
 }
 
 /// Builds immediate pre-start `ChatConfigOption` slots (permission mode, curated models,
-/// and model effort options) for a new or dormant chat before its provider CLI launches.
-pub fn build_prestart_config_options(
+/// and model effort options) for a new or dormant chat using `config_ops`.
+pub fn build_prestart_config_options_with_ops(
     provider: &ProviderConfig,
     discovered_models: &[DiscoveredProviderModel],
     template_options: Option<&[ChatConfigOption]>,
     saved_mode: Option<&str>,
     saved_model: Option<&str>,
     saved_thought_level: Option<&str>,
+    config_ops: &dyn HarnessConfigOps,
 ) -> Vec<ChatConfigOption> {
-    let provider_kind = provider.ty();
     let settings = provider.models.as_ref();
 
     let mut mode_opt = template_options
@@ -885,12 +837,11 @@ pub fn build_prestart_config_options(
                 .find(|opt| is_mode_opt(opt) && !opt.options.is_empty())
                 .cloned()
         })
-        .unwrap_or_else(|| default_mode_option_for_provider(provider));
-    ensure_full_access_mode_choice(&mut mode_opt, provider_kind);
+        .unwrap_or_else(|| config_ops.default_mode_option());
+    ensure_full_access_mode_choice_with_option(&mut mode_opt, config_ops.full_access_mode_choice());
 
-    let configured_default_mode = resolve_provider_default_mode(provider);
-    let normalized_saved_mode =
-        saved_mode.and_then(|raw| normalize_provider_mode_id(provider_kind, raw));
+    let configured_default_mode = resolve_provider_default_mode_with_ops(provider, config_ops);
+    let normalized_saved_mode = saved_mode.and_then(|raw| config_ops.normalize_mode_id(raw));
     let preferred_mode = normalized_saved_mode
         .as_deref()
         .or(configured_default_mode.as_deref());
@@ -930,10 +881,12 @@ pub fn build_prestart_config_options(
         .map(|entry| entry.slug.as_str());
 
     let matched_saved_base = saved_model.and_then(|raw| {
-        resolve_saved_model_choice(provider_kind, raw, &base_model_choices).or_else(|| {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        })
+        config_ops
+            .match_saved_model_slug(raw, &base_model_choices)
+            .or_else(|| {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
     });
 
     let curation_current = matched_saved_base
@@ -942,7 +895,7 @@ pub fn build_prestart_config_options(
         .unwrap_or("");
     let curated_models = curate_model_choices(&base_model_choices, curation_current, settings);
     let matched_saved_curated =
-        saved_model.and_then(|raw| resolve_saved_model_choice(provider_kind, raw, &curated_models));
+        saved_model.and_then(|raw| config_ops.match_saved_model_slug(raw, &curated_models));
 
     let resolved_model_slug = [
         matched_saved_curated,
@@ -980,7 +933,7 @@ pub fn build_prestart_config_options(
             discovered_models,
             settings,
             saved_thought_level,
-            provider_has_custom_endpoint(provider),
+            provider_has_custom_endpoint_with_ops(provider, config_ops),
         ) {
             options.push(thought_opt);
         }

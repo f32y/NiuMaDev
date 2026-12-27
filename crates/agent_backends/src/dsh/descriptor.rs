@@ -1,7 +1,6 @@
 //! Static descriptor, capability matrix, and wizard templates for DeepSeek Harness (DSH).
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::DSH_DEFAULT_COMMAND;
 use nmd_agent_core::harness::{
     BuiltinProfileSpec, HarnessCapabilities, HarnessDescriptor, HarnessTemplate,
     HarnessTemplateGroup, HarnessUiSpec,
@@ -11,6 +10,8 @@ use nmd_protocol::provider::HarnessType;
 use nmd_storage::provider::{
     BUILTIN_DSH_PROVIDER_ID, ProviderAuthGuidanceTemplate, ProviderDirFieldSpec,
 };
+
+use super::config::DSH_DEFAULT_COMMAND;
 
 pub(crate) const DSH_DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     ty: HarnessType::Dsh,

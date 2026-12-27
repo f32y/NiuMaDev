@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use gpui::{Context, Task};
 use nmd_base::id::{McpServerId, ProviderId, TerminalProfileId, ThemeId, WorkspaceId};
 use nmd_chat::ChatRuntime;
-use nmd_chat::quota::is_subscription_quota_provider;
+use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, sort_mcp_servers,
@@ -622,7 +622,9 @@ impl AppState {
             this.update(cx, |this, cx| {
                 this.upsert_provider_in_memory(&saved);
                 this.sort_providers();
-                let clear_quota = (!is_subscription_quota_provider(&saved)).then_some(&saved.id);
+                let clear_quota =
+                    (!is_subscription_quota_provider_in_registry(this.runtime.harnesses(), &saved))
+                        .then_some(&saved.id);
                 this.bump_providers_and_sync_quota(clear_quota, cx);
                 this.notify_changed(StateChange::SETTINGS, cx);
 
@@ -680,7 +682,8 @@ impl AppState {
                 for saved in &saved_batch {
                     this.upsert_provider_in_memory(saved);
 
-                    if !is_subscription_quota_provider(saved) {
+                    if !is_subscription_quota_provider_in_registry(this.runtime.harnesses(), saved)
+                    {
                         this.stores.quota.update(cx, |s, cx| {
                             s.on_providers_changed(Some(&saved.id), false, cx)
                         });

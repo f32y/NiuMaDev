@@ -14,9 +14,15 @@ use nmd_storage::provider::{
 
 use super::descriptor::{EffectiveHarnessMeta, HarnessDescriptor};
 use crate::agent_client::ClientSessionPolicy;
-use crate::drivers::ProviderLaunchSpec;
-use crate::normalize_common::CLAUDE_FULL_ACCESS_UI_MODE;
+use crate::normalize_common::DEFAULT_FULL_ACCESS_MODE_ID;
 use crate::provider_env::EffectiveProviderEnv;
+
+/// Resolved command and prefix arguments for spawning or previewing a provider process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderLaunchSpec {
+    pub command: String,
+    pub args: Vec<String>,
+}
 
 /// Environment variable and protocol specification for a harness's custom API endpoint settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +131,7 @@ pub trait HarnessConfigOps: Send + Sync {
 
     /// Elevated full-access mode choice synthesized when a backend does not advertise one natively.
     fn full_access_mode_choice(&self) -> ConfigSelectOption {
-        ConfigSelectOption::new(CLAUDE_FULL_ACCESS_UI_MODE, "Full access")
+        ConfigSelectOption::new(DEFAULT_FULL_ACCESS_MODE_ID, "Full access")
             .with_description("Auto-approve all tool permission requests without asking.")
             .with_elevated_permission(true)
     }

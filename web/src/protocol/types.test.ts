@@ -4,6 +4,7 @@ import {
   type RemoteFeedEntry,
   isRemoteVisibleChat,
   isRemoteVisibleFeedEntry,
+  resolveToolCallLabel,
 } from "./types";
 
 function makeChat(overrides: Partial<RemoteChatSummary> = {}): RemoteChatSummary {
@@ -60,5 +61,57 @@ describe("remote chat visibility filters", () => {
     expect(isRemoteVisibleFeedEntry(makeEntry(makeChat({ lifecycle: "open", chatType: "side" })))).toBe(
       false,
     );
+  });
+});
+
+describe("resolveToolCallLabel", () => {
+  it("preserves meaningful titles over inputSummary", () => {
+    expect(
+      resolveToolCallLabel({
+        name: "search",
+        title: "Search authentication handlers",
+        locations: [],
+        inputSummary: "AuthService",
+      }),
+    ).toBe("Search authentication handlers");
+  });
+
+  it("defers generic titles to inputSummary when locations are empty", () => {
+    expect(
+      resolveToolCallLabel({
+        name: "search",
+        title: "search",
+        locations: [],
+        inputSummary: "AuthService",
+      }),
+    ).toBe("AuthService");
+  });
+
+  it("prefers first location path over inputSummary for generic titles", () => {
+    expect(
+      resolveToolCallLabel({
+        name: "read_file",
+        title: "read_file",
+        locations: [{ path: "/repo/crates/app/main.rs" }],
+        inputSummary: "fallback summary",
+      }),
+    ).toBe("app/main.rs");
+  });
+
+  it("falls back to raw title or name when no location or inputSummary exists", () => {
+    expect(
+      resolveToolCallLabel({
+        name: "run_command",
+        title: "run_command",
+        locations: [],
+      }),
+    ).toBe("run_command");
+    expect(
+      resolveToolCallLabel({
+        name: "custom_tool",
+        title: "   ",
+        locations: [],
+      }),
+    ).toBe("custom_tool");
   });
 });

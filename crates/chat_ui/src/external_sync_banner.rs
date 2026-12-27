@@ -9,7 +9,7 @@ use gpui::{
 };
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncStatus};
+use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Icon, IconName, StyledExt, UiSize, h_stack, text_el, v_stack,
 };
@@ -27,18 +27,17 @@ pub struct ExternalSyncBannerHandlers {
 /// Renders the external session modification banner with Dismiss and Reload actions.
 pub fn render_external_sync_banner(
     sync: &ExternalChatSyncStatus,
+    source_display_name: &str,
     reloading: bool,
     handlers: ExternalSyncBannerHandlers,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
 
-    let source_name = match sync.source {
-        Some(ExternalChatSource::Antigravity) => "Antigravity",
-        Some(ExternalChatSource::Claude) => "Claude Code",
-        Some(ExternalChatSource::Codex) => "Codex",
-        Some(ExternalChatSource::Dsh) => "DeepSeek",
-        Some(ExternalChatSource::Acp) | None => "External CLI",
+    let source_name = if source_display_name.trim().is_empty() {
+        "External CLI"
+    } else {
+        source_display_name
     };
 
     let detail = if let Some(delta) = sync.size_delta_bytes.filter(|&d| d != 0) {

@@ -10,17 +10,14 @@ use nmd_protocol::chat::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::legacy_compat::parse_async_question_reply_message;
+
 const OPTIONAL_FREEFORM_PREFIX: &str = "Optional free-form answer to:";
 
-/// Open/close markers matching Codex's `AnsweredQuestion` contextual user fragment block.
-pub const ASYNC_QUESTION_REPLY_OPEN_TAG: &str = "<send_user_message_question_reply>";
-
-pub const ASYNC_QUESTION_REPLY_CLOSE_TAG: &str = "</send_user_message_question_reply>";
 pub const ASYNC_QUESTION_TOOL_NAME: &str = "request_user_input_async";
 pub const ASYNC_QUESTION_REQUEST_ID_PREFIX: &str = "async-msg:";
-const MAX_ASYNC_QUESTION_TITLE_BYTES: usize = 512;
 
-/// One structured answer inside a Codex `<send_user_message_question_reply>` user message block.
+/// One structured answer inside an async-question reply receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AsyncQuestionReplyEntry {
@@ -187,66 +184,6 @@ pub fn extract_async_question_message_id(question_item_id: &str) -> Option<Strin
     }
 
     Some(trimmed.to_string())
-}
-
-/// Serializes one or more async-question answers into Codex's `<send_user_message_question_reply>`
-/// JSON array message so upstream Codex, history replay, and cross-client sync recognize them.
-pub fn format_async_question_reply_message(entries: &[AsyncQuestionReplyEntry]) -> String {
-    let payload: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|entry| {
-            let end = entry
-                .question
-                .floor_char_boundary(entry.question.len().min(MAX_ASYNC_QUESTION_TITLE_BYTES));
-            let compact_question = entry.question[..end].replace(['\n', '\r'], " ");
-
-            serde_json::json!({
-                "answer": entry.answer,
-                "question": compact_question,
-                "questionItemId": entry.question_item_id,
-            })
-        })
-        .collect();
-    let json = serde_json::Value::Array(payload);
-
-    format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{json}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}")
-}
-
-/// Parses a `<send_user_message_question_reply>` user message block (supporting both single
-/// object and JSON array payloads, optionally preceded by Codex's IDE context prefix).
-pub fn parse_async_question_reply_message(text: &str) -> Option<Vec<AsyncQuestionReplyEntry>> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Replies {
-        Many(Vec<AsyncQuestionReplyEntry>),
-        One(AsyncQuestionReplyEntry),
-    }
-
-    let trimmed = text.trim();
-
-    if !trimmed.ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG) {
-        return None;
-    }
-
-    let body = if trimmed.starts_with("# Context from my IDE setup:\n") {
-        trimmed
-            .rsplit_once("\n## My request for Codex:\n")?
-            .1
-            .trim()
-    } else {
-        trimmed
-    };
-
-    let json = body
-        .strip_prefix(ASYNC_QUESTION_REPLY_OPEN_TAG)?
-        .strip_suffix(ASYNC_QUESTION_REPLY_CLOSE_TAG)?;
-
-    let replies = match serde_json::from_str::<Replies>(json).ok()? {
-        Replies::Many(list) => list,
-        Replies::One(single) => vec![single],
-    };
-
-    (!replies.is_empty()).then_some(replies)
 }
 
 /// Converts structured `AsyncQuestionAnswer` items into `AsyncQuestionReplyEntry` records for
@@ -581,9 +518,12 @@ mod tests {
     #[test]
     fn async_question_reply_message_round_trips_and_formats_previews() {
         use super::{
-            AsyncQuestionReplyEntry, async_question_item_id,
-            async_question_replies_to_receipt_entries, extract_async_question_message_id,
-            format_async_question_reply_message, parse_async_question_reply_message,
+            async_question_item_id, async_question_replies_to_receipt_entries,
+            extract_async_question_message_id,
+        };
+        use crate::legacy_compat::{
+            ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG,
+            parse_async_question_reply_message,
         };
         use crate::preview::format_user_message_preview;
         use crate::transcript::push_prompt_history_dedup;
@@ -600,22 +540,21 @@ mod tests {
             Some("legacy-msg-id")
         );
 
-        let entries = vec![
-            AsyncQuestionReplyEntry {
-                question_item_id: id0.clone(),
-                question: "Which env?\nLine 2".to_string(),
-                answer: "Staging".to_string(),
+        let payload = serde_json::json!([
+            {
+                "questionItemId": id0,
+                "question": "Which env? Line 2",
+                "answer": "Staging",
             },
-            AsyncQuestionReplyEntry {
-                question_item_id: id1.clone(),
-                question: "Deadline?".to_string(),
-                answer: "Friday".to_string(),
+            {
+                "questionItemId": id1,
+                "question": "Deadline?",
+                "answer": "Friday",
             },
-        ];
-        let reply_msg = format_async_question_reply_message(&entries);
+        ]);
 
-        assert!(reply_msg.starts_with("<send_user_message_question_reply>"));
-        assert!(reply_msg.ends_with("</send_user_message_question_reply>"));
+        let reply_msg =
+            format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{payload}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}");
 
         let parsed = parse_async_question_reply_message(&reply_msg).expect("parse batch");
         assert_eq!(parsed.len(), 2);

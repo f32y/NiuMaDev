@@ -263,13 +263,6 @@ pub enum QuotaHealthTone {
     Danger,
 }
 
-pub const fn is_quota_supported_kind(ty: ProviderType) -> bool {
-    matches!(
-        ty,
-        ProviderType::Antigravity | ProviderType::Claude | ProviderType::Codex
-    )
-}
-
 pub fn clamp_quota_percent(value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;

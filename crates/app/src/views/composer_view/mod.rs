@@ -605,6 +605,7 @@ impl ComposerView {
         };
 
         compute_composer_height_with_prompt_state(
+            self.bridge.harnesses(),
             self.input.read(cx).desired_height(),
             &self.session,
             question_collapsed,
@@ -1763,6 +1764,7 @@ impl ComposerView {
         }
 
         let model = build_auth_required_card_model(
+            self.bridge.harnesses(),
             self.active_provider(),
             self.session.provider_type,
             self.session.last_error.as_deref(),

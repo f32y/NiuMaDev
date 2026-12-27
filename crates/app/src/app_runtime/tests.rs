@@ -295,6 +295,7 @@ fn startup_targets_reconcile_antigravity_defaults_imported_models_and_acp_safety
     );
 
     let live = sample_antigravity_live_options();
+    let harnesses = build_app_harness_registry();
 
     for (provider, saved_mode, saved_model, expected_mode, expected_model) in [
         (
@@ -327,13 +328,13 @@ fn startup_targets_reconcile_antigravity_defaults_imported_models_and_acp_safety
         };
 
         assert_eq!(
-            resolve_startup_mode_target(provider, &pre, &live).as_deref(),
+            resolve_startup_mode_target(&harnesses, provider, &pre, &live).as_deref(),
             expected_mode
         );
 
         if expected_model.is_some() {
             assert_eq!(
-                resolve_startup_model_target(provider, &pre, &live).as_deref(),
+                resolve_startup_model_target(&harnesses, provider, &pre, &live).as_deref(),
                 expected_model
             );
         }

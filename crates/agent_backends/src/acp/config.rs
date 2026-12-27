@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::ProviderLaunchSpec;
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, default_is_runtime_config_equal,
+    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, ProviderLaunchSpec,
+    default_is_runtime_config_equal,
 };
-use nmd_agent_core::normalize_common::{CLAUDE_FULL_ACCESS_UI_MODE, options_from_presets};
+use nmd_agent_core::normalize_common::{DEFAULT_FULL_ACCESS_MODE_ID, options_from_presets};
 use nmd_protocol::chat::ChatConfigOption;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
@@ -20,7 +20,7 @@ const ACP_MODE_PRESETS: &[(&str, &str, &str)] = &[
     ("default", "Default", "Standard agent permission mode."),
     ("plan", "Plan", "Plan changes before modifying files."),
     (
-        CLAUDE_FULL_ACCESS_UI_MODE,
+        DEFAULT_FULL_ACCESS_MODE_ID,
         "Full access",
         "Auto-approve all tool permission requests without asking.",
     ),

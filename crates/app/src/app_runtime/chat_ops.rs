@@ -837,6 +837,7 @@ impl AppRuntime {
                         Some(chat) if chat.is_live() && chat.phase() != ChatPhase::AuthRequired => {
                             if bridge.inner.pending_options.lock().contains_key(&chat_id) {
                                 flush_pending_options_after_start(
+                                    runtime.harnesses(),
                                     &chat,
                                     &chat_id,
                                     &provider,

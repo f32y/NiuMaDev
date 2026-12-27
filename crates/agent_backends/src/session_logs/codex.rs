@@ -3,9 +3,6 @@
 use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
-use nmd_agent_core::normalize_common::{
-    format_codex_async_question_fields_text, parse_codex_async_question_fields,
-};
 use nmd_agent_core::utils::extract_str_any;
 use nmd_base::format::collapse_whitespace_truncated;
 use nmd_protocol::chat::AsyncQuestionAttachment;
@@ -13,6 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult};
+use crate::codex::normalize::{
+    format_codex_async_question_fields_text, parse_codex_async_question_fields,
+};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]

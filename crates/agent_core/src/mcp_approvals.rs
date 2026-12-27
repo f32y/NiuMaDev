@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::utils::{extract_str_any, extract_str_ref_any};
 
-const ACP_MCP_WRAPPER_TOOLS: &[&str] = &[
+pub const MCP_WRAPPER_TOOLS: &[&str] = &[
     "call_mcp_tool",
     "list_resources",
     "read_resource",
@@ -76,9 +76,9 @@ pub fn extract_mcp_target_from_tool_and_input(
 
     let lower = tool_name.trim().to_ascii_lowercase();
 
-    if ACP_MCP_WRAPPER_TOOLS.contains(&lower.as_str())
+    if MCP_WRAPPER_TOOLS.contains(&lower.as_str())
         && let Some(obj) = input.and_then(Value::as_object)
-        && let Some((server, tool)) = extract_server_and_tool_from_object(obj)
+        && let Some((server, tool)) = extract_mcp_server_and_tool_from_object(obj)
     {
         let resolved_tool = tool.or_else(|| {
             (!lower.eq("call_mcp_tool") && !lower.eq("mcp_call")).then(|| tool_name.to_string())
@@ -89,95 +89,8 @@ pub fn extract_mcp_target_from_tool_and_input(
     None
 }
 
-/// Extracts an MCP permission target from ACP `toolCall` fields and optional request `_meta`.
-pub fn extract_mcp_target_from_acp_fields(
-    fields: Option<&Map<String, Value>>,
-    request_meta: Option<&Map<String, Value>>,
-) -> Option<McpPermissionTarget> {
-    let raw_name = fields.and_then(extract_acp_tool_name);
-
-    if let Some(name) = raw_name.as_deref()
-        && let Some(target) = parse_mcp_tool_name(name)
-    {
-        return Some(target);
-    }
-
-    let lower_name = raw_name
-        .as_deref()
-        .map(|name| name.trim().to_ascii_lowercase());
-    let is_wrapper_tool = lower_name
-        .as_deref()
-        .is_some_and(|name| ACP_MCP_WRAPPER_TOOLS.contains(&name));
-    let title_mentions_mcp = fields
-        .and_then(|obj| obj.get("title"))
-        .and_then(Value::as_str)
-        .is_some_and(|title| title.to_ascii_lowercase().contains("mcp"));
-
-    let input_candidates = [
-        fields
-            .and_then(|obj| obj.get("rawInput"))
-            .and_then(Value::as_object),
-        fields
-            .and_then(|obj| obj.get("args"))
-            .and_then(Value::as_object),
-    ];
-
-    for input_obj in input_candidates.into_iter().flatten() {
-        if let Some((server, tool)) = extract_server_and_tool_from_object(input_obj) {
-            let has_resource_hint = input_obj.contains_key("Uri") || input_obj.contains_key("uri");
-
-            if is_wrapper_tool || tool.is_some() || title_mentions_mcp || has_resource_hint {
-                let resolved_tool = tool.or_else(|| {
-                    raw_name
-                        .as_deref()
-                        .filter(|name| {
-                            !name.eq_ignore_ascii_case("call_mcp_tool")
-                                && !name.eq_ignore_ascii_case("mcp_call")
-                        })
-                        .map(str::to_string)
-                });
-
-                return McpPermissionTarget::new(server, resolved_tool);
-            }
-        }
-    }
-
-    let meta_candidates = [
-        fields
-            .and_then(|obj| obj.get("_meta"))
-            .and_then(Value::as_object),
-        request_meta,
-    ];
-
-    for meta in meta_candidates.into_iter().flatten() {
-        if let Some((server, tool)) = extract_server_and_tool_from_meta(meta) {
-            let resolved_tool = tool.or_else(|| {
-                raw_name
-                    .as_deref()
-                    .filter(|name| {
-                        !name.eq_ignore_ascii_case("call_mcp_tool")
-                            && !name.eq_ignore_ascii_case("mcp_call")
-                    })
-                    .map(str::to_string)
-            });
-
-            return McpPermissionTarget::new(server, resolved_tool);
-        }
-    }
-
-    None
-}
-
-fn extract_acp_tool_name(fields: &Map<String, Value>) -> Option<String> {
-    extract_str_any(fields, &["name", "toolName"]).or_else(|| {
-        fields
-            .get("_meta")
-            .and_then(Value::as_object)
-            .and_then(|meta| extract_str_any(meta, &["toolName", "name"]))
-    })
-}
-
-fn extract_server_and_tool_from_object(
+/// Extracts `(server_name, optional_tool_name)` from a JSON tool argument or metadata object.
+pub fn extract_mcp_server_and_tool_from_object(
     obj: &Map<String, Value>,
 ) -> Option<(String, Option<String>)> {
     let server = extract_str_any(
@@ -193,24 +106,6 @@ fn extract_server_and_tool_from_object(
 
     let tool = extract_str_any(obj, &["ToolName", "toolName", "tool_name"]);
     Some((server, tool))
-}
-
-fn extract_server_and_tool_from_meta(
-    meta: &Map<String, Value>,
-) -> Option<(String, Option<String>)> {
-    if let Some(direct) = extract_server_and_tool_from_object(meta) {
-        return Some(direct);
-    }
-
-    for nested_key in ["mcp", "antigravity"] {
-        if let Some(nested) = meta.get(nested_key).and_then(Value::as_object)
-            && let Some(found) = extract_server_and_tool_from_object(nested)
-        {
-            return Some(found);
-        }
-    }
-
-    None
 }
 
 /// Finds the best native one-shot allow option ID to forward to the underlying agent driver.
@@ -746,63 +641,6 @@ mod tests {
 
         assert_eq!(parse_mcp_tool_name("run_command"), None);
         assert_eq!(parse_mcp_tool_name("edit_file"), None);
-    }
-
-    #[test]
-    fn extracts_antigravity_lazy_mcp_call_from_acp_fields() {
-        let raw = json!({
-            "name": "call_mcp_tool",
-            "title": "MCP Tool run",
-            "rawInput": {
-                "ServerName": "fastsh",
-                "ToolName": "run",
-                "Arguments": { "cmd": "echo hi" }
-            }
-        });
-        let target = extract_mcp_target_from_acp_fields(raw.as_object(), None);
-
-        assert_eq!(
-            target,
-            Some(McpPermissionTarget {
-                server_name: "fastsh".to_string(),
-                tool_name: Some("run".to_string()),
-            })
-        );
-    }
-
-    #[test]
-    fn extracts_antigravity_mcp_resource_call_from_acp_fields() {
-        let raw = json!({
-            "name": "read_resource",
-            "title": "Read MCP resource",
-            "args": {
-                "ServerName": "renderdoc",
-                "Uri": "capture://latest"
-            }
-        });
-        let target = extract_mcp_target_from_acp_fields(raw.as_object(), None);
-
-        assert_eq!(
-            target,
-            Some(McpPermissionTarget {
-                server_name: "renderdoc".to_string(),
-                tool_name: Some("read_resource".to_string()),
-            })
-        );
-    }
-
-    #[test]
-    fn ignores_non_mcp_acp_tool_call() {
-        let raw = json!({
-            "name": "run_command",
-            "title": "Run cargo test",
-            "rawInput": { "CommandLine": "cargo test" }
-        });
-
-        assert_eq!(
-            extract_mcp_target_from_acp_fields(raw.as_object(), None),
-            None
-        );
     }
 
     #[test]

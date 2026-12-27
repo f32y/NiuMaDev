@@ -172,56 +172,56 @@ impl SidebarQuotaButton {
         Rc::clone(self.popover_cache.get_or_insert_with(key, || {
             let any_fetching = quota.is_refreshing_all(state.providers());
 
-            let entries = signed_in_quota_entries(state.providers(), quota.quotas())
-                .into_iter()
-                .map(|(provider, snapshot)| {
-                    let logo = resolve_provider_config_logo(provider);
-                    let plan_label = format_plan_label(snapshot.plan_type.as_deref());
-                    let extra_text = snapshot
-                        .extra_usage
-                        .as_ref()
-                        .and_then(|extra| format_extra_usage_compact(extra, cx));
-                    let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
-                        SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
-                    });
+            let entries = signed_in_quota_entries(
+                state.runtime().harnesses(),
+                state.providers(),
+                quota.quotas(),
+            )
+            .into_iter()
+            .map(|(provider, snapshot)| {
+                let logo = resolve_provider_config_logo(provider);
+                let plan_label = format_plan_label(snapshot.plan_type.as_deref());
+                let extra_text = snapshot
+                    .extra_usage
+                    .as_ref()
+                    .and_then(|extra| format_extra_usage_compact(extra, cx));
+                let stale_id = (snapshot.status == ProviderQuotaStatus::Error).then(|| {
+                    SharedString::from(format!("quota-popover-stale-{}", provider.id.as_str()))
+                });
 
-                    let window_groups = group_quota_windows(&snapshot.windows)
-                        .into_iter()
-                        .map(|group| CachedPopoverWindowGroup {
-                            title: group.title.map(|t| SharedString::from(t.to_string())),
-                            windows: group
-                                .windows
-                                .into_iter()
-                                .map(|window| {
-                                    let left_pct = remaining_quota_percent(window.used_percent);
+                let window_groups = group_quota_windows(&snapshot.windows)
+                    .into_iter()
+                    .map(|group| CachedPopoverWindowGroup {
+                        title: group.title.map(|t| SharedString::from(t.to_string())),
+                        windows: group
+                            .windows
+                            .into_iter()
+                            .map(|window| {
+                                let left_pct = remaining_quota_percent(window.used_percent);
 
-                                    CachedPopoverWindow {
-                                        label: format_quota_window_label(window, cx),
-                                        value_text: tr!(
-                                            cx,
-                                            "quota.remaining_percent",
-                                            pct = left_pct
-                                        ),
-                                        used_percent: window.used_percent,
-                                        tone: quota_health_tone(window.used_percent),
-                                        resets_at_ms: window.resets_at_ms,
-                                    }
-                                })
-                                .collect(),
-                        })
-                        .collect();
+                                CachedPopoverWindow {
+                                    label: format_quota_window_label(window, cx),
+                                    value_text: tr!(cx, "quota.remaining_percent", pct = left_pct),
+                                    used_percent: window.used_percent,
+                                    tone: quota_health_tone(window.used_percent),
+                                    resets_at_ms: window.resets_at_ms,
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect();
 
-                    CachedPopoverProvider {
-                        provider_name: SharedString::from(provider.name.clone()),
-                        accent_color: provider.accent_color.clone(),
-                        logo,
-                        plan_label,
-                        stale_id,
-                        window_groups,
-                        extra_text,
-                    }
-                })
-                .collect();
+                CachedPopoverProvider {
+                    provider_name: SharedString::from(provider.name.clone()),
+                    accent_color: provider.accent_color.clone(),
+                    logo,
+                    plan_label,
+                    stale_id,
+                    window_groups,
+                    extra_text,
+                }
+            })
+            .collect();
 
             Rc::new(PopoverQuotaCache {
                 any_fetching,
@@ -481,7 +481,7 @@ fn compute_button_tone(
     state: &AppState,
     quotas: &BTreeMap<ProviderId, ProviderQuotaSnapshot>,
 ) -> Option<QuotaHealthTone> {
-    let signed_in = signed_in_quota_entries(state.providers(), quotas);
+    let signed_in = signed_in_quota_entries(state.runtime().harnesses(), state.providers(), quotas);
     let max_used = highest_used_percent_across(signed_in.into_iter().map(|(_, snap)| snap))?;
     Some(quota_health_tone(max_used))
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_core::agent_client::{BoxFuture, ClaudeUsageProbeData};
+use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::{
     HarnessConfigOps, HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
@@ -641,6 +641,13 @@ pub(crate) fn normalize_claude_live_quota_update(
         email,
         require_display_data: false,
     })
+}
+
+/// Raw usage snapshot read from a Claude Code control channel (`get_usage`).
+#[derive(Clone, Debug)]
+pub(crate) struct ClaudeUsageProbeData {
+    pub response: Option<Value>,
+    pub account: Option<Value>,
 }
 
 async fn probe_claude_usage_standalone(

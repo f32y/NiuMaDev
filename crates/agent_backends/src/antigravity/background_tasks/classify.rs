@@ -1,10 +1,12 @@
 //! Tool classification and normalized field extraction for Antigravity background tasks.
 
 use nmd_agent_core::agent_client::{ClientEvent, TranscriptEvent};
-use nmd_agent_core::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
+use nmd_agent_core::mcp_approvals::parse_mcp_tool_name;
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_protocol::chat::{BackgroundTaskType, ToolCallStatus, ToolCallType};
 use serde_json::{Map, Value};
+
+use crate::acp::normalize::extract_mcp_target_from_acp_fields;
 
 const ANTIGRAVITY_BG_TOOLS: &[&str] = &["run_command", "run_workflow", "schedule", "manage_task"];
 

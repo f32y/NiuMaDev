@@ -1,7 +1,3 @@
-pub use self::presets::*;
-
-mod presets;
-
 use std::collections::BTreeMap;
 
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
@@ -20,11 +16,27 @@ use uuid::Uuid;
 
 use crate::agent_client::{QuestionDecision, UrlDecision};
 use crate::diff_builder::build_precomputed_tool_diff;
-use crate::drivers::is_elevated_permission_mode;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
 use crate::utils::parse_http_url;
+
+/// Default full-access mode identifier shared across harnesses without a backend-specific slug.
+pub const DEFAULT_FULL_ACCESS_MODE_ID: &str = "full-access";
+
+/// Returns whether a raw mode value or display label represents an elevated/bypass permission mode.
+pub fn is_elevated_permission_mode(value: &str, name: Option<&str>) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+
+    if matches!(
+        lower.as_str(),
+        "full-access" | "full_access" | "danger-full-access" | "bypasspermissions" | "yolo"
+    ) {
+        return true;
+    }
+
+    name.is_some_and(|label| label.trim().eq_ignore_ascii_case("full access"))
+}
 
 /// Shared ASCII case-insensitive substring check used by provider auth-error detectors.
 pub fn contains_any_ascii_ci(text: &str, needles: &[&str]) -> bool {
@@ -1216,5 +1228,31 @@ mod tests {
         assert_eq!(effort_opt.current_value, "max");
         assert!(effort_opt.options.iter().any(|c| c.value == "medium"));
         assert!(effort_opt.options.iter().any(|c| c.value == "max"));
+    }
+
+    #[test]
+    fn elevated_permission_mode_detection_handles_ids_and_labels() {
+        assert!(is_elevated_permission_mode("full-access", None));
+        assert!(is_elevated_permission_mode("danger-full-access", None));
+        assert!(is_elevated_permission_mode("bypassPermissions", None));
+        assert!(is_elevated_permission_mode("yolo", None));
+        assert!(is_elevated_permission_mode("custom", Some("Full access")));
+        assert!(is_elevated_permission_mode(
+            "danger-full-access",
+            Some("Full Access")
+        ));
+
+        for (value, label) in [
+            ("auto", Some("Auto")),
+            ("default", Some("Ask")),
+            ("ask", Some("Ask")),
+            ("acceptEdits", Some("Accept edits")),
+            ("plan", Some("Plan")),
+            ("dontAsk", Some("Don't ask")),
+            ("workspace-write", Some("Workspace Write")),
+            ("read-only", Some("Read Only")),
+        ] {
+            assert!(!is_elevated_permission_mode(value, label));
+        }
     }
 }

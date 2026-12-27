@@ -8,17 +8,20 @@ use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_u32, non_empty_trimmed, parse_map_ref, parse_value_ref,
 };
 use nmd_agent_core::mcp_approvals::{
-    extract_mcp_input_summary_and_text, extract_mcp_target_from_acp_fields,
-    extract_shell_command_input, format_mcp_tool_display,
+    MCP_WRAPPER_TOOLS, extract_mcp_input_summary_and_text, extract_mcp_server_and_tool_from_object,
+    extract_shell_command_input, format_mcp_tool_display, parse_mcp_tool_name,
 };
 use nmd_agent_core::normalize_common::{normalize_text_diff_entry, truncate_chars};
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded};
 use nmd_base::id::ToolCallId;
 use nmd_base::path::normalize_local_path;
 use nmd_chat_core::{
     extract_focus_label_from_value, extract_tool_input_summary, normalize_focus_label_text,
 };
-use nmd_protocol::chat::{McpToolTarget, ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
+use nmd_protocol::chat::{
+    McpPermissionTarget, McpToolTarget, ToolCallStatus, ToolCallType, ToolDiff, ToolLocation,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -29,6 +32,112 @@ use super::{
 };
 use crate::acp::presets::cognition::extract_meta_subagent_delta;
 use crate::shared::acp_transport::extract_previewable_image_locations;
+
+/// Extracts an MCP permission target from ACP `toolCall` fields and optional request `_meta`.
+pub(crate) fn extract_mcp_target_from_acp_fields(
+    fields: Option<&Map<String, Value>>,
+    request_meta: Option<&Map<String, Value>>,
+) -> Option<McpPermissionTarget> {
+    let raw_name = fields.and_then(extract_acp_tool_name);
+
+    if let Some(name) = raw_name.as_deref()
+        && let Some(target) = parse_mcp_tool_name(name)
+    {
+        return Some(target);
+    }
+
+    let lower_name = raw_name
+        .as_deref()
+        .map(|name| name.trim().to_ascii_lowercase());
+    let is_wrapper_tool = lower_name
+        .as_deref()
+        .is_some_and(|name| MCP_WRAPPER_TOOLS.contains(&name));
+    let title_mentions_mcp = fields
+        .and_then(|obj| obj.get("title"))
+        .and_then(Value::as_str)
+        .is_some_and(|title| title.to_ascii_lowercase().contains("mcp"));
+
+    let input_candidates = [
+        fields
+            .and_then(|obj| obj.get("rawInput"))
+            .and_then(Value::as_object),
+        fields
+            .and_then(|obj| obj.get("args"))
+            .and_then(Value::as_object),
+    ];
+
+    for input_obj in input_candidates.into_iter().flatten() {
+        if let Some((server, tool)) = extract_mcp_server_and_tool_from_object(input_obj) {
+            let has_resource_hint = input_obj.contains_key("Uri") || input_obj.contains_key("uri");
+
+            if is_wrapper_tool || tool.is_some() || title_mentions_mcp || has_resource_hint {
+                let resolved_tool = tool.or_else(|| {
+                    raw_name
+                        .as_deref()
+                        .filter(|name| {
+                            !name.eq_ignore_ascii_case("call_mcp_tool")
+                                && !name.eq_ignore_ascii_case("mcp_call")
+                        })
+                        .map(str::to_string)
+                });
+
+                return McpPermissionTarget::new(server, resolved_tool);
+            }
+        }
+    }
+
+    let meta_candidates = [
+        fields
+            .and_then(|obj| obj.get("_meta"))
+            .and_then(Value::as_object),
+        request_meta,
+    ];
+
+    for meta in meta_candidates.into_iter().flatten() {
+        if let Some((server, tool)) = extract_server_and_tool_from_meta(meta) {
+            let resolved_tool = tool.or_else(|| {
+                raw_name
+                    .as_deref()
+                    .filter(|name| {
+                        !name.eq_ignore_ascii_case("call_mcp_tool")
+                            && !name.eq_ignore_ascii_case("mcp_call")
+                    })
+                    .map(str::to_string)
+            });
+
+            return McpPermissionTarget::new(server, resolved_tool);
+        }
+    }
+
+    None
+}
+
+fn extract_acp_tool_name(fields: &Map<String, Value>) -> Option<String> {
+    extract_str_any(fields, &["name", "toolName"]).or_else(|| {
+        fields
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| extract_str_any(meta, &["toolName", "name"]))
+    })
+}
+
+fn extract_server_and_tool_from_meta(
+    meta: &Map<String, Value>,
+) -> Option<(String, Option<String>)> {
+    if let Some(direct) = extract_mcp_server_and_tool_from_object(meta) {
+        return Some(direct);
+    }
+
+    for nested_key in ["mcp", "antigravity"] {
+        if let Some(nested) = meta.get(nested_key).and_then(Value::as_object)
+            && let Some(found) = extract_mcp_server_and_tool_from_object(nested)
+        {
+            return Some(found);
+        }
+    }
+
+    None
+}
 
 pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallType {
     raw.map(ToolCallType::parse).unwrap_or(ToolCallType::Other)

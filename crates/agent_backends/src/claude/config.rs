@@ -4,17 +4,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::ProviderLaunchSpec;
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, apply_dir_field_env,
-    default_is_runtime_config_equal, resolve_dot_dir_in_env,
+    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, ProviderLaunchSpec,
+    apply_dir_field_env, default_is_runtime_config_equal, resolve_dot_dir_in_env,
 };
-use nmd_agent_core::normalize_common::{CLAUDE_MODE_PRESETS, options_from_presets};
+use nmd_agent_core::normalize_common::options_from_presets;
 use nmd_protocol::chat::ChatConfigOption;
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
 use super::descriptor::{CLAUDE_DESCRIPTOR, claude_capabilities};
+use super::normalize::CLAUDE_MODE_PRESETS;
 
 pub(crate) struct ClaudeConfigOps;
 

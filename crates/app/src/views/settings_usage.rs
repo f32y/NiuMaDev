@@ -10,8 +10,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use nmd_base::id::ProviderId;
-use nmd_chat::drivers::driver_for_kind;
-use nmd_chat::quota::is_subscription_quota_provider;
+use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo, format_exact_timestamp};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::quota::{
@@ -189,10 +188,12 @@ impl UsageSettingsPanel {
             let mut has_enabled_supported = false;
             let mut cards = Vec::new();
 
+            let harnesses = state.runtime().harnesses();
+
             for provider in state
                 .providers()
                 .iter()
-                .filter(|p| is_subscription_quota_provider(p))
+                .filter(|p| is_subscription_quota_provider_in_registry(harnesses, p))
             {
                 if provider.enabled {
                     has_enabled_supported = true;
@@ -209,7 +210,9 @@ impl UsageSettingsPanel {
                 }
 
                 let logo = resolve_provider_config_logo(provider);
-                let driver_name = driver_for_kind(provider.ty()).metadata().display_name;
+                let driver_name = harnesses
+                    .get(provider.ty())
+                    .map_or(provider.ty().as_str(), |h| h.descriptor().display_name);
                 let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
                 let is_fetching =
                     snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);

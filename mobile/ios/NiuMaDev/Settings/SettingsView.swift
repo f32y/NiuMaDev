@@ -260,7 +260,7 @@ struct SettingsView: View {
             }
 
             Toggle(tr("Monospaced Transcript"), isOn: $model.monospacedTranscript)
-            Toggle(tr("Merge Codex Skills in / Menu"), isOn: $model.codexMergeSkills)
+            Toggle(tr("Merge Provider Skills in / Menu"), isOn: $model.codexMergeSkills)
             Toggle(tr("Step-by-Step Questions"), isOn: $model.stepByStepQuestions)
         } header: {
             SectionLabel(tr("Agent"))

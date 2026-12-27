@@ -1,9 +1,5 @@
 //! Codex item lifecycle, plan, usage, diff, and tool result normalization.
 
-pub use nmd_agent_core::normalize_common::{
-    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE,
-};
-
 pub use self::catalog::*;
 pub use self::interactions::*;
 pub use self::skills::*;
@@ -25,7 +21,8 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
 use nmd_agent_core::normalize_common::{
-    contains_any_ascii_ci, normalize_plan_steps, truncate_chars, truncate_single_line,
+    DEFAULT_FULL_ACCESS_MODE_ID, contains_any_ascii_ci, normalize_plan_steps, truncate_chars,
+    truncate_single_line,
 };
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{extract_tool_input_summary, summarize_tool_input_text};
@@ -37,6 +34,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::shared::acp_transport::extract_previewable_image_locations;
+
+pub const CODEX_FULL_ACCESS_UI_MODE: &str = DEFAULT_FULL_ACCESS_MODE_ID;
+pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
+pub const CODEX_BYPASS_PERMISSIONS_FLAG: &str = "--dangerously-bypass-approvals-and-sandbox";
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;

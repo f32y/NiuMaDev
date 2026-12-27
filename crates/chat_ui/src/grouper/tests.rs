@@ -5,9 +5,9 @@ use std::sync::Arc;
 use gpui::SharedString;
 use nmd_base::id::{ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
-    AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id,
-    build_conversation_outline_entries, format_assistant_reply_preview,
-    format_async_question_reply_message,
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG, AsyncQuestionReplyEntry,
+    OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id, build_conversation_outline_entries,
+    format_assistant_reply_preview,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAnswer, AsyncQuestionAttachment, HtmlRenderRef, PlanStep,
@@ -125,11 +125,16 @@ fn async_reply_item(
     answer: &str,
     ts: u64,
 ) -> TranscriptItem {
-    let text = format_async_question_reply_message(&[AsyncQuestionReplyEntry {
+    let payload = serde_json::to_string(&[AsyncQuestionReplyEntry {
         question_item_id: async_question_item_id(msg_id, 0),
         question: question.to_string(),
         answer: answer.to_string(),
-    }]);
+    }])
+    .expect("serialize legacy reply fixture");
+
+    let text =
+        format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{payload}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}");
+
     user_item(id, turn, &text, ts)
 }
 

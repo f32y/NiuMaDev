@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema as acp;
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_agent_core::mcp_approvals::extract_mcp_target_from_acp_fields;
 use nmd_agent_core::normalize_common::{
     parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
 };
@@ -17,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::MAX_RAW_INPUT_PREVIEW_CHARS;
-use super::tools::normalize_tool_kind;
+use super::tools::{extract_mcp_target_from_acp_fields, normalize_tool_kind};
 use crate::acp::presets::cognition::extract_meta_subagent_id;
 
 pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> PermissionPrompt {

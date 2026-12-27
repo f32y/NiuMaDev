@@ -5284,6 +5284,7 @@ dependencies = [
  "gpui",
  "nmd_base",
  "nmd_file_icons",
+ "nmd_protocol",
  "rustc-hash 2.1.4",
  "unicode-segmentation",
 ]

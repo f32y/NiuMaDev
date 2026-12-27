@@ -4,10 +4,10 @@ use std::time::Duration;
 use nmd_agent_core::harness::{HarnessRegistry, MockHarness};
 use nmd_base::error::DomainErrorCode;
 use nmd_chat_core::{
+    ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG,
     async_question_replies_to_receipt_entries, fold_optional_freeform_fields,
-    format_async_question_reply_display, format_async_question_reply_message,
-    is_async_question_message_answered, parse_async_question_reply_message,
-    record_answered_async_question_replies,
+    format_async_question_reply_display, is_async_question_message_answered,
+    parse_async_question_reply_message, record_answered_async_question_replies,
 };
 use nmd_protocol::chat::{
     AsyncQuestionAnswer, ConfigSelectOption, FileReference, FileReferenceType,
@@ -468,7 +468,9 @@ fn async_question_reply_validation_covers_all_field_kinds_and_skipped_optional_r
     assert_eq!(entries[0].answer, "Alpha, Beta");
     assert_eq!(entries[1].answer, "");
 
-    let reply_message = format_async_question_reply_message(&entries);
+    let reply_json = serde_json::to_string(&entries).expect("serialize legacy xml fixture");
+    let reply_message =
+        format!("{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{reply_json}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}");
     let parsed = parse_async_question_reply_message(&reply_message).expect("round-trip");
     let mut answered = HashSet::new();
     record_answered_async_question_replies(&mut answered, &parsed);

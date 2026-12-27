@@ -17,8 +17,8 @@ use tokio::sync::mpsc;
 use super::Harness;
 use super::archive::HarnessSessionArchive;
 use super::config::{
-    CustomApiEnvSpec, HarnessConfigOps, apply_dir_field_env, default_is_runtime_config_equal,
-    format_plain_async_question_replies, resolve_dot_dir_in_env,
+    CustomApiEnvSpec, HarnessConfigOps, ProviderLaunchSpec, apply_dir_field_env,
+    default_is_runtime_config_equal, format_plain_async_question_replies, resolve_dot_dir_in_env,
 };
 use super::descriptor::{
     BuiltinProfileSpec, EffectiveHarnessMeta, HarnessCapabilities, HarnessDescriptor,
@@ -31,7 +31,6 @@ use super::runtime::{
 };
 use super::workspace::{HarnessDiagnostics, HarnessWorkspaceIntegration};
 use crate::agent_client::{BoxFuture, ClientEvent, ClientSessionPolicy, SharedAgentClient};
-use crate::drivers::ProviderLaunchSpec;
 use crate::error::ChatError;
 use crate::test_support::TestAgentClient;
 use crate::time::now_ms;

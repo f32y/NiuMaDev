@@ -2,10 +2,14 @@
 //! and thought headline extraction.
 
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_bounded};
-use nmd_protocol::chat::ToolCallItem;
+use nmd_protocol::chat::{AsyncQuestionAnswer, ToolCallItem};
 
 use crate::interactions::{
-    format_async_question_reply_display, parse_async_question_reply_message,
+    async_question_answers_to_reply_entries, format_async_question_reply_display,
+};
+use crate::legacy_compat::{
+    extract_legacy_focus_label, is_legacy_focus_tool_name, is_legacy_internal_progress_tool,
+    parse_async_question_reply_message,
 };
 
 const MAX_FOCUS_LABEL_CHARS: usize = 120;
@@ -26,12 +30,20 @@ fn collapse_whitespace_bounded(text: &str, max_chars: usize) -> String {
     truncate_chars_bounded(&bounded, max_chars)
 }
 
-/// Trims `raw` and appends it to `entries` if non-empty and not equal to the previous entry.
+/// Trims `raw` (or structured `async_question_replies` when present) and appends it to `entries`
+/// if non-empty and not equal to the previous entry.
 ///
 /// Used across SQLite transcript reads, in-memory `ViewPublisher` snapshots, and composer history
 /// buffers so whitespace handling and consecutive deduplication stay identical everywhere.
-pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
-    let display = parse_async_question_reply_message(raw)
+pub fn push_prompt_history_dedup_with_replies(
+    entries: &mut Vec<String>,
+    raw: &str,
+    async_question_replies: Option<&[AsyncQuestionAnswer]>,
+) -> bool {
+    let display = async_question_replies
+        .filter(|replies| !replies.is_empty())
+        .map(async_question_answers_to_reply_entries)
+        .or_else(|| parse_async_question_reply_message(raw))
         .map(|replies| format_async_question_reply_display(&replies));
     let trimmed = display.as_deref().unwrap_or(raw).trim();
 
@@ -42,6 +54,11 @@ pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
     entries.push(trimmed.to_string());
 
     true
+}
+
+/// Trims `raw` and appends it to `entries` if non-empty and not equal to the previous entry.
+pub fn push_prompt_history_dedup(entries: &mut Vec<String>, raw: &str) -> bool {
+    push_prompt_history_dedup_with_replies(entries, raw, None)
 }
 
 /// Appends `raw` using [`push_prompt_history_dedup`] and trims the oldest entries to stay within
@@ -58,25 +75,25 @@ pub fn push_prompt_history_entry(entries: &mut Vec<String>, raw: &str, max_entri
     true
 }
 
-/// Returns whether a tool call is an internal progress bookkeeping call (`update_focus`/`update_steps`)
-/// that should be folded out of user-facing work group steps.
+/// Returns whether a tool call is an internal progress bookkeeping call that should be folded
+/// out of user-facing work group steps.
 pub fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
-    tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
+    tool.is_internal_progress || is_legacy_internal_progress_tool(tool)
 }
 
 /// Collapses whitespace into a single line bounded to 120 characters, ignoring empty text and
-/// the generic `"update_focus"` tool name.
+/// generic legacy focus tool names.
 pub fn normalize_focus_label_text(raw: &str) -> Option<String> {
     let compact = collapse_whitespace_bounded(raw, MAX_FOCUS_LABEL_CHARS);
 
-    if compact.is_empty() || compact.eq_ignore_ascii_case("update_focus") {
+    if compact.is_empty() || is_legacy_focus_tool_name(&compact) {
         None
     } else {
         Some(compact)
     }
 }
 
-/// Extracts a bounded single-line focus label from a JSON `update_focus` tool input object.
+/// Extracts a bounded single-line focus label from a JSON focus tool input object.
 pub fn extract_focus_label_from_value(raw_input: Option<&serde_json::Value>) -> Option<String> {
     let obj = raw_input?.as_object()?;
 
@@ -93,43 +110,51 @@ pub fn extract_focus_label_from_value(raw_input: Option<&serde_json::Value>) -> 
     None
 }
 
-/// Resolves an `update_focus` tool call's label off the UI thread so `title` holds the bounded
-/// single-line text and raw JSON `input_text` is cleared before reaching UI grouping.
+/// Resolves a focus tool call's label off the UI thread so `focus_label` and `title` hold the
+/// bounded single-line text and raw JSON `input_text` is cleared before reaching UI grouping.
 pub fn normalize_update_focus_tool(tool: &mut ToolCallItem) {
-    if !tool.name.eq_ignore_ascii_case("update_focus") {
+    let explicit_focus = tool
+        .focus_label
+        .as_deref()
+        .and_then(normalize_focus_label_text);
+    let is_legacy_focus = is_legacy_focus_tool_name(&tool.name);
+
+    let resolved = if explicit_focus.is_some() {
+        explicit_focus
+    } else if is_legacy_focus {
+        normalize_focus_label_text(&tool.title).or_else(|| {
+            let raw = tool.input_text.as_deref()?.trim();
+
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                extract_focus_label_from_value(Some(&value))
+            } else {
+                normalize_focus_label_text(raw)
+            }
+        })
+    } else {
         return;
-    }
-
-    let resolved = normalize_focus_label_text(&tool.title).or_else(|| {
-        let raw = tool.input_text.as_deref()?.trim();
-
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
-            extract_focus_label_from_value(Some(&value))
-        } else {
-            normalize_focus_label_text(raw)
-        }
-    });
+    };
 
     if let Some(label) = resolved {
+        tool.is_internal_progress = true;
+        tool.focus_label = Some(label.clone());
         tool.title = label;
         tool.input_text = None;
     }
 }
 
-/// Extracts a human-readable single-line focus label from an `update_focus` tool call without
-/// parsing JSON on the UI thread.
+/// Extracts a human-readable single-line focus label from an internal progress tool call,
+/// preferring the normalized `focus_label` field before legacy fallback extraction.
 pub fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
-    if let Some(title) = normalize_focus_label_text(&tool.title) {
-        return Some(title);
+    if let Some(label) = tool
+        .focus_label
+        .as_deref()
+        .and_then(normalize_focus_label_text)
+    {
+        return Some(label);
     }
 
-    let input = tool.input_text.as_deref()?.trim();
-
-    if input.starts_with('{') {
-        return None;
-    }
-
-    normalize_focus_label_text(input)
+    extract_legacy_focus_label(tool)
 }
 
 /// Extracts the first meaningful headline line (>= 4 bytes after stripping Markdown markers) from
@@ -226,5 +251,56 @@ mod tests {
             extract_focus_label(&tool).as_deref(),
             Some(tool.title.as_str())
         );
+    }
+
+    #[test]
+    fn normalize_update_focus_tool_ignores_non_focus_internal_progress_tools() {
+        use nmd_protocol::chat::AsyncQuestionAnswer;
+
+        use super::push_prompt_history_dedup_with_replies;
+
+        let mut steps = ToolCallItem {
+            id: TranscriptItemId::from("t3"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("tc3"),
+            name: "update_steps".to_string(),
+            title: "update_steps".to_string(),
+            tool_type: ToolCallType::Other,
+            status: ToolCallStatus::InProgress,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: Some(r#"{"steps":[{"title":"Run tests"}]}"#.to_string()),
+            output_text: None,
+            exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: true,
+            focus_label: None,
+            created_at_ms: 0,
+        };
+
+        normalize_update_focus_tool(&mut steps);
+        assert_eq!(steps.focus_label, None);
+        assert_eq!(extract_focus_label(&steps), None);
+        assert!(steps.input_text.is_some());
+
+        let replies = vec![AsyncQuestionAnswer {
+            source_message_id: "a-1".to_string(),
+            question_index: 0,
+            question: "Target?".to_string(),
+            answer: "Production".to_string(),
+        }];
+
+        let mut history = Vec::new();
+
+        assert!(push_prompt_history_dedup_with_replies(
+            &mut history,
+            "Target? Production",
+            Some(&replies),
+        ));
+        assert_eq!(history, vec!["> Target?\n\nProduction".to_string()]);
     }
 }

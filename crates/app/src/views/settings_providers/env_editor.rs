@@ -199,12 +199,15 @@ impl ProvidersSettingsPanel {
         }
     }
 
-    fn env_presets(&self, target: EnvEditorTarget) -> Option<&'static [&'static str]> {
+    fn env_presets(&self, target: EnvEditorTarget, cx: &App) -> Option<&'static [&'static str]> {
+        let harnesses = self.store.read(cx).runtime().harnesses();
+
         match target {
-            EnvEditorTarget::Provider => Some(quick_add_env_presets(Some(
-                self.provider_draft.as_ref()?.base.ty(),
-            ))),
-            EnvEditorTarget::Global => Some(quick_add_env_presets(None)),
+            EnvEditorTarget::Provider => Some(quick_add_env_presets(
+                harnesses,
+                Some(self.provider_draft.as_ref()?.base.ty()),
+            )),
+            EnvEditorTarget::Global => Some(quick_add_env_presets(harnesses, None)),
         }
     }
 
@@ -445,7 +448,7 @@ impl ProvidersSettingsPanel {
     ) {
         let (Some(selected_index), Some(presets)) = (
             self.env_list(target).map(|l| l.selected_preset_index),
-            self.env_presets(target),
+            self.env_presets(target, cx),
         ) else {
             return;
         };
@@ -705,7 +708,8 @@ impl ProvidersSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let (Some(list), Some(presets)) = (self.env_list(target), self.env_presets(target)) else {
+        let (Some(list), Some(presets)) = (self.env_list(target), self.env_presets(target, cx))
+        else {
             return div().into_any_element();
         };
 

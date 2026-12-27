@@ -57,8 +57,8 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         "settings modal should render at full modal height, got {modal_bounds:?}"
     );
     assert!(
-        h.bounds("settings-codex-merge-skills").is_some(),
-        "Codex slash skill merge toggle should render under General"
+        h.bounds("settings-merge-provider-skills").is_some(),
+        "Provider slash skill merge toggle should render under General"
     );
 
     settings_dialog.update(h.visual_cx, |dialog, cx| {

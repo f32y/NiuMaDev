@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::{App, SharedString};
 use nmd_base::id::ProviderId;
-use nmd_chat::quota::is_subscription_quota_provider;
-use nmd_i18n::tr;
+use nmd_chat::harness::HarnessRegistry;
+use nmd_chat::quota::is_subscription_quota_provider_in_registry;
+use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_dynamic_for};
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone, QuotaPaceInfo,
-    QuotaWindow, QuotaWindowType, quota_health_tone, remaining_quota_percent,
-    used_quota_display_percent,
+    QuotaWindow, quota_health_tone, remaining_quota_percent, used_quota_display_percent,
 };
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{ProgressBar, UiTone};
@@ -106,36 +106,24 @@ pub(crate) fn build_quota_progress_bar(
 }
 
 pub(crate) fn format_quota_window_label(window: &QuotaWindow, cx: &App) -> SharedString {
-    match window.id.as_str() {
-        "five_hour" => tr!(cx, "quota.window_session"),
-        "seven_day" => tr!(cx, "quota.window_weekly"),
-        "seven_day_opus" => tr!(cx, "quota.window_weekly_opus"),
-        "seven_day_sonnet" => tr!(cx, "quota.window_weekly_sonnet"),
-        "seven_day_oauth_apps" => tr!(cx, "quota.window_weekly_oauth"),
-        "individual" => tr!(cx, "quota.window_monthly_credits"),
-        "primary" | "secondary" => match window.window_type {
-            QuotaWindowType::Session => tr!(cx, "quota.window_session"),
-            QuotaWindowType::Weekly => tr!(cx, "quota.window_weekly"),
-            QuotaWindowType::Monthly => tr!(cx, "quota.window_monthly"),
-            QuotaWindowType::Other => SharedString::from(window.label.clone()),
-        },
-        _ => {
-            if window.group.is_some() {
-                match window.window_type {
-                    QuotaWindowType::Session
-                        if window.window_duration_mins.is_none_or(|mins| mins == 300) =>
-                    {
-                        return tr!(cx, "quota.window_session");
-                    }
-                    QuotaWindowType::Weekly => return tr!(cx, "quota.window_weekly"),
-                    QuotaWindowType::Monthly => return tr!(cx, "quota.window_monthly"),
-                    _ => {}
-                }
-            }
+    resolve_quota_window_label(window, cx.ui_locale())
+}
 
-            SharedString::from(window.label.clone())
+fn resolve_quota_window_label(window: &QuotaWindow, locale: ResolvedLocale) -> SharedString {
+    if let Some(key) = window
+        .label_i18n_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        let translated = translate_dynamic_for(locale, key);
+
+        if !translated.is_empty() && translated != key {
+            return SharedString::from(translated);
         }
     }
+
+    SharedString::from(window.label.clone())
 }
 
 pub(crate) fn format_quota_reset_duration(
@@ -290,12 +278,13 @@ pub(crate) fn format_extra_usage_compact(
 }
 
 pub(crate) fn signed_in_quota_entries<'a>(
+    harnesses: &HarnessRegistry,
     providers: &'a [ProviderConfig],
     quotas: &'a BTreeMap<ProviderId, ProviderQuotaSnapshot>,
 ) -> Vec<(&'a ProviderConfig, &'a ProviderQuotaSnapshot)> {
     providers
         .iter()
-        .filter(|p| p.enabled && is_subscription_quota_provider(p))
+        .filter(|p| p.enabled && is_subscription_quota_provider_in_registry(harnesses, p))
         .filter_map(|p| {
             let snap = quotas.get(&p.id)?;
             snap.has_display_data().then_some((p, snap))
@@ -307,7 +296,7 @@ pub(crate) fn signed_in_quota_entries<'a>(
 mod tests {
     use nmd_chat::harness::HarnessRegistryInit;
     use nmd_protocol::provider::ProviderType;
-    use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus};
+    use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus, QuotaWindowType};
     use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar};
 
     use super::*;
@@ -342,8 +331,8 @@ mod tests {
 
     #[test]
     fn signed_in_quota_entries_excludes_providers_with_custom_endpoints() {
-        let mut providers = nmd_agent_backends::builtin_registry(HarnessRegistryInit::default())
-            .default_builtin_providers();
+        let harnesses = nmd_agent_backends::builtin_registry(HarnessRegistryInit::default());
+        let mut providers = harnesses.default_builtin_providers();
 
         for provider in &mut providers {
             match provider.ty() {
@@ -380,7 +369,7 @@ mod tests {
             .iter()
             .map(|p| (p.id.clone(), ok_snapshot(p)))
             .collect();
-        let entries = signed_in_quota_entries(&providers, &quotas);
+        let entries = signed_in_quota_entries(&harnesses, &providers, &quotas);
         let ids: Vec<&str> = entries.iter().map(|(p, _)| p.id.as_str()).collect();
         assert_eq!(ids, vec!["antigravity"]);
 
@@ -394,6 +383,45 @@ mod tests {
                 .push("--cloud_code_endpoint=https://custom-agy.example".to_string());
         }
 
-        assert!(signed_in_quota_entries(&providers, &quotas).is_empty());
+        assert!(signed_in_quota_entries(&harnesses, &providers, &quotas).is_empty());
+    }
+
+    #[test]
+    fn resolve_quota_window_label_uses_i18n_key_and_falls_back_to_raw_label() {
+        let known = QuotaWindow {
+            id: "any_id".to_string(),
+            window_type: QuotaWindowType::Weekly,
+            label: "Fallback Weekly".to_string(),
+            label_i18n_key: Some("quota.window_weekly".to_string()),
+            group: None,
+            group_description: None,
+            used_percent: 25.0,
+            resets_at_ms: None,
+            window_duration_mins: None,
+        };
+        let en = resolve_quota_window_label(&known, ResolvedLocale::En);
+        let zh = resolve_quota_window_label(&known, ResolvedLocale::ZhCn);
+
+        assert_ne!(en.as_ref(), "quota.window_weekly");
+        assert_ne!(zh.as_ref(), "quota.window_weekly");
+        assert_ne!(en, zh);
+
+        let unknown_key = QuotaWindow {
+            label_i18n_key: Some("quota.nonexistent_key_xyz".to_string()),
+            ..known.clone()
+        };
+        assert_eq!(
+            resolve_quota_window_label(&unknown_key, ResolvedLocale::En).as_ref(),
+            "Fallback Weekly"
+        );
+
+        let raw_only = QuotaWindow {
+            label_i18n_key: None,
+            ..known
+        };
+        assert_eq!(
+            resolve_quota_window_label(&raw_only, ResolvedLocale::En).as_ref(),
+            "Fallback Weekly"
+        );
     }
 }

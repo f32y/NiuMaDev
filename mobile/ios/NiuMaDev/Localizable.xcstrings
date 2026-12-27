@@ -2279,19 +2279,19 @@
         }
       }
     },
-    "Merge Codex Skills in / Menu": {
+    "Merge Provider Skills in / Menu": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Merge Codex Skills in / Menu"
+            "value": "Merge Provider Skills in / Menu"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 / 菜单中合并 Codex 技能"
+            "value": "在 / 菜单中合并 Provider 技能"
           }
         }
       }

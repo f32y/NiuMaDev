@@ -4,11 +4,10 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, Styled, div, px,
 };
-use nmd_chat::drivers::driver_for_kind;
-use nmd_chat::provider_ops::{default_mode_option_for_provider, resolve_provider_default_mode};
-use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus, ProviderType};
-use nmd_storage::provider::PromptCacheTtl;
+use nmd_chat::provider_ops::resolve_provider_default_mode_with_ops;
+use nmd_i18n::{ActiveLocale, tr};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
+use nmd_storage::provider::{HarnessSettingKind, PromptCacheTtl};
 use nmd_ui::{
     ActiveTheme, Badge, Button, ConfirmDialog, Divider, Icon, IconButton, IconName, ProviderIcon,
     ProviderLogo, RailItem, RailSectionLabel, SecretInputField, SegmentOption, SegmentedControl,
@@ -236,7 +235,8 @@ impl ProvidersSettingsPanel {
         };
 
         let logo = resolve_provider_config_logo(&draft.base);
-        let driver_label = driver_display_label(draft.base.ty());
+        let harnesses = self.store.read(cx).runtime().harnesses();
+        let driver_label = driver_display_label(harnesses, draft.base.ty());
         let mut actions = h_stack(6.0);
 
         if !is_default && draft.base.enabled {
@@ -359,6 +359,8 @@ impl ProvidersSettingsPanel {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let harnesses = self.store.read(cx).runtime().harnesses();
+        let harness = harnesses.get(draft.base.ty());
 
         let mut group = SettingGroup::new().row(
             SettingRow::new(tr!(cx, "providers_page.display_name"))
@@ -366,7 +368,7 @@ impl ProvidersSettingsPanel {
                 .control(draft.inputs.name.clone()),
         );
 
-        if draft.base.ty() == ProviderType::Acp {
+        if harness.is_some_and(|h| h.descriptor().ui.allow_custom_icon) {
             let mut icon_row = h_wrap(6.0).w_full();
 
             for (index, &logo) in ProviderLogo::ALL.iter().enumerate() {
@@ -436,6 +438,7 @@ impl ProvidersSettingsPanel {
 
         let runtime_fields = build_provider_runtime_fields(
             ProviderRuntimeFieldsSpec {
+                harnesses,
                 mode: RuntimeFieldsMode::Detail,
                 options: &draft.base.options,
                 inputs: &draft.inputs,
@@ -463,82 +466,86 @@ impl ProvidersSettingsPanel {
             group = group.row(row.control(field.control));
         }
 
-        let mode_opt = default_mode_option_for_provider(&draft.base);
-        let has_native_auto = mode_opt
-            .options
-            .iter()
-            .any(|choice| choice.value.eq_ignore_ascii_case("auto"));
-        let has_implicit_default = driver_for_kind(draft.base.ty())
-            .implicit_default_mode()
-            .is_some();
-        let mut perm_options = Vec::new();
-        let mut perm_values = Vec::new();
-
-        if !has_native_auto && !has_implicit_default {
-            perm_options.push(SelectOption::new("Auto"));
-            perm_values.push(None);
-        }
-
-        for choice in &mode_opt.options {
-            let opt = match &choice.description {
-                Some(desc) => SelectOption::with_description(choice.name.clone(), desc.clone()),
-                None => SelectOption::new(choice.name.clone()),
-            };
-
-            perm_options.push(opt.warn_highlight(choice.is_elevated_permission));
-            perm_values.push(Some(choice.value.clone()));
-        }
-
-        let effective_default_mode = resolve_provider_default_mode(&draft.base);
-
-        let selected_perm_is_full = effective_default_mode.as_deref().is_some_and(|val| {
-            mode_opt
+        if let Some(harness) = harness {
+            let config_ops = harness.config_ops();
+            let mode_opt = config_ops.default_mode_option();
+            let has_native_auto = mode_opt
                 .options
                 .iter()
-                .any(|choice| choice.value == val && choice.is_elevated_permission)
-        });
+                .any(|choice| choice.value.eq_ignore_ascii_case("auto"));
+            let has_implicit_default = config_ops.implicit_default_mode().is_some();
+            let mut perm_options = Vec::new();
+            let mut perm_values = Vec::new();
 
-        group = group.row(
-            SettingRow::new(tr!(cx, "providers_page.default_permission")).control(
-                value_select(
-                    "provider-default-permission",
-                    perm_values,
-                    perm_options,
-                    &effective_default_mode,
-                    px(164.0),
-                    cx.listener(|this, chosen: &Option<String>, _window, cx| {
-                        this.select_model_default(
-                            chosen,
-                            |settings| &mut settings.default_mode,
-                            cx,
-                        );
-                    }),
-                )
-                .warn_highlight(selected_perm_is_full),
-            ),
-        );
+            if !has_native_auto && !has_implicit_default {
+                perm_options.push(SelectOption::new("Auto"));
+                perm_values.push(None);
+            }
 
-        if draft.base.ty() == ProviderType::Antigravity {
-            let auto_allow_mcp = draft.base.options.ext_bool("autoAllowMcpInAutoMode", false);
+            for choice in &mode_opt.options {
+                let opt = match &choice.description {
+                    Some(desc) => SelectOption::with_description(choice.name.clone(), desc.clone()),
+                    None => SelectOption::new(choice.name.clone()),
+                };
 
-            group = group.row(toggle_setting_row(
-                "provider-antigravity-auto-allow-mcp",
-                tr!(cx, "providers_page.antigravity_auto_allow_mcp"),
-                None,
-                auto_allow_mcp,
-                Some("provider-antigravity-auto-allow-mcp"),
-                cx.listener(|this, &checked, _window, cx| {
-                    if let Some(draft) = &mut this.provider_draft
-                        && draft.base.ty() == ProviderType::Antigravity
-                    {
-                        draft
-                            .base
-                            .options
-                            .set_ext_bool("autoAllowMcpInAutoMode", checked, false);
-                        this.save_discrete_provider_change(cx);
+                perm_options.push(opt.warn_highlight(choice.is_elevated_permission));
+                perm_values.push(Some(choice.value.clone()));
+            }
+
+            let effective_default_mode =
+                resolve_provider_default_mode_with_ops(&draft.base, config_ops);
+
+            let selected_perm_is_full = effective_default_mode.as_deref().is_some_and(|val| {
+                mode_opt
+                    .options
+                    .iter()
+                    .any(|choice| choice.value == val && choice.is_elevated_permission)
+            });
+
+            group = group.row(
+                SettingRow::new(tr!(cx, "providers_page.default_permission")).control(
+                    value_select(
+                        "provider-default-permission",
+                        perm_values,
+                        perm_options,
+                        &effective_default_mode,
+                        px(164.0),
+                        cx.listener(|this, chosen: &Option<String>, _window, cx| {
+                            this.select_model_default(
+                                chosen,
+                                |settings| &mut settings.default_mode,
+                                cx,
+                            );
+                        }),
+                    )
+                    .warn_highlight(selected_perm_is_full),
+                ),
+            );
+
+            for setting in harness.descriptor().ui.custom_settings {
+                match setting.kind {
+                    HarnessSettingKind::Toggle { default } => {
+                        let key = setting.key;
+                        let checked = draft.base.options.ext_bool(key, default);
+                        let desc = setting.desc_i18n_key.map(|k| cx.t(k));
+
+                        group = group.row(toggle_setting_row(
+                            key,
+                            cx.t(setting.label_i18n_key),
+                            desc,
+                            checked,
+                            Some(key),
+                            cx.listener(move |this, &checked, _window, cx| {
+                                if let Some(draft) = &mut this.provider_draft {
+                                    draft.base.options.set_ext_bool(key, checked, default);
+                                    draft.bump_preview_rev();
+                                    this.save_discrete_provider_change(cx);
+                                }
+                            }),
+                        ));
                     }
-                }),
-            ));
+                }
+            }
         }
 
         group = group.row(toggle_setting_row(

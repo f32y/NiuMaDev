@@ -1142,9 +1142,18 @@ private extension ToolCallPayload {
             let base = Self.lastPathComponent(of: $0.path)
             return locations.count > 1 ? "\(base) (+\(locations.count - 1))" : base
         }
+
         let lineHint = locations.count == 1 ? firstLoc?.line.map { "#L\($0)" } : nil
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let titleCandidate = trimmedTitle.isEmpty ? nil : trimmedTitle
+        let trimmedSummary = inputSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summaryCandidate = (trimmedSummary?.isEmpty == false) ? trimmedSummary : nil
+
+        let meaningfulTitle: String? =
+            (!trimmedTitle.isEmpty && !Self.isGenericTitle(trimmedTitle))
+            ? trimmedTitle
+            : nil
+        let fallbackTitle = trimmedTitle.isEmpty ? nil : trimmedTitle
+        let titleCandidate = meaningfulTitle ?? summaryCandidate ?? fallbackTitle
         let cleanedName = name
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "_", with: " ")
@@ -1183,7 +1192,7 @@ private extension ToolCallPayload {
         case .search:
             return ToolDisplayPresentation(
                 verb: tr("Searched"),
-                target: titleCandidate ?? locName ?? tr("workspace"),
+                target: meaningfulTitle ?? locName ?? summaryCandidate ?? fallbackTitle ?? tr("workspace"),
                 lineHint: nil
             )
         case .fetch:
@@ -1208,10 +1217,27 @@ private extension ToolCallPayload {
             let fallback = cleanedName.isEmpty ? tr("tool") : cleanedName
             return ToolDisplayPresentation(
                 verb: tr("Called"),
-                target: titleCandidate ?? locName ?? fallback,
+                target: meaningfulTitle ?? locName ?? summaryCandidate ?? fallbackTitle ?? fallback,
                 lineHint: lineHint
             )
         }
+    }
+
+    private static let genericTitles: Set<String> = [
+        "tool call", "run_command", "run command", "exec_command", "shell_command",
+        "execute", "bash", "shell", "pwsh", "exec",
+        "read_file", "view_file", "open_file", "cat", "read",
+        "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
+        "apply_patch", "write_to_file", "edit", "write",
+        "delete_file", "remove_file", "delete",
+        "move_file", "rename_file", "move",
+        "grep_search", "find_by_name", "search_web", "grep", "glob", "search",
+        "read_url_content", "web_fetch", "fetch",
+        "update_focus", "update_steps",
+    ]
+
+    private static func isGenericTitle(_ title: String) -> Bool {
+        Self.genericTitles.contains(title.lowercased())
     }
 
     private static func lastPathComponent(of path: String) -> String {

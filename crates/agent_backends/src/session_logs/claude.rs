@@ -7,10 +7,6 @@ use std::mem;
 use nmd_agent_core::agent_client::{InlineImageSource, extract_inline_image_from_block};
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
-use nmd_agent_core::normalize_common::{
-    classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
-    format_claude_tool_title,
-};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::collapse_whitespace_truncated;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, ToolCallStatus};
@@ -21,7 +17,10 @@ use super::{
     DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto,
     build_session_log_tool_meta,
 };
-use crate::claude::normalize::{extract_claude_tool_output, is_claude_subagent_tool_name};
+use crate::claude::normalize::{
+    classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
+    extract_claude_tool_output, format_claude_tool_title, is_claude_subagent_tool_name,
+};
 
 /// Selects between main external session transcripts and sidechain subagent transcripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

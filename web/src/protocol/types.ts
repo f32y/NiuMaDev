@@ -8,6 +8,7 @@ import type {
   RemoteFeedEntry,
   RemotePushType,
   RemoteRelayHint,
+  ToolCallItem,
   WorkStep,
 } from "./generated";
 
@@ -158,6 +159,90 @@ export function doesChatSummaryNeedAttention(chat: RemoteChatSummary): boolean {
 
 export function isBackgroundTaskActive(status: string): boolean {
   return status === "pending" || status === "running" || status === "stopping";
+}
+
+const GENERIC_TOOL_TITLES = new Set([
+  "tool call",
+  "run_command",
+  "run command",
+  "exec_command",
+  "shell_command",
+  "execute",
+  "bash",
+  "shell",
+  "pwsh",
+  "exec",
+  "read_file",
+  "view_file",
+  "open_file",
+  "cat",
+  "read",
+  "edit_file",
+  "write_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "apply_patch",
+  "write_to_file",
+  "edit",
+  "write",
+  "delete_file",
+  "remove_file",
+  "delete",
+  "move_file",
+  "rename_file",
+  "move",
+  "grep_search",
+  "find_by_name",
+  "search_web",
+  "grep",
+  "glob",
+  "search",
+  "read_url_content",
+  "web_fetch",
+  "fetch",
+  "update_focus",
+  "update_steps",
+]);
+
+function collapseWhitespace(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ");
+}
+
+function shortDisplayPath(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return "";
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0) return normalized;
+  if (segments.length === 1) return segments[0];
+  const parent = segments[segments.length - 2];
+  const fileName = segments[segments.length - 1];
+  return parent && parent !== "." ? `${parent}/${fileName}` : fileName;
+}
+
+export function resolveToolCallLabel(
+  item: Pick<ToolCallItem, "name" | "title" | "locations" | "inputSummary">,
+): string {
+  const compactTitle = collapseWhitespace(item.title);
+  if (compactTitle && !GENERIC_TOOL_TITLES.has(compactTitle.toLowerCase())) {
+    return compactTitle;
+  }
+
+  const firstLocation = item.locations[0]?.path;
+  if (firstLocation) {
+    const shortPath = shortDisplayPath(firstLocation);
+    if (shortPath) return shortPath;
+  }
+
+  const summary = item.inputSummary ? collapseWhitespace(item.inputSummary) : "";
+  if (summary) {
+    return summary;
+  }
+
+  if (compactTitle) {
+    return compactTitle;
+  }
+
+  return collapseWhitespace(item.name);
 }
 
 export function mergeQuestionAnswers(

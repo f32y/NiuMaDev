@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use gpui::{App, Context, ScrollHandle, Window};
-use nmd_chat::drivers::driver_for_kind;
 use nmd_chat_ui::{
     ClientCommandCapabilities, ClientCommandDescriptions, CompletionItem, CompletionPopupState,
     CompletionTrigger, IndexedMergedSlashCommand, IndexedSkillCommand, MAX_COMPLETION_ITEMS,
@@ -91,9 +90,10 @@ impl ComposerView {
         let caps = self.client_command_capabilities();
 
         let hide_provider_skills = self.session.provider_type.is_some_and(|ty| {
-            driver_for_kind(ty)
-                .capabilities()
-                .supports_slash_skill_merge
+            self.bridge
+                .harnesses()
+                .get(ty)
+                .is_some_and(|h| h.capabilities().supports_slash_skill_merge)
         }) && !self.prefs.merge_provider_skills_in_slash;
 
         let key = SlashIndexCacheKey {
@@ -417,7 +417,10 @@ impl ComposerView {
                     || (!is_builtin
                         && command.command_type == SlashCommandType::Skill
                         && self.session.provider_type.is_some_and(|ty| {
-                            driver_for_kind(ty).capabilities().skill_trigger_prefix == '$'
+                            self.bridge
+                                .harnesses()
+                                .get(ty)
+                                .is_some_and(|h| h.capabilities().skill_trigger_prefix == '$')
                         }));
 
                 if use_dollar_skill {

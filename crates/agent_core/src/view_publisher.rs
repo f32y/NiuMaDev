@@ -5,7 +5,7 @@ use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_chat_core::{
     InitialTranscriptWindow, PagePrependRequest, PersistencePlan, PersistenceTracker,
     PrependOutcome, TranscriptStreamKey, TranscriptWindow, TruncateResult,
-    build_conversation_outline_entries, push_prompt_history_dedup,
+    build_conversation_outline_entries, push_prompt_history_dedup_with_replies,
 };
 use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewOp, ViewSlotPatch, ViewSlots,
@@ -308,7 +308,12 @@ impl ViewPublisher {
             let TranscriptItem::UserMessage(msg) = item else {
                 continue;
             };
-            if push_prompt_history_dedup(&mut prompts, &msg.text) && prompts.len() >= limit {
+            if push_prompt_history_dedup_with_replies(
+                &mut prompts,
+                &msg.text,
+                msg.async_question_replies.as_deref(),
+            ) && prompts.len() >= limit
+            {
                 break;
             }
         }

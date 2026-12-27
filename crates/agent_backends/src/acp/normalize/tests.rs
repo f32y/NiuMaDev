@@ -3,7 +3,7 @@
 use nmd_agent_core::agent_client::{
     ClientEvent, InlineImageSource, TranscriptEvent, TranscriptTarget,
 };
-use nmd_protocol::chat::{ArtifactStatus, ArtifactType, PlanStepStatus};
+use nmd_protocol::chat::{ArtifactStatus, ArtifactType, McpPermissionTarget, PlanStepStatus};
 use serde_json::json;
 
 use super::normalize_session_update_params;
@@ -569,4 +569,61 @@ fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
         } if title == "fastsh/run_batch: rg -n foo crates/ (+1 more)"
             && input == "1. rg -n foo crates/\n2. git status -s"
     ));
+}
+
+#[test]
+fn extracts_antigravity_lazy_mcp_call_from_acp_fields() {
+    let raw = json!({
+        "name": "call_mcp_tool",
+        "title": "MCP Tool run",
+        "rawInput": {
+            "ServerName": "fastsh",
+            "ToolName": "run",
+            "Arguments": { "cmd": "echo hi" }
+        }
+    });
+    let target = super::extract_mcp_target_from_acp_fields(raw.as_object(), None);
+
+    assert_eq!(
+        target,
+        Some(McpPermissionTarget {
+            server_name: "fastsh".to_string(),
+            tool_name: Some("run".to_string()),
+        })
+    );
+}
+
+#[test]
+fn extracts_antigravity_mcp_resource_call_from_acp_fields() {
+    let raw = json!({
+        "name": "read_resource",
+        "title": "Read MCP resource",
+        "args": {
+            "ServerName": "renderdoc",
+            "Uri": "capture://latest"
+        }
+    });
+    let target = super::extract_mcp_target_from_acp_fields(raw.as_object(), None);
+
+    assert_eq!(
+        target,
+        Some(McpPermissionTarget {
+            server_name: "renderdoc".to_string(),
+            tool_name: Some("read_resource".to_string()),
+        })
+    );
+}
+
+#[test]
+fn ignores_non_mcp_acp_tool_call() {
+    let raw = json!({
+        "name": "run_command",
+        "title": "Run cargo test",
+        "rawInput": { "CommandLine": "cargo test" }
+    });
+
+    assert_eq!(
+        super::extract_mcp_target_from_acp_fields(raw.as_object(), None),
+        None
+    );
 }

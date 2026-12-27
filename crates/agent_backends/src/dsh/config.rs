@@ -4,21 +4,56 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::{DSH_DEFAULT_COMMAND, ProviderLaunchSpec};
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, apply_dir_field_env,
-    default_is_runtime_config_equal, resolve_dot_dir_in_env,
+    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, ProviderLaunchSpec,
+    apply_dir_field_env, default_is_runtime_config_equal, resolve_dot_dir_in_env,
 };
-use nmd_agent_core::normalize_common::{
-    DSH_BYPASS_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID,
-    build_dsh_web_cli_args, ensure_npx_yes_arg, options_from_presets, parse_dsh_command_line_pure,
-};
+use nmd_agent_core::normalize_common::options_from_presets;
 use nmd_agent_core::provider_env::provider_has_custom_endpoint_with_ops;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 
 use super::descriptor::{DSH_DESCRIPTOR, dsh_capabilities};
+use super::normalize::{
+    DSH_BYPASS_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID,
+    build_dsh_web_cli_args, ensure_npx_yes_arg, parse_dsh_command_line,
+    parse_dsh_command_line_pure,
+};
+
+pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
+
+/// Parsed DSH launcher executable and normalized prefix arguments (including `-y` for `npx`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedDshCommand {
+    pub(crate) executable: String,
+    pub(crate) prefix_args: Vec<String>,
+    pub(crate) is_npx: bool,
+}
+
+/// Resolves and parses a DSH command line from `binary_path` (defaulting to `DSH_DEFAULT_COMMAND`)
+/// and ensures `-y` is present for non-interactive `npx` launches.
+pub(crate) fn resolve_dsh_command(binary_path: &str) -> ResolvedDshCommand {
+    let raw = if binary_path.trim().is_empty() {
+        DSH_DEFAULT_COMMAND
+    } else {
+        binary_path.trim()
+    };
+
+    let parsed = parse_dsh_command_line(raw);
+
+    let prefix_args = if parsed.is_npx {
+        ensure_npx_yes_arg(&parsed.prefix_args)
+    } else {
+        parsed.prefix_args
+    };
+
+    ResolvedDshCommand {
+        executable: parsed.executable,
+        prefix_args,
+        is_npx: parsed.is_npx,
+    }
+}
 
 const DSH_MODE_PRESETS: &[(&str, &str, &str)] = &[
     (

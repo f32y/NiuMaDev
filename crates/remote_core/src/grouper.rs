@@ -6,8 +6,8 @@ use nmd_chat_core::diff::{
 use nmd_chat_core::{
     TurnDiffAccumulator, WorkGroupStepMeta, async_question_replies_to_receipt_entries,
     extract_focus_label, extract_thought_headline, is_internal_progress_tool,
-    normalize_question_receipt_entries, parse_user_message_async_question_replies,
-    summarize_work_group, tool_preview_label,
+    normalize_focus_label_text, normalize_question_receipt_entries,
+    parse_user_message_async_question_replies, summarize_work_group, tool_preview_label,
 };
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
@@ -279,9 +279,20 @@ impl GrouperState {
 
 /// Projects flat `TranscriptItem`s into render-ready grouped rows with per-turn diff rollups.
 pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> Vec<GroupedRow> {
+    group_transcript_with_focus(items, active_turn, None)
+}
+
+/// Projects flat `TranscriptItem`s into render-ready grouped rows, applying live `turn_focus`
+/// onto the active turn's streaming work group when present.
+pub fn group_transcript_with_focus(
+    items: &[TranscriptItem],
+    active_turn: Option<u32>,
+    turn_focus: Option<&str>,
+) -> Vec<GroupedRow> {
     let mut state = GrouperState::default();
     let mut current_turn: Option<u32> = None;
     let mut saw_turn_status = false;
+    let live_turn_focus = turn_focus.and_then(normalize_focus_label_text);
 
     for item in items {
         let item_turn = item.turn();
@@ -323,9 +334,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
             }
             TranscriptItem::ToolCall(tool) => {
                 if is_internal_progress_tool(tool) {
-                    if tool.name.eq_ignore_ascii_case("update_focus")
-                        && let Some(label) = extract_focus_label(tool)
-                    {
+                    if let Some(label) = extract_focus_label(tool) {
                         if state.work_turn != Some(tool.turn) {
                             state.flush_work();
                             state.work_turn = Some(tool.turn);
@@ -435,6 +444,14 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
     }
 
     state.flush_all_groups();
+
+    if let Some(focus) = live_turn_focus
+        && let Some(GroupedRow::WorkGroup(wg)) = state.rows.last_mut()
+        && wg.is_streaming
+        && active_turn.is_none_or(|turn| turn == wg.turn)
+    {
+        wg.active_preview = Some(focus);
+    }
 
     if let Some(last_turn) = current_turn
         && active_turn != Some(last_turn)
@@ -744,5 +761,50 @@ mod tests {
         assert_eq!(rollup.files[0].diff, second_diff);
         assert_eq!(rollup.total_added, 1);
         assert_eq!(rollup.total_deleted, 0);
+    }
+
+    #[test]
+    fn group_transcript_with_focus_applies_turn_focus_to_active_tail_work_group() {
+        let items = vec![
+            TranscriptItem::Thought(Box::new(ThoughtItem {
+                id: TranscriptItemId::from("t-1"),
+                turn: 1,
+                text: "Initial thought".to_string(),
+                streaming: false,
+                created_at_ms: 10,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-active"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-active"),
+                name: "shell".to_string(),
+                title: "Running checks".to_string(),
+                tool_type: ToolCallType::Execute,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+                diffs: None,
+                images: None,
+                html_render: None,
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+                input_summary: None,
+                local_image_paths: None,
+                mcp_target: None,
+                is_internal_progress: false,
+                focus_label: None,
+                created_at_ms: 20,
+            })),
+        ];
+
+        let rows = group_transcript_with_focus(&items, None, Some("Verifying build"));
+        assert_eq!(rows.len(), 1);
+
+        let GroupedRow::WorkGroup(wg) = &rows[0] else {
+            panic!("expected work group");
+        };
+
+        assert!(wg.is_streaming);
+        assert_eq!(wg.active_preview.as_deref(), Some("Verifying build"));
     }
 }

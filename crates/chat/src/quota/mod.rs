@@ -3,7 +3,7 @@
 pub use nmd_agent_core::harness::{QuotaProbeEnv, QuotaProbeOutcome};
 pub use service::{
     ProviderQuotaService, QUOTA_AUTO_REFRESH_TTL_MS, QUOTA_LIVE_COALESCE_MS, QUOTA_PROBE_TIMEOUT,
-    QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig, is_subscription_quota_provider,
+    QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig,
     is_subscription_quota_provider_in_registry,
 };
 

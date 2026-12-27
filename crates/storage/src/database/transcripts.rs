@@ -4,9 +4,11 @@ use std::hash::Hash;
 use nmd_base::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
     OUTLINE_PREVIEW_MAX_CHARS, PersistencePlan, format_assistant_reply_preview,
-    format_user_message_preview, push_prompt_history_dedup,
+    format_user_message_preview_with_replies, push_prompt_history_dedup_with_replies,
 };
-use nmd_protocol::chat::{ConversationOutline, FileReference, OutlineEntry, TranscriptItem};
+use nmd_protocol::chat::{
+    AsyncQuestionAnswer, ConversationOutline, FileReference, OutlineEntry, TranscriptItem,
+};
 use rusqlite::{Connection, Params, params};
 use serde::Deserialize;
 use tracing::warn;
@@ -112,6 +114,8 @@ struct OutlineUserRow {
     #[serde(default)]
     references: Option<Vec<FileReference>>,
     #[serde(default)]
+    async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
+    #[serde(default)]
     created_at_ms: u64,
 }
 
@@ -127,6 +131,8 @@ struct OutlineAssistantRow {
 struct UserPromptRow {
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
 }
 
 pub(super) fn decode_transcript_payload_row(
@@ -191,8 +197,9 @@ fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<Trans
 fn decode_outline_user_row(payload_json: &str, seq: usize) -> Option<OutlineEntry> {
     let parsed: OutlineUserRow = serde_json::from_str(payload_json).ok()?;
 
-    let user_preview = format_user_message_preview(
+    let user_preview = format_user_message_preview_with_replies(
         &parsed.text,
+        parsed.async_question_replies.as_deref(),
         parsed.attachments.len(),
         parsed.references.as_deref().unwrap_or(&[]),
         OUTLINE_PREVIEW_MAX_CHARS,
@@ -596,7 +603,12 @@ impl DbRead<'_> {
             let Ok(parsed) = serde_json::from_str::<UserPromptRow>(&payload_json) else {
                 continue;
             };
-            if push_prompt_history_dedup(&mut prompts, &parsed.text) && prompts.len() >= limit {
+            if push_prompt_history_dedup_with_replies(
+                &mut prompts,
+                &parsed.text,
+                parsed.async_question_replies.as_deref(),
+            ) && prompts.len() >= limit
+            {
                 break;
             }
         }
@@ -878,12 +890,13 @@ impl DbWrite<'_> {
 mod tests {
     use nmd_base::id::{BlobId, ChatId, TranscriptItemId, WorkspaceId};
     use nmd_chat_core::{
-        AsyncQuestionReplyEntry, build_conversation_outline_entries,
-        format_async_question_reply_message,
+        ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG, AsyncQuestionReplyEntry,
+        async_question_answers_to_reply_entries, build_conversation_outline_entries,
+        format_async_question_reply_display,
     };
     use nmd_protocol::chat::{
-        AssistantMessageItem, BlobRef, FileReference, FileReferenceType, TranscriptItem,
-        UserMessageItem,
+        AssistantMessageItem, AsyncQuestionAnswer, BlobRef, FileReference, FileReferenceType,
+        TranscriptItem, UserMessageItem,
     };
 
     use crate::Database;
@@ -916,7 +929,7 @@ mod tests {
             "/repo",
         );
 
-        let reply_text = format_async_question_reply_message(&[
+        let reply_payload = serde_json::to_string(&[
             AsyncQuestionReplyEntry {
                 question: "Target?".to_string(),
                 answer: "Production".to_string(),
@@ -927,7 +940,12 @@ mod tests {
                 answer: "Yes".to_string(),
                 question_item_id: "q-2".to_string(),
             },
-        ]);
+        ])
+        .expect("serialize legacy reply fixture");
+
+        let reply_text = format!(
+            "{ASYNC_QUESTION_REPLY_OPEN_TAG}\n{reply_payload}\n{ASYNC_QUESTION_REPLY_CLOSE_TAG}"
+        );
 
         let items = vec![
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
@@ -1017,5 +1035,63 @@ mod tests {
             outline.entries[3].assistant_preview.as_deref(),
             Some("Reviewed both screenshots.")
         );
+    }
+
+    #[test]
+    fn sqlite_outline_and_prompt_history_use_structured_async_question_replies() {
+        let ws = WorkspaceConfig::test("ws-structured-qa", "Repo", "/repo");
+
+        let chat = ChatRecord::test(
+            ChatId::from("chat-structured-qa"),
+            WorkspaceId::from("ws-structured-qa"),
+            None,
+            "/repo",
+        );
+
+        let replies = vec![
+            AsyncQuestionAnswer {
+                source_message_id: "a-0".to_string(),
+                question_index: 0,
+                question: "Target?".to_string(),
+                answer: "Production".to_string(),
+            },
+            AsyncQuestionAnswer {
+                source_message_id: "a-0".to_string(),
+                question_index: 1,
+                question: "Notify?".to_string(),
+                answer: "Yes".to_string(),
+            },
+        ];
+
+        let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-structured"),
+            turn: 1,
+            text: "Target? Production Notify? Yes".to_string(),
+            attachments: Vec::new(),
+            references: None,
+            async_question_replies: Some(replies.clone()),
+            created_at_ms: 100,
+        }))];
+
+        let indexed: Vec<(usize, &TranscriptItem)> = items.iter().enumerate().collect();
+        let expected_entries = build_conversation_outline_entries(&indexed);
+
+        let (_db, (outline, prompts)) = Database::open_in_memory_and_hydrate(|tx| {
+            tx.upsert_workspace(&ws, None)?;
+            tx.upsert_chat(&chat)?;
+            tx.replace_transcript(&chat.chat_id, &items)?;
+            let outline = tx.read().get_conversation_outline(&chat.chat_id)?;
+            let prompts = tx.read().get_recent_user_prompts(&chat.chat_id, 10)?;
+            Ok((outline, prompts))
+        })
+        .expect("hydrate structured outline and prompts");
+
+        let outline = outline.expect("outline exists");
+        assert_eq!(outline.entries, expected_entries);
+        assert_eq!(outline.entries[0].user_preview, "Production · Yes");
+
+        let expected_prompt =
+            format_async_question_reply_display(&async_question_answers_to_reply_entries(&replies));
+        assert_eq!(prompts, vec![expected_prompt]);
     }
 }

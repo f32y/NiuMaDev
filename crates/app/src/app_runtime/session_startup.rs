@@ -6,10 +6,10 @@ use std::sync::Arc;
 use anyhow::Result;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
-use nmd_chat::drivers::driver_for_kind;
+use nmd_chat::harness::HarnessRegistry;
 use nmd_chat::provider_ops::{
-    PendingChatOptions, normalize_provider_mode_id, resolve_provider_default_mode,
-    resolve_provider_thought_level, resolve_saved_model_choice, sanitize_endpoint_for_log,
+    PendingChatOptions, resolve_provider_default_mode_with_ops, resolve_provider_thought_level,
+    sanitize_endpoint_for_log,
 };
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
@@ -88,15 +88,18 @@ pub(super) async fn load_prestart_chat_options(
 }
 
 pub(super) fn resolve_startup_mode_target(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<String> {
+    let config_ops = harnesses.get(provider.ty())?.config_ops();
+
     let desired = pre_start
         .saved_mode
         .as_deref()
-        .and_then(|raw| normalize_provider_mode_id(provider.ty(), raw))
-        .or_else(|| resolve_provider_default_mode(provider))?;
+        .and_then(|raw| config_ops.normalize_mode_id(raw))
+        .or_else(|| resolve_provider_default_mode_with_ops(provider, config_ops))?;
 
     if desired == "full-access" {
         return Some(desired);
@@ -117,20 +120,23 @@ pub(super) fn resolve_startup_mode_target(
 
 #[cfg(test)]
 pub(super) fn resolve_startup_model_target(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<String> {
-    resolve_startup_model_target_with_source(provider, pre_start, live_options)
+    resolve_startup_model_target_with_source(harnesses, provider, pre_start, live_options)
         .map(|(model, _)| model)
 }
 
 pub(super) fn resolve_startup_model_target_with_source(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<(String, StartupModelSource)> {
     let live_model_opt = find_config_option(live_options, "model");
+    let config_ops = harnesses.get(provider.ty()).map(|h| h.config_ops());
 
     let custom_models = provider
         .models
@@ -156,8 +162,8 @@ pub(super) fn resolve_startup_model_target_with_source(
     if let Some(saved) = pre_start.saved_model.as_deref() {
         if let Some(model_opt) = live_model_opt
             && !model_opt.options.is_empty()
-            && let Some(matched) =
-                resolve_saved_model_choice(provider.ty(), saved, &model_opt.options)
+            && let Some(ops) = config_ops
+            && let Some(matched) = ops.match_saved_model_slug(saved, &model_opt.options)
         {
             return Some((matched.to_string(), StartupModelSource::SavedChat));
         }
@@ -292,6 +298,7 @@ pub(super) async fn start_or_reconnect_chat(
     );
 
     let flush_result = flush_pending_options_after_start(
+        runtime.harnesses(),
         &started,
         chat_id,
         provider,
@@ -320,6 +327,7 @@ pub(super) async fn start_or_reconnect_chat(
 }
 
 pub(super) async fn flush_pending_options_after_start(
+    harnesses: &HarnessRegistry,
     active: &Arc<ActiveChat>,
     chat_id: &ChatId,
     provider: &ProviderConfig,
@@ -344,7 +352,7 @@ pub(super) async fn flush_pending_options_after_start(
 
             if pending.mode.is_none()
                 && let Some(target_mode) =
-                    resolve_startup_mode_target(provider, pre_start, &live_options)
+                    resolve_startup_mode_target(harnesses, provider, pre_start, &live_options)
             {
                 pending.set_mode(target_mode);
             }
@@ -354,8 +362,12 @@ pub(super) async fn flush_pending_options_after_start(
                 .iter()
                 .any(|(id, _)| id.eq_ignore_ascii_case("model"))
             {
-                let resolved_target =
-                    resolve_startup_model_target_with_source(provider, pre_start, &live_options);
+                let resolved_target = resolve_startup_model_target_with_source(
+                    harnesses,
+                    provider,
+                    pre_start,
+                    &live_options,
+                );
 
                 debug!(
                     chat_id = chat_id.as_str(),
@@ -376,6 +388,7 @@ pub(super) async fn flush_pending_options_after_start(
         if pending.is_empty() && applied_defaults {
             if !applied_default_thought {
                 apply_configured_default_thought_level(
+                    harnesses,
                     active,
                     provider,
                     pre_start.saved_thought_level.as_deref(),
@@ -430,7 +443,9 @@ pub(super) async fn flush_pending_options_after_start(
 
             let force_thought_sync = is_thought_opt
                 && is_startup_reconcile_pass
-                && driver_for_kind(provider.ty()).requires_startup_thought_level_sync();
+                && harnesses
+                    .get(provider.ty())
+                    .is_some_and(|h| h.capabilities().requires_startup_thought_level_sync);
 
             let (target_id, already_matches) = match matched {
                 Some(opt) => (
@@ -517,6 +532,7 @@ pub(super) async fn flush_pending_options_after_start(
             applied_default_thought = true;
 
             apply_configured_default_thought_level(
+                harnesses,
                 active,
                 provider,
                 pre_start.saved_thought_level.as_deref(),
@@ -535,6 +551,7 @@ pub(super) async fn flush_pending_options_after_start(
 }
 
 pub(super) async fn apply_configured_default_thought_level(
+    harnesses: &HarnessRegistry,
     active: &Arc<ActiveChat>,
     provider: &ProviderConfig,
     saved_thought_level: Option<&str>,
@@ -549,7 +566,9 @@ pub(super) async fn apply_configured_default_thought_level(
         return;
     };
 
-    let force_sync = driver_for_kind(provider.ty()).requires_startup_thought_level_sync();
+    let force_sync = harnesses
+        .get(provider.ty())
+        .is_some_and(|h| h.capabilities().requires_startup_thought_level_sync);
 
     if !force_sync && current_value == desired_effort {
         return;

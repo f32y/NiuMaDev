@@ -24,6 +24,7 @@ import {
   type WebGroupedRow,
   type WorkGroupRow,
   isBackgroundTaskActive,
+  resolveToolCallLabel,
 } from "../protocol/types";
 import { sanitizeExternalHttpUrl } from "../protocol/urlSafety";
 import { useAppStore } from "../state/appStore";
@@ -57,7 +58,7 @@ function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) 
         <div className="flex items-center gap-2 min-w-0">
           <ToolStatusIcon status={item.status} />
           <Wrench className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-secondary)" }} />
-          <span className="font-medium truncate">{item.title || item.name}</span>
+          <span className="font-medium truncate">{resolveToolCallLabel(item)}</span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

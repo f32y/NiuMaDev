@@ -4,24 +4,27 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::ProviderLaunchSpec;
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, apply_dir_field_env,
-    default_is_runtime_config_equal, resolve_dot_dir_in_env,
-};
-use nmd_agent_core::normalize_common::{
-    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
+    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, ProviderLaunchSpec,
+    apply_dir_field_env, default_is_runtime_config_equal, resolve_dot_dir_in_env,
 };
 use nmd_chat_core::{
-    AnsweredAsyncQuestionKey, AsyncQuestionReplyEntry, async_question_item_id,
-    format_async_question_reply_message, parse_answered_async_question_key,
+    AnsweredAsyncQuestionKey, async_question_item_id, parse_answered_async_question_key,
     parse_async_question_reply_message,
 };
 use nmd_protocol::chat::{AsyncQuestionAnswer, ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
+use serde_json::{Value, json};
 
 use super::descriptor::{CODEX_DESCRIPTOR, codex_capabilities};
+use super::normalize::{
+    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
+};
+
+const CODEX_QUESTION_REPLY_OPEN_TAG: &str = "<send_user_message_question_reply>";
+const CODEX_QUESTION_REPLY_CLOSE_TAG: &str = "</send_user_message_question_reply>";
+const MAX_CODEX_QUESTION_TITLE_BYTES: usize = 512;
 
 pub(crate) struct CodexConfigOps;
 
@@ -137,18 +140,27 @@ impl HarnessConfigOps for CodexConfigOps {
     }
 
     fn encode_async_question_reply(&self, replies: &[AsyncQuestionAnswer]) -> String {
-        let entries: Vec<AsyncQuestionReplyEntry> = replies
+        let payload: Vec<Value> = replies
             .iter()
-            .map(|reply| AsyncQuestionReplyEntry {
-                question_item_id: async_question_item_id(
-                    &reply.source_message_id,
-                    reply.question_index,
-                ),
-                question: reply.question.clone(),
-                answer: reply.answer.clone(),
+            .map(|reply| {
+                let end = reply
+                    .question
+                    .floor_char_boundary(reply.question.len().min(MAX_CODEX_QUESTION_TITLE_BYTES));
+                let compact_question = reply.question[..end].replace(['\n', '\r'], " ");
+
+                json!({
+                    "answer": reply.answer,
+                    "question": compact_question,
+                    "questionItemId": async_question_item_id(
+                        &reply.source_message_id,
+                        reply.question_index,
+                    ),
+                })
             })
             .collect();
 
-        format_async_question_reply_message(&entries)
+        let body = Value::Array(payload);
+
+        format!("{CODEX_QUESTION_REPLY_OPEN_TAG}\n{body}\n{CODEX_QUESTION_REPLY_CLOSE_TAG}")
     }
 }

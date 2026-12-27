@@ -5,8 +5,8 @@ pub use archive::{
     HarnessArchiveSpec, HarnessSessionArchive, ParsedExternalSummary, PreparedArchiveRoot,
 };
 pub use config::{
-    CustomApiEnvSpec, HarnessConfigOps, apply_dir_field_env, default_is_runtime_config_equal,
-    format_plain_async_question_replies, resolve_dot_dir_in_env,
+    CustomApiEnvSpec, HarnessConfigOps, ProviderLaunchSpec, apply_dir_field_env,
+    default_is_runtime_config_equal, format_plain_async_question_replies, resolve_dot_dir_in_env,
     resolve_provider_home_dir_with_env,
 };
 pub use descriptor::{
@@ -18,7 +18,7 @@ pub use mock::{MockEventClient, MockHarness};
 pub use quota::{
     HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeEnv, QuotaProbeOutcome,
 };
-pub use registry::{HarnessRegistry, HarnessRegistryInit};
+pub use registry::{HarnessRegistry, HarnessRegistryInit, ResolvedAuthGuidance};
 pub use runtime::{
     ClientSpawnRequest, HarnessProbe, HarnessRuntime, MODEL_DISCOVERY_TIMEOUT,
     OnboardingDetectState, OnboardingHarnessCandidate, discover_models_via_spawned_client,
@@ -110,9 +110,7 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::agent_client::{
-        AgentClient, LiveRateLimitEvent, ProviderTelemetryHandle, ProviderTelemetrySink,
-    };
+    use crate::agent_client::{AgentClient, ProviderTelemetryHandle, ProviderTelemetrySink};
 
     const ALPHA_SETTINGS: &[HarnessSettingSpec] = &[
         HarnessSettingSpec {
@@ -227,8 +225,6 @@ mod tests {
     }
 
     impl ProviderTelemetrySink for RecordingTelemetrySink {
-        fn record_live_rate_limit(&self, _provider_id: ProviderId, _event: LiveRateLimitEvent) {}
-
         fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
             self.updates.lock().push((provider_id, update));
         }

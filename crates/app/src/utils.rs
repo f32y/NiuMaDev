@@ -7,7 +7,6 @@ use gpui::{App, AppContext, Context, SharedString, Task, WeakEntity};
 use nmd_app_core::ChatSummary;
 use nmd_base::id::{BackgroundTaskId, ChatId};
 use nmd_base::path::normalize_local_path;
-use nmd_chat::drivers::driver_for_kind;
 use nmd_chat_ui::{ChatView, PreformattedInlineOutput, ProviderLogo};
 use nmd_platform::path::to_native_path_buf;
 use nmd_protocol::chat::BackgroundTask;
@@ -55,16 +54,14 @@ pub(crate) async fn recv_broadcast_batch<T: Clone>(
     }
 }
 
-/// Resolves a provider's icon logo from its configured icon key, falling back to the driver's
-/// default icon key when `kind` is provided.
+/// Resolves a provider's icon logo from its configured icon key, falling back to the harness type's
+/// default icon key when `ty` is provided.
 pub(crate) fn resolve_provider_logo(
     ty: Option<ProviderType>,
     icon_hint: Option<&str>,
 ) -> Option<ProviderLogo> {
     icon_hint.and_then(ProviderLogo::from_icon_key).or_else(|| {
-        ty.and_then(|provider_type| {
-            ProviderLogo::from_icon_key(driver_for_kind(provider_type).metadata().default_icon)
-        })
+        ty.and_then(|provider_type| ProviderLogo::from_icon_key(provider_type.as_str()))
     })
 }
 

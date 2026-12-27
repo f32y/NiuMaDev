@@ -876,18 +876,21 @@ pub fn selected_option_label(opt: &ChatConfigOption) -> String {
 }
 
 pub fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
+    if let Some(pres) = opt.presentation {
+        if !pres.show_in_summary_pill {
+            return None;
+        }
+        if pres.hide_summary_when_default && opt.current_value.eq_ignore_ascii_case("default") {
+            return None;
+        }
+    }
+
     match opt.option_type {
-        ChatConfigOptionType::Boolean => (!opt.id.eq_ignore_ascii_case("thinking")
-            && opt.current_value.eq_ignore_ascii_case("true"))
-        .then(|| opt.name.clone()),
+        ChatConfigOptionType::Boolean => opt
+            .current_value
+            .eq_ignore_ascii_case("true")
+            .then(|| opt.name.clone()),
         ChatConfigOptionType::Select => {
-            let is_service_tier = opt.id.eq_ignore_ascii_case("service_tier")
-                || opt.id.eq_ignore_ascii_case("servicetier");
-
-            if is_service_tier && opt.current_value.eq_ignore_ascii_case("default") {
-                return None;
-            }
-
             let label = selected_option_label(opt);
             (!label.trim().is_empty()).then_some(label)
         }
@@ -933,9 +936,85 @@ pub fn filter_model_options<'a>(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::ConfigSelectOption;
+    use nmd_protocol::chat::{
+        ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigOptionPresentation,
+        ConfigSelectOption,
+    };
 
-    use super::{IndexedModelOption, filter_indexed_model_options, filter_model_options};
+    use super::{
+        IndexedModelOption, filter_indexed_model_options, filter_model_options,
+        summarize_extra_option,
+    };
+
+    fn make_bool_option(
+        id: &str,
+        name: &str,
+        enabled: bool,
+        presentation: Option<ConfigOptionPresentation>,
+    ) -> ChatConfigOption {
+        ChatConfigOption {
+            id: id.to_string(),
+            name: name.to_string(),
+            option_category: ChatConfigOptionCategory::Other,
+            category: None,
+            description: None,
+            option_type: ChatConfigOptionType::Boolean,
+            current_value: if enabled { "true" } else { "false" }.to_string(),
+            options: Vec::new(),
+            presentation,
+        }
+    }
+
+    #[test]
+    fn summarize_extra_option_follows_presentation_metadata_for_arbitrary_ids() {
+        let hidden_bool = make_bool_option(
+            "custom_bool",
+            "Custom Flag",
+            true,
+            Some(ConfigOptionPresentation {
+                show_in_summary_pill: false,
+                hide_summary_when_default: false,
+            }),
+        );
+        assert_eq!(summarize_extra_option(&hidden_bool), None);
+
+        let shown_bool = make_bool_option(
+            "custom_bool",
+            "Custom Flag",
+            true,
+            Some(ConfigOptionPresentation {
+                show_in_summary_pill: true,
+                hide_summary_when_default: false,
+            }),
+        );
+
+        assert_eq!(
+            summarize_extra_option(&shown_bool).as_deref(),
+            Some("Custom Flag")
+        );
+
+        let mut tier_select = ChatConfigOption::select(
+            "custom_tier",
+            "Tier",
+            "default",
+            vec![
+                ConfigSelectOption::new("default", "Default"),
+                ConfigSelectOption::new("fast", "Fast"),
+            ],
+        );
+
+        tier_select.presentation = Some(ConfigOptionPresentation {
+            show_in_summary_pill: true,
+            hide_summary_when_default: true,
+        });
+        assert_eq!(summarize_extra_option(&tier_select), None);
+
+        tier_select.current_value = "fast".to_string();
+        assert_eq!(
+            summarize_extra_option(&tier_select).as_deref(),
+            Some("Fast")
+        );
+    }
 
     #[test]
     fn indexed_model_filter_matches_direct_filter_results() {

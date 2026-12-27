@@ -1,5 +1,5 @@
 pub use nmd_agent_core::{
-    ChatError, DEFAULT_COALESCE_MS, agent_client, background_task_output_preview_snapshot, drivers,
+    ChatError, DEFAULT_COALESCE_MS, agent_client, background_task_output_preview_snapshot,
     ensure_items_diffs_precomputed, error, harness, host_events,
     load_background_task_output_blocking, load_background_task_output_with_registry,
     thought_level_memory,

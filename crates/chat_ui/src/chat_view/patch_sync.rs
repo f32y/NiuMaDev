@@ -734,6 +734,7 @@ impl ChatView {
                 &self.transcript.pending_user_messages,
                 pending_status.as_ref(),
                 &self.transcript.window.slots().plan,
+                self.transcript.window.slots().turn_focus.as_deref(),
                 is_turn_active,
                 self.transcript.fork_info.as_ref(),
                 parse_mode,

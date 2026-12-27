@@ -1221,6 +1221,7 @@ impl TranscriptGrouper {
             pending_users,
             pending_status,
             plan,
+            None,
             turn_active,
             fork_info,
             AssistantParseMode::SyncFallback,
@@ -1237,6 +1238,7 @@ impl TranscriptGrouper {
         pending_users: &[UserMessageItem],
         pending_status: Option<&PendingStatusInput>,
         plan: &[PlanStep],
+        turn_focus: Option<&str>,
         turn_active: bool,
         fork_info: Option<&ForkBannerInfo>,
         parse_mode: AssistantParseMode,
@@ -1544,6 +1546,7 @@ impl TranscriptGrouper {
                     let group_outcome = (!has_following_content).then_some(turn_outcome).flatten();
                     let work_active_plan_step =
                         is_latest_turn.then_some(active_plan_step).flatten();
+                    let work_turn_focus = is_active_tail.then_some(turn_focus).flatten();
 
                     let cached = build_or_reuse_work_group(
                         slice,
@@ -1557,6 +1560,7 @@ impl TranscriptGrouper {
                         show_plan_total,
                         work_plan_steps,
                         work_active_plan_step,
+                        work_turn_focus,
                         &prev_by_key,
                     );
                     next_cached.push(cached);

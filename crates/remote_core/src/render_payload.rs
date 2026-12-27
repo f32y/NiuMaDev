@@ -16,8 +16,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(test)]
+use crate::grouper::group_transcript;
 use crate::grouper::{
-    DiffLine, GroupedRow, compute_diff_lines, format_unified_patch, group_transcript,
+    DiffLine, GroupedRow, compute_diff_lines, format_unified_patch, group_transcript_with_focus,
 };
 use crate::replica::ChatViewReplica;
 
@@ -180,7 +182,11 @@ pub fn normalize_view_slots<'a>(slots: &'a ViewSlots) -> Cow<'a, ViewSlots> {
 
 /// Groups a replica's transcript items into serializable [`GroupedRow`] entries.
 pub fn group_replica_rows(replica: &ChatViewReplica, active_turn: Option<u32>) -> Vec<GroupedRow> {
-    group_transcript(replica.items(), active_turn)
+    group_transcript_with_focus(
+        replica.items(),
+        active_turn,
+        replica.slots().turn_focus.as_deref(),
+    )
 }
 
 /// Projects an optional [`ChatViewReplica`] into a JSON [`ChatRenderPayload`], falling back to

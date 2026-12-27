@@ -728,33 +728,11 @@ pub struct ArtifactUpsertData {
     pub status: ArtifactStatus,
 }
 
-/// Raw usage snapshot read from a live Claude Code control channel (`get_usage`).
-#[derive(Clone, Debug)]
-pub struct ClaudeUsageProbeData {
-    pub response: Option<Value>,
-    pub account: Option<Value>,
-}
-
-/// Live provider rate-limit update observed mid-turn on an active agent connection.
-#[derive(Clone, Debug)]
-pub enum LiveRateLimitEvent {
-    Claude {
-        rate_limit_info: Value,
-        account: Option<Value>,
-    },
-    Codex {
-        rate_limits: Value,
-        account: Option<Value>,
-    },
-}
-
 /// Out-of-band telemetry sink allowing concrete provider clients to report
-/// live rate-limit updates directly without routing them through chat event streams.
+/// normalized live quota updates directly without routing them through chat event streams.
 pub trait ProviderTelemetrySink: Send + Sync {
-    fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent);
-
     /// Receives a harness-normalized live quota update for `provider_id`.
-    fn record_live_quota(&self, _provider_id: ProviderId, _update: NormalizedQuotaUpdate) {}
+    fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate);
 }
 
 /// Cloneable, provider-bound handle to a [`ProviderTelemetrySink`].
@@ -767,11 +745,6 @@ pub struct ProviderTelemetryHandle {
 impl ProviderTelemetryHandle {
     pub fn new(provider_id: ProviderId, sink: Arc<dyn ProviderTelemetrySink>) -> Self {
         Self { provider_id, sink }
-    }
-
-    pub fn record_live_rate_limit(&self, event: LiveRateLimitEvent) {
-        self.sink
-            .record_live_rate_limit(self.provider_id.clone(), event);
     }
 
     pub fn record_live_quota(&self, update: NormalizedQuotaUpdate) {
@@ -1043,11 +1016,6 @@ pub trait AgentClient: Send + Sync {
     /// Probes live subscription quota over an already-connected control channel when supported.
     fn probe_live_quota(&self) -> BoxFuture<'_, Option<QuotaProbeOutcome>> {
         Box::pin(async { None })
-    }
-
-    /// Reads live Claude subscription usage limits over an already-connected control channel.
-    fn read_claude_usage(&self) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
-        Box::pin(async move { Ok(None) })
     }
 
     /// Returns external OS process trees currently associated with this client.

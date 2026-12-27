@@ -119,7 +119,7 @@ impl HarnessRowState {
     }
 
     fn is_acp_preset(&self) -> bool {
-        self.ty == ProviderType::Acp && self.acp_preset_id.is_some()
+        self.acp_preset_id.is_some()
     }
 }
 
@@ -452,9 +452,8 @@ impl OnboardingDialog {
 
                     // Deduplicate against store in case a matching ACP preset was added concurrently.
                     let already_present = existing_providers.iter().find_map(|entry| {
-                        (entry.ty() == ProviderType::Acp
-                            && entry.options.preset.as_deref() == Some(preset_id))
-                        .then(|| entry.id.clone())
+                        (entry.ty() == row.ty && entry.options.preset.as_deref() == Some(preset_id))
+                            .then(|| entry.id.clone())
                     });
 
                     if let Some(existing_id) = already_present {

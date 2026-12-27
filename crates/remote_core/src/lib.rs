@@ -12,7 +12,7 @@ pub use crate::frame::{
 pub use crate::grouper::{
     BackgroundTaskGroupRow, DiffLine, DiffLineType, FileDiffSummary, GroupedRow, SubagentGroupRow,
     TurnDiffRollup, WorkGroupRow, WorkStep, compute_diff_lines, format_unified_patch,
-    group_transcript,
+    group_transcript, group_transcript_with_focus,
 };
 pub use crate::identity::{
     DeviceKey, decode_public_key_b64, derive_device_id, encode_public_key_b64,

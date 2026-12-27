@@ -1,9 +1,5 @@
 //! Codex server request normalization (approvals, user input, MCP elicitation) and responses.
 
-pub use nmd_agent_core::normalize_common::{
-    format_codex_async_question_fields_text, parse_codex_async_question_fields,
-};
-
 use std::collections::BTreeMap;
 
 use nmd_agent_core::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
@@ -18,14 +14,104 @@ use nmd_agent_core::utils::extract_str_any;
 use nmd_base::id::ToolCallId;
 use nmd_chat_core::{build_async_question_prompt, parse_async_question_reply_message};
 use nmd_protocol::chat::{
-    PermissionPrompt, QuestionField, QuestionPrompt, QuestionPromptDeliveryMode,
-    QuestionPromptSource, ToolCallType, UrlPrompt,
+    PermissionPrompt, QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt,
+    QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType, UrlPrompt,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::MAX_RAW_INPUT_PREVIEW_CHARS;
+
+/// Parses Codex `request_user_input_async` `questions` payloads (`[{ title, options? }]`) into
+/// normalized `QuestionField`s. Returns `None` if empty or malformed.
+pub fn parse_codex_async_question_fields(raw_questions: &Value) -> Option<Vec<QuestionField>> {
+    let entries = raw_questions.as_array()?;
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let mut fields = Vec::with_capacity(entries.len());
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let obj = entry.as_object()?;
+
+        let title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())?
+            .to_string();
+
+        let options = match obj.get("options") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(raw_opts)) => {
+                if raw_opts.is_empty() {
+                    return None;
+                }
+
+                let mut parsed = Vec::with_capacity(raw_opts.len().min(32));
+
+                for opt in raw_opts.iter().take(32) {
+                    let label = opt
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())?
+                        .to_string();
+
+                    parsed.push(QuestionOption {
+                        id: label.clone(),
+                        label,
+                        description: None,
+                        recommended: None,
+                    });
+                }
+
+                parsed
+            }
+            Some(_) => return None,
+        };
+
+        let input_kind = if options.is_empty() {
+            QuestionFieldType::Text
+        } else {
+            QuestionFieldType::SingleSelect
+        };
+
+        fields.push(QuestionField {
+            id: format!("q_{idx}"),
+            header: None,
+            prompt: title,
+            input_type: input_kind,
+            options,
+            required: true,
+            allow_other: true,
+            other_field_id: None,
+            other_placeholder: None,
+            default_value: None,
+            min_length: None,
+            min_items: None,
+            max_items: None,
+        });
+    }
+
+    Some(fields)
+}
+
+/// Formats normalized async `QuestionField`s into Codex's standard fallback message text.
+pub fn format_codex_async_question_fields_text(fields: &[QuestionField]) -> String {
+    fields
+        .iter()
+        .map(|field| {
+            let mut lines = vec![field.prompt.clone()];
+            for opt in &field.options {
+                lines.push(format!("- {}", opt.label));
+            }
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
 
 pub enum CodexNormalizedServerRequest {
     Permission {

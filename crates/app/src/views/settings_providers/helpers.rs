@@ -8,10 +8,9 @@ use gpui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
-use nmd_chat::drivers::driver_for_kind;
+use nmd_chat::harness::HarnessRegistry;
 use nmd_chat::provider_ops::{
     find_thought_option_in_descriptors, format_shell_args, parse_shell_args,
-    provider_custom_api_env_names,
 };
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::provider::{
@@ -50,6 +49,7 @@ pub(super) struct ProviderRuntimeInputs {
 
 impl ProviderRuntimeInputs {
     pub(super) fn new(
+        harnesses: &HarnessRegistry,
         provider: Option<&ProviderConfig>,
         api_key_redacted: bool,
         cx: &mut App,
@@ -63,13 +63,18 @@ impl ProviderRuntimeInputs {
 
         let binary_ph = provider
             .map(|cfg| {
-                let hint = driver_for_kind(cfg.options.ty()).default_command_hint(&cfg.options);
+                let hint = harnesses.get(cfg.options.ty()).map_or("", |h| {
+                    h.config_ops()
+                        .effective_preset_meta(&cfg.options)
+                        .default_command_hint
+                });
+
                 tr!(cx, "providers_page.binary_placeholder", default = hint)
             })
             .unwrap_or_default();
 
         let ep_ph = provider
-            .map(|cfg| SharedString::from(custom_api_endpoint_placeholder(&cfg.options)))
+            .map(|cfg| SharedString::from(custom_api_endpoint_placeholder(harnesses, &cfg.options)))
             .unwrap_or_default();
 
         let key_val = provider
@@ -150,6 +155,7 @@ pub(super) struct ProviderFormField {
 }
 
 pub(super) struct ProviderRuntimeFieldsSpec<'a> {
+    pub(super) harnesses: &'a HarnessRegistry,
     pub(super) mode: RuntimeFieldsMode,
     pub(super) options: &'a HarnessOptions,
     pub(super) inputs: &'a ProviderRuntimeInputs,
@@ -203,21 +209,20 @@ pub(super) fn build_provider_runtime_fields(
         ),
     };
 
-    let is_acp = spec.options.ty() == ProviderType::Acp;
+    let harness = spec.harnesses.get(spec.options.ty());
 
-    let (binary_label, args_label) = if is_acp {
-        (
-            tr!(cx, "providers_page.command_label"),
-            tr!(cx, "providers_page.acp_args"),
-        )
-    } else {
-        (
+    let (binary_label, args_label) = match harness {
+        Some(h) => (
+            cx.t(h.descriptor().ui.command_label_i18n_key),
+            cx.t(h.descriptor().ui.args_label_i18n_key),
+        ),
+        None => (
             tr!(cx, "providers_page.binary_path"),
             tr!(cx, "providers_page.extra_args"),
-        )
+        ),
     };
 
-    let (endpoint_label, api_key_label) = custom_api_field_labels(spec.options, cx);
+    let (endpoint_label, api_key_label) = custom_api_field_labels(spec.harnesses, spec.options, cx);
 
     let field =
         |label: SharedString, inline_in_settings: bool, control: AnyElement| ProviderFormField {
@@ -234,7 +239,7 @@ pub(super) fn build_provider_runtime_fields(
         spec.inputs.binary.clone().into_any_element(),
     ));
 
-    if let Some(dir_spec) = driver_for_kind(spec.options.ty()).metadata().dir_field {
+    if let Some(dir_spec) = harness.and_then(|h| h.descriptor().ui.dir_field) {
         let dir_label = cx.t(dir_spec.i18n_label_key);
         let prompt_label = dir_label.clone();
         let on_browse = spec.on_browse_dir;
@@ -260,7 +265,8 @@ pub(super) fn build_provider_runtime_fields(
         wrap_debug_selector(spec.inputs.api_endpoint.clone(), ep_dbg, true),
     ));
 
-    let (protocol_values, protocol_options) = build_api_protocol_select_options(spec.options, cx);
+    let (protocol_values, protocol_options) =
+        build_api_protocol_select_options(spec.harnesses, spec.options, cx);
     let on_select = spec.on_select_protocol;
 
     let protocol_select = Select::for_value(
@@ -430,16 +436,35 @@ pub(super) fn push_provider_error_async(
     });
 }
 
-pub(super) fn driver_display_label(ty: ProviderType) -> &'static str {
-    driver_for_kind(ty).metadata().display_name
+pub(super) fn driver_display_label(harnesses: &HarnessRegistry, ty: ProviderType) -> &'static str {
+    harnesses
+        .get(ty)
+        .map_or(ty.as_str(), |h| h.descriptor().display_name)
 }
 
-pub(super) fn custom_api_endpoint_placeholder(options: &HarnessOptions) -> &'static str {
-    driver_for_kind(options.ty()).custom_api_endpoint_placeholder(options)
+pub(super) fn custom_api_endpoint_placeholder(
+    harnesses: &HarnessRegistry,
+    options: &HarnessOptions,
+) -> &'static str {
+    harnesses.get(options.ty()).map_or("", |h| {
+        h.config_ops().custom_api_spec(options).endpoint_placeholder
+    })
 }
 
-fn custom_api_field_labels(options: &HarnessOptions, cx: &App) -> (SharedString, SharedString) {
-    let endpoint_label = match driver_for_kind(options.ty()).custom_api_endpoint_target(options) {
+fn custom_api_field_labels(
+    harnesses: &HarnessRegistry,
+    options: &HarnessOptions,
+    cx: &App,
+) -> (SharedString, SharedString) {
+    let spec = harnesses
+        .get(options.ty())
+        .map(|h| h.config_ops().custom_api_spec(options));
+
+    let endpoint_target = spec
+        .as_ref()
+        .and_then(|s| s.endpoint_target.or(s.endpoint_env));
+
+    let endpoint_label = match endpoint_target {
         Some(target) => tr!(
             cx,
             "providers_page.custom_api_endpoint_with_target",
@@ -448,7 +473,7 @@ fn custom_api_field_labels(options: &HarnessOptions, cx: &App) -> (SharedString,
         None => tr!(cx, "providers_page.custom_api_endpoint"),
     };
 
-    let key_label = match provider_custom_api_env_names(options).1 {
+    let key_label = match spec.and_then(|s| s.api_key_env) {
         Some(target) => tr!(
             cx,
             "providers_page.custom_api_key_with_target",
@@ -461,10 +486,15 @@ fn custom_api_field_labels(options: &HarnessOptions, cx: &App) -> (SharedString,
 }
 
 fn build_api_protocol_select_options(
+    harnesses: &HarnessRegistry,
     options: &HarnessOptions,
     cx: &App,
 ) -> (Vec<Option<ProviderApiProtocol>>, Vec<SelectOption>) {
-    let default_proto = driver_for_kind(options.ty()).default_api_protocol(options);
+    let default_proto = harnesses
+        .get(options.ty())
+        .map_or(ProviderApiProtocol::OpenAi, |h| {
+            h.config_ops().custom_api_spec(options).default_protocol
+        });
 
     let auto_label = tr!(
         cx,
@@ -485,7 +515,10 @@ fn build_api_protocol_select_options(
     (values, select_options)
 }
 
-pub(super) fn quick_add_env_presets(ty: Option<ProviderType>) -> &'static [&'static str] {
+pub(super) fn quick_add_env_presets(
+    harnesses: &HarnessRegistry,
+    ty: Option<ProviderType>,
+) -> &'static [&'static str] {
     match ty {
         None => &[
             "HTTP_PROXY",
@@ -493,7 +526,9 @@ pub(super) fn quick_add_env_presets(ty: Option<ProviderType>) -> &'static [&'sta
             "NO_PROXY",
             "NODE_TLS_REJECT_UNAUTHORIZED",
         ],
-        Some(ty) => driver_for_kind(ty).metadata().quick_env_presets,
+        Some(ty) => harnesses
+            .get(ty)
+            .map_or(&[], |h| h.descriptor().quick_env_presets),
     }
 }
 

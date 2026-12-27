@@ -1,7 +1,5 @@
 //! Add-Provider wizard modal state, template selection, verification, and rendering.
 
-use std::sync::OnceLock;
-
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
@@ -10,10 +8,10 @@ use gpui::{
 };
 use nmd_app_core::providers_form::apply_text_fields_to_options;
 use nmd_base::id::ProviderId;
-use nmd_chat::drivers::{ACP_PRESETS, AcpPreset, all_drivers, driver_for_kind};
+use nmd_chat::harness::{HarnessRegistry, HarnessTemplate, HarnessTemplateGroup};
 use nmd_i18n::tr;
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot, ProviderType};
-use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig};
+use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot};
+use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
     Scrollbar, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
@@ -33,15 +31,8 @@ use super::helpers::{
 use super::{ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
 use crate::utils::resolve_provider_logo;
 
-struct IndexedNativeTemplate {
-    ty: ProviderType,
-    label: &'static str,
-    label_lower: String,
-    logo: Option<ProviderLogo>,
-}
-
-struct IndexedAcpTemplate {
-    preset: &'static AcpPreset,
+struct IndexedWizardTemplate {
+    template: HarnessTemplate,
     label_lower: String,
     id_lower: String,
     command_lower: String,
@@ -49,42 +40,44 @@ struct IndexedAcpTemplate {
 }
 
 struct WizardTemplateCatalog {
-    native: Vec<IndexedNativeTemplate>,
-    acp: Vec<IndexedAcpTemplate>,
+    native: Vec<IndexedWizardTemplate>,
+    acp: Vec<IndexedWizardTemplate>,
 }
 
-fn wizard_template_catalog() -> &'static WizardTemplateCatalog {
-    static CATALOG: OnceLock<WizardTemplateCatalog> = OnceLock::new();
+impl WizardTemplateCatalog {
+    fn from_registry(harnesses: &HarnessRegistry) -> Self {
+        let mut native = Vec::new();
+        let mut acp = Vec::new();
 
-    CATALOG.get_or_init(|| {
-        let native = all_drivers()
-            .iter()
-            .filter(|driver| driver.ty() != ProviderType::Acp)
-            .map(|driver| {
-                let meta = driver.metadata();
+        for harness in harnesses.all() {
+            for &template in harness.templates() {
+                let logo = match template.group {
+                    HarnessTemplateGroup::Native => {
+                        resolve_provider_logo(Some(template.ty), Some(template.icon))
+                    }
+                    HarnessTemplateGroup::AcpPreset => ProviderLogo::from_icon_key(template.icon),
+                };
 
-                IndexedNativeTemplate {
-                    ty: meta.ty,
-                    label: meta.display_name,
-                    label_lower: meta.display_name.to_ascii_lowercase(),
-                    logo: resolve_provider_logo(Some(meta.ty), Some(meta.default_icon)),
+                let entry = IndexedWizardTemplate {
+                    template,
+                    label_lower: template.label.to_ascii_lowercase(),
+                    id_lower: template
+                        .preset_id
+                        .unwrap_or(template.ty.as_str())
+                        .to_ascii_lowercase(),
+                    command_lower: template.default_command.to_ascii_lowercase(),
+                    logo,
+                };
+
+                match template.group {
+                    HarnessTemplateGroup::Native => native.push(entry),
+                    HarnessTemplateGroup::AcpPreset => acp.push(entry),
                 }
-            })
-            .collect();
+            }
+        }
 
-        let acp = ACP_PRESETS
-            .iter()
-            .map(|preset| IndexedAcpTemplate {
-                preset,
-                label_lower: preset.label.to_ascii_lowercase(),
-                id_lower: preset.id.to_ascii_lowercase(),
-                command_lower: preset.default_command.to_ascii_lowercase(),
-                logo: ProviderLogo::from_icon_key(preset.id),
-            })
-            .collect();
-
-        WizardTemplateCatalog { native, acp }
-    })
+        Self { native, acp }
+    }
 }
 
 fn template_card(
@@ -137,27 +130,10 @@ pub(super) enum WizardStep {
     Configure,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WizardTemplate {
-    Native(ProviderType),
-    Acp(&'static AcpPreset),
-}
-
-impl WizardTemplate {
-    pub(super) fn default_options(self) -> HarnessOptions {
-        match self {
-            Self::Native(ty) => driver_for_kind(ty).default_options(),
-            Self::Acp(preset) => HarnessOptions {
-                preset: Some(preset.id.to_string()),
-                ..HarnessOptions::default_for(ProviderType::Acp)
-            },
-        }
-    }
-}
-
 pub(super) struct AddProviderWizard {
     pub(super) step: WizardStep,
-    pub(super) template: Option<WizardTemplate>,
+    pub(super) template: Option<HarnessTemplate>,
+    catalog: WizardTemplateCatalog,
     pub(super) search_input: Entity<TextInputView>,
     filter_query_lower: String,
     pub(super) filtered_native: Vec<usize>,
@@ -184,12 +160,11 @@ impl AddProviderWizard {
 
         self.filter_query_lower = raw_query.trim().to_ascii_lowercase();
         let tokens = tokenize_search_query(&self.filter_query_lower);
-        let catalog = wizard_template_catalog();
 
         self.filtered_native.clear();
 
         self.filtered_native.extend(
-            catalog
+            self.catalog
                 .native
                 .iter()
                 .enumerate()
@@ -200,7 +175,7 @@ impl AddProviderWizard {
         self.filtered_acp.clear();
 
         self.filtered_acp.extend(
-            catalog
+            self.catalog
                 .acp
                 .iter()
                 .enumerate()
@@ -217,9 +192,10 @@ impl AddProviderWizard {
 
 impl ProvidersSettingsPanel {
     pub(super) fn open_add_provider_wizard(&mut self, cx: &mut Context<Self>) {
+        let harnesses = self.store.read(cx).runtime().harnesses().clone();
         let search_ph = tr!(cx, "providers_page.wizard_search_placeholder");
         let search_input = cx.new(|cx| TextInputView::new(cx).search().placeholder(search_ph));
-        let inputs = ProviderRuntimeInputs::new(None, false, cx);
+        let inputs = ProviderRuntimeInputs::new(&harnesses, None, false, cx);
 
         let subs = [&search_input, &inputs.name]
             .into_iter()
@@ -232,16 +208,19 @@ impl ProvidersSettingsPanel {
             })
             .collect();
 
-        let catalog = wizard_template_catalog();
+        let catalog = WizardTemplateCatalog::from_registry(&harnesses);
+        let native_len = catalog.native.len();
+        let acp_len = catalog.acp.len();
 
         self.submodal = Some(ProvidersSubmodal::AddProvider(Box::new(
             AddProviderWizard {
                 step: WizardStep::ChooseTemplate,
                 template: None,
+                catalog,
                 search_input,
                 filter_query_lower: String::new(),
-                filtered_native: (0..catalog.native.len()).collect(),
-                filtered_acp: (0..catalog.acp.len()).collect(),
+                filtered_native: (0..native_len).collect(),
+                filtered_acp: (0..acp_len).collect(),
                 inputs,
                 api_protocol: None,
                 verifying: false,
@@ -256,25 +235,27 @@ impl ProvidersSettingsPanel {
 
     pub(super) fn select_wizard_template(
         &mut self,
-        template: WizardTemplate,
+        template: HarnessTemplate,
         cx: &mut Context<Self>,
     ) {
-        let (default_name, default_cmd, initial_binary, args_str) = match template {
-            WizardTemplate::Native(ty) => {
-                let meta = driver_for_kind(ty).metadata();
+        let harnesses = self.store.read(cx).runtime().harnesses().clone();
 
-                (
-                    meta.profile_default_name,
-                    meta.default_command_hint,
-                    "",
-                    String::new(),
-                )
-            }
-            WizardTemplate::Acp(preset) => (
-                preset.label,
-                preset.default_command,
-                preset.default_command,
-                preset.default_args.join(" "),
+        let Some(harness) = harnesses.get(template.ty) else {
+            return;
+        };
+
+        let (default_name, default_cmd, initial_binary, args_str) = match template.group {
+            HarnessTemplateGroup::Native => (
+                harness.descriptor().profile_default_name,
+                template.default_command,
+                "",
+                String::new(),
+            ),
+            HarnessTemplateGroup::AcpPreset => (
+                template.label,
+                template.default_command,
+                template.default_command,
+                template.default_args.join(" "),
             ),
         };
 
@@ -288,7 +269,8 @@ impl ProvidersSettingsPanel {
             )
         };
 
-        let endpoint_ph = custom_api_endpoint_placeholder(&template.default_options());
+        let default_options = harness.default_options(template.preset_id);
+        let endpoint_ph = custom_api_endpoint_placeholder(&harnesses, &default_options);
 
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {
             wizard.template = Some(template);
@@ -331,12 +313,12 @@ impl ProvidersSettingsPanel {
         };
 
         let template = wizard.template?;
+        let store_ref = self.store.read(cx);
+        let harness = store_ref.runtime().harnesses().get(template.ty)?;
         let fields = wizard.inputs.text_fields(false, String::new(), cx);
         let name = fields.name.trim().to_string();
 
-        let next_sort = self
-            .store
-            .read(cx)
+        let next_sort = store_ref
             .providers()
             .iter()
             .map(|p| p.sort_order)
@@ -344,16 +326,11 @@ impl ProvidersSettingsPanel {
             .unwrap_or(0)
             .saturating_add(1);
 
-        let (id_prefix, icon) = match template {
-            WizardTemplate::Native(ty) => {
-                let meta = driver_for_kind(ty).metadata();
-                (meta.id_prefix, meta.default_icon.to_string())
-            }
-            WizardTemplate::Acp(preset) => (preset.id, preset.id.to_string()),
-        };
-
-        let mut options = template.default_options();
-        options.allow_bypass_permissions = options.ty() != ProviderType::Acp;
+        let id_prefix = template
+            .preset_id
+            .unwrap_or_else(|| harness.descriptor().id_prefix);
+        let icon = template.icon.to_string();
+        let mut options = harness.default_options(template.preset_id);
 
         if let Some(proto) = wizard.api_protocol {
             options.set_custom_api(Some(
@@ -446,21 +423,20 @@ impl ProvidersSettingsPanel {
 
         match wizard.step {
             WizardStep::ChooseTemplate => {
-                let catalog = wizard_template_catalog();
                 let mut native_grid = div().flex().flex_wrap().gap(px(8.0)).w_full();
 
                 for &idx in &wizard.filtered_native {
-                    let item = &catalog.native[idx];
-                    let ty = item.ty;
+                    let item = &wizard.catalog.native[idx];
+                    let template = item.template;
 
                     native_grid = native_grid.child(template_card(
                         ("wizard-native-card", idx),
                         item.logo,
-                        item.label,
+                        template.label,
                         None,
                         theme,
                         cx.listener(move |this, _event, _window, cx| {
-                            this.select_wizard_template(WizardTemplate::Native(ty), cx);
+                            this.select_wizard_template(template, cx);
                         }),
                     ));
                 }
@@ -468,17 +444,17 @@ impl ProvidersSettingsPanel {
                 let mut acp_grid = div().flex().flex_wrap().gap(px(8.0)).w_full();
 
                 for &idx in &wizard.filtered_acp {
-                    let item = &catalog.acp[idx];
-                    let preset = item.preset;
+                    let item = &wizard.catalog.acp[idx];
+                    let template = item.template;
 
                     acp_grid = acp_grid.child(template_card(
                         ("wizard-acp-card", idx),
                         item.logo,
-                        preset.label,
-                        Some(preset.default_command),
+                        template.label,
+                        Some(template.default_command),
                         theme,
                         cx.listener(move |this, _event, _window, cx| {
-                            this.select_wizard_template(WizardTemplate::Acp(preset), cx);
+                            this.select_wizard_template(template, cx);
                         }),
                     ));
                 }
@@ -526,15 +502,22 @@ impl ProvidersSettingsPanel {
                 .into_any_element()
             }
             WizardStep::Configure => {
-                let default_opts = wizard
-                    .template
-                    .map(WizardTemplate::default_options)
-                    .unwrap_or_else(|| driver_for_kind(ProviderType::Acp).default_options());
+                let harnesses = self.store.read(cx).runtime().harnesses();
+
+                let Some(default_opts) = wizard.template.and_then(|tpl| {
+                    harnesses
+                        .get(tpl.ty)
+                        .map(|h| h.default_options(tpl.preset_id))
+                }) else {
+                    return div().into_any_element();
+                };
+
                 let dir_input = wizard.inputs.dir.clone();
                 let panel_for_dir = cx.entity().clone();
 
                 let runtime_fields = build_provider_runtime_fields(
                     ProviderRuntimeFieldsSpec {
+                        harnesses,
                         mode: RuntimeFieldsMode::Wizard,
                         options: &default_opts,
                         inputs: &wizard.inputs,

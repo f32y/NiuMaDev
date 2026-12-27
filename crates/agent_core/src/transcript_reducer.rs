@@ -5,7 +5,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use nmd_chat_core::{
     InitialTranscriptWindow, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
-    TruncateResult, normalize_update_focus_tool,
+    TruncateResult, is_legacy_focus_tool_name, normalize_update_focus_tool,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeType, SubagentItem,
@@ -912,7 +912,7 @@ fn is_generic_tool_title(title: &str) -> bool {
         || lower == "mcp_call"
         || lower == "run_command"
         || lower == "run command"
-        || lower == "update_focus"
+        || is_legacy_focus_tool_name(&lower)
         || (lower.starts_with("mcp tool") && !trimmed.contains(": "))
 }
 

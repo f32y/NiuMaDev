@@ -1,12 +1,10 @@
 //! Conversation outline extraction and markdown/user message preview formatting.
 
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
-use nmd_protocol::chat::{FileReference, OutlineEntry, TranscriptItem};
+use nmd_protocol::chat::{AsyncQuestionAnswer, FileReference, OutlineEntry, TranscriptItem};
 
-use crate::interactions::{
-    AsyncQuestionReplyEntry, parse_async_question_reply_message,
-    parse_user_message_async_question_replies,
-};
+use crate::interactions::{AsyncQuestionReplyEntry, async_question_answers_to_reply_entries};
+use crate::legacy_compat::parse_async_question_reply_message;
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 
@@ -236,6 +234,24 @@ pub fn format_user_message_preview(
     references: &[FileReference],
     max_chars: usize,
 ) -> String {
+    format_user_message_preview_with_replies(text, None, attachment_count, references, max_chars)
+}
+
+pub fn format_user_message_preview_with_replies(
+    text: &str,
+    async_question_replies: Option<&[AsyncQuestionAnswer]>,
+    attachment_count: usize,
+    references: &[FileReference],
+    max_chars: usize,
+) -> String {
+    if let Some(replies) = async_question_replies.filter(|entries| !entries.is_empty()) {
+        let converted = async_question_answers_to_reply_entries(replies);
+
+        if let Some(preview) = format_async_question_answers_preview(&converted, max_chars) {
+            return preview;
+        }
+    }
+
     if let Some(replies) = parse_async_question_reply_message(text)
         && let Some(preview) = format_async_question_answers_preview(&replies, max_chars)
     {
@@ -306,18 +322,13 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
             }
         }
 
-        let user_preview = parse_user_message_async_question_replies(user)
-            .and_then(|replies| {
-                format_async_question_answers_preview(&replies, OUTLINE_PREVIEW_MAX_CHARS)
-            })
-            .unwrap_or_else(|| {
-                format_user_message_preview(
-                    &user.text,
-                    user.attachments.len(),
-                    user.references.as_deref().unwrap_or(&[]),
-                    OUTLINE_PREVIEW_MAX_CHARS,
-                )
-            });
+        let user_preview = format_user_message_preview_with_replies(
+            &user.text,
+            user.async_question_replies.as_deref(),
+            user.attachments.len(),
+            user.references.as_deref().unwrap_or(&[]),
+            OUTLINE_PREVIEW_MAX_CHARS,
+        );
 
         entries.push(OutlineEntry {
             item_id: user.id.clone(),

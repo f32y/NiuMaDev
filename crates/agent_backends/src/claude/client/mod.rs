@@ -17,11 +17,11 @@ use std::time::Duration;
 use gpui_tokio::spawn_blocking;
 use nmd_agent_core::active_turn::ActiveTurnSlot;
 use nmd_agent_core::agent_client::{
-    AgentClient, BoxFuture, ChatSessionStart, ClaudeUsageProbeData, ClientCapabilities,
-    ClientEvent, InitializeOutcome, ListedExternalChat, LoadedSubagentHistory, OpenSessionMode,
-    OpenSessionRequest, OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason,
-    PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest,
-    normalize_chat_title, sanitize_additional_dirs,
+    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    ListedExternalChat, LoadedSubagentHistory, OpenSessionMode, OpenSessionRequest,
+    OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
+    ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest, normalize_chat_title,
+    sanitize_additional_dirs,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::QuotaProbeOutcome;
@@ -60,7 +60,8 @@ use crate::claude::normalize::{
     parse_commands_list_with_kind, parse_discovered_models,
 };
 use crate::claude::quota::{
-    ScopedLimitNameCache, normalize_claude_usage_response, update_scoped_limit_name_cache,
+    ClaudeUsageProbeData, ScopedLimitNameCache, normalize_claude_usage_response,
+    update_scoped_limit_name_cache,
 };
 use crate::claude::subagent_tracker::{
     ChildStreamState, ClaudeSubagentTracker, is_provisional_subagent_id,
@@ -705,6 +706,28 @@ impl ClaudeClient {
         });
         *self.pump_task.lock() = Some(handle);
     }
+
+    async fn read_claude_usage(&self) -> Result<Option<ClaudeUsageProbeData>, ChatError> {
+        let account = {
+            let core = self.core.lock();
+            if core.closed || core.transport.is_none() {
+                return Ok(None);
+            }
+            core.account.clone()
+        };
+
+        let response = self
+            .send_control_request(json!({
+                "subtype": "get_usage",
+                "skip_behaviors": true,
+            }))
+            .await?;
+
+        Ok(Some(ClaudeUsageProbeData {
+            response: Some(response),
+            account,
+        }))
+    }
 }
 
 impl AgentClient for ClaudeClient {
@@ -1323,30 +1346,6 @@ impl AgentClient for ClaudeClient {
             }
 
             Some(QuotaProbeOutcome { snapshot })
-        })
-    }
-
-    fn read_claude_usage(&self) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
-        Box::pin(async move {
-            let account = {
-                let core = self.core.lock();
-                if core.closed || core.transport.is_none() {
-                    return Ok(None);
-                }
-                core.account.clone()
-            };
-
-            let response = self
-                .send_control_request(json!({
-                    "subtype": "get_usage",
-                    "skip_behaviors": true,
-                }))
-                .await?;
-
-            Ok(Some(ClaudeUsageProbeData {
-                response: Some(response),
-                account,
-            }))
         })
     }
 

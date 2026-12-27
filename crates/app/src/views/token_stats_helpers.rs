@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Days, Local, NaiveDate};
 use nmd_i18n::ResolvedLocale;
+use nmd_protocol::brand_catalog::format_brand_display_name;
 use nmd_protocol::token_usage::{
     TokenUsageAgentBreakdown, TokenUsageDayEntry, TokenUsageModelBreakdown, TokenUsageSessionEntry,
     TokenUsageSnapshot,
@@ -88,45 +89,9 @@ pub(crate) struct TokenStatsViewModel {
     pub(crate) recent_sessions: Vec<TokenUsageSessionEntry>,
 }
 
-/// Maps a ccusage agent slug into a human-friendly display name.
+/// Maps a ccusage agent slug into a human-friendly display name via `nmd_protocol::brand_catalog`.
 pub(crate) fn format_agent_display_name(agent: &str) -> String {
-    let key = agent.trim().to_ascii_lowercase();
-
-    match key.as_str() {
-        "antigravity" | "agy" => "Antigravity".to_string(),
-        "claude" | "claudecode" | "claude-code" => "Claude Code".to_string(),
-        "codex" => "Codex".to_string(),
-        "dsh" | "deepseek" => "DeepSeek Harness".to_string(),
-        "gemini" | "geminicli" | "gemini-cli" => "Gemini CLI".to_string(),
-        "opencode" => "OpenCode".to_string(),
-        "copilot" | "githubcopilot" => "GitHub Copilot".to_string(),
-        "amp" => "Amp".to_string(),
-        "droid" => "Droid".to_string(),
-        "goose" => "Goose".to_string(),
-        "cline" => "Cline".to_string(),
-        "grok" => "Grok".to_string(),
-        "kimi" => "Kimi".to_string(),
-        "qwen" => "Qwen".to_string(),
-        "cursor" => "Cursor".to_string(),
-        "windsurf" => "Windsurf".to_string(),
-        "kiro" => "Kiro".to_string(),
-        "openclaw" => "OpenClaw".to_string(),
-        "hermes" => "Hermes".to_string(),
-        "kilo" => "Kilo".to_string(),
-        "pi" => "Pi Agent".to_string(),
-        "codebuff" => "Codebuff".to_string(),
-        "zcode" => "ZCode".to_string(),
-        "roocode" | "roo" => "Roo Code".to_string(),
-        "" => "Unknown".to_string(),
-        other => {
-            let mut chars = other.chars();
-
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => "Unknown".to_string(),
-            }
-        }
-    }
+    format_brand_display_name(agent)
 }
 
 /// Formats a USD cost with 2 decimal places (or 3 for sub-cent non-zero amounts).

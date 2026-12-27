@@ -2,13 +2,12 @@
 
 use std::collections::HashSet;
 
-use nmd_agent_core::drivers::is_elevated_permission_mode;
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lossy_vec, non_empty_trimmed, parse_value_ref,
 };
 use nmd_agent_core::normalize_common::{
     NormalizedModelEntry, StandardConfigSpec, build_standard_config_options,
-    discovered_models_from_normalized,
+    discovered_models_from_normalized, is_elevated_permission_mode,
 };
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::DiscoveredProviderModel;

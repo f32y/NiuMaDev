@@ -28,7 +28,8 @@ use nmd_app_core::{
 };
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat::provider_ops::{
-    apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
+    apply_pending_option_overlay, apply_provider_model_curation_with_ops,
+    build_prestart_config_options_with_ops,
 };
 use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
@@ -1879,22 +1880,35 @@ impl WorkspaceView {
             state.models_refreshing = store.is_provider_models_refreshing(&provider.id, cx);
             let discovered = store.provider_models(&provider.id);
 
-            let mut effective = if !slots.config_options.is_empty() {
-                if is_live {
-                    bridge.cache_provider_option_template(&provider.id, &slots.config_options);
-                }
-                apply_provider_model_curation(slots.config_options.clone(), provider, discovered)
-            } else {
-                let template = bridge.provider_option_template(&provider.id);
+            let mut effective = if let Some(harness) = bridge.harnesses().get(provider.ty()) {
+                let config_ops = harness.config_ops();
 
-                build_prestart_config_options(
-                    provider,
-                    discovered,
-                    template.as_deref(),
-                    chat.last_mode_id.as_deref(),
-                    chat.last_model_id.as_deref(),
-                    chat.last_thought_level.as_deref(),
-                )
+                if !slots.config_options.is_empty() {
+                    if is_live {
+                        bridge.cache_provider_option_template(&provider.id, &slots.config_options);
+                    }
+
+                    apply_provider_model_curation_with_ops(
+                        slots.config_options.clone(),
+                        provider,
+                        discovered,
+                        config_ops,
+                    )
+                } else {
+                    let template = bridge.provider_option_template(&provider.id);
+
+                    build_prestart_config_options_with_ops(
+                        provider,
+                        discovered,
+                        template.as_deref(),
+                        chat.last_mode_id.as_deref(),
+                        chat.last_model_id.as_deref(),
+                        chat.last_thought_level.as_deref(),
+                        config_ops,
+                    )
+                }
+            } else {
+                slots.config_options.clone()
             };
 
             if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
@@ -2180,8 +2194,21 @@ impl WorkspaceView {
             let entity = cx.entity();
             let entity_reload = entity.clone();
 
+            let source_display_name = sync
+                .source
+                .and_then(|ty| {
+                    self.store
+                        .read(cx)
+                        .runtime()
+                        .harnesses()
+                        .get(ty)
+                        .map(|h| h.descriptor().display_name)
+                })
+                .unwrap_or("External CLI");
+
             chat_column = chat_column.child(render_external_sync_banner(
                 sync,
+                source_display_name,
                 reloading,
                 ExternalSyncBannerHandlers {
                     on_dismiss: Rc::new(move |id, _, cx| {

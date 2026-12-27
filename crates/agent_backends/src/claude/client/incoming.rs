@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{
-    ClientEvent, LiveRateLimitEvent, PromptStopReason, ToolCallNormalizedMeta, ToolCallUpdateData,
-    TranscriptEvent, TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope,
-    emit_transcript_event, extract_inline_image_from_block, normalize_chat_title,
+    ClientEvent, PromptStopReason, ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent,
+    TranscriptTarget, TurnCheckpointType, TurnUsageMetricsScope, emit_transcript_event,
+    extract_inline_image_from_block, normalize_chat_title,
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
@@ -140,35 +140,31 @@ pub(super) fn handle_incoming_message(
         "result" => handle_result_message(core, events_tx, &message),
         "rate_limit_event" => {
             if let Some(rate_limit_info) = message.get("rate_limit_info") {
-                let (account, telemetry, resolved_scoped) = {
+                let (account, telemetry, scoped_names) = {
                     let guard = core.lock();
 
-                    let scoped = guard.scoped_limit_names.as_ref().map(|cache| {
-                        guard
-                            .provider_id
-                            .as_ref()
-                            .and_then(|id| cache.read().get(id).cloned())
-                            .unwrap_or_default()
-                    });
+                    let scoped = guard
+                        .scoped_limit_names
+                        .as_ref()
+                        .and_then(|cache| {
+                            guard
+                                .provider_id
+                                .as_ref()
+                                .and_then(|id| cache.read().get(id).cloned())
+                        })
+                        .unwrap_or_default();
 
                     (guard.account.clone(), guard.telemetry.clone(), scoped)
                 };
 
-                if let Some(telemetry) = telemetry {
-                    if let Some(scoped_names) = resolved_scoped {
-                        if let Some(update) = normalize_claude_live_quota_update(
-                            rate_limit_info,
-                            account.as_ref(),
-                            &scoped_names,
-                        ) {
-                            telemetry.record_live_quota(update);
-                        }
-                    } else {
-                        telemetry.record_live_rate_limit(LiveRateLimitEvent::Claude {
-                            rate_limit_info: rate_limit_info.clone(),
-                            account,
-                        });
-                    }
+                if let Some(telemetry) = telemetry
+                    && let Some(update) = normalize_claude_live_quota_update(
+                        rate_limit_info,
+                        account.as_ref(),
+                        &scoped_names,
+                    )
+                {
+                    telemetry.record_live_quota(update);
                 }
             }
         }
@@ -1823,9 +1819,7 @@ mod error_dedup_tests {
 
     #[test]
     fn rate_limit_event_routes_directly_to_telemetry_sink_without_emitting_client_event() {
-        use nmd_agent_core::agent_client::{
-            LiveRateLimitEvent, ProviderTelemetryHandle, ProviderTelemetrySink,
-        };
+        use nmd_agent_core::agent_client::{ProviderTelemetryHandle, ProviderTelemetrySink};
         use nmd_agent_core::harness::NormalizedQuotaUpdate;
         use nmd_base::id::ProviderId;
         use parking_lot::RwLock;
@@ -1834,14 +1828,9 @@ mod error_dedup_tests {
 
         struct RecordingSink {
             normalized: Mutex<Vec<(ProviderId, NormalizedQuotaUpdate)>>,
-            raw: Mutex<Vec<(ProviderId, LiveRateLimitEvent)>>,
         }
 
         impl ProviderTelemetrySink for RecordingSink {
-            fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
-                self.raw.lock().push((provider_id, event));
-            }
-
             fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
                 self.normalized.lock().push((provider_id, update));
             }
@@ -1849,7 +1838,6 @@ mod error_dedup_tests {
 
         let sink = Arc::new(RecordingSink {
             normalized: Mutex::new(Vec::new()),
-            raw: Mutex::new(Vec::new()),
         });
         let provider_id = ProviderId::from("prov-claude");
         let core = test_core("claude-rate-limit");
@@ -1859,7 +1847,25 @@ mod error_dedup_tests {
         ));
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
 
-        // Without an injected scoped-limit cache, forward raw live rate-limit events.
+        // Standard windows normalize directly even before a scoped-limit cache is populated.
+        handle_incoming_message(
+            &core,
+            &events_tx,
+            json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "rate_limit_type": "five_hour",
+                    "utilization": 0.25,
+                    "resets_at": 1_800_000_000_u64
+                }
+            }),
+        );
+
+        assert!(events_rx.try_recv().is_err());
+        assert_eq!(sink.normalized.lock().len(), 1);
+        assert_eq!(sink.normalized.lock()[0].1.windows[0].id, "five_hour");
+
+        // Model-scoped overage events stay skipped until the scoped-limit name is known.
         handle_incoming_message(
             &core,
             &events_tx,
@@ -1874,8 +1880,7 @@ mod error_dedup_tests {
         );
 
         assert!(events_rx.try_recv().is_err());
-        assert_eq!(sink.raw.lock().len(), 1);
-        assert!(sink.normalized.lock().is_empty());
+        assert_eq!(sink.normalized.lock().len(), 1);
 
         // With an injected scoped-limit cache, normalize model-scoped events into live quota updates.
         let mut cache_map = HashMap::new();
@@ -1908,10 +1913,10 @@ mod error_dedup_tests {
 
         assert!(events_rx.try_recv().is_err());
         let recorded = sink.normalized.lock();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0.as_str(), "prov-claude");
-        assert_eq!(recorded[0].1.windows.len(), 1);
-        assert_eq!(recorded[0].1.windows[0].id, "seven_day_fable");
-        assert_eq!(recorded[0].1.windows[0].label, "Weekly · Fable");
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1].0.as_str(), "prov-claude");
+        assert_eq!(recorded[1].1.windows.len(), 1);
+        assert_eq!(recorded[1].1.windows[0].id, "seven_day_fable");
+        assert_eq!(recorded[1].1.windows[0].label, "Weekly · Fable");
     }
 }

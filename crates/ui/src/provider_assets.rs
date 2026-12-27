@@ -1,4 +1,5 @@
-//! Embedded AI provider logos (`AssetSource` + `ProviderIcon` widget).
+//! Embedded AI provider logos (`AssetSource` + `ProviderIcon` widget) generated at compile
+//! time from `assets/icons/providers/*.svg` and resolved through `nmd_protocol::brand_catalog`.
 
 use std::borrow::Cow;
 
@@ -6,93 +7,73 @@ use gpui::{
     App, AssetSource, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Result, SharedString,
     Styled, Window, div, px, svg,
 };
+use nmd_protocol::brand_catalog;
 
 use crate::styled_ext::center_box;
 use crate::{ActiveTheme, IconName, parse_css_color};
 
-macro_rules! define_provider_logos {
-    ($( $variant:ident => $file:literal ),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum ProviderLogo {
-            $( $variant, )+
-        }
+include!(concat!(env!("OUT_DIR"), "/provider_icons_gen.rs"));
 
-        impl ProviderLogo {
-            pub const ALL: &'static [Self] = &[ $( Self::$variant, )+ ];
-
-            pub const fn icon_key(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $file, )+
-                }
-            }
-
-            pub const fn path(self) -> &'static str {
-                match self {
-                    $( Self::$variant => concat!("icons/providers/", $file, ".svg"), )+
-                }
-            }
-
-            pub const fn bytes(self) -> &'static [u8] {
-                match self {
-                    $( Self::$variant => include_bytes!(concat!("../../../assets/icons/providers/", $file, ".svg")), )+
-                }
-            }
-        }
-    };
-}
-
-define_provider_logos!(
-    Amp => "amp",
-    Antigravity => "antigravity",
-    ClaudeCode => "claudecode",
-    Cline => "cline",
-    Codex => "codex",
-    Cursor => "cursor",
-    DeepSeek => "deepseek",
-    GeminiCli => "geminicli",
-    GitHubCopilot => "githubcopilot",
-    Goose => "goose",
-    Kiro => "kiro",
-    OpenCode => "opencode",
-    RooCode => "roocode",
-    Windsurf => "windsurf",
-);
+/// Static identifier for a bundled AI provider SVG icon generated from `assets/icons/providers/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProviderLogo(&'static str);
 
 impl ProviderLogo {
+    pub const ALL: &'static [Self] = ALL_PROVIDER_LOGOS;
+
+    pub const fn icon_key(self) -> &'static str {
+        self.0
+    }
+
+    pub fn display_name(self) -> &'static str {
+        brand_catalog::resolve_brand_exact(self.0).map_or(self.0, |entry| entry.display_name)
+    }
+
+    pub fn path(self) -> &'static str {
+        GENERATED_PROVIDER_ICONS
+            .iter()
+            .find(|entry| entry.key == self.0)
+            .map_or(IconName::Bot.path(), |entry| entry.path)
+    }
+
+    pub fn bytes(self) -> &'static [u8] {
+        GENERATED_PROVIDER_ICONS
+            .iter()
+            .find(|entry| entry.key == self.0)
+            .map_or(&[], |entry| entry.bytes)
+    }
+
     /// Returns this logo's SVG asset path, or the generic bot icon path when `None`.
-    pub const fn asset_path_or_fallback(logo: Option<Self>) -> &'static str {
+    pub fn asset_path_or_fallback(logo: Option<Self>) -> &'static str {
         match logo {
             Some(logo) => logo.path(),
             None => IconName::Bot.path(),
         }
     }
 
-    /// Resolves a [`ProviderLogo`] from a canonical icon key (case-insensitive, ignoring `-`, `_`,
-    /// and whitespace separators).
+    /// Resolves a [`ProviderLogo`] from a canonical icon key or alias (case-insensitive,
+    /// ignoring `-`, `_`, and whitespace separators).
     pub fn from_icon_key(key: &str) -> Option<Self> {
+        let candidate = brand_catalog::resolve_icon_key_exact(key);
+
+        if let Some(canonical) = candidate
+            && let Some(entry) = GENERATED_PROVIDER_ICONS
+                .iter()
+                .find(|entry| entry.key == canonical)
+        {
+            return Some(Self(entry.key));
+        }
+
         let normalized: String = key
             .chars()
             .filter(|ch| !matches!(ch, '-' | '_') && !ch.is_whitespace())
             .map(|ch| ch.to_ascii_lowercase())
             .collect();
 
-        match normalized.as_str() {
-            "amp" => Some(Self::Amp),
-            "antigravity" | "agy" => Some(Self::Antigravity),
-            "claudecode" | "claude" => Some(Self::ClaudeCode),
-            "cline" => Some(Self::Cline),
-            "codex" => Some(Self::Codex),
-            "cursor" => Some(Self::Cursor),
-            "deepseek" | "dsh" => Some(Self::DeepSeek),
-            "geminicli" | "gemini" => Some(Self::GeminiCli),
-            "githubcopilot" | "copilot" => Some(Self::GitHubCopilot),
-            "goose" => Some(Self::Goose),
-            "kiro" => Some(Self::Kiro),
-            "opencode" => Some(Self::OpenCode),
-            "roocode" | "roo" => Some(Self::RooCode),
-            "windsurf" => Some(Self::Windsurf),
-            _ => None,
-        }
+        GENERATED_PROVIDER_ICONS
+            .iter()
+            .find(|entry| entry.key == normalized)
+            .map(|entry| Self(entry.key))
     }
 }
 
@@ -101,9 +82,9 @@ pub struct ProviderAssets;
 
 impl AssetSource for ProviderAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        for logo in ProviderLogo::ALL {
-            if logo.path() == path {
-                return Ok(Some(Cow::Borrowed(logo.bytes())));
+        for entry in GENERATED_PROVIDER_ICONS {
+            if entry.path == path {
+                return Ok(Some(Cow::Borrowed(entry.bytes)));
             }
         }
 
@@ -113,9 +94,9 @@ impl AssetSource for ProviderAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut results = Vec::new();
 
-        for logo in ProviderLogo::ALL {
-            if logo.path().starts_with(path) {
-                results.push(SharedString::from(logo.path()));
+        for entry in GENERATED_PROVIDER_ICONS {
+            if entry.path.starts_with(path) {
+                results.push(SharedString::from(entry.path));
             }
         }
 
@@ -140,6 +121,10 @@ impl ProviderIcon {
             color: None,
             accent_dot: None,
         }
+    }
+
+    pub fn from_key(icon_key: &str) -> Self {
+        Self::new(ProviderLogo::from_icon_key(icon_key))
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
@@ -202,7 +187,7 @@ mod tests {
     #[test]
     fn provider_and_brand_assets_load_cleanly() {
         let assets = ProviderAssets;
-        assert_eq!(ProviderLogo::ALL.len(), 14);
+        assert!(!ProviderLogo::ALL.is_empty());
 
         for logo in ProviderLogo::ALL {
             let loaded = assets
@@ -228,34 +213,23 @@ mod tests {
             assert_eq!(ProviderLogo::from_icon_key(logo.icon_key()), Some(*logo));
         }
 
-        assert_eq!(
-            ProviderLogo::from_icon_key("antigravity"),
-            Some(ProviderLogo::Antigravity)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("claude-code"),
-            Some(ProviderLogo::ClaudeCode)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("codex"),
-            Some(ProviderLogo::Codex)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("deepseek"),
-            Some(ProviderLogo::DeepSeek)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("gemini-cli"),
-            Some(ProviderLogo::GeminiCli)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("GitHub Copilot"),
-            Some(ProviderLogo::GitHubCopilot)
-        );
-        assert_eq!(
-            ProviderLogo::from_icon_key("opencode"),
-            Some(ProviderLogo::OpenCode)
-        );
+        for (raw, expected) in [
+            ("antigravity", "antigravity"),
+            ("agy", "antigravity"),
+            ("claude-code", "claudecode"),
+            ("claude", "claudecode"),
+            ("codex", "codex"),
+            ("deepseek", "deepseek"),
+            ("dsh", "deepseek"),
+            ("gemini-cli", "geminicli"),
+            ("GitHub Copilot", "githubcopilot"),
+            ("opencode", "opencode"),
+        ] {
+            let resolved = ProviderLogo::from_icon_key(raw)
+                .unwrap_or_else(|| panic!("expected logo for {raw}"));
+            assert_eq!(resolved.icon_key(), expected);
+        }
+
         assert_eq!(ProviderLogo::from_icon_key("unknown-agent"), None);
     }
 }

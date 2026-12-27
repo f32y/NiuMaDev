@@ -13,6 +13,7 @@ use nmd_protocol::chat::{ToolCallItem, ToolCallType, ToolDiff, ToolDiffChangeTyp
 use serde_json::Value;
 
 use crate::diff::{infer_tool_diff_change_kind, tool_diff_line_counts};
+use crate::legacy_compat::is_legacy_internal_progress_tool_name;
 
 const MAX_COMPACT_TOOL_LABEL_CHARS: usize = 120;
 const MAX_MEANINGFUL_TITLE_CHARS: usize = 110;
@@ -385,9 +386,8 @@ pub fn is_generic_tool_title(title: &str) -> bool {
                 | "read_url_content"
                 | "web_fetch"
                 | "fetch"
-                | "update_focus"
-                | "update_steps"
         )
+        || is_legacy_internal_progress_tool_name(&lower)
 }
 
 /// Strips a leading action prefix from a tool title and shortens path-like single tokens.
@@ -526,16 +526,28 @@ pub fn summarize_tool_input_text(input: &str, kind: ToolCallType) -> Option<Stri
     format_first_line_summary(trimmed)
 }
 
-/// Returns a bounded single-line label for a tool call, preferring `title`, then first location,
-/// then `name`.
+/// Returns a bounded single-line label for a tool call, preferring a meaningful `title`, then
+/// first location, then normalized `input_summary`, then raw `title` or `name`.
 pub fn compact_tool_label(tool: &ToolCallItem) -> String {
+    if let Some(title) = meaningful_tool_title(&tool.title, MAX_COMPACT_TOOL_LABEL_CHARS) {
+        return title;
+    }
+    if let Some(loc) = tool.locations.first() {
+        return short_display_path(&loc.path);
+    }
+    if let Some(summary) = tool
+        .input_summary
+        .as_deref()
+        .map(collapse_whitespace)
+        .filter(|text| !text.is_empty())
+    {
+        return truncate_chars_plain(&summary, MAX_COMPACT_TOOL_LABEL_CHARS);
+    }
+
     let title = collapse_whitespace(&tool.title);
 
     if !title.is_empty() {
         return truncate_chars_plain(&title, MAX_COMPACT_TOOL_LABEL_CHARS);
-    }
-    if let Some(loc) = tool.locations.first() {
-        return short_display_path(&loc.path);
     }
 
     collapse_whitespace(&tool.name)
@@ -563,6 +575,14 @@ pub fn tool_preview_label(item: &ToolCallItem) -> String {
     }
     if let Some(loc) = item.locations.first() {
         return short_display_path(&loc.path);
+    }
+    if let Some(summary) = item
+        .input_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return truncate_chars_bounded(summary, MAX_TOOL_PREVIEW_LABEL_CHARS);
     }
     if let Some(summary) = item
         .input_text
@@ -610,10 +630,18 @@ pub fn tool_display_presentation(item: &ToolCallItem) -> ToolDisplayPresentation
     let effective_type = effective_tool_type(item.tool_type, &item.title, Some(&item.name));
     let preview_label = tool_preview_label(item);
     let meaningful_title = meaningful_tool_title(&item.title, MAX_MEANINGFUL_TITLE_CHARS);
+
     let input_summary = item
-        .input_text
+        .input_summary
         .as_deref()
-        .and_then(|raw| summarize_tool_input_text(raw, effective_type));
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars_bounded(s, MAX_TOOL_INPUT_SUMMARY_CHARS))
+        .or_else(|| {
+            item.input_text
+                .as_deref()
+                .and_then(|raw| summarize_tool_input_text(raw, effective_type))
+        });
 
     let first_loc = item.locations.first();
 
@@ -997,6 +1025,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::transcript::{extract_focus_label, is_internal_progress_tool};
 
     fn sample_tool(name: &str, title: &str, tool_type: ToolCallType) -> ToolCallItem {
         ToolCallItem {
@@ -1319,5 +1348,52 @@ mod tests {
             clean_path_target("Read workspace config", READ_TITLE_PREFIXES),
             "workspace config"
         );
+    }
+
+    #[test]
+    fn normalized_input_summary_and_progress_fields_take_precedence() {
+        let mut tool = ToolCallItem {
+            id: TranscriptItemId::from("tc-norm"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-norm"),
+            name: "run_command".to_string(),
+            title: "run_command".to_string(),
+            tool_type: ToolCallType::Other,
+            status: ToolCallStatus::Completed,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: Some(r#"{"raw":"fallback"}"#.to_string()),
+            output_text: None,
+            exit_code: None,
+            input_summary: Some("Normalized target summary".to_string()),
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: true,
+            focus_label: Some("Auditing workspace".to_string()),
+            created_at_ms: 1,
+        };
+
+        assert_eq!(tool_preview_label(&tool), "Normalized target summary");
+        assert_eq!(compact_tool_label(&tool), "Normalized target summary");
+        assert!(is_internal_progress_tool(&tool));
+        assert_eq!(
+            extract_focus_label(&tool).as_deref(),
+            Some("Auditing workspace")
+        );
+
+        tool.title = "Run workspace checks".to_string();
+        assert_eq!(compact_tool_label(&tool), "Run workspace checks");
+
+        tool.title = "search".to_string();
+        tool.name = "search".to_string();
+        tool.input_summary = Some("AuthService".to_string());
+        assert_eq!(compact_tool_label(&tool), "AuthService");
+
+        tool.is_internal_progress = false;
+        tool.focus_label = None;
+        assert!(!is_internal_progress_tool(&tool));
+        assert_eq!(extract_focus_label(&tool), None);
     }
 }

@@ -5,14 +5,13 @@ pub use nmd_platform::login_env::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
+use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use tracing::{debug, warn};
 use url::Url;
 
-use crate::drivers::driver_for_kind;
-use crate::harness::HarnessConfigOps;
+use crate::harness::{Harness, HarnessConfigOps};
 
 /// Sanitizes an endpoint URL for diagnostic logs by removing userinfo, query string, and fragment
 /// so embedded tokens or credentials are never emitted to log files.
@@ -34,14 +33,6 @@ pub fn sanitize_endpoint_for_log(raw: &str) -> String {
     }
 
     without_query_or_frag.to_string()
-}
-
-/// Returns the `(endpoint_env_var, api_key_env_var)` names mapped from a provider's dedicated
-/// Custom API endpoint / Custom API key fields.
-pub fn provider_custom_api_env_names(
-    options: &HarnessOptions,
-) -> (Option<&'static str>, Option<&'static str>) {
-    driver_for_kind(options.ty()).custom_api_env_names(options)
 }
 
 /// Returns the effective HTTP API protocol using `config_ops` as default protocol source.
@@ -112,48 +103,6 @@ pub fn provider_has_custom_endpoint_with_ops(
         .is_some()
 }
 
-/// Returns the effective HTTP API protocol for a provider's custom endpoint,
-/// falling back to the driver's default protocol when no override is configured.
-pub fn resolve_provider_api_protocol(options: &HarnessOptions) -> ProviderApiProtocol {
-    options
-        .custom_api_protocol()
-        .unwrap_or_else(|| driver_for_kind(options.ty()).default_api_protocol(options))
-}
-
-/// Extracts the endpoint value passed via `--cloud_code_endpoint` / `--cloud-code-endpoint`.
-pub fn antigravity_endpoint_from_args(args: &[String]) -> Option<&str> {
-    let mut iter = args.iter();
-
-    while let Some(arg) = iter.next() {
-        if arg == "--cloud_code_endpoint" || arg == "--cloud-code-endpoint" {
-            if let Some(next) = iter.next().map(String::as_str).map(str::trim)
-                && !next.is_empty()
-            {
-                return Some(next);
-            }
-        } else if let Some(val) = arg
-            .strip_prefix("--cloud_code_endpoint=")
-            .or_else(|| arg.strip_prefix("--cloud-code-endpoint="))
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            return Some(val);
-        }
-    }
-
-    None
-}
-
-/// Returns whether `args` already passes `--cloud_code_endpoint` (or `--cloud-code-endpoint`).
-pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        arg == "--cloud_code_endpoint"
-            || arg.starts_with("--cloud_code_endpoint=")
-            || arg == "--cloud-code-endpoint"
-            || arg.starts_with("--cloud-code-endpoint=")
-    })
-}
-
 fn provider_env_has_non_empty_var(provider: &ProviderConfig, env_name: &str) -> bool {
     let mut present = false;
 
@@ -170,64 +119,6 @@ fn provider_env_has_non_empty_var(provider: &ProviderConfig, env_name: &str) -> 
     }
 
     present
-}
-
-/// Resolves the custom API base URL configured for a provider from its dedicated Custom API
-/// endpoint field, provider environment overrides, or driver-specific CLI options.
-pub fn resolve_custom_endpoint_base_url(
-    provider: &ProviderConfig,
-    env_overrides: &BTreeMap<String, String>,
-) -> Option<String> {
-    let custom_endpoint = provider.options.custom_api_endpoint();
-
-    if !custom_endpoint.is_empty() {
-        return Some(custom_endpoint.to_string());
-    }
-
-    let driver = driver_for_kind(provider.ty());
-
-    for env_name in driver
-        .custom_api_env_names(&provider.options)
-        .0
-        .into_iter()
-        .chain(driver.extra_custom_endpoint_env_names().iter().copied())
-    {
-        if let Some(val) = get_env_value(env_overrides, env_name)
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-
-    driver
-        .custom_endpoint_from_options(&provider.options)
-        .map(str::to_string)
-}
-
-/// Returns whether a provider configures a custom API endpoint (via its dedicated Custom API
-/// endpoint field, an enabled provider-level endpoint environment variable, or driver CLI options).
-pub fn provider_has_custom_endpoint(provider: &ProviderConfig) -> bool {
-    if !provider.options.custom_api_endpoint().is_empty() {
-        return true;
-    }
-
-    let driver = driver_for_kind(provider.ty());
-
-    for env_name in driver
-        .custom_api_env_names(&provider.options)
-        .0
-        .into_iter()
-        .chain(driver.extra_custom_endpoint_env_names().iter().copied())
-    {
-        if provider_env_has_non_empty_var(provider, env_name) {
-            return true;
-        }
-    }
-
-    driver
-        .custom_endpoint_from_options(&provider.options)
-        .is_some()
 }
 
 pub fn apply_resolved_env_entries(
@@ -303,24 +194,25 @@ fn apply_preview_env_entries(
     }
 }
 
-/// Resolves preview environment entries in runtime precedence order:
-/// global env -> provider env -> Custom API endpoint & key -> driver config directory.
-pub(super) fn resolve_preview_provider_env(
+/// Resolves preview environment entries in runtime precedence order using `harness`:
+/// global env -> provider env -> Custom API endpoint & key -> harness config directory.
+pub(super) fn resolve_preview_provider_env_with_harness(
+    harness: &dyn Harness,
     options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
     case_insensitive: bool,
 ) -> BTreeMap<String, PreviewEnvValue> {
+    let spec = harness.config_ops().custom_api_spec(options);
     let mut env_entries = BTreeMap::new();
 
     apply_preview_env_entries(global_env, &mut env_entries, case_insensitive);
     apply_preview_env_entries(provider_env, &mut env_entries, case_insensitive);
 
-    let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(options);
     let custom_endpoint = options.custom_api_endpoint();
 
     if !custom_endpoint.is_empty()
-        && let Some(var_name) = endpoint_env_name
+        && let Some(var_name) = spec.endpoint_env
     {
         set_map_key(
             &mut env_entries,
@@ -330,7 +222,7 @@ pub(super) fn resolve_preview_provider_env(
         );
     }
 
-    if let Some(var_name) = key_env_name
+    if let Some(var_name) = spec.api_key_env
         && let Some(custom_api) = options.custom_api()
         && (custom_api.is_redacted() || custom_api.plaintext_key().is_some())
     {
@@ -342,7 +234,7 @@ pub(super) fn resolve_preview_provider_env(
         );
     }
 
-    if let Some(dir_spec) = driver_for_kind(options.ty()).metadata().dir_field
+    if let Some(dir_spec) = harness.descriptor().ui.dir_field
         && let Some(dir) = options
             .config_dir()
             .map(str::trim)
@@ -446,34 +338,6 @@ pub fn resolve_effective_provider_env_with_ops(
     global_env: &[ResolvedEnvVar],
 ) -> EffectiveProviderEnv {
     let spec = config_ops.custom_api_spec(&provider.options);
-
-    resolve_effective_provider_env_inner(
-        provider,
-        (spec.endpoint_env, spec.api_key_env),
-        provider_secrets,
-        global_env,
-    )
-}
-
-/// Resolves effective environment overrides and unsets in precedence order:
-/// global environment -> provider environment -> dedicated Custom API endpoint & key fields.
-/// Driver home/config directories are applied separately by each driver connector (or
-/// `apply_driver_dir_env` during CLI verification) so backend pool keys stay normalized.
-pub fn resolve_effective_provider_env(
-    provider: &ProviderConfig,
-    provider_secrets: &ResolvedProviderSecrets,
-    global_env: &[ResolvedEnvVar],
-) -> EffectiveProviderEnv {
-    let env_names = provider_custom_api_env_names(&provider.options);
-    resolve_effective_provider_env_inner(provider, env_names, provider_secrets, global_env)
-}
-
-fn resolve_effective_provider_env_inner(
-    provider: &ProviderConfig,
-    (endpoint_env_name, key_env_name): (Option<&'static str>, Option<&'static str>),
-    provider_secrets: &ResolvedProviderSecrets,
-    global_env: &[ResolvedEnvVar],
-) -> EffectiveProviderEnv {
     let mut overrides = BTreeMap::new();
     let mut unset_set = BTreeSet::new();
 
@@ -484,7 +348,7 @@ fn resolve_effective_provider_env_inner(
     let custom_endpoint = provider.options.custom_api_endpoint();
 
     if !custom_endpoint.is_empty()
-        && let Some(var_name) = endpoint_env_name
+        && let Some(var_name) = spec.endpoint_env
     {
         remove_unset_key(&mut unset_set, var_name);
         set_env_key(&mut overrides, var_name, custom_endpoint);
@@ -492,7 +356,7 @@ fn resolve_effective_provider_env_inner(
 
     let mut custom_api_key_resolved_len: Option<usize> = None;
 
-    if let Some(var_name) = key_env_name {
+    if let Some(var_name) = spec.api_key_env {
         if let Some(api_key) = provider_secrets.custom_api_key.as_deref() {
             custom_api_key_resolved_len = Some(api_key.len());
             remove_unset_key(&mut unset_set, var_name);
@@ -513,9 +377,9 @@ fn resolve_effective_provider_env_inner(
     debug!(
         provider_id = provider.id.as_str(),
         provider_kind = provider.ty().as_str(),
-        endpoint_env = endpoint_env_name.unwrap_or("<none>"),
+        endpoint_env = spec.endpoint_env.unwrap_or("<none>"),
         custom_endpoint = %sanitize_endpoint_for_log(custom_endpoint),
-        key_env = key_env_name.unwrap_or("<none>"),
+        key_env = spec.api_key_env.unwrap_or("<none>"),
         custom_api_present = custom_api.is_some(),
         custom_api_key_redacted = custom_api.is_some_and(|cfg| cfg.is_redacted()),
         custom_api_secret_present = provider_secrets.custom_api_secret_stored,
@@ -531,55 +395,9 @@ fn resolve_effective_provider_env_inner(
     }
 }
 
-/// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-/// `DSH_HOME`) onto a child process environment map.
-pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &HarnessOptions) {
-    driver_for_kind(options.ty()).apply_dir_env(base, options);
-}
-
 /// Applies resolved overrides and unsets onto a base environment map.
 pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &EffectiveProviderEnv) {
     apply_env_overrides_and_unsets(base, &resolved.overrides, &resolved.unset_env);
-}
-
-/// Returns true when two provider configurations have identical process-execution settings.
-/// Presentation and client-side review changes (display name, icon, accent color, sort order,
-/// model preferences, client-side MCP auto-allow) return true so running backend pools do not
-/// restart needlessly. For DeepSeek Harness providers with a custom endpoint, model settings
-/// also affect the generated Cordis `--patch` file and are included in equality.
-pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) -> bool {
-    let models_affect_runtime = left.ty() == ProviderType::Dsh
-        && (provider_has_custom_endpoint(left) || provider_has_custom_endpoint(right));
-
-    left.id == right.id
-        && left.enabled == right.enabled
-        && is_provider_options_runtime_equal(&left.options, &right.options)
-        && left.env == right.env
-        && (!models_affect_runtime || left.models == right.models)
-}
-
-fn is_provider_options_runtime_equal(left: &HarnessOptions, right: &HarnessOptions) -> bool {
-    if left.harness_type != right.harness_type {
-        return false;
-    }
-
-    if left.harness_type == ProviderType::Antigravity {
-        return left.command == right.command
-            && left.allow_bypass_permissions == right.allow_bypass_permissions
-            && left.args == right.args
-            && left.debug_log == right.debug_log
-            && left.custom_api == right.custom_api
-            && left
-                .extensions
-                .iter()
-                .filter(|(k, _)| k.as_str() != "autoAllowMcpInAutoMode")
-                .eq(right
-                    .extensions
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != "autoAllowMcpInAutoMode"));
-    }
-
-    left == right
 }
 
 /// Heuristic detecting environment variable names that typically hold credentials or secrets.

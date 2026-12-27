@@ -4,16 +4,15 @@ use std::collections::BTreeMap;
 
 use futures::stream::{self, StreamExt};
 use nmd_agent_core::agent_client::BoxFuture;
-use nmd_agent_core::drivers::resolve_dsh_command;
 use nmd_agent_core::harness::{HarnessProbe, OnboardingDetectState, OnboardingHarnessCandidate};
-use nmd_agent_core::normalize_common::{ensure_npx_yes_arg, extract_pinned_dsh_package_version};
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::{HarnessType, ProviderStatus, ProviderStatusSnapshot};
 use nmd_storage::provider::ProviderConfig;
 
-use super::config::DshConfigOps;
+use super::config::{DshConfigOps, resolve_dsh_command};
+use super::normalize::{ensure_npx_yes_arg, extract_pinned_dsh_package_version};
 use crate::shared::probe_helpers::{
     MAX_CONCURRENT_ONBOARDING_PROBES, build_provider_probe_env, probe_resolved_cli_version,
 };

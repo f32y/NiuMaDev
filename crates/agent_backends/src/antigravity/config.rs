@@ -4,14 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nmd_agent_core::agent_client::ClientSessionPolicy;
-use nmd_agent_core::drivers::ProviderLaunchSpec;
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, default_is_runtime_config_equal,
+    CustomApiEnvSpec, EffectiveHarnessMeta, HarnessConfigOps, ProviderLaunchSpec,
+    default_is_runtime_config_equal,
 };
-use nmd_agent_core::normalize_common::{CLAUDE_FULL_ACCESS_UI_MODE, options_from_presets};
-use nmd_agent_core::provider_env::{
-    antigravity_args_have_endpoint, antigravity_endpoint_from_args,
-};
+use nmd_agent_core::normalize_common::{DEFAULT_FULL_ACCESS_MODE_ID, options_from_presets};
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
@@ -38,7 +35,7 @@ const ANTIGRAVITY_MODE_PRESETS: &[(&str, &str, &str)] = &[
     ),
     ("plan", "Plan", "Plan carefully before executing a task."),
     (
-        CLAUDE_FULL_ACCESS_UI_MODE,
+        DEFAULT_FULL_ACCESS_MODE_ID,
         "Full access",
         "Auto-approve all tool permission requests without asking.",
     ),
@@ -46,6 +43,38 @@ const ANTIGRAVITY_MODE_PRESETS: &[(&str, &str, &str)] = &[
 
 const ANTIGRAVITY_EFFORT_SUFFIXES: &[&str] =
     &["-xhigh", "-high", "-medium", "-low", "-max", "-minimal"];
+
+fn antigravity_endpoint_from_args(args: &[String]) -> Option<&str> {
+    let mut iter = args.iter();
+
+    while let Some(arg) = iter.next() {
+        if arg == "--cloud_code_endpoint" || arg == "--cloud-code-endpoint" {
+            if let Some(next) = iter.next().map(String::as_str).map(str::trim)
+                && !next.is_empty()
+            {
+                return Some(next);
+            }
+        } else if let Some(val) = arg
+            .strip_prefix("--cloud_code_endpoint=")
+            .or_else(|| arg.strip_prefix("--cloud-code-endpoint="))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(val);
+        }
+    }
+
+    None
+}
+
+fn antigravity_args_have_endpoint(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--cloud_code_endpoint"
+            || arg.starts_with("--cloud_code_endpoint=")
+            || arg == "--cloud-code-endpoint"
+            || arg.starts_with("--cloud-code-endpoint=")
+    })
+}
 
 pub(crate) struct AntigravityConfigOps;
 

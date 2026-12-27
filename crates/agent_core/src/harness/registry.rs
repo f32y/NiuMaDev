@@ -11,7 +11,15 @@ use nmd_storage::provider::ProviderConfig;
 use super::Harness;
 use super::descriptor::InstructionShimFile;
 use crate::agent_client::ClientIdentity;
-use crate::drivers::ResolvedAuthGuidance;
+
+/// Harness-resolved authentication recovery metadata ready to format into a UI card model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAuthGuidance {
+    pub provider_name: String,
+    pub login_command: Option<String>,
+    pub env_var_hint: Option<&'static str>,
+    pub custom_hint_i18n_key: Option<&'static str>,
+}
 
 /// Initialization parameters passed by the host composition root when assembling a registry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -199,6 +207,16 @@ impl HarnessRegistry {
             env_var_hint: guidance.api_key_env_var,
             custom_hint_i18n_key: guidance.custom_hint_i18n_key,
         }
+    }
+
+    /// Returns whether two saved provider configurations have identical process-runtime settings.
+    pub fn is_runtime_config_equal(&self, left: &ProviderConfig, right: &ProviderConfig) -> bool {
+        if left.ty() != right.ty() {
+            return false;
+        }
+
+        self.get(left.ty())
+            .is_some_and(|harness| harness.config_ops().is_runtime_config_equal(left, right))
     }
 
     /// Collects deduplicated extra Unix fallback `PATH` directories declared across all harnesses.

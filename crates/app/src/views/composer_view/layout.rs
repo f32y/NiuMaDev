@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use gpui::{App, Pixels, SharedString, px};
-use nmd_chat::drivers::resolve_auth_guidance;
+use nmd_chat::harness::HarnessRegistry;
 use nmd_chat_ui::{
     AuthRequiredCardModel, VISIBLE_QUEUE_ROWS, estimate_auth_required_card_height,
     estimate_prompt_stack_height, is_queued_item_expandable,
@@ -52,6 +52,7 @@ pub(super) struct PartitionedConfigOptions<'a> {
 }
 
 pub(super) fn build_auth_required_card_model(
+    harnesses: &HarnessRegistry,
     provider: Option<&ProviderConfig>,
     fallback_kind: Option<ProviderType>,
     error_detail: Option<&str>,
@@ -59,7 +60,7 @@ pub(super) fn build_auth_required_card_model(
     has_retry_prompt: bool,
     cx: &App,
 ) -> AuthRequiredCardModel {
-    let guidance = resolve_auth_guidance(provider, fallback_kind);
+    let guidance = harnesses.resolve_auth_guidance(provider, fallback_kind);
 
     let hint_text = match (
         &guidance.login_command,
@@ -155,6 +156,7 @@ fn estimate_expanded_queued_row_height(text: &str) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_composer_height_with_prompt_state(
+    harnesses: &HarnessRegistry,
     textarea_height: Pixels,
     session: &ComposerSessionState,
     question_collapsed: bool,
@@ -201,7 +203,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             .last_error
             .as_deref()
             .is_some_and(|msg| !msg.trim().is_empty());
-        let guidance = resolve_auth_guidance(active_provider, session.provider_type);
+        let guidance = harnesses.resolve_auth_guidance(active_provider, session.provider_type);
         height += estimate_auth_required_card_height(guidance.login_command.is_some(), has_error);
     }
 
@@ -242,6 +244,7 @@ mod tests {
 
     use gpui::{Pixels, px};
     use nmd_base::id::ProviderId;
+    use nmd_chat::harness::HarnessRegistryInit;
     use nmd_protocol::chat::ChatPhase;
     use nmd_protocol::provider::ProviderType;
     use nmd_storage::provider::{HarnessOptions, ProviderConfig};
@@ -266,7 +269,10 @@ mod tests {
     }
 
     fn base_height(session: &ComposerSessionState, provider: &ProviderConfig) -> Pixels {
+        let harnesses = nmd_agent_backends::builtin_registry(HarnessRegistryInit::default());
+
         compute_composer_height_with_prompt_state(
+            &harnesses,
             px(56.0),
             session,
             false,

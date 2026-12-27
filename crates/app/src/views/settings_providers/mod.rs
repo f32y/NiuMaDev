@@ -22,9 +22,7 @@ use nmd_app_core::providers_form::{
     parse_custom_cache_ttl,
 };
 use nmd_base::id::ProviderId;
-#[cfg(test)]
-use nmd_chat::drivers::ACP_PRESETS;
-use nmd_chat::provider_ops::{build_command_preview_from_parts, is_provider_runtime_equal};
+use nmd_chat::provider_ops::build_command_preview_from_parts_with_harness;
 use nmd_i18n::tr;
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{
@@ -40,8 +38,6 @@ use self::helpers::{ProviderRuntimeInputs, api_key_placeholder, push_provider_er
 use self::model_edit_modal::ModelEditDialog;
 use self::models_section::ModelsSectionCache;
 use self::wizard_modal::AddProviderWizard;
-#[cfg(test)]
-use self::wizard_modal::WizardTemplate;
 use super::ShellOverlayState;
 use super::settings_dialog::SettingsSection;
 use super::settings_helpers::{
@@ -361,7 +357,8 @@ impl ProvidersSettingsPanel {
             .options
             .custom_api()
             .is_some_and(ProviderApiConfig::is_redacted);
-        let inputs = ProviderRuntimeInputs::new(Some(&provider), api_key_redacted, cx);
+        let harnesses = self.store.read(cx).runtime().harnesses().clone();
+        let inputs = ProviderRuntimeInputs::new(&harnesses, Some(&provider), api_key_redacted, cx);
 
         let cache_minutes_text = match provider.prompt_cache_ttl {
             Some(PromptCacheTtl::Custom { minutes }) => minutes.to_string(),
@@ -447,11 +444,21 @@ impl ProvidersSettingsPanel {
         apply_text_fields_to_options(&draft.text_fields(cx), &mut options);
         let provider_env = self.materialize_env_rows(&draft.env.rows, cx);
 
-        let preview = build_command_preview_from_parts(
-            &options,
-            &provider_env,
-            self.store.read(cx).global_env(),
-        );
+        let store_ref = self.store.read(cx);
+
+        let preview = store_ref
+            .runtime()
+            .harnesses()
+            .get(options.ty())
+            .map(|harness| {
+                build_command_preview_from_parts_with_harness(
+                    harness.as_ref(),
+                    &options,
+                    &provider_env,
+                    store_ref.global_env(),
+                )
+            })
+            .unwrap_or_default();
 
         self.command_preview_cache = Some(CommandPreviewCache {
             provider_id: draft.base.id.clone(),
@@ -748,13 +755,15 @@ impl ProvidersSettingsPanel {
         let store = self.store.clone();
         let overlays = self.overlays.clone();
 
+        let harnesses = self.store.read(cx).runtime().harnesses().clone();
+
         cx.spawn(async move |cx| match task.await {
             Ok(saved) => {
                 let provider_id = saved.id.clone();
                 let runtime_changed = submitted_new_api_key
                     || previous_base
                         .as_ref()
-                        .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved));
+                        .is_none_or(|prev| !harnesses.is_runtime_config_equal(prev, &saved));
 
                 if let Some(panel) = panel {
                     let _ = panel.update(cx, |this, cx| {
@@ -1216,8 +1225,18 @@ impl ProvidersSettingsPanel {
     ) {
         self.open_add_provider_wizard(cx);
 
-        if let Some(preset) = ACP_PRESETS.iter().find(|entry| entry.id == preset_id) {
-            self.select_wizard_template(WizardTemplate::Acp(preset), cx);
+        let template = self
+            .store
+            .read(cx)
+            .runtime()
+            .harnesses()
+            .all()
+            .iter()
+            .flat_map(|h| h.templates().iter().copied())
+            .find(|tpl| tpl.preset_id == Some(preset_id));
+
+        if let Some(tpl) = template {
+            self.select_wizard_template(tpl, cx);
         }
 
         if let Some(ProvidersSubmodal::AddProvider(wizard)) = &mut self.submodal {

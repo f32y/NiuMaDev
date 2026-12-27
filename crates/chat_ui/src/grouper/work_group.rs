@@ -4,10 +4,11 @@ use std::hash::Hash;
 
 use gpui::SharedString;
 use nmd_base::format::collapse_whitespace;
+use nmd_chat_core::legacy_compat::is_legacy_image_viewer_tool_name;
 use nmd_chat_core::{
     WorkGroupStepKind, WorkGroupStepMeta, compact_tool_label, effective_tool_type,
-    extract_focus_label, extract_thought_headline, is_internal_progress_tool, summarize_work_group,
-    tool_verb_label,
+    extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+    normalize_focus_label_text, summarize_work_group, tool_verb_label,
 };
 use nmd_protocol::chat::{
     BlobRef, HtmlRenderRef, PlanStep, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
@@ -28,15 +29,6 @@ use crate::diff_stats::{compute_tool_diff_summary, short_display_path};
 use crate::image_cache::is_previewable_image_path;
 use crate::work_group::{format_command_output_display, format_tool_input_display};
 
-const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
-    "view_image",
-    "read_image",
-    "read_file",
-    "read",
-    "view_file",
-    "read_media",
-];
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_or_reuse_work_group(
     slice: &[TranscriptItem],
@@ -50,6 +42,7 @@ pub(super) fn build_or_reuse_work_group(
     plan_total: usize,
     plan_steps: &[PlanStep],
     active_plan_step: Option<&str>,
+    turn_focus: Option<&str>,
     prev_by_key: &PrevRowsByKey,
 ) -> CachedRow {
     let first_id = slice.first().map_or("empty", |item| item.id().as_str());
@@ -66,6 +59,7 @@ pub(super) fn build_or_reuse_work_group(
         plan_steps.len().hash(hasher);
         hash_plan_steps(plan_steps, hasher);
         active_plan_step.hash(hasher);
+        turn_focus.hash(hasher);
         slice.len().hash(hasher);
 
         hash_versioned_slice(hasher, versions, |h| {
@@ -106,6 +100,10 @@ pub(super) fn build_or_reuse_work_group(
                         tool.exit_code.hash(h);
                         tool.input_text.hash(h);
                         tool.output_text.hash(h);
+                        tool.input_summary.hash(h);
+                        tool.is_internal_progress.hash(h);
+                        tool.focus_label.hash(h);
+                        tool.local_image_paths.hash(h);
                         tool.locations.len().hash(h);
 
                         for loc in &tool.locations {
@@ -135,9 +133,9 @@ pub(super) fn build_or_reuse_work_group(
         let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
         let ended_at_ms =
             (!streaming).then(|| next_item_ts.unwrap_or(last_item_ts).max(started_at_ms));
-        let focus_label = derive_focus_label(slice, streaming, active_plan_step);
+        let focus_label = derive_focus_label(slice, streaming, active_plan_step, turn_focus);
         let semantic_groups = build_semantic_groups(key, slice);
-        let viewed_images = collect_work_group_viewed_images(&semantic_groups);
+        let viewed_images = collect_work_group_viewed_images(slice);
         let html_renders = collect_work_group_html_renders(slice);
 
         PreparedRow::WorkGroup(WorkGroupRow {
@@ -163,9 +161,14 @@ fn derive_focus_label(
     slice: &[TranscriptItem],
     streaming: bool,
     active_plan_step: Option<&str>,
+    turn_focus: Option<&str>,
 ) -> SharedString {
     if !streaming {
         return SharedString::default();
+    }
+
+    if let Some(live_focus) = turn_focus.and_then(normalize_focus_label_text) {
+        return SharedString::from(live_focus);
     }
 
     let mut latest_active_tool: Option<&ToolCallItem> = None;
@@ -174,13 +177,10 @@ fn derive_focus_label(
     for item in slice.iter().rev() {
         match item {
             TranscriptItem::ToolCall(tool) => {
-                if tool.name.eq_ignore_ascii_case("update_focus") {
+                if is_internal_progress_tool(tool) {
                     if let Some(label) = extract_focus_label(tool) {
                         return SharedString::from(label);
                     }
-                    continue;
-                }
-                if is_internal_progress_tool(tool) {
                     continue;
                 }
 
@@ -369,10 +369,25 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
 }
 
 fn extract_tool_local_image_paths(tool: &ToolCallItem) -> Vec<SharedString> {
-    let is_image_viewer = tool.tool_type == ToolCallType::Read
-        || IMAGE_VIEW_TOOL_NAMES
-            .iter()
-            .any(|name| tool.name.eq_ignore_ascii_case(name));
+    if let Some(normalized) = tool
+        .local_image_paths
+        .as_deref()
+        .filter(|list| !list.is_empty())
+    {
+        let mut seen = FxHashSet::default();
+        let mut paths = Vec::new();
+
+        for path in normalized {
+            if is_previewable_image_path(path) && seen.insert(path.as_str()) {
+                paths.push(SharedString::from(path.clone()));
+            }
+        }
+
+        return paths;
+    }
+
+    let is_image_viewer =
+        tool.tool_type == ToolCallType::Read || is_legacy_image_viewer_tool_name(&tool.name);
 
     if !is_image_viewer {
         return Vec::new();
@@ -432,51 +447,48 @@ fn push_blob_viewed_images(
     }
 }
 
-fn collect_work_group_viewed_images(groups: &[SemanticWorkGroup]) -> Vec<WorkGroupViewedImage> {
+fn collect_work_group_viewed_images(slice: &[TranscriptItem]) -> Vec<WorkGroupViewedImage> {
     let mut out: Vec<WorkGroupViewedImage> = Vec::new();
     let mut seen_blobs: FxHashSet<String> = FxHashSet::default();
     let mut path_index: FxHashMap<SharedString, usize> = FxHashMap::default();
 
-    for group in groups {
-        for step in &group.steps {
-            match step {
-                WorkStep::Command { images, status, .. } if !status.is_failed() => {
-                    push_blob_viewed_images(&mut out, &mut seen_blobs, images);
-                }
-                WorkStep::Read {
-                    path,
-                    display_name,
-                    status,
-                    ..
-                } if !status.is_failed() => {
-                    push_local_viewed_image(
-                        &mut out,
-                        &mut path_index,
-                        path,
-                        display_name.clone(),
-                        status.is_active(),
-                    );
-                }
-                WorkStep::GenericTool {
-                    images,
-                    local_image_paths,
-                    status,
-                    ..
-                } if !status.is_failed() => {
-                    push_blob_viewed_images(&mut out, &mut seen_blobs, images);
-                    let pending = status.is_active();
+    for item in slice {
+        let TranscriptItem::ToolCall(tool) = item else {
+            continue;
+        };
 
-                    for path in local_image_paths {
-                        push_local_viewed_image(
-                            &mut out,
-                            &mut path_index,
-                            path,
-                            short_display_path(path.as_ref()),
-                            pending,
-                        );
-                    }
-                }
-                _ => {}
+        if is_internal_progress_tool(tool) || tool.status.is_failed() {
+            continue;
+        }
+
+        if let Some(images) = tool.images.as_deref().filter(|list| !list.is_empty()) {
+            push_blob_viewed_images(&mut out, &mut seen_blobs, images);
+            continue;
+        }
+
+        let pending = tool.status.is_active();
+
+        for path in extract_tool_local_image_paths(tool) {
+            push_local_viewed_image(
+                &mut out,
+                &mut path_index,
+                &path,
+                short_display_path(path.as_ref()),
+                pending,
+            );
+        }
+
+        if tool.tool_type == ToolCallType::Read {
+            for loc in &tool.locations {
+                let path = SharedString::from(loc.path.clone());
+
+                push_local_viewed_image(
+                    &mut out,
+                    &mut path_index,
+                    &path,
+                    short_display_path(&loc.path),
+                    pending,
+                );
             }
         }
     }
@@ -543,4 +555,117 @@ fn summarize_semantic_group(steps: &[WorkStep]) -> String {
         .collect();
 
     summarize_work_group(&metas, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{ToolCallId, TranscriptItemId};
+    use nmd_protocol::chat::{ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem};
+
+    use super::{derive_focus_label, extract_tool_local_image_paths};
+
+    fn make_tool(name: &str) -> ToolCallItem {
+        ToolCallItem {
+            id: TranscriptItemId::from("tc-1"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-1"),
+            name: name.to_string(),
+            title: name.to_string(),
+            tool_type: ToolCallType::Other,
+            status: ToolCallStatus::Completed,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: None,
+            output_text: None,
+            exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn normalized_local_image_paths_and_turn_focus_take_precedence() {
+        let mut tool = make_tool("custom_mcp_viewer");
+
+        tool.local_image_paths = Some(vec![
+            "/tmp/chart.png".to_string(),
+            "/tmp/notes.txt".to_string(),
+            "/tmp/chart.png".to_string(),
+        ]);
+
+        let paths = extract_tool_local_image_paths(&tool);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].as_ref(), "/tmp/chart.png");
+
+        let mut progress = make_tool("custom_progress");
+        progress.is_internal_progress = true;
+        progress.focus_label = Some("Scanning repository".to_string());
+        let mut steps = make_tool("update_steps");
+        steps.is_internal_progress = true;
+        let items = vec![
+            TranscriptItem::ToolCall(Box::new(progress)),
+            TranscriptItem::ToolCall(Box::new(steps)),
+        ];
+
+        assert_eq!(
+            derive_focus_label(&items, true, None, None).as_ref(),
+            "Scanning repository"
+        );
+        assert_eq!(
+            derive_focus_label(&items, true, None, Some("Live focus override")).as_ref(),
+            "Live focus override"
+        );
+    }
+
+    #[test]
+    fn read_tool_collects_normalized_local_image_paths_alongside_locations_and_uses_input_summary()
+    {
+        use nmd_protocol::chat::ToolLocation;
+
+        use super::{
+            WorkGroupViewedImageSource, WorkStep, build_semantic_groups,
+            collect_work_group_viewed_images,
+        };
+
+        let mut read_tool = make_tool("read_file");
+        read_tool.tool_type = ToolCallType::Read;
+        read_tool.locations = vec![ToolLocation {
+            path: "/tmp/details.txt".to_string(),
+            line: None,
+        }];
+        read_tool.local_image_paths = Some(vec!["/tmp/chart.png".to_string()]);
+
+        let mut search_tool = make_tool("search");
+        search_tool.tool_type = ToolCallType::Search;
+        search_tool.input_summary = Some("AuthService".to_string());
+
+        let slice = vec![
+            TranscriptItem::ToolCall(Box::new(read_tool)),
+            TranscriptItem::ToolCall(Box::new(search_tool)),
+        ];
+
+        let viewed = collect_work_group_viewed_images(&slice);
+        assert_eq!(viewed.len(), 1);
+        assert!(matches!(
+            &viewed[0].source,
+            WorkGroupViewedImageSource::LocalPath { path, .. } if path.as_ref() == "/tmp/chart.png"
+        ));
+
+        let groups = build_semantic_groups("wg-1", &slice);
+
+        let generic_label = groups
+            .iter()
+            .flat_map(|group| group.steps.iter())
+            .find_map(|step| match step {
+                WorkStep::GenericTool { label, .. } => Some(label.as_ref()),
+                _ => None,
+            });
+        assert_eq!(generic_label, Some("AuthService"));
+    }
 }

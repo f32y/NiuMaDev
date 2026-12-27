@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use gpui::{Context, Task, WeakEntity};
 use nmd_base::id::ProviderId;
-use nmd_chat::quota::is_subscription_quota_provider;
+use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
 use nmd_storage::provider::ProviderConfig;
 
@@ -54,7 +54,7 @@ impl QuotaStore {
 
         providers.iter().any(|provider| {
             provider.enabled
-                && is_subscription_quota_provider(provider)
+                && is_subscription_quota_provider_in_registry(self.runtime.harnesses(), provider)
                 && quotas
                     .get(&provider.id)
                     .is_some_and(|snap| snap.status == ProviderQuotaStatus::Fetching)
@@ -127,16 +127,20 @@ impl QuotaStore {
             if providers
                 .iter()
                 .find(|entry| &entry.id == pid)
-                .is_some_and(|p| !p.enabled || !is_subscription_quota_provider(p))
+                .is_some_and(|p| {
+                    !p.enabled
+                        || !is_subscription_quota_provider_in_registry(self.runtime.harnesses(), p)
+                })
                 || !self.in_flight_providers.insert(pid.clone())
             {
                 return;
             }
         } else {
             if (!providers.is_empty()
-                && !providers
-                    .iter()
-                    .any(|p| p.enabled && is_subscription_quota_provider(p)))
+                && !providers.iter().any(|p| {
+                    p.enabled
+                        && is_subscription_quota_provider_in_registry(self.runtime.harnesses(), p)
+                }))
                 || self.in_flight_all
             {
                 return;

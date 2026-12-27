@@ -6,6 +6,7 @@ pub use self::interactions::{
 };
 
 pub(crate) use self::interactions::extract_mcp_target_from_session_update;
+pub(crate) use self::tools::extract_mcp_target_from_acp_fields;
 
 mod artifacts;
 mod interactions;
@@ -19,12 +20,11 @@ use nmd_agent_core::agent_client::{
     ClientEvent, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
     extract_inline_image_from_block, normalize_chat_title,
 };
-use nmd_agent_core::drivers::is_elevated_permission_mode;
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_u64, lenient_timestamp_ms, lossy_vec, non_empty_trimmed,
     parse_map_ref, parse_value_ref,
 };
-use nmd_agent_core::normalize_common::normalize_plan_steps;
+use nmd_agent_core::normalize_common::{is_elevated_permission_mode, normalize_plan_steps};
 use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigOptionPresentation,
     ConfigSelectOption, ContextUsage, PlanStep, PlanStepStatus, SlashCommand,

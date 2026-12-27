@@ -6,25 +6,20 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_core::agent_client::{
-    BoxFuture, LiveRateLimitEvent, ProviderTelemetrySink, SharedAgentClient,
-};
+use nmd_agent_core::agent_client::{BoxFuture, ProviderTelemetrySink, SharedAgentClient};
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::{
     HarnessRegistry, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeEnv, QuotaProbeOutcome,
 };
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
-use nmd_agent_core::provider_env::{
-    provider_has_custom_endpoint, provider_has_custom_endpoint_with_ops,
-};
+use nmd_agent_core::provider_env::provider_has_custom_endpoint_with_ops;
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, is_quota_supported_kind,
-    merge_quota_windows,
+    ProviderQuotaUnavailableReason, QuotaExtraUsage, QuotaWindow, merge_quota_windows,
 };
 use nmd_storage::provider::ProviderConfig;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -49,14 +44,6 @@ pub fn is_subscription_quota_provider_in_registry(
         harness.quota().is_some()
             && !provider_has_custom_endpoint_with_ops(provider, harness.config_ops())
     })
-}
-
-/// Returns whether a provider should be tracked and displayed under subscription quotas.
-///
-/// Providers with a custom API endpoint configured are treated as non-subscription endpoints
-/// and excluded from subscription quota probing and display.
-pub fn is_subscription_quota_provider(provider: &ProviderConfig) -> bool {
-    is_quota_supported_kind(provider.ty()) && !provider_has_custom_endpoint(provider)
 }
 
 fn is_disabled_snapshot(snapshot: Option<&ProviderQuotaSnapshot>) -> bool {
@@ -246,8 +233,6 @@ impl ProviderQuotaService {
 }
 
 impl ProviderTelemetrySink for ProviderQuotaService {
-    fn record_live_rate_limit(&self, _provider_id: ProviderId, _event: LiveRateLimitEvent) {}
-
     fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
         self.ingest_live_quota(provider_id, update);
     }

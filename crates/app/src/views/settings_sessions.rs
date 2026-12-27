@@ -1,7 +1,7 @@
 //! Master-detail External Sessions settings panel for discovering, previewing, and importing
 //! conversations from Claude Code, Codex, Antigravity, and ACP/DSH harnesses.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -9,13 +9,12 @@ use gpui::{
     Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
-use nmd_chat::drivers::does_backend_require_cwd_match;
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
+use nmd_chat::harness::HarnessRegistry;
 use nmd_i18n::tr;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
-    ExternalChatSource,
 };
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
@@ -41,29 +40,7 @@ const MAX_PREVIEW_CACHE: usize = 30;
 
 type CandidateKey = (ProviderType, ExternalChatId);
 
-type SessionsFilterKey = (u64, u64, SourceFilter, bool);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum SourceFilter {
-    #[default]
-    All,
-    Antigravity,
-    Claude,
-    Codex,
-    Acp,
-}
-
-impl SourceFilter {
-    fn matches(self, candidate: &ExternalChatCandidate) -> bool {
-        match self {
-            Self::All => true,
-            Self::Antigravity => candidate.source == ExternalChatSource::Antigravity,
-            Self::Claude => candidate.source == ExternalChatSource::Claude,
-            Self::Codex => candidate.source == ExternalChatSource::Codex,
-            Self::Acp => candidate.source == ExternalChatSource::Acp,
-        }
-    }
-}
+type SessionsFilterKey = (u64, u64, Option<ProviderType>, bool);
 
 struct CandidateSearchText {
     title_lower: String,
@@ -108,19 +85,10 @@ impl CandidateSearchText {
 
 #[derive(Default)]
 struct FilteredSessionsMeta {
-    source_counts: [usize; 6],
-    has_provider_by_kind: [bool; 5],
+    total_count: usize,
+    counts_by_type: BTreeMap<ProviderType, usize>,
+    enabled_provider_types: HashSet<ProviderType>,
     importable_all_count: usize,
-}
-
-const fn source_count_index(source: ExternalChatSource) -> usize {
-    match source {
-        ExternalChatSource::Antigravity => 1,
-        ExternalChatSource::Claude => 2,
-        ExternalChatSource::Codex => 3,
-        ExternalChatSource::Acp => 4,
-        ExternalChatSource::Dsh => 5,
-    }
 }
 
 fn resolve_fallback_workspace_id(store: &AppState) -> Option<WorkspaceId> {
@@ -145,7 +113,7 @@ fn refresh_filtered_sessions<'a>(
 
         for provider in store.providers() {
             if provider.enabled {
-                meta.has_provider_by_kind[provider_kind_index(provider.ty())] = true;
+                meta.enabled_provider_types.insert(provider.ty());
             }
         }
 
@@ -156,10 +124,13 @@ fn refresh_filtered_sessions<'a>(
                 continue;
             }
 
-            meta.source_counts[0] += 1;
-            meta.source_counts[source_count_index(candidate.source)] += 1;
+            meta.total_count += 1;
+            *meta
+                .counts_by_type
+                .entry(candidate.provider_type)
+                .or_insert(0) += 1;
 
-            if !source_filter.matches(candidate) {
+            if source_filter.is_some_and(|ty| candidate.provider_type != ty) {
                 continue;
             }
             if !tokens.is_empty() && !search_index[idx].matches_all(tokens) {
@@ -169,7 +140,9 @@ fn refresh_filtered_sessions<'a>(
             if candidate.cwd_matches_workspace
                 && !candidate.was_deleted
                 && !candidate.already_imported
-                && meta.has_provider_by_kind[provider_kind_index(candidate.provider_type)]
+                && meta
+                    .enabled_provider_types
+                    .contains(&candidate.provider_type)
             {
                 meta.importable_all_count += 1;
             }
@@ -187,7 +160,7 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     target_workspace_id: Option<WorkspaceId>,
     search_input: Entity<TextInputView>,
     query: String,
-    source_filter: SourceFilter,
+    source_filter: Option<ProviderType>,
     show_all_folders: bool,
     candidates: Vec<ExternalChatCandidate>,
     candidate_search_index: Vec<CandidateSearchText>,
@@ -202,22 +175,12 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     last_checked_anchor: Option<usize>,
     preview_cache: HashMap<CandidateKey, ExternalChatPreview>,
     preview_loading_key: Option<CandidateKey>,
-    chosen_provider_by_kind: [Option<ProviderId>; 5],
+    chosen_provider_by_kind: HashMap<ProviderType, ProviderId>,
     tombstone_count: u64,
     tombstone_refresh_gen: u64,
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
-}
-
-const fn provider_kind_index(ty: ProviderType) -> usize {
-    match ty {
-        ProviderType::Antigravity => 0,
-        ProviderType::Claude => 1,
-        ProviderType::Codex => 2,
-        ProviderType::Dsh => 3,
-        ProviderType::Acp => 4,
-    }
 }
 
 impl ExternalSessionsSettingsPanel {
@@ -269,7 +232,7 @@ impl ExternalSessionsSettingsPanel {
             target_workspace_id: initial_workspace_id,
             search_input,
             query: String::new(),
-            source_filter: SourceFilter::All,
+            source_filter: None,
             show_all_folders: false,
             candidates: Vec::new(),
             candidate_search_index: Vec::new(),
@@ -284,7 +247,7 @@ impl ExternalSessionsSettingsPanel {
             last_checked_anchor: None,
             preview_cache: HashMap::new(),
             preview_loading_key: None,
-            chosen_provider_by_kind: Default::default(),
+            chosen_provider_by_kind: HashMap::new(),
             tombstone_count: 0,
             tombstone_refresh_gen: 0,
             list_scroll: ScrollHandle::new(),
@@ -561,8 +524,7 @@ impl ExternalSessionsSettingsPanel {
         if matching.is_empty() {
             return None;
         }
-        if let Some(chosen_id) =
-            &self.chosen_provider_by_kind[provider_kind_index(candidate.provider_type)]
+        if let Some(chosen_id) = self.chosen_provider_by_kind.get(&candidate.provider_type)
             && let Some(found) = matching.iter().find(|p| &p.id == chosen_id)
         {
             return Some(found.clone());
@@ -1119,9 +1081,15 @@ impl ExternalSessionsSettingsPanel {
         if let Some(cwd) = candidate.cwd.as_deref() {
             header = header.child(text_el(11.0, theme.fg_muted, cwd.to_string()));
 
-            if !candidate.cwd_matches_workspace
-                && does_backend_require_cwd_match(&candidate.backend_id)
-            {
+            let requires_cwd_match = self
+                .store
+                .read(cx)
+                .runtime()
+                .harnesses()
+                .get(candidate.provider_type)
+                .is_some_and(|h| h.capabilities().requires_cwd_match);
+
+            if !candidate.cwd_matches_workspace && requires_cwd_match {
                 header = header.child(
                     div()
                         .mt(px(4.0))
@@ -1216,11 +1184,8 @@ impl ExternalSessionsSettingsPanel {
                             provider_options,
                             &current_id,
                             cx.listener(move |this, next_id: &ProviderId, _window, cx| {
-                                let slot =
-                                    &mut this.chosen_provider_by_kind[provider_kind_index(ty)];
-
-                                if slot.as_ref() != Some(next_id) {
-                                    *slot = Some(next_id.clone());
+                                if this.chosen_provider_by_kind.get(&ty) != Some(next_id) {
+                                    this.chosen_provider_by_kind.insert(ty, next_id.clone());
                                     cx.notify();
                                 }
                             }),
@@ -1356,62 +1321,57 @@ impl ExternalSessionsSettingsPanel {
     }
 }
 
-fn render_filter_toolbar_sides(
-    source_filter: SourceFilter,
-    candidates: &[ExternalChatCandidate],
-    checked_keys: &HashSet<CandidateKey>,
+struct FilterToolbarInput<'a> {
+    harnesses: &'a HarnessRegistry,
+    source_filter: Option<ProviderType>,
+    candidates: &'a [ExternalChatCandidate],
+    checked_keys: &'a HashSet<CandidateKey>,
     importing: bool,
-    filtered_indices: &[usize],
-    meta: &FilteredSessionsMeta,
+    filtered_indices: &'a [usize],
+    meta: &'a FilteredSessionsMeta,
+}
+
+fn render_filter_toolbar_sides(
+    input: FilterToolbarInput<'_>,
     cx: &Context<ExternalSessionsSettingsPanel>,
 ) -> (AnyElement, AnyElement) {
-    let [
-        count_all,
-        count_ag,
-        count_claude,
-        count_codex,
-        count_acp,
-        _count_dsh,
-    ] = meta.source_counts;
+    let FilterToolbarInput {
+        harnesses,
+        source_filter,
+        candidates,
+        checked_keys,
+        importing,
+        filtered_indices,
+        meta,
+    } = input;
 
-    let pills: [(SourceFilter, SharedString, usize); 5] = [
-        (
-            SourceFilter::All,
-            tr!(cx, "external_sessions.filter_all"),
-            count_all,
-        ),
-        (
-            SourceFilter::Antigravity,
-            tr!(cx, "external_sessions.filter_antigravity"),
-            count_ag,
-        ),
-        (
-            SourceFilter::Claude,
-            tr!(cx, "external_sessions.filter_claude"),
-            count_claude,
-        ),
-        (
-            SourceFilter::Codex,
-            tr!(cx, "external_sessions.filter_codex"),
-            count_codex,
-        ),
-        (
-            SourceFilter::Acp,
-            tr!(cx, "external_sessions.filter_acp"),
-            count_acp,
-        ),
-    ];
+    let mut visible_filters: Vec<Option<ProviderType>> =
+        Vec::with_capacity(harnesses.all().len() + 1);
+    let mut chip_items: Vec<FilterChipItem> = Vec::with_capacity(harnesses.all().len() + 1);
 
-    let mut visible_filters = Vec::with_capacity(pills.len());
-    let mut chip_items = Vec::with_capacity(pills.len());
+    visible_filters.push(None);
+    chip_items.push(
+        FilterChipItem::new("ext-filter-all", tr!(cx, "external_sessions.filter_all"))
+            .count(meta.total_count),
+    );
 
-    for (filter, label, count) in pills {
-        if filter == SourceFilter::Acp && count == 0 && source_filter != SourceFilter::Acp {
+    for harness in harnesses.all() {
+        let ty = harness.ty();
+        let count = meta.counts_by_type.get(&ty).copied().unwrap_or(0);
+
+        if harness.archive().is_none() && count == 0 && source_filter != Some(ty) {
             continue;
         }
 
-        visible_filters.push(filter);
-        chip_items.push(FilterChipItem::new(format!("ext-filter-{filter:?}"), label).count(count));
+        visible_filters.push(Some(ty));
+
+        chip_items.push(
+            FilterChipItem::new(
+                format!("ext-filter-{}", ty.as_str()),
+                SharedString::new_static(harness.descriptor().display_name),
+            )
+            .count(count),
+        );
     }
 
     let selected_idx = visible_filters
@@ -1556,7 +1516,10 @@ fn render_candidate_list_content(
         let key = candidate_key(candidate);
         let is_selected = selected_key == Some(&key);
         let is_checked = checked_keys.contains(&key);
-        let has_provider = meta.has_provider_by_kind[provider_kind_index(candidate.provider_type)];
+        let has_provider = meta
+            .enabled_provider_types
+            .contains(&candidate.provider_type);
+
         let logo = resolve_provider_logo(
             Some(candidate.provider_type),
             Some(candidate.provider_type.as_str()),
@@ -1740,12 +1703,15 @@ impl Render for ExternalSessionsSettingsPanel {
             );
 
             let (filter_left, filter_right) = render_filter_toolbar_sides(
-                self.source_filter,
-                &self.candidates,
-                &self.checked_keys,
-                self.importing,
-                filtered_indices,
-                meta,
+                FilterToolbarInput {
+                    harnesses: store.runtime().harnesses(),
+                    source_filter: self.source_filter,
+                    candidates: &self.candidates,
+                    checked_keys: &self.checked_keys,
+                    importing: self.importing,
+                    filtered_indices,
+                    meta,
+                },
                 cx,
             );
 

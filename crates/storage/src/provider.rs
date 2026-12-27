@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::provider::{
-    HarnessType, ModelOptionDescriptor, ProviderApiProtocol, ProviderType,
-};
+use nmd_protocol::provider::{HarnessType, ModelOptionDescriptor, ProviderApiProtocol};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
@@ -55,25 +53,6 @@ pub struct ProviderAuthGuidanceTemplate {
     pub login_subcommand: Option<&'static str>,
     pub api_key_env_var: Option<&'static str>,
     pub custom_hint_i18n_key: Option<&'static str>,
-}
-
-/// Declarative metadata describing a provider driver's presentation, CLI hints, and templates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProviderMetadata {
-    pub ty: ProviderType,
-    pub id_prefix: &'static str,
-    pub display_name: &'static str,
-    pub profile_default_name: &'static str,
-    pub default_icon: &'static str,
-    pub default_accent_color: &'static str,
-    pub default_command_hint: &'static str,
-    pub dir_field: Option<ProviderDirFieldSpec>,
-    pub custom_api_endpoint_placeholder: &'static str,
-    pub custom_api_endpoint_target: Option<&'static str>,
-    pub custom_api_endpoint_env: Option<&'static str>,
-    pub custom_api_key_env: Option<&'static str>,
-    pub quick_env_presets: &'static [&'static str],
-    pub auth_guidance: ProviderAuthGuidanceTemplate,
 }
 
 pub const PROMPT_CACHE_TTL_MIN_MINUTES: u32 = 1;
@@ -745,7 +724,7 @@ impl ProviderConfig {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test(id: impl Into<ProviderId>, name: impl Into<String>, ty: ProviderType) -> Self {
+    pub fn test(id: impl Into<ProviderId>, name: impl Into<String>, ty: HarnessType) -> Self {
         Self {
             id: id.into(),
             name: name.into(),

@@ -1,9 +1,3 @@
-pub use nmd_agent_core::normalize_common::{
-    CLAUDE_DEFAULT_PERMISSION_MODE, CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS,
-    classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
-    format_claude_tool_title,
-};
-
 use std::collections::{BTreeMap, HashMap};
 
 use nmd_agent_core::agent_client::{
@@ -16,14 +10,17 @@ use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_bool, lenient_opt_u64, lossy_vec,
     non_empty_trimmed, parse_map_ref, parse_value_ref,
 };
-use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use nmd_agent_core::mcp_approvals::{
+    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
 use nmd_agent_core::normalize_common::{
-    NormalizedModelEntry, StandardConfigSpec, build_question_field, build_standard_config_options,
-    contains_any_ascii_ci, discovered_models_from_normalized, effort_options_from_levels,
+    DEFAULT_FULL_ACCESS_MODE_ID, NormalizedModelEntry, StandardConfigSpec, build_question_field,
+    build_standard_config_options, classify_common_tool_name, contains_any_ascii_ci,
+    discovered_models_from_normalized, effort_options_from_levels,
     encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
-    iter_enabled_mcp_servers, mcp_transport_to_json_object, normalize_plan_steps,
-    options_from_presets, parse_labeled_question_options, standard_permission_options,
-    truncate_chars,
+    extract_tool_locations_from_object, iter_enabled_mcp_servers, mcp_transport_to_json_object,
+    normalize_plan_steps, options_from_presets, parse_labeled_question_options,
+    standard_permission_options, truncate_chars, truncate_single_line,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::id::ToolCallId;
@@ -32,7 +29,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigOptionPresentation,
     ConfigSelectOption, ContextComposition, ContextSegment, ContextUsage, ContextUsageScope,
     PermissionPrompt, PlanStep, QuestionPrompt, QuestionPromptSource, ScopedTokenUsage,
-    SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolDiff,
+    SlashCommand, SlashCommandType, TokenUsageBreakdown, ToolCallType, ToolDiff, ToolLocation,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_storage::mcp::McpServerConfig;
@@ -41,7 +38,116 @@ use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = DEFAULT_FULL_ACCESS_MODE_ID;
+pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
 pub const DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
+
+pub const CLAUDE_MODE_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "auto",
+        "Auto",
+        "Classifier approves safe actions and prompts when uncertain.",
+    ),
+    (
+        "default",
+        "Ask",
+        "Prompt for confirmation before sensitive tool actions.",
+    ),
+    (
+        "acceptEdits",
+        "Accept edits",
+        "Auto-approve file edits and prompt for other actions.",
+    ),
+    (
+        "plan",
+        "Plan",
+        "Read-only planning mode without editing files or running shell commands.",
+    ),
+    (
+        "dontAsk",
+        "Don't ask",
+        "Only execute pre-approved tools and deny everything else.",
+    ),
+    (
+        CLAUDE_FULL_ACCESS_UI_MODE,
+        "Full access",
+        "Bypass all permission checks.",
+    ),
+];
+
+pub fn classify_claude_tool_kind(tool_name: &str) -> ToolCallType {
+    let lower = tool_name.to_ascii_lowercase();
+    classify_common_tool_name(&lower).unwrap_or(ToolCallType::Other)
+}
+
+pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> String {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(tool_name, input) {
+        let formatted =
+            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
+        if !formatted.title.is_empty() {
+            return formatted.title;
+        }
+    }
+
+    let Some(obj) = input.and_then(Value::as_object) else {
+        return tool_name.to_string();
+    };
+
+    match tool_name.to_ascii_lowercase().as_str() {
+        "bash" => obj
+            .get("description")
+            .or_else(|| obj.get("command"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(|val| format!("Bash: {}", truncate_single_line(val, 80)))
+            .unwrap_or_else(|| tool_name.to_string()),
+        "read" | "edit" | "write" | "multiedit" => obj
+            .get("file_path")
+            .or_else(|| obj.get("path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(|path| format!("{tool_name} {path}"))
+            .unwrap_or_else(|| tool_name.to_string()),
+        "grep" | "glob" => obj
+            .get("pattern")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(|pat| format!("{tool_name} {pat}"))
+            .unwrap_or_else(|| tool_name.to_string()),
+        _ => tool_name.to_string(),
+    }
+}
+
+pub fn extract_claude_tool_input_text(tool_name: &str, input: Option<&Value>) -> Option<String> {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(tool_name, input) {
+        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
+            .input_text;
+    }
+    if tool_name.eq_ignore_ascii_case("bash") {
+        return extract_shell_command_input(input);
+    }
+
+    None
+}
+
+pub fn extract_claude_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
+    let Some(obj) = input.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    extract_tool_locations_from_object(
+        obj,
+        &["file_path", "path", "notebook_path"],
+        &["line", "offset"],
+        false,
+    )
+    .into_iter()
+    .take(1)
+    .collect()
+}
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;

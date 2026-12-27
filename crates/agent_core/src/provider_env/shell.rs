@@ -1,40 +1,48 @@
 pub use nmd_base::shell::{format_shell_args, parse_shell_args, parse_shell_args_for_platform};
 
+use std::collections::BTreeMap;
+
 use nmd_base::shell::quote_shell_token;
 use nmd_storage::provider::{
     HarnessOptions, ProviderConfig, ProviderEnvVar, is_valid_provider_env_name,
 };
 
-use super::env::{PreviewEnvValue, resolve_preview_provider_env};
-use crate::drivers::driver_for_kind;
+use super::env::{PreviewEnvValue, resolve_preview_provider_env_with_harness};
+use crate::harness::Harness;
 
-/// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
-pub fn resolve_provider_command(options: &HarnessOptions) -> (String, Vec<String>) {
-    let spec = driver_for_kind(options.ty()).build_launch_spec(options);
-    (spec.command, spec.args)
+/// Builds a human-readable shell launch preview with sensitive values masked using `harness`.
+pub fn build_command_preview_with_harness(
+    harness: &dyn Harness,
+    provider: &ProviderConfig,
+    global_env: &[ProviderEnvVar],
+) -> String {
+    build_command_preview_for_platform_with_harness(harness, provider, global_env, cfg!(windows))
 }
 
-/// Builds a human-readable shell launch preview with sensitive values masked.
-pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEnvVar]) -> String {
-    build_command_preview_for_platform(provider, global_env, cfg!(windows))
-}
-
-/// Builds a shell launch preview directly from `options` and `provider_env` without requiring a
-/// full `ProviderConfig` clone (skipping unrelated model catalogs and metadata).
-pub fn build_command_preview_from_parts(
+/// Builds a shell launch preview directly from `options` and `provider_env` using `harness`.
+pub fn build_command_preview_from_parts_with_harness(
+    harness: &dyn Harness,
     options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
 ) -> String {
-    build_command_preview_parts_for_platform(options, provider_env, global_env, cfg!(windows))
+    build_command_preview_parts_for_platform_with_harness(
+        harness,
+        options,
+        provider_env,
+        global_env,
+        cfg!(windows),
+    )
 }
 
-pub fn build_command_preview_for_platform(
+pub fn build_command_preview_for_platform_with_harness(
+    harness: &dyn Harness,
     provider: &ProviderConfig,
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
 ) -> String {
-    build_command_preview_parts_for_platform(
+    build_command_preview_parts_for_platform_with_harness(
+        harness,
         &provider.options,
         &provider.env,
         global_env,
@@ -42,16 +50,31 @@ pub fn build_command_preview_for_platform(
     )
 }
 
-fn build_command_preview_parts_for_platform(
+fn build_command_preview_parts_for_platform_with_harness(
+    harness: &dyn Harness,
     options: &HarnessOptions,
     provider_env: &[ProviderEnvVar],
     global_env: &[ProviderEnvVar],
     windows_shell: bool,
 ) -> String {
-    let env_entries =
-        resolve_preview_provider_env(options, provider_env, global_env, windows_shell);
+    let env_entries = resolve_preview_provider_env_with_harness(
+        harness,
+        options,
+        provider_env,
+        global_env,
+        windows_shell,
+    );
 
-    let (command, args) = resolve_provider_command(options);
+    let spec = harness.config_ops().build_launch_spec(options);
+    format_command_preview(env_entries, spec.command, spec.args, windows_shell)
+}
+
+fn format_command_preview(
+    env_entries: BTreeMap<String, PreviewEnvValue>,
+    command: String,
+    args: Vec<String>,
+    windows_shell: bool,
+) -> String {
     let mut cmd_parts: Vec<String> = Vec::new();
 
     if command.is_empty() {
@@ -201,10 +224,11 @@ fn strip_inline_comment(raw: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
     use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderEnvVar};
 
-    use super::build_command_preview_parts_for_platform;
+    use super::build_command_preview_parts_for_platform_with_harness;
+    use crate::harness::{CustomApiEnvSpec, MockHarness};
 
     fn plain_env(id: &str, name: &str, value: &str) -> ProviderEnvVar {
         ProviderEnvVar {
@@ -230,8 +254,24 @@ mod tests {
         }
     }
 
+    fn anthropic_mock_harness() -> MockHarness {
+        MockHarness::new(ProviderType::Claude).with_custom_api_spec(CustomApiEnvSpec {
+            endpoint_env: Some("ANTHROPIC_BASE_URL"),
+            api_key_env: Some("ANTHROPIC_API_KEY"),
+            extra_endpoint_envs: &[],
+            extra_api_key_envs: &[],
+            bearer_token_envs: &[],
+            cloud_backend_envs: &[],
+            endpoint_placeholder: "https://api.anthropic.com",
+            endpoint_target: None,
+            default_protocol: ProviderApiProtocol::Anthropic,
+        })
+    }
+
     #[test]
     fn command_preview_includes_custom_api_endpoint_and_redacted_key() {
+        let harness = anthropic_mock_harness();
+
         let claude_opts = HarnessOptions {
             custom_api: Some(ProviderApiConfig::with_plaintext_key(
                 "https://proxy.example/anthropic",
@@ -239,7 +279,14 @@ mod tests {
             )),
             ..HarnessOptions::default_for(ProviderType::Claude)
         };
-        let unix_preview = build_command_preview_parts_for_platform(&claude_opts, &[], &[], false);
+
+        let unix_preview = build_command_preview_parts_for_platform_with_harness(
+            &harness,
+            &claude_opts,
+            &[],
+            &[],
+            false,
+        );
 
         assert!(
             unix_preview.contains("ANTHROPIC_BASE_URL=https://proxy.example/anthropic"),
@@ -253,54 +300,11 @@ mod tests {
             !unix_preview.contains("sk-ant-super-secret"),
             "preview leaked secret: {unix_preview}"
         );
-
-        let codex_opts = HarnessOptions {
-            custom_api: Some(ProviderApiConfig::redacted(
-                "https://proxy.example/openai/v1",
-                true,
-            )),
-            ..HarnessOptions::default_for(ProviderType::Codex)
-        };
-        let codex_preview = build_command_preview_parts_for_platform(&codex_opts, &[], &[], false);
-        assert!(codex_preview.contains("OPENAI_BASE_URL=https://proxy.example/openai/v1"));
-        assert!(codex_preview.contains("OPENAI_API_KEY=***"));
-
-        let dsh_opts = HarnessOptions {
-            custom_api: Some(ProviderApiConfig::redacted(
-                "https://proxy.example/deepseek",
-                true,
-            )),
-            ..HarnessOptions::default_for(ProviderType::Dsh)
-        };
-        let dsh_preview = build_command_preview_parts_for_platform(&dsh_opts, &[], &[], false);
-        assert!(dsh_preview.contains("DSH_BASE_URL=https://proxy.example/deepseek"));
-        assert!(dsh_preview.contains("DEEPSEEK_API_KEY=***"));
-
-        let agy_opts = HarnessOptions {
-            custom_api: Some(ProviderApiConfig::redacted(
-                "https://proxy.example/agy",
-                true,
-            )),
-            ..HarnessOptions::default_for(ProviderType::Antigravity)
-        };
-        let agy_preview = build_command_preview_parts_for_platform(&agy_opts, &[], &[], false);
-        assert!(agy_preview.contains("GEMINI_API_KEY=***"));
-
-        let gemini_acp = HarnessOptions {
-            preset: Some("gemini-cli".to_string()),
-            custom_api: Some(ProviderApiConfig::redacted(
-                "https://proxy.example/gemini",
-                true,
-            )),
-            ..HarnessOptions::default_for(ProviderType::Acp)
-        };
-        let gemini_preview = build_command_preview_parts_for_platform(&gemini_acp, &[], &[], false);
-        assert!(gemini_preview.contains("GOOGLE_GEMINI_BASE_URL=https://proxy.example/gemini"));
-        assert!(gemini_preview.contains("GEMINI_API_KEY=***"));
     }
 
     #[test]
     fn command_preview_honors_case_insensitive_overrides_on_windows() {
+        let harness = anthropic_mock_harness();
         let global = vec![
             plain_env("g1", "anthropic_base_url", "https://stale.example"),
             plain_env("g2", "drop_me", "from-global"),
@@ -315,8 +319,13 @@ mod tests {
             ..HarnessOptions::default_for(ProviderType::Claude)
         };
 
-        let win_preview =
-            build_command_preview_parts_for_platform(&opts, &provider_env, &global, true);
+        let win_preview = build_command_preview_parts_for_platform_with_harness(
+            &harness,
+            &opts,
+            &provider_env,
+            &global,
+            true,
+        );
 
         assert!(
             win_preview.contains("$env:ANTHROPIC_BASE_URL=https://fresh.example"),
@@ -344,8 +353,13 @@ mod tests {
         );
         assert!(!win_preview.contains("sk-secret-key"));
 
-        let unix_preview =
-            build_command_preview_parts_for_platform(&opts, &provider_env, &global, false);
+        let unix_preview = build_command_preview_parts_for_platform_with_harness(
+            &harness,
+            &opts,
+            &provider_env,
+            &global,
+            false,
+        );
         assert!(unix_preview.contains("anthropic_base_url=https://stale.example"));
         assert!(unix_preview.contains("ANTHROPIC_BASE_URL=https://fresh.example"));
     }

@@ -178,6 +178,13 @@ impl Render for GeneralSettingsPanel {
             })
             .collect();
 
+        let show_merge_provider_skills = store_ref
+            .runtime()
+            .harnesses()
+            .all()
+            .iter()
+            .any(|h| h.capabilities().supports_slash_skill_merge);
+
         let bind = PrefsBinder::app(&self.store, store_ref.preferences());
 
         let group = settings_group! { bind, cx;
@@ -186,8 +193,10 @@ impl Render for GeneralSettingsPanel {
                 (BusySubmitBehavior::Queue, "settings.queue_option"),
                 (BusySubmitBehavior::Steer, "settings.steer_option"),
             ], desc: "settings.queued_messages_desc");
-            toggle("settings-codex-merge-skills", merge_provider_skills_in_slash, "settings.codex_merge_skills",
-                desc: "settings.codex_merge_skills_desc", debug: "settings-codex-merge-skills");
+            when (show_merge_provider_skills) => {
+                toggle("settings-merge-provider-skills", merge_provider_skills_in_slash, "settings.merge_provider_skills",
+                    desc: "settings.merge_provider_skills_desc", debug: "settings-merge-provider-skills");
+            }
             toggle_spec("settings-auto-pre-trust", AUTO_PRE_TRUST_PREF);
             toggle_spec("settings-monitor-external-sessions", MONITOR_EXTERNAL_SESSIONS_PREF,
                 debug: "settings-monitor-external-sessions");

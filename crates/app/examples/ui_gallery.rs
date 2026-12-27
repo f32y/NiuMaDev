@@ -583,7 +583,7 @@ impl GalleryView {
                                     chat_id: ChatId::from("demo-working"),
                                     title: SharedString::new_static("Refactor GPUI theme shadows"),
                                     workspace_name: SharedString::new_static("NiuMaDev"),
-                                    provider_logo: Some(ProviderLogo::Antigravity),
+                                    provider_logo: ProviderLogo::from_icon_key("antigravity"),
                                     status: FeedCardStatus::Working,
                                     active_subagents: 2,
                                     active_background_tasks: 1,
@@ -619,7 +619,7 @@ impl GalleryView {
                                     chat_id: ChatId::from("demo-needs-you"),
                                     title: SharedString::new_static("Deploy release artifacts"),
                                     workspace_name: SharedString::new_static("NiuMaDev"),
-                                    provider_logo: Some(ProviderLogo::ClaudeCode),
+                                    provider_logo: ProviderLogo::from_icon_key("claude"),
                                     status: FeedCardStatus::NeedsYou,
                                     active_subagents: 1,
                                     active_background_tasks: 0,
@@ -1054,23 +1054,8 @@ fn section_heading(label: &'static str, theme: &Theme) -> impl IntoElement {
     text_el(14.0, theme.fg_primary, label).font_weight(FontWeight::SEMIBOLD)
 }
 
-const fn provider_logo_label(logo: ProviderLogo) -> &'static str {
-    match logo {
-        ProviderLogo::Amp => "Amp",
-        ProviderLogo::Antigravity => "Antigravity",
-        ProviderLogo::ClaudeCode => "Claude Code",
-        ProviderLogo::Cline => "Cline",
-        ProviderLogo::Codex => "Codex",
-        ProviderLogo::Cursor => "Cursor",
-        ProviderLogo::DeepSeek => "DeepSeek",
-        ProviderLogo::GeminiCli => "Gemini CLI",
-        ProviderLogo::GitHubCopilot => "GitHub Copilot",
-        ProviderLogo::Goose => "Goose",
-        ProviderLogo::Kiro => "Kiro",
-        ProviderLogo::OpenCode => "OpenCode",
-        ProviderLogo::RooCode => "Roo Code",
-        ProviderLogo::Windsurf => "Windsurf",
-    }
+fn provider_logo_label(logo: ProviderLogo) -> &'static str {
+    logo.display_name()
 }
 
 fn main() {
