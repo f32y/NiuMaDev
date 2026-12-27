@@ -72,7 +72,7 @@ fn apply_env_sets_silent_npx_overrides() {
     let mut env = BTreeMap::new();
     env.insert("PATH".to_string(), "/usr/bin".to_string());
     env.insert("NO_COLOR".to_string(), "0".to_string());
-    apply_ccusage_env(&mut env);
+    apply_ccusage_env(&mut env, &[("CUSTOM_DISABLE_UPDATE", "true")]);
 
     assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
     assert_eq!(env.get("CI").map(String::as_str), Some("1"));
@@ -81,7 +81,7 @@ fn apply_env_sets_silent_npx_overrides() {
         Some("false")
     );
     assert_eq!(
-        env.get("AGY_CLI_DISABLE_AUTO_UPDATE").map(String::as_str),
+        env.get("CUSTOM_DISABLE_UPDATE").map(String::as_str),
         Some("true")
     );
 }
@@ -222,6 +222,7 @@ impl TokenUsageProbeBackend for MockTokenBackend {
                 env: BTreeMap::new(),
                 cwd: PathBuf::from("."),
                 timezone: "UTC".to_string(),
+                extra_silent_env: Vec::new(),
             })
         })
     }

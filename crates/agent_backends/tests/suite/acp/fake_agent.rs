@@ -9,7 +9,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmd_chat::acp::{AcpClient, AcpDialect};
+use nmd_agent_backends::acp::{AcpClient, AcpDialect};
 use nmd_chat::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
 use nmd_chat::error::ChatError;
 use nmd_chat::mcp::{

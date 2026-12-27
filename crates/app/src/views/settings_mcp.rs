@@ -15,8 +15,7 @@ use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_chat::mcp::{SharedMcpState, SharedMcpStatus};
 use nmd_chat::provider_ops::{format_shell_args, parse_shell_args};
 use nmd_chat::workspace::{
-    DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
-    parse_mcp_config_json,
+    DiscoveredExternalMcp, McpImportConflictStrategy, ParsedMcpImport, parse_mcp_config_json,
 };
 use nmd_i18n::tr;
 use nmd_storage::mcp::{
@@ -914,7 +913,7 @@ impl McpSettingsPanel {
         } else {
             for (idx, item) in self.discovered.iter().enumerate() {
                 let item_clone = item.clone();
-                let source_label = discovered_source_label(item.source);
+                let source_label = item.origin.display_name;
                 let count = item.servers.len();
 
                 discovered_col = discovered_col.child(
@@ -1645,18 +1644,6 @@ fn idle_shutdown_label(policy: McpSharedIdleShutdown, cx: &App) -> SharedString 
         McpSharedIdleShutdown::FiveMinutes => tr!(cx, "mcp.idle_shutdown_5m"),
         McpSharedIdleShutdown::TenMinutes => tr!(cx, "mcp.idle_shutdown_10m"),
         McpSharedIdleShutdown::Never => tr!(cx, "mcp.idle_shutdown_never"),
-    }
-}
-
-fn discovered_source_label(source: ExternalMcpSource) -> &'static str {
-    match source {
-        ExternalMcpSource::ClaudeGlobal => "Claude Code (~/.claude.json)",
-        ExternalMcpSource::WorkspaceMcpJson => "Workspace (.mcp.json)",
-        ExternalMcpSource::CursorGlobal => "Cursor (~/.cursor/mcp.json)",
-        ExternalMcpSource::CursorWorkspace => "Cursor (.cursor/mcp.json)",
-        ExternalMcpSource::CodexGlobal => "Codex (~/.codex/config.toml)",
-        ExternalMcpSource::CodexWorkspace => "Codex (.codex/config.toml)",
-        ExternalMcpSource::CustomJson => "Custom JSON",
     }
 }
 

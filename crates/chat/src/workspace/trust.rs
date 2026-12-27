@@ -1,18 +1,15 @@
-pub use nmd_agent_core::drivers::AgentTrustPreset;
+pub use nmd_agent_core::harness::TrustWriteOutcome;
 pub use nmd_base::path::strip_windows_verbatim_prefix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
 
-use nmd_agent_core::antigravity_paths::resolve_antigravity_roots;
-use nmd_agent_core::drivers::driver_for_kind;
+use nmd_agent_core::harness::{HarnessRegistry, HarnessWorkspaceIntegration};
 use nmd_agent_core::provider_env::{get_env_value, remove_env_key, set_env_key};
 use nmd_base::id::WorkspaceId;
-use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically as write_atomic_with_options};
 use nmd_platform::path::{
     normalize_path_for_compare, resolve_home_dir, resolve_home_dir_from_lookup,
 };
@@ -24,9 +21,6 @@ use nmd_protocol::trust::{
 };
 use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 use nmd_storage::utils::sha256_hex;
-use parking_lot::Mutex;
-use serde_json::{Map, Value};
-use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
 
 use super::build_additional_dir_labels;
@@ -36,24 +30,9 @@ pub const MAX_APPROVED_SCRIPT_HASHES: usize = 20;
 pub const MAX_INSPECTED_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_PREVIEW_CHARS: usize = 16_000;
 
-/// Repository-local config and hook files that agent CLIs may load or execute automatically
-/// once their containing folder is marked trusted.
-pub const REPO_SENSITIVE_RELATIVE_PATHS: &[&str] = &[
-    ".mcp.json",
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".codex/config.toml",
-    ".codex/hooks.json",
-    ".gemini/settings.json",
-    ".gemini/antigravity/settings.json",
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustWriteOutcome {
-    Granted,
-    Unchanged,
-    Skipped,
-}
+/// Harness-agnostic repository-local config files inspected alongside harness-declared paths
+/// before automatic folder trust is granted.
+pub const GENERIC_SENSITIVE_REPO_PATHS: &[&str] = &[".mcp.json"];
 
 #[derive(Clone, Debug)]
 pub struct ScannedRepoScripts {
@@ -67,8 +46,26 @@ pub struct WorkspaceTrustEnvOptions {
     pub env: BTreeMap<String, String>,
 }
 
-pub fn resolve_agent_trust_preset(ty: ProviderType) -> Option<AgentTrustPreset> {
-    driver_for_kind(ty).trust_preset()
+/// Returns whether the registered harness for `ty` supports native workspace pre-trust writes.
+pub fn harness_supports_workspace_trust(harnesses: &HarnessRegistry, ty: ProviderType) -> bool {
+    harnesses
+        .get(ty)
+        .and_then(|harness| harness.workspace())
+        .is_some_and(HarnessWorkspaceIntegration::supports_trust)
+}
+
+/// Collects deduplicated repository-relative sensitive paths across generic MCP configs
+/// and all registered harnesses.
+pub fn collect_sensitive_repo_paths(harnesses: &HarnessRegistry) -> Vec<&'static str> {
+    let mut paths: Vec<&'static str> = GENERIC_SENSITIVE_REPO_PATHS.to_vec();
+
+    for path in harnesses.collect_sensitive_repo_paths() {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+
+    paths
 }
 
 pub fn should_pre_trust_workspace(
@@ -175,10 +172,12 @@ pub fn compute_bundle_hash(files: &[RepoScriptFileDigest]) -> Option<String> {
 }
 
 pub fn scan_workspace_repo_scripts(
+    harnesses: &HarnessRegistry,
     root_path: &str,
     additional_dirs: &[String],
     previous_record: Option<&RepoScriptTrustRecord>,
 ) -> ScannedRepoScripts {
+    let sensitive_paths = collect_sensitive_repo_paths(harnesses);
     let mut previous_by_path: HashMap<&str, &str> = HashMap::new();
 
     if let Some(rec) = previous_record {
@@ -206,7 +205,7 @@ pub fn scan_workspace_repo_scripts(
             continue;
         }
 
-        for rel_path in REPO_SENSITIVE_RELATIVE_PATHS {
+        for rel_path in &sensitive_paths {
             let mut abs_path = root_dir.clone();
 
             for seg in rel_path.split('/') {
@@ -355,6 +354,7 @@ pub fn build_approved_repo_script_trust_record(
 /// Evaluates workspace pre-trust eligibility, scans repo-local scripts, and writes native
 /// CLI trust entries when clean or already approved.
 pub fn prepare_workspace_pre_trust(
+    harnesses: &HarnessRegistry,
     workspace: &WorkspaceConfig,
     provider_kind: ProviderType,
     global_auto_pre_trust: bool,
@@ -371,7 +371,12 @@ pub fn prepare_workspace_pre_trust(
             reason: WorkspaceTrustDisabledReason::WorkspaceAgentAsks,
         };
     }
-    let Some(preset) = resolve_agent_trust_preset(provider_kind) else {
+
+    let Some(ws_integration) = harnesses
+        .get(provider_kind)
+        .and_then(|harness| harness.workspace())
+        .filter(|integration| integration.supports_trust())
+    else {
         return WorkspaceTrustPrepareResult::Disabled {
             reason: WorkspaceTrustDisabledReason::UnsupportedHarness,
         };
@@ -387,6 +392,7 @@ pub fn prepare_workspace_pre_trust(
     }
 
     let scanned = scan_workspace_repo_scripts(
+        harnesses,
         &workspace.root_path,
         &workspace.additional_dirs,
         stored_trust,
@@ -412,20 +418,13 @@ pub fn prepare_workspace_pre_trust(
 
     let mut skipped_dirs = skipped_dirs;
 
-    let pre_trusted_dirs = match grant_workspace_trust_for_preset(preset, &allowed_dirs, options) {
-        TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => allowed_dirs,
-        TrustWriteOutcome::Skipped => {
-            warn!(
-                ?preset,
-                dirs = ?allowed_dirs,
-                "Native CLI workspace pre-trust write was skipped or failed"
-            );
-
-            skipped_dirs.extend(allowed_dirs);
-
-            Vec::new()
-        }
-    };
+    let pre_trusted_dirs = apply_workspace_trust_grants(
+        ws_integration,
+        provider_kind,
+        allowed_dirs,
+        options,
+        &mut skipped_dirs,
+    );
 
     WorkspaceTrustPrepareResult::Trusted {
         pre_trusted_dirs,
@@ -439,6 +438,7 @@ pub fn prepare_workspace_pre_trust(
 /// on-disk bundle hash (TOCTOU protection) unless `Always` was selected.
 #[allow(clippy::too_many_arguments)]
 pub fn approve_workspace_scripts_and_pre_trust<F>(
+    harnesses: &HarnessRegistry,
     workspace: &WorkspaceConfig,
     provider_kind: Option<ProviderType>,
     global_auto_pre_trust: bool,
@@ -463,7 +463,7 @@ where
     );
     save_record(&next_record);
 
-    let Some(preset) = provider_kind.and_then(resolve_agent_trust_preset) else {
+    let Some(ty) = provider_kind else {
         return WorkspaceTrustApproveResult {
             approved: true,
             always_trust: next_record.always_trust,
@@ -471,6 +471,20 @@ where
             skipped_dirs: Vec::new(),
         };
     };
+
+    let Some(ws_integration) = harnesses
+        .get(ty)
+        .and_then(|harness| harness.workspace())
+        .filter(|integration| integration.supports_trust())
+    else {
+        return WorkspaceTrustApproveResult {
+            approved: true,
+            always_trust: next_record.always_trust,
+            pre_trusted_dirs: Vec::new(),
+            skipped_dirs: Vec::new(),
+        };
+    };
+
     if !should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy) {
         return WorkspaceTrustApproveResult {
             approved: true,
@@ -497,6 +511,7 @@ where
     // Re-verify disk hash before writing trust unless the user chose Always Trust.
     if !next_record.always_trust {
         let current = scan_workspace_repo_scripts(
+            harnesses,
             &workspace.root_path,
             &workspace.additional_dirs,
             Some(&next_record),
@@ -514,20 +529,8 @@ where
 
     let mut skipped_dirs = skipped_dirs;
 
-    let pre_trusted_dirs = match grant_workspace_trust_for_preset(preset, &allowed_dirs, options) {
-        TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => allowed_dirs,
-        TrustWriteOutcome::Skipped => {
-            warn!(
-                ?preset,
-                dirs = ?allowed_dirs,
-                "Native CLI workspace pre-trust write after approval was skipped or failed"
-            );
-
-            skipped_dirs.extend(allowed_dirs);
-
-            Vec::new()
-        }
-    };
+    let pre_trusted_dirs =
+        apply_workspace_trust_grants(ws_integration, ty, allowed_dirs, options, &mut skipped_dirs);
 
     WorkspaceTrustApproveResult {
         approved: true,
@@ -537,419 +540,57 @@ where
     }
 }
 
-pub fn grant_workspace_trust_for_preset(
-    preset: AgentTrustPreset,
-    target_dirs: &[String],
+fn apply_workspace_trust_grants(
+    ws_integration: &dyn HarnessWorkspaceIntegration,
+    provider_kind: ProviderType,
+    allowed_dirs: Vec<String>,
     options: &WorkspaceTrustEnvOptions,
-) -> TrustWriteOutcome {
-    let agent_home = resolve_agent_home(options);
+    skipped_dirs: &mut Vec<String>,
+) -> Vec<String> {
+    let effective_env = build_trust_env(options);
+    let mut pre_trusted_dirs = Vec::with_capacity(allowed_dirs.len());
 
-    match preset {
-        AgentTrustPreset::Antigravity => {
-            grant_antigravity_workspace_trust_with_env(target_dirs, &agent_home, &options.env)
-        }
-        AgentTrustPreset::Claude => {
-            grant_claude_workspace_trust(target_dirs, &agent_home, &options.env)
-        }
-        AgentTrustPreset::Codex => {
-            grant_codex_workspace_trust(target_dirs, &agent_home, &options.env)
-        }
-    }
-}
-
-/// Locks `config_path`, loads its JSON object (creating an empty map when `create_if_missing`
-/// is true), runs `mutate`, and atomically persists pretty-printed JSON when granted.
-fn mutate_json_trust_config(
-    config_path: &Path,
-    create_if_missing: bool,
-    mutate: impl FnOnce(&mut Map<String, Value>) -> TrustWriteOutcome,
-) -> TrustWriteOutcome {
-    with_path_lock(config_path, || {
-        let mut config = match fs::read_to_string(config_path) {
-            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Object(map)) => map,
-                _ => return TrustWriteOutcome::Skipped,
-            },
-            Err(err) if create_if_missing && err.kind() == ErrorKind::NotFound => Map::new(),
-            Err(_) => return TrustWriteOutcome::Skipped,
-        };
-
-        match mutate(&mut config) {
-            TrustWriteOutcome::Granted => {
-                let Ok(mut rendered) = serde_json::to_string_pretty(&Value::Object(config)) else {
-                    return TrustWriteOutcome::Skipped;
-                };
-
-                rendered.push('\n');
-
-                if write_file_atomically(config_path, rendered.as_bytes()).is_ok() {
-                    TrustWriteOutcome::Granted
-                } else {
-                    TrustWriteOutcome::Skipped
-                }
+    for dir in allowed_dirs {
+        match ws_integration.grant_workspace_trust_blocking(Path::new(&dir), &effective_env) {
+            Ok(TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged) => {
+                pre_trusted_dirs.push(dir);
             }
-            other => other,
-        }
-    })
-}
+            Ok(TrustWriteOutcome::Skipped) => {
+                warn!(
+                    ?provider_kind,
+                    dir = %dir,
+                    "Native CLI workspace pre-trust write was skipped"
+                );
+                skipped_dirs.push(dir);
+            }
+            Err(err) => {
+                warn!(
+                    ?provider_kind,
+                    dir = %dir,
+                    error = %err,
+                    "Native CLI workspace pre-trust write failed"
+                );
 
-fn resolve_antigravity_trust_config_path(
-    agent_home: &Path,
-    env_map: &BTreeMap<String, String>,
-) -> PathBuf {
-    let mut effective_env = env_map.clone();
-    let home_str = agent_home.to_string_lossy().into_owned();
-    set_env_key(&mut effective_env, "HOME", &home_str);
-    set_env_key(&mut effective_env, "USERPROFILE", &home_str);
-    remove_env_key(&mut effective_env, "HOMEDRIVE");
-    remove_env_key(&mut effective_env, "HOMEPATH");
-
-    let root = resolve_antigravity_roots(&effective_env)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| agent_home.join(".gemini").join("antigravity-cli"));
-
-    root.join("settings.json")
-}
-
-pub fn grant_antigravity_workspace_trust(
-    target_dirs: &[String],
-    agent_home: &Path,
-) -> TrustWriteOutcome {
-    grant_antigravity_workspace_trust_with_env(target_dirs, agent_home, &BTreeMap::new())
-}
-
-fn grant_antigravity_workspace_trust_with_env(
-    target_dirs: &[String],
-    agent_home: &Path,
-    env_map: &BTreeMap<String, String>,
-) -> TrustWriteOutcome {
-    if target_dirs.is_empty() {
-        return TrustWriteOutcome::Unchanged;
-    }
-
-    let config_path = resolve_antigravity_trust_config_path(agent_home, env_map);
-
-    mutate_json_trust_config(&config_path, true, |config| {
-        let mut existing: Vec<String> = match config.get("trustedWorkspaces") {
-            None => Vec::new(),
-            Some(Value::Array(arr)) => arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect(),
-            Some(_) => return TrustWriteOutcome::Skipped,
-        };
-
-        let mut existing_keys = HashSet::new();
-
-        for entry in &existing {
-            existing_keys.insert(normalize_comparison_key(entry));
-            existing_keys.insert(normalize_comparison_key(&canonicalize_trust_path(entry)));
-        }
-
-        let mut added = false;
-
-        for dir in target_dirs {
-            let canonical = canonicalize_trust_path(dir);
-            let key = normalize_comparison_key(&canonical);
-            if existing_keys.insert(key) {
-                existing.push(canonical);
-                added = true;
+                skipped_dirs.push(dir);
             }
         }
+    }
 
-        if !added {
-            return TrustWriteOutcome::Unchanged;
-        }
-
-        config.insert(
-            "trustedWorkspaces".to_string(),
-            Value::Array(existing.into_iter().map(Value::String).collect()),
-        );
-
-        TrustWriteOutcome::Granted
-    })
+    pre_trusted_dirs
 }
 
-pub fn grant_claude_workspace_trust(
-    target_dirs: &[String],
-    agent_home: &Path,
-    env_map: &BTreeMap<String, String>,
-) -> TrustWriteOutcome {
-    if target_dirs.is_empty() {
-        return TrustWriteOutcome::Unchanged;
-    }
+fn build_trust_env(options: &WorkspaceTrustEnvOptions) -> BTreeMap<String, String> {
+    let mut effective_env = options.env.clone();
 
-    let config_file = resolve_claude_global_config_file(agent_home, env_map);
-
-    // Never fabricate an empty `.claude.json` before Claude initializes its own state.
-    mutate_json_trust_config(&config_file, false, |config| {
-        let mut projects = match config.get("projects") {
-            None => Map::new(),
-            Some(Value::Object(map)) => map.clone(),
-            Some(_) => return TrustWriteOutcome::Skipped,
-        };
-
-        let mut mutated = false;
-
-        for dir in target_dirs {
-            let keys = claude_trust_keys_for_path(dir);
-
-            if keys.is_empty() {
-                continue;
-            }
-
-            let already_trusted = keys.iter().any(|key| {
-                projects
-                    .get(key)
-                    .and_then(Value::as_object)
-                    .and_then(|o| o.get("hasTrustDialogAccepted"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            });
-
-            if already_trusted {
-                continue;
-            }
-
-            for key in keys {
-                let mut entry = projects
-                    .get(&key)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                entry.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
-                projects.insert(key, Value::Object(entry));
-                mutated = true;
-            }
-        }
-
-        if !mutated {
-            return TrustWriteOutcome::Unchanged;
-        }
-
-        config.insert("projects".to_string(), Value::Object(projects));
-
-        TrustWriteOutcome::Granted
-    })
-}
-
-pub fn grant_codex_workspace_trust(
-    target_dirs: &[String],
-    agent_home: &Path,
-    env_map: &BTreeMap<String, String>,
-) -> TrustWriteOutcome {
-    if target_dirs.is_empty() {
-        return TrustWriteOutcome::Unchanged;
-    }
-
-    let codex_home = driver_for_kind(ProviderType::Codex)
-        .resolve_home_dir_in_env(env_map, Some(agent_home))
-        .unwrap_or_else(|| agent_home.join(".codex"));
-    let config_file = codex_home.join("config.toml");
-    let canonical_dirs: Vec<String> = target_dirs
-        .iter()
-        .map(|d| canonicalize_trust_path(d))
-        .collect();
-
-    with_path_lock(&config_file, || {
-        let initial = match fs::read_to_string(&config_file) {
-            Ok(raw) => Some(raw),
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            Err(_) => return TrustWriteOutcome::Skipped,
-        };
-
-        let existing_str = initial.as_deref().unwrap_or("");
-        let mut next = existing_str.to_string();
-
-        for dir in &canonical_dirs {
-            next = upsert_codex_project_trust_content(&next, dir);
-        }
-
-        if initial.is_some() && next == existing_str {
-            return TrustWriteOutcome::Unchanged;
-        }
-
-        if write_file_atomically(&config_file, next.as_bytes()).is_ok() {
-            TrustWriteOutcome::Granted
-        } else {
-            TrustWriteOutcome::Skipped
-        }
-    })
-}
-
-/// Surgically inserts or updates `[projects."<path>"]` `trust_level = "trusted"` in
-/// Codex `config.toml` using `toml_edit`, preserving comments, multiline strings, BOM, and EOLs.
-pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: &str) -> String {
-    let (has_bom, existing) = match existing_content.strip_prefix('\u{feff}') {
-        Some(rest) => (true, rest),
-        None => (false, existing_content),
-    };
-
-    let use_crlf = existing.contains("\r\n");
-    let clean_project_path = strip_windows_verbatim_prefix(project_path);
-    let lookup_key = normalize_comparison_key(&clean_project_path);
-
-    let Ok(mut doc) = existing.parse::<DocumentMut>() else {
-        return existing_content.to_string();
-    };
-
-    let matching_key = doc
-        .get("projects")
-        .and_then(Item::as_table_like)
-        .and_then(|projects| {
-            projects
-                .iter()
-                .find(|(key, _)| normalize_comparison_key(key) == lookup_key)
-                .map(|(key, _)| key.to_string())
-        });
-
-    if let Some(existing_key) = matching_key {
-        let already_trusted = doc
-            .get("projects")
-            .and_then(Item::as_table_like)
-            .and_then(|projects| projects.get(&existing_key))
-            .and_then(Item::as_table_like)
-            .and_then(|proj| proj.get("trust_level"))
-            .and_then(Item::as_str)
-            == Some("trusted");
-
-        if already_trusted {
-            return existing_content.to_string();
-        }
-
-        if let Some(projects) = doc.get_mut("projects").and_then(Item::as_table_like_mut)
-            && let Some(proj) = projects
-                .get_mut(&existing_key)
-                .and_then(Item::as_table_like_mut)
-        {
-            proj.insert("trust_level", toml_value("trusted"));
-        }
-    } else {
-        if !doc.contains_key("projects") || !doc["projects"].is_table() {
-            let mut projects = Table::new();
-            projects.set_implicit(true);
-            doc["projects"] = Item::Table(projects);
-        }
-
-        if let Some(projects) = doc["projects"].as_table_mut() {
-            let mut entry = Table::new();
-            entry.insert("trust_level", toml_value("trusted"));
-            let quoted = serde_json::to_string(&clean_project_path)
-                .unwrap_or_else(|_| format!("\"{clean_project_path}\""));
-            let key = quoted
-                .parse::<Key>()
-                .unwrap_or_else(|_| Key::new(&clean_project_path));
-            projects.insert_formatted(&key, Item::Table(entry));
-        }
-    }
-
-    let mut rendered = doc.to_string();
-
-    if !rendered.ends_with('\n') {
-        rendered.push('\n');
-    }
-    if use_crlf {
-        rendered = normalize_to_crlf(&rendered);
-    }
-
-    if has_bom {
-        format!("\u{feff}{rendered}")
-    } else {
-        rendered
-    }
-}
-
-pub fn parse_codex_project_header_path(line: &str) -> Option<String> {
-    if line.contains('\n') || line.contains('\r') {
-        return None;
-    }
-
-    let doc = line.parse::<DocumentMut>().ok()?;
-    let projects = doc.get("projects")?.as_table()?;
-
-    if projects.len() != 1 {
-        return None;
-    }
-
-    let (key, item) = projects.iter().next()?;
-    item.as_table().map(|_| key.to_string())
-}
-
-fn normalize_to_crlf(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut prev_cr = false;
-
-    for ch in text.chars() {
-        if ch == '\n' && !prev_cr {
-            out.push('\r');
-        }
-        out.push(ch);
-        prev_cr = ch == '\r';
-    }
-
-    out
-}
-
-pub(super) fn resolve_claude_global_config_file(
-    agent_home: &Path,
-    env_map: &BTreeMap<String, String>,
-) -> PathBuf {
-    let legacy_dir = driver_for_kind(ProviderType::Claude)
-        .resolve_home_dir_in_env(env_map, Some(agent_home))
-        .unwrap_or_else(|| agent_home.join(".claude"));
-    let legacy_file = legacy_dir.join(".config.json");
-
-    if legacy_file.is_file() {
-        return legacy_file;
-    }
-
-    let suffix = if get_env_value(env_map, "CLAUDE_CODE_CUSTOM_OAUTH_URL")
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        "-custom-oauth"
-    } else {
-        ""
-    };
-
-    let base_dir = get_env_value(env_map, "CLAUDE_CONFIG_DIR")
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| agent_home.to_path_buf());
-
-    base_dir.join(format!(".claude{suffix}.json"))
-}
-
-fn claude_trust_keys_for_path(folder_path: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
-
-    for form in collect_path_forms(folder_path) {
-        let normalized = clean_posix_path(Path::new(&form));
-        if !normalized.is_empty() && seen.insert(normalized.clone()) {
-            keys.push(normalized);
-        }
-    }
-
-    keys
-}
-
-fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
     if let Some(ref home) = options.agent_home {
-        return home.clone();
-    }
-    if let Some(home) =
-        resolve_home_dir_from_lookup(|key| get_env_value(&options.env, key).map(str::to_string))
-    {
-        return home;
-    }
-    if let Some(home) = resolve_home_dir() {
-        return home;
+        let home_str = home.to_string_lossy().into_owned();
+        set_env_key(&mut effective_env, "HOME", &home_str);
+        set_env_key(&mut effective_env, "USERPROFILE", &home_str);
+        remove_env_key(&mut effective_env, "HOMEDRIVE");
+        remove_env_key(&mut effective_env, "HOMEPATH");
     }
 
-    env::current_dir().unwrap_or_else(|_| env::temp_dir())
+    effective_env
 }
 
 fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> {
@@ -1050,18 +691,6 @@ fn collect_path_forms(folder_path: &str) -> Vec<String> {
     }
 
     forms
-}
-
-fn canonicalize_trust_path(folder_path: &str) -> String {
-    let stripped = strip_windows_verbatim_prefix(folder_path);
-
-    if !should_probe_filesystem_path(&stripped) {
-        return stripped;
-    }
-
-    fs::canonicalize(&stripped)
-        .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
-        .unwrap_or_else(|_| clean_posix_path(Path::new(&stripped)))
 }
 
 fn clean_posix_path(path: &Path) -> String {
@@ -1165,76 +794,46 @@ fn read_bounded_regular_file(path: &Path) -> Option<(String, u64, bool)> {
     Some((text, byte_size, byte_size > MAX_INSPECTED_FILE_BYTES as u64))
 }
 
-fn with_path_lock<T, F>(path: &Path, operation: F) -> T
-where
-    F: FnOnce() -> T,
-{
-    static PATH_LOCKS: OnceLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
-
-    struct PathLockCleanupGuard {
-        locks: &'static Mutex<HashMap<String, Weak<Mutex<()>>>>,
-        key: String,
-    }
-
-    impl Drop for PathLockCleanupGuard {
-        fn drop(&mut self) {
-            let mut guard = self.locks.lock();
-
-            if guard
-                .get(&self.key)
-                .is_some_and(|weak| weak.strong_count() == 0)
-            {
-                guard.remove(&self.key);
-            }
-        }
-    }
-
-    let locks = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = normalize_comparison_key(&path.to_string_lossy());
-
-    // Declared before `entry_lock` so Rust's reverse drop order drops `_guard`,
-    // then `entry_lock` (releasing the final strong reference), and finally prunes the map.
-    let _cleanup = PathLockCleanupGuard {
-        locks,
-        key: key.clone(),
-    };
-
-    let entry_lock = {
-        let mut guard = locks.lock();
-
-        if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
-            existing
-        } else {
-            let created = Arc::new(Mutex::new(()));
-            guard.insert(key, Arc::downgrade(&created));
-            created
-        }
-    };
-
-    let _guard = entry_lock.lock();
-
-    operation()
-}
-
-fn write_file_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with_options(
-        path,
-        bytes,
-        AtomicWriteOptions {
-            create_parents: true,
-            mode_0600: true,
-            sync_all: true,
-            ..AtomicWriteOptions::default()
-        },
-    )
-}
-
 #[cfg(test)]
 mod path_normalization_tests {
-    use super::{
-        collect_path_forms, is_unc_path, normalize_comparison_key, strip_windows_verbatim_prefix,
-        upsert_codex_project_trust_content,
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use nmd_agent_core::harness::{
+        HarnessRegistry, HarnessWorkspaceIntegration, MockHarness, TrustWriteOutcome,
     };
+    use nmd_base::id::WorkspaceId;
+    use nmd_protocol::provider::ProviderType;
+    use nmd_protocol::trust::{
+        RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
+    };
+    use nmd_protocol::workspace::WorkspaceType;
+    use nmd_storage::records::WorkspaceConfig;
+    use tempfile::TempDir;
+
+    use super::{
+        WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, collect_path_forms,
+        is_unc_path, normalize_comparison_key, prepare_workspace_pre_trust,
+        strip_windows_verbatim_prefix,
+    };
+
+    struct SkippingWorkspace;
+
+    impl HarnessWorkspaceIntegration for SkippingWorkspace {
+        fn supports_trust(&self) -> bool {
+            true
+        }
+
+        fn grant_workspace_trust_blocking(
+            &self,
+            _workspace_dir: &Path,
+            _env: &BTreeMap<String, String>,
+        ) -> Result<TrustWriteOutcome, String> {
+            Ok(TrustWriteOutcome::Skipped)
+        }
+    }
 
     #[test]
     fn strips_windows_verbatim_and_unc_prefixes_cleanly() {
@@ -1263,49 +862,21 @@ mod path_normalization_tests {
             normalize_comparison_key(r"\\fileserver\share\repo")
         );
 
-        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Projects\Demo");
-        assert!(initial.contains(r#"[projects."C:\\Projects\\Demo"]"#));
-        assert!(!initial.contains(r"\\?\"));
-        assert_eq!(
-            upsert_codex_project_trust_content(&initial, r"C:\Projects\Demo"),
-            initial
-        );
-
         let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");
-        assert!(forms.iter().all(|path| !path.contains("?")));
+        assert!(forms.iter().all(|path| !path.contains('?')));
     }
 
     #[test]
     fn skipped_native_trust_write_is_not_reported_as_pre_trusted() {
-        use std::collections::BTreeMap;
-        use std::fs;
-
-        use nmd_base::id::WorkspaceId;
-        use nmd_protocol::provider::ProviderType;
-        use nmd_protocol::trust::{
-            RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
-        };
-        use nmd_protocol::workspace::WorkspaceType;
-        use nmd_storage::records::WorkspaceConfig;
-        use tempfile::TempDir;
-
-        use super::{
-            WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
-            prepare_workspace_pre_trust, with_path_lock,
-        };
-
         let temp = TempDir::new().expect("temp dir");
         let fake_home = temp.path().join("home");
         let project = temp.path().join("project");
-        fs::create_dir_all(fake_home.join(".gemini/antigravity-cli")).expect("create agy dir");
+        fs::create_dir_all(&fake_home).expect("create home");
         fs::create_dir_all(&project).expect("create project");
 
-        // Write invalid JSON so grant_antigravity_workspace_trust returns TrustWriteOutcome::Skipped.
-        fs::write(
-            fake_home.join(".gemini/antigravity-cli/settings.json"),
-            "{not valid json",
-        )
-        .expect("write corrupt settings");
+        let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
+            MockHarness::new(ProviderType::Antigravity).with_workspace(Arc::new(SkippingWorkspace)),
+        )]);
 
         let ws = WorkspaceConfig {
             id: WorkspaceId::from("ws-skip-test"),
@@ -1324,10 +895,17 @@ mod path_normalization_tests {
 
         let env_opts = WorkspaceTrustEnvOptions {
             env: BTreeMap::new(),
-            agent_home: Some(fake_home.clone()),
+            agent_home: Some(fake_home),
         };
-        let prep =
-            prepare_workspace_pre_trust(&ws, ProviderType::Antigravity, true, None, &env_opts);
+
+        let prep = prepare_workspace_pre_trust(
+            &harnesses,
+            &ws,
+            ProviderType::Antigravity,
+            true,
+            None,
+            &env_opts,
+        );
 
         match prep {
             WorkspaceTrustPrepareResult::Trusted {
@@ -1345,6 +923,7 @@ mod path_normalization_tests {
         }
 
         let approve = approve_workspace_scripts_and_pre_trust(
+            &harnesses,
             &ws,
             Some(ProviderType::Antigravity),
             true,
@@ -1360,113 +939,5 @@ mod path_normalization_tests {
         assert!(approve.approved);
         assert!(approve.pre_trusted_dirs.is_empty());
         assert_eq!(approve.skipped_dirs.len(), 1);
-
-        // Verify with_path_lock runs cleanly and normalizes path case.
-        let mixed_a = temp.path().join("LockFile.JSON");
-        let mixed_b = temp.path().join("lockfile.json");
-        let val = with_path_lock(&mixed_a, || {
-            with_path_lock(&temp.path().join("other"), || 42)
-        });
-        assert_eq!(val, 42);
-        let val_b = with_path_lock(&mixed_b, || 7);
-        assert_eq!(val_b, 7);
-    }
-
-    #[test]
-    fn codex_toml_trust_upsert_preserves_bom_crlf_comments_and_parses_headers() {
-        use super::parse_codex_project_header_path;
-
-        let raw = "\u{feff}# Keep top comment\r\n\r\nnotes = \"\"\"\r\n[projects.\"/fake\"]\r\n\"\"\"\r\n\r\n[projects.\"/existing\"]\r\ntrust_level = \"untrusted\"\r\n";
-
-        let updated = upsert_codex_project_trust_content(raw, "/existing");
-        assert!(updated.starts_with('\u{feff}'));
-        assert!(updated.contains("# Keep top comment\r\n"));
-        assert!(updated.contains("[projects.\"/fake\"]\r\n"));
-        assert!(updated.contains("trust_level = \"trusted\"\r\n"));
-        assert_eq!(
-            upsert_codex_project_trust_content(&updated, "/existing"),
-            updated
-        );
-
-        assert_eq!(
-            parse_codex_project_header_path("[projects.\"/work/app\"] # comment"),
-            Some("/work/app".to_string())
-        );
-        assert_eq!(
-            parse_codex_project_header_path("[projects.'C:\\work\\app']"),
-            Some(r"C:\work\app".to_string())
-        );
-        assert_eq!(
-            parse_codex_project_header_path("[[projects.\"arr\"]]"),
-            None
-        );
-    }
-
-    #[test]
-    fn antigravity_workspace_trust_honors_ag_home_and_antigravity_home() {
-        use std::collections::BTreeMap;
-        use std::fs;
-
-        use tempfile::TempDir;
-
-        use super::{
-            AgentTrustPreset, TrustWriteOutcome, WorkspaceTrustEnvOptions,
-            grant_workspace_trust_for_preset,
-        };
-
-        let temp = TempDir::new().expect("temp dir");
-        let fake_home = temp.path().join("home");
-        let ag_home = temp.path().join("custom-ag-home");
-        let agy_home = temp.path().join("custom-antigravity-home");
-        let project = temp.path().join("project");
-        fs::create_dir_all(&fake_home).expect("home");
-        fs::create_dir_all(&project).expect("project");
-
-        let mut env = BTreeMap::new();
-        env.insert(
-            "AG_HOME".to_string(),
-            ag_home.to_string_lossy().into_owned(),
-        );
-
-        let options = WorkspaceTrustEnvOptions {
-            agent_home: Some(fake_home.clone()),
-            env,
-        };
-
-        let outcome = grant_workspace_trust_for_preset(
-            AgentTrustPreset::Antigravity,
-            &[project.to_string_lossy().into_owned()],
-            &options,
-        );
-
-        assert_eq!(outcome, TrustWriteOutcome::Granted);
-        assert!(ag_home.join("settings.json").is_file());
-        assert!(
-            !fake_home
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("settings.json")
-                .exists()
-        );
-
-        let mut agy_env = BTreeMap::new();
-        agy_env.insert(
-            "ANTIGRAVITY_HOME".to_string(),
-            agy_home.to_string_lossy().into_owned(),
-        );
-
-        let agy_options = WorkspaceTrustEnvOptions {
-            agent_home: Some(fake_home),
-            env: agy_env,
-        };
-
-        let agy_outcome = grant_workspace_trust_for_preset(
-            AgentTrustPreset::Antigravity,
-            &[project.to_string_lossy().into_owned()],
-            &agy_options,
-        );
-
-        assert_eq!(agy_outcome, TrustWriteOutcome::Granted);
-        assert!(agy_home.join("settings.json").is_file());
     }
 }

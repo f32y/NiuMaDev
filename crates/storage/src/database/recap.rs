@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_protocol::brand_catalog::resolve_brand;
 use nmd_protocol::chat::{ToolCallType, TranscriptItem, effective_chat_title};
 use nmd_protocol::chat_recap::{
     CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT, ChatRecapQuery, ChatRecapSnapshot, RecapBackfillStatus,
@@ -147,14 +148,10 @@ impl<'a> RecapScope<'a> {
     }
 }
 
-fn default_provider_type_label(provider_type: ProviderType) -> &'static str {
-    match provider_type {
-        ProviderType::Antigravity => "Antigravity",
-        ProviderType::Claude => "Claude Code",
-        ProviderType::Codex => "Codex",
-        ProviderType::Dsh => "DeepSeek Harness",
-        ProviderType::Acp => "ACP",
-    }
+fn default_provider_type_label(provider_type: ProviderType) -> String {
+    resolve_brand(provider_type.as_str())
+        .map(|brand| brand.display_name.to_string())
+        .unwrap_or_else(|| provider_type.as_str().to_ascii_uppercase())
 }
 
 fn fallback_workspace_name(name: &str, root_path: &str, cwd: &str) -> String {
@@ -189,24 +186,20 @@ fn read_workspace_display(c: &mut RowCursor<'_, '_>) -> SqliteResult<(String, St
 }
 
 fn read_harness_identity(c: &mut RowCursor<'_, '_>) -> SqliteResult<HarnessIdentity> {
-    let provider_type = ProviderType::parse(&c.text()?).unwrap_or(ProviderType::Acp);
+    let provider_type = ProviderType::parse_or_fallback(&c.text()?);
     let (prov_id, prov_kind, prov_name, prov_icon) =
         (c.opt_text()?, c.opt_text()?, c.opt_text()?, c.opt_text()?);
 
     if let Some(pid) = prov_id {
         let ptype = prov_kind
             .as_deref()
-            .and_then(ProviderType::parse)
-            .unwrap_or(ProviderType::Acp);
+            .map_or_else(ProviderType::fallback, ProviderType::parse_or_fallback);
 
         let name = prov_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map_or_else(
-                || default_provider_type_label(ptype).to_string(),
-                ToString::to_string,
-            );
+            .map_or_else(|| default_provider_type_label(ptype), ToString::to_string);
 
         let icon_key = prov_icon
             .as_deref()
@@ -226,7 +219,7 @@ fn read_harness_identity(c: &mut RowCursor<'_, '_>) -> SqliteResult<HarnessIdent
             provider_type,
             provider_id: None,
             filter_key: format!("kind:{}", provider_type.as_str()),
-            name: default_provider_type_label(provider_type).to_string(),
+            name: default_provider_type_label(provider_type),
             icon_key: provider_type.as_str().to_string(),
         })
     }

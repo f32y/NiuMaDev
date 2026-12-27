@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nmd_agent_backends::codex::{CodexClient, CodexPoolKey, CodexProcessPool, CodexSharedServer};
+use nmd_agent_backends::{HarnessTestOverrides, builtin_registry_with_overrides};
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::ProviderId;
 use nmd_chat::agent_client::{
     AgentClient, OpenSessionRequest, PromptStopReason, PromptSubmission, SharedAgentClient,
 };
-use nmd_chat::codex::{CodexClient, CodexPoolKey, CodexProcessPool, CodexSharedServer};
+use nmd_chat::harness::HarnessRegistryInit;
 use nmd_chat::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
-use nmd_chat::runtime::DefaultAgentClientFactory;
 use nmd_chat::stdio_transport::{StdioTransportConfig, WriteCancelOutcome};
 use nmd_protocol::chat::{ToolDiffChangeType, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
@@ -83,6 +84,7 @@ fn text_submission(text: impl Into<String>) -> PromptSubmission {
         images: Vec::new(),
         references: Vec::new(),
         title_prompt: None,
+        async_question_replies: None,
     }
 }
 
@@ -131,17 +133,23 @@ async fn setup_codex_harness(
     });
     let pool =
         CodexProcessPool::with_options(connector, idle_shutdown, StdioTransportConfig::default());
-    let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
-        &pool,
-    )));
+
+    let harnesses = builtin_registry_with_overrides(
+        HarnessRegistryInit::default(),
+        HarnessTestOverrides {
+            codex_pool: Some(Arc::clone(&pool)),
+            ..HarnessTestOverrides::default()
+        },
+    );
+
     let provider = make_codex_provider("codex", home_path, true, Vec::new());
 
-    BackendTestHarness::start(
+    BackendTestHarness::start_with_registry(
         "ws-codex",
         "Codex Workspace",
         Some("codex"),
         provider,
-        factory,
+        harnesses,
         5,
         CodexBackend {
             fake,

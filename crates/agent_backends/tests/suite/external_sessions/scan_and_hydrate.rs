@@ -3,7 +3,13 @@ use std::{fs, slice};
 
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::ExternalChatId;
+use nmd_chat::external_sessions::{
+    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, dismiss_chat_external_sync,
+    import_external_chat, inspect_chat_external_sync, preview_external_chat_file,
+    scan_external_chats_on_disk,
+};
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, TranscriptItem};
+use nmd_protocol::provider::HarnessType;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSource, ExternalChatSyncState};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -11,9 +17,9 @@ use nmd_storage::records::ChatDeleteOptions;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::super::*;
 use super::{
-    antigravity_provider, claude_provider, codex_provider, sample_workspace, tiny_png_base64,
+    antigravity_provider, claude_provider, codex_provider, sample_workspace, test_harnesses,
+    tiny_png_base64,
 };
 
 #[tokio::test]
@@ -252,6 +258,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
     )
     .unwrap();
 
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().expect("db");
     let blobs = Arc::new(BlobStore::open(tmp.path().join("blobs")).expect("blobs"));
     let workspace = sample_workspace(&ws_dir);
@@ -276,13 +283,13 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
     .await
     .unwrap();
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(vec![claude_dir.clone()]),
-        codex_dirs: Some(vec![codex_dir.clone()]),
-        antigravity_dirs: Some(vec![ag_dir.clone()]),
-    };
+    let overrides = ExternalScanRootsOverride::new()
+        .with_roots(HarnessType::Claude, vec![claude_dir.clone()])
+        .with_roots(HarnessType::Codex, vec![codex_dir.clone()])
+        .with_roots(HarnessType::Antigravity, vec![ag_dir.clone()]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         &providers,
@@ -315,6 +322,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
 
     // Preview Claude file.
     let preview = preview_external_chat_file(
+        &harnesses,
         ExternalChatSource::Claude,
         &claude_cand.external_chat_id,
         &claude_file,
@@ -326,6 +334,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
 
     // Import Claude session lazily into SQLite history (Closed) and verify hydrated items.
     let (record, outcome) = import_external_chat(
+        harnesses.clone(),
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -334,6 +343,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
     )
     .await
     .expect("import claude");
+
     assert!(!outcome.already_existed);
     assert_eq!(record.lifecycle, ChatLifecycle::Closed);
     assert_eq!(outcome.imported_item_count, 4);
@@ -364,6 +374,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
 
     // Import Antigravity and verify Thought + ToolCall reconstruction.
     let (ag_rec, _) = import_external_chat(
+        harnesses.clone(),
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -439,6 +450,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
     .unwrap();
 
     let rescanned = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         &providers,
@@ -457,6 +469,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
 
     // Re-importing clears the tombstone cleanly without opening the session.
     let (reimported_rec, reimported) = import_external_chat(
+        harnesses,
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -589,17 +602,16 @@ async fn large_file_head_tail_summary_parallel_scan_and_early_preview_work() {
         .unwrap();
     }
 
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().unwrap();
     let workspace = sample_workspace(&ws_dir);
     let provider = claude_provider("p-claude", &claude_dir);
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(vec![claude_dir.clone()]),
-        codex_dirs: Some(Vec::new()),
-        antigravity_dirs: Some(Vec::new()),
-    };
+    let overrides =
+        ExternalScanRootsOverride::new().with_roots(HarnessType::Claude, vec![claude_dir.clone()]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         slice::from_ref(&provider),
@@ -627,6 +639,7 @@ async fn large_file_head_tail_summary_parallel_scan_and_early_preview_work() {
 
     // Preview early-exits cleanly after max_messages = 2 while still picking up tail title.
     let preview = preview_external_chat_file(
+        &harnesses,
         ExternalChatSource::Claude,
         &ExternalChatId::from("big-session"),
         &big_file,

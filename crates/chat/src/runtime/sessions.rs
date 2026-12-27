@@ -10,7 +10,6 @@ use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::InitialTranscriptWindow;
 use nmd_protocol::bot::BotSessionMode;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots};
-use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
@@ -38,7 +37,6 @@ use crate::external_sessions::{inspect_chat_external_sync, resolve_resume_cwd};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
 use crate::mcp::{BotMcpContext, BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
-use crate::provider_ops::provider_has_custom_endpoint;
 use crate::time::now_ms;
 
 pub(super) struct SpawnedChatClient {
@@ -151,18 +149,24 @@ impl ChatRuntime {
             bot_context,
         };
 
-        // DSH mounts MCP servers once when launching its shared web server, so concurrent chats
-        // sharing the same workspace reuse one scoped token to keep process pooling intact.
-        let endpoint = if provider.ty() == ProviderType::Dsh {
+        // Harnesses backed by a shared pooled server reuse a scoped MCP grant across chats
+        // sharing the same workspace roots and bot context so process pooling stays intact.
+        let shared_scope_prefix = self
+            .harnesses
+            .get(provider.ty())
+            .filter(|harness| harness.capabilities().uses_shared_mcp_grant)
+            .and_then(|harness| harness.runtime().shared_mcp_grant_scope(&provider.id));
+
+        let endpoint = if let Some(prefix) = shared_scope_prefix {
             let roots_key = workspace_roots_raw.join("\0");
 
             let scope_key = match &grant.bot_context {
                 Some(ctx) => format!(
-                    "dsh:{roots_key}:file_read={allow_html_file_read}:bot={}:mode={}",
+                    "{prefix}:{roots_key}:file_read={allow_html_file_read}:bot={}:mode={}",
                     ctx.bot_id.as_str(),
                     ctx.mode.as_str()
                 ),
-                None => format!("dsh:{roots_key}:file_read={allow_html_file_read}"),
+                None => format!("{prefix}:{roots_key}:file_read={allow_html_file_read}"),
             };
 
             mcp_server.issue_shared_grant(&scope_key, grant)?
@@ -226,11 +230,16 @@ impl ChatRuntime {
             Arc::new(self.quota_service.clone()),
         ));
 
-        if provider.ty() == ProviderType::Dsh && provider_has_custom_endpoint(provider) {
+        if self
+            .harnesses
+            .get(provider.ty())
+            .is_some_and(|harness| harness.capabilities().supports_custom_endpoint_reload)
+            && self.provider_has_custom_endpoint(provider)
+        {
             req.discovered_models = self.load_provider_discovered_models(&provider.id).await;
         }
 
-        let (client, events_rx) = match self.client_factory.spawn_client(req).await {
+        let (client, events_rx) = match self.spawn_client(req).await {
             Ok(pair) => pair,
             Err(error) => {
                 self.revoke_mcp_chat(chat_id);
@@ -294,6 +303,7 @@ impl ChatRuntime {
             publisher_config: self.publisher_config(),
             db: self.db.clone(),
             blobs: Arc::clone(&self.blobs),
+            harnesses: Arc::clone(&self.harnesses),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
             mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
             auto_allow_mcp_in_auto_mode,
@@ -391,7 +401,7 @@ impl ChatRuntime {
             capabilities,
             Some(client),
             Some(events_rx),
-            provider_auto_allow_mcp_in_auto_mode(provider),
+            provider_auto_allow_mcp_in_auto_mode(&self.harnesses, provider),
         );
         let active = ActiveChat::open(init).await;
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
@@ -752,6 +762,7 @@ impl ChatRuntime {
                     external_sync_monitoring: Some(monitoring_enabled),
                     allow_local_watermark_sync: Some(allow_watermark_sync),
                     auto_allow_mcp_in_auto_mode: Some(provider_auto_allow_mcp_in_auto_mode(
+                        &self.harnesses,
                         &request.provider,
                     )),
                     config_options: session_start.config_options,
@@ -815,7 +826,7 @@ impl ChatRuntime {
             ClientCapabilities::default(),
             None,
             None,
-            provider_auto_allow_mcp_in_auto_mode(provider),
+            provider_auto_allow_mcp_in_auto_mode(&self.harnesses, provider),
         ));
 
         self.register_dormant_if_absent(&chat_id, dormant, false)
@@ -831,6 +842,7 @@ impl ChatRuntime {
         }
 
         let chat_id_read = chat_id.clone();
+        let harnesses_read = Arc::clone(&self.harnesses);
 
         let (record, persisted_window, auto_allow_mcp_in_auto_mode) = self
             .db
@@ -854,7 +866,9 @@ impl ChatRuntime {
                     .get_provider(&resolved_provider_id)
                     .ok()
                     .flatten()
-                    .is_some_and(|provider| provider_auto_allow_mcp_in_auto_mode(&provider));
+                    .is_some_and(|provider| {
+                        provider_auto_allow_mcp_in_auto_mode(&harnesses_read, &provider)
+                    });
 
                 Ok(Some((
                     record,
@@ -1064,9 +1078,7 @@ impl ChatRuntime {
         };
 
         if !has_other_live_provider_chat {
-            self.client_factory
-                .invalidate_provider_pools(Some(&provider_id))
-                .await;
+            self.invalidate_pools_only(Some(&provider_id)).await;
         }
 
         match self.resume_chat_locked(request).await {

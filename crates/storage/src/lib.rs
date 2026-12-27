@@ -9,7 +9,6 @@ pub use crate::records::TranscriptStorageTarget;
 
 pub mod blob_store;
 pub mod error;
-pub mod external_db;
 pub mod html_render_store;
 pub mod mcp;
 pub mod preferences;

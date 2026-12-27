@@ -702,6 +702,7 @@ mod tests {
             images: Vec::new(),
             references: Vec::new(),
             title_prompt: None,
+            async_question_replies: None,
         };
         let inline_inputs = map_prompt_to_codex_inputs(&inline_submission, &skills);
 
@@ -720,12 +721,49 @@ mod tests {
             images: Vec::new(),
             references: Vec::new(),
             title_prompt: None,
+            async_question_replies: None,
         };
         let slash_inputs = map_prompt_to_codex_inputs(&slash_submission, &skills);
         assert_eq!(slash_inputs.len(), 2);
         assert_eq!(slash_inputs[0]["text"], "  $review-pr focus on auth");
         assert_eq!(slash_inputs[1]["type"], "skill");
         assert_eq!(slash_inputs[1]["name"], "review-pr");
+
+        use nmd_chat_core::parse_async_question_reply_message;
+        use nmd_protocol::chat::AsyncQuestionAnswer;
+
+        let reply_answers = vec![AsyncQuestionAnswer {
+            source_message_id: "msg-codex-1".to_string(),
+            question_index: 0,
+            question: "Deploy target?".to_string(),
+            answer: "Staging".to_string(),
+        }];
+
+        let reply_submission = PromptSubmission {
+            text: "Deploy target?\nStaging".to_string(),
+            images: Vec::new(),
+            references: Vec::new(),
+            title_prompt: None,
+            async_question_replies: Some(reply_answers.clone()),
+        };
+        let reply_inputs = map_prompt_to_codex_inputs(&reply_submission, &skills);
+        assert_eq!(reply_inputs.len(), 1);
+
+        let encoded_text = reply_inputs[0]["text"].as_str().expect("encoded text");
+        let parsed = parse_async_question_reply_message(encoded_text).expect("codex markup");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].answer, "Staging");
+
+        let prefixed_submission = PromptSubmission {
+            text: "Handoff summary\n\nDeploy target?\nStaging".to_string(),
+            images: Vec::new(),
+            references: Vec::new(),
+            title_prompt: None,
+            async_question_replies: Some(reply_answers),
+        };
+        let prefixed_inputs = map_prompt_to_codex_inputs(&prefixed_submission, &skills);
+        let prefixed_text = prefixed_inputs[0]["text"].as_str().expect("prefixed text");
+        assert!(prefixed_text.starts_with("Handoff summary\n\n<send_user_message_question_reply>"));
     }
 
     #[test]

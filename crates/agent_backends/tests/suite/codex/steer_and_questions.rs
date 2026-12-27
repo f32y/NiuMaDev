@@ -91,7 +91,18 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     let steers = fake.turn_steer_params.lock().clone();
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
-    assert_steer_before_completion(&chat, steers[0]["input"][0]["text"].as_str().unwrap()).await;
+    let parsed_steer =
+        parse_async_question_reply_message(steers[0]["input"][0]["text"].as_str().unwrap())
+            .expect("codex steer markup");
+    assert_eq!(parsed_steer.len(), 2);
+    assert_eq!(parsed_steer[0].answer, "Staging");
+    assert_eq!(parsed_steer[1].answer, "Friday");
+
+    assert_steer_before_completion(
+        &chat,
+        "Which environment should I deploy to?\nStaging\n\nWhat deadline should I target?\nFriday",
+    )
+    .await;
 
     assert!(
         snapshot(&chat)
@@ -212,7 +223,17 @@ async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
 
     let inputs = fake.turn_inputs.lock().clone();
     assert_eq!(inputs.len(), 2);
-    assert_eq!(inputs[1][0]["text"], item.text);
+    assert!(!item.text.contains("<send_user_message_question_reply>"));
+
+    let parsed_queued = parse_async_question_reply_message(
+        inputs[1][0]["text"]
+            .as_str()
+            .expect("codex queued turn text"),
+    )
+    .expect("codex queued turn markup");
+    assert_eq!(parsed_queued.len(), 2);
+    assert_eq!(parsed_queued[0].answer, "Staging");
+    assert_eq!(parsed_queued[1].answer, "Friday");
 
     // Rewinding past the queued answer turn restores the ability to reopen and re-answer.
     harness
@@ -489,6 +510,35 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         parse_async_question_reply_message(last_turn_text).expect("turn/start reply block");
     assert_eq!(late_parsed.len(), 1);
     assert_eq!(late_parsed[0].answer, "Yes");
+
+    // Persisted transcript items stay markup-free while holding structured answers.
+    let final_snap = snapshot(&chat).await;
+
+    let last_user = final_snap
+        .items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            TranscriptItem::UserMessage(user) => Some(user),
+            _ => None,
+        })
+        .expect("persisted user reply");
+
+    assert!(
+        !last_user
+            .text
+            .contains("<send_user_message_question_reply>"),
+        "persisted UserMessageItem.text must stay plain text without Codex markup"
+    );
+    assert_eq!(
+        last_user
+            .async_question_replies
+            .as_ref()
+            .and_then(|list| list.first())
+            .map(|a| a.answer.as_str()),
+        Some("Yes")
+    );
+
     harness.shutdown().await;
 }
 

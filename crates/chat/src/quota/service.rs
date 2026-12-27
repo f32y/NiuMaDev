@@ -1,23 +1,25 @@
 //! Single-owner Tokio actor managing subscription quota probing, caching, backoff, and live merges.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::future::{Future, pending};
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_agent_core::agent_client::{
-    BoxFuture, ClaudeUsageProbeData, LiveRateLimitEvent, ProviderTelemetrySink,
+    BoxFuture, LiveRateLimitEvent, ProviderTelemetrySink, SharedAgentClient,
 };
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::harness::NormalizedQuotaUpdate;
+use nmd_agent_core::harness::{
+    HarnessRegistry, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeEnv, QuotaProbeOutcome,
+};
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
-use nmd_agent_core::provider_env::{provider_has_custom_endpoint, resolve_provider_command};
+use nmd_agent_core::provider_env::{
+    provider_has_custom_endpoint, provider_has_custom_endpoint_with_ops,
+};
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::id::ProviderId;
-use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
@@ -25,18 +27,9 @@ use nmd_protocol::quota::{
     merge_quota_windows,
 };
 use nmd_storage::provider::ProviderConfig;
-use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
-use super::antigravity::{ANTIGRAVITY_QUOTA_PROBE_TIMEOUT, probe_antigravity_quota};
-use super::claude::{
-    ClaudeScopedLimitNames, extract_claude_account_meta, normalize_claude_rate_limit_event,
-    normalize_claude_usage_response, probe_claude_usage_standalone,
-};
-use super::codex::{
-    extract_codex_account_meta, normalize_codex_rate_limit_update, normalize_codex_rate_limits,
-};
 use crate::probe_actor::{
     BackoffTracker, ProbeSlot, ProbeTokenGen, WatchActorHandle, WatchActorRunner,
     publish_if_changed, resolve_ok_replies, watch_actor_channel, within_ttl,
@@ -45,6 +38,18 @@ use crate::probe_actor::{
 pub const QUOTA_AUTO_REFRESH_TTL_MS: u64 = 5 * 60_000;
 pub const QUOTA_LIVE_COALESCE_MS: u64 = 10_000;
 pub const QUOTA_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Returns whether a provider should be tracked and displayed under subscription quotas
+/// using the active [`HarnessRegistry`].
+pub fn is_subscription_quota_provider_in_registry(
+    harnesses: &HarnessRegistry,
+    provider: &ProviderConfig,
+) -> bool {
+    harnesses.get(provider.ty()).is_some_and(|harness| {
+        harness.quota().is_some()
+            && !provider_has_custom_endpoint_with_ops(provider, harness.config_ops())
+    })
+}
 
 /// Returns whether a provider should be tracked and displayed under subscription quotas.
 ///
@@ -63,48 +68,19 @@ fn is_disabled_snapshot(snapshot: Option<&ProviderQuotaSnapshot>) -> bool {
 
 const ERROR_BACKOFF_STEPS_MS: &[u64] = &[30_000, 60_000, 120_000, 300_000, 600_000, 900_000];
 
-/// Environment and cwd inputs resolved for a single provider probe.
-pub struct ResolvedQuotaProbeEnv {
-    pub env: BTreeMap<String, String>,
-    pub env_overrides: BTreeMap<String, String>,
-    pub unset_env: Vec<String>,
-    pub cwd: PathBuf,
-    pub debug_log_path: Option<PathBuf>,
-}
-
-/// Result produced by a provider-specific quota probe task.
-pub struct QuotaProbeOutcome {
-    pub snapshot: ProviderQuotaSnapshot,
-    pub claude_scoped_names: Option<ClaudeScopedLimitNames>,
-}
-
-/// Raw response and account pair returned by a Codex rate-limits RPC probe.
-pub type CodexRateLimitsPair = (Option<Value>, Option<Value>);
-
 /// Host backend hooks invoked by the quota actor to list providers and execute probes.
 pub trait QuotaProbeBackend: Send + Sync + 'static {
+    fn harnesses(&self) -> &Arc<HarnessRegistry>;
+
     fn list_providers(&self) -> BoxFuture<'_, Result<Vec<ProviderConfig>, ChatError>>;
 
     fn resolve_probe_env(
         &self,
         provider: ProviderConfig,
-    ) -> BoxFuture<'_, Result<ResolvedQuotaProbeEnv, ChatError>>;
+    ) -> BoxFuture<'_, Result<QuotaProbeEnv, ChatError>>;
 
-    fn read_active_claude_usage(
-        &self,
-        _provider_id: ProviderId,
-        _timeout_duration: Duration,
-    ) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn probe_codex_rate_limits(
-        &self,
-        _provider: ProviderConfig,
-        _env: ResolvedQuotaProbeEnv,
-        _timeout_duration: Duration,
-    ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
-        Box::pin(async move { Ok((None, None)) })
+    fn active_client_for_provider(&self, _provider_id: &ProviderId) -> Option<SharedAgentClient> {
+        None
     }
 
     fn probe_provider(
@@ -114,131 +90,39 @@ pub trait QuotaProbeBackend: Send + Sync + 'static {
         timeout_duration: Duration,
     ) -> BoxFuture<'_, Result<QuotaProbeOutcome, ChatError>> {
         Box::pin(async move {
-            let resolved = self.resolve_probe_env(provider.clone()).await?;
+            let Some(quota) = self
+                .harnesses()
+                .get(provider.ty())
+                .and_then(|harness| harness.quota())
+            else {
+                let ty = provider.ty();
 
-            match provider.ty() {
-                ProviderType::Antigravity => {
-                    let effective_timeout = timeout_duration.max(ANTIGRAVITY_QUOTA_PROBE_TIMEOUT);
-
-                    let snapshot = probe_antigravity_quota(
-                        &provider,
-                        resolved.env,
-                        resolved.unset_env,
-                        resolved.cwd,
-                        checked_at_ms,
-                        effective_timeout,
-                    )
-                    .await?;
-
-                    Ok(QuotaProbeOutcome {
-                        snapshot,
-                        claude_scoped_names: None,
-                    })
-                }
-                ProviderType::Claude => {
-                    if let Ok(Some(live)) = self
-                        .read_active_claude_usage(provider.id.clone(), timeout_duration)
-                        .await
-                    {
-                        let (snapshot, scoped) = normalize_claude_usage_response(
-                            provider.id,
-                            live.response.as_ref(),
-                            live.account.as_ref(),
-                            checked_at_ms,
-                            ProviderQuotaSource::Sdk,
-                        );
-
-                        return Ok(QuotaProbeOutcome {
-                            snapshot,
-                            claude_scoped_names: Some(scoped),
-                        });
-                    }
-
-                    let standalone = probe_claude_usage_standalone(
-                        &provider,
-                        resolved.env,
-                        resolved.unset_env,
-                        resolved.cwd,
-                        timeout_duration,
-                    )
-                    .await?;
-
-                    let Some(data) = standalone else {
-                        return Ok(QuotaProbeOutcome {
-                            snapshot: ProviderQuotaSnapshot::unavailable(
-                                provider.id,
-                                ProviderType::Claude,
-                                None,
-                                None,
-                                None,
-                                checked_at_ms,
-                                ProviderQuotaUnavailableReason::NotInstalled,
-                            ),
-                            claude_scoped_names: None,
-                        });
-                    };
-
-                    let (snapshot, scoped) = normalize_claude_usage_response(
-                        provider.id,
-                        data.response.as_ref(),
-                        data.account.as_ref(),
-                        checked_at_ms,
-                        ProviderQuotaSource::Sdk,
-                    );
-
-                    Ok(QuotaProbeOutcome {
-                        snapshot,
-                        claude_scoped_names: Some(scoped),
-                    })
-                }
-                ProviderType::Codex => {
-                    let (binary_path, _) = resolve_provider_command(&provider.options);
-
-                    if LoginShellEnv::resolve_executable(&binary_path, &resolved.env).is_none() {
-                        return Ok(QuotaProbeOutcome {
-                            snapshot: ProviderQuotaSnapshot::unavailable(
-                                provider.id,
-                                ProviderType::Codex,
-                                None,
-                                None,
-                                None,
-                                checked_at_ms,
-                                ProviderQuotaUnavailableReason::NotInstalled,
-                            ),
-                            claude_scoped_names: None,
-                        });
-                    }
-
-                    let (response, account) = self
-                        .probe_codex_rate_limits(provider.clone(), resolved, timeout_duration)
-                        .await?;
-
-                    let snapshot = normalize_codex_rate_limits(
-                        provider.id,
-                        response.as_ref(),
-                        account.as_ref(),
-                        checked_at_ms,
-                        ProviderQuotaSource::Rpc,
-                    );
-
-                    Ok(QuotaProbeOutcome {
-                        snapshot,
-                        claude_scoped_names: None,
-                    })
-                }
-                other => Ok(QuotaProbeOutcome {
+                return Ok(QuotaProbeOutcome {
                     snapshot: ProviderQuotaSnapshot::unavailable(
                         provider.id,
-                        other,
+                        ty,
                         None,
                         None,
                         None,
                         checked_at_ms,
                         ProviderQuotaUnavailableReason::Unsupported,
                     ),
-                    claude_scoped_names: None,
-                }),
-            }
+                });
+            };
+
+            let resolved = self.resolve_probe_env(provider.clone()).await?;
+            let active_client = self.active_client_for_provider(&provider.id);
+            let effective_timeout = timeout_duration.max(quota.min_probe_timeout());
+
+            quota
+                .probe(QuotaProbeContext {
+                    provider: &provider,
+                    env: &resolved,
+                    active_client,
+                    checked_at_ms,
+                    timeout: effective_timeout,
+                })
+                .await
         })
     }
 }
@@ -272,10 +156,6 @@ enum QuotaActorMsg {
         token: u64,
         result: Result<QuotaProbeOutcome, ChatError>,
         checked_at_ms: u64,
-    },
-    LiveRateLimit {
-        provider_id: ProviderId,
-        event: LiveRateLimitEvent,
     },
     LiveQuota {
         provider_id: ProviderId,
@@ -340,12 +220,6 @@ impl ProviderQuotaService {
             .await
     }
 
-    /// Fire-and-forget live rate-limit ingestion from an active Claude or Codex chat.
-    pub fn ingest_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
-        self.actor
-            .send(QuotaActorMsg::LiveRateLimit { provider_id, event });
-    }
-
     /// Fire-and-forget normalized live quota ingestion from any harness client.
     pub fn ingest_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
         self.actor.send(QuotaActorMsg::LiveQuota {
@@ -372,9 +246,7 @@ impl ProviderQuotaService {
 }
 
 impl ProviderTelemetrySink for ProviderQuotaService {
-    fn record_live_rate_limit(&self, provider_id: ProviderId, event: LiveRateLimitEvent) {
-        self.ingest_live_rate_limit(provider_id, event);
-    }
+    fn record_live_rate_limit(&self, _provider_id: ProviderId, _event: LiveRateLimitEvent) {}
 
     fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
         self.ingest_live_quota(provider_id, update);
@@ -389,7 +261,6 @@ struct PendingRefreshRequest {
 #[derive(Default)]
 struct ProviderQuotaState {
     snapshot: Option<ProviderQuotaSnapshot>,
-    claude_scoped_names: Option<ClaudeScopedLimitNames>,
     backoff: BackoffTracker,
     active_probe: ProbeSlot,
 }
@@ -481,10 +352,6 @@ impl QuotaActor {
                 self.handle_probe_completed(provider_id, token, result, checked_at_ms);
                 true
             }
-            QuotaActorMsg::LiveRateLimit { provider_id, event } => {
-                self.handle_live_rate_limit(provider_id, event);
-                true
-            }
             QuotaActorMsg::LiveQuota {
                 provider_id,
                 update,
@@ -520,12 +387,16 @@ impl QuotaActor {
         ProviderQuotaSnapshot::idle(provider.id.clone(), provider.ty())
     }
 
+    fn is_tracked_provider(&self, provider: &ProviderConfig) -> bool {
+        is_subscription_quota_provider_in_registry(self.backend.harnesses(), provider)
+    }
+
     fn build_ordered_quotas(&self) -> Vec<ProviderQuotaSnapshot> {
         let now_ms_val = now_ms();
         let mut out = Vec::new();
 
         for provider in &self.providers {
-            if !is_subscription_quota_provider(provider) {
+            if !self.is_tracked_provider(provider) {
                 continue;
             }
 
@@ -593,7 +464,7 @@ impl QuotaActor {
                 return;
             };
 
-            if !is_subscription_quota_provider(&provider) {
+            if !self.is_tracked_provider(&provider) {
                 if state_changed {
                     self.emit_now();
                 }
@@ -608,7 +479,7 @@ impl QuotaActor {
         } else {
             self.providers
                 .iter()
-                .filter(|p| is_subscription_quota_provider(p))
+                .filter(|p| self.is_tracked_provider(p))
                 .cloned()
                 .collect()
         };
@@ -754,7 +625,7 @@ impl QuotaActor {
         let provider = self
             .providers
             .iter()
-            .find(|p| p.id == provider_id && is_subscription_quota_provider(p))
+            .find(|p| p.id == provider_id && self.is_tracked_provider(p))
             .cloned();
 
         if let Some(provider) = provider {
@@ -763,9 +634,6 @@ impl QuotaActor {
             match result {
                 Ok(outcome) => {
                     state.backoff.reset();
-                    if let Some(scoped) = outcome.claude_scoped_names {
-                        state.claude_scoped_names = Some(scoped);
-                    }
                     state.snapshot = Some(outcome.snapshot);
                 }
                 Err(error) => {
@@ -831,83 +699,12 @@ impl QuotaActor {
         }
     }
 
-    fn handle_live_rate_limit(&mut self, provider_id: ProviderId, event: LiveRateLimitEvent) {
-        let Some(provider) = self.providers.iter().find(|p| p.id == provider_id) else {
-            return;
-        };
-        if !provider.enabled || !is_subscription_quota_provider(provider) {
-            return;
-        }
-
-        let provider_type = provider.ty();
-
-        match event {
-            LiveRateLimitEvent::Claude {
-                rate_limit_info,
-                account,
-            } => {
-                if provider_type != ProviderType::Claude {
-                    return;
-                }
-
-                let scoped = self
-                    .provider_states
-                    .get(&provider_id)
-                    .and_then(|s| s.claude_scoped_names.clone())
-                    .unwrap_or_default();
-                let updates = normalize_claude_rate_limit_event(&rate_limit_info, &scoped);
-
-                if updates.is_empty() {
-                    return;
-                }
-
-                let (acct_plan, acct_email) = extract_claude_account_meta(account.as_ref());
-
-                self.commit_live_update(
-                    provider_id,
-                    ProviderType::Claude,
-                    &updates,
-                    None,
-                    acct_plan,
-                    acct_email,
-                    false,
-                );
-            }
-            LiveRateLimitEvent::Codex {
-                rate_limits,
-                account,
-            } => {
-                if provider_type != ProviderType::Codex {
-                    return;
-                }
-
-                let normalized = normalize_codex_rate_limit_update(&rate_limits);
-
-                if normalized.ignored {
-                    return;
-                }
-
-                let (acct_plan, acct_email) = extract_codex_account_meta(account.as_ref());
-
-                self.commit_live_update(
-                    provider_id,
-                    ProviderType::Codex,
-                    &normalized.windows,
-                    normalized.extra_usage,
-                    normalized.plan_type.or(acct_plan),
-                    acct_email,
-                    true,
-                );
-            }
-        }
-    }
-
     fn handle_live_quota(&mut self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
         let Some(provider) = self.providers.iter().find(|p| p.id == provider_id) else {
             return;
         };
         if !provider.enabled
-            || !is_subscription_quota_provider(provider)
+            || !self.is_tracked_provider(provider)
             || provider.ty() != update.harness_type
         {
             return;
@@ -1004,6 +801,10 @@ impl QuotaActor {
     }
 
     fn handle_invalidate_provider(&mut self, provider_id: &ProviderId) {
+        self.backend
+            .harnesses()
+            .invalidate_quota_caches(Some(provider_id));
+
         if self.provider_states.remove(provider_id).is_none() {
             return;
         }
@@ -1021,14 +822,16 @@ impl QuotaActor {
         providers: Vec<ProviderConfig>,
         emit_on_change: bool,
     ) -> bool {
+        let harnesses = Arc::clone(self.backend.harnesses());
+
         let mut list_changed = !self
             .providers
             .iter()
-            .filter(|p| is_subscription_quota_provider(p))
+            .filter(|p| is_subscription_quota_provider_in_registry(&harnesses, p))
             .map(|p| &p.id)
             .eq(providers
                 .iter()
-                .filter(|p| is_subscription_quota_provider(p))
+                .filter(|p| is_subscription_quota_provider_in_registry(&harnesses, p))
                 .map(|p| &p.id));
 
         self.providers = providers;
@@ -1037,13 +840,13 @@ impl QuotaActor {
         let now_ms_val = now_ms();
 
         for existing_id in tracked_ids {
-            let current = self
-                .providers
-                .iter()
-                .find(|p| p.id == existing_id && is_subscription_quota_provider(p));
+            let current = self.providers.iter().find(|p| {
+                p.id == existing_id && is_subscription_quota_provider_in_registry(&harnesses, p)
+            });
 
             match current {
                 None => {
+                    harnesses.invalidate_quota_caches(Some(&existing_id));
                     self.provider_states.remove(&existing_id);
                     removed_ids.push(existing_id);
                     list_changed = true;

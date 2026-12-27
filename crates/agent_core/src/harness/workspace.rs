@@ -23,6 +23,14 @@ pub struct DiscoveredExternalMcp {
     pub warnings: Vec<String>,
 }
 
+/// Outcome of a native workspace trust config file write attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustWriteOutcome {
+    Granted,
+    Unchanged,
+    Skipped,
+}
+
 /// Optional workspace integration capability covering trust grants and external MCP discovery.
 ///
 /// All `_blocking` methods perform filesystem I/O and must run on a blocking worker pool.
@@ -42,8 +50,8 @@ pub trait HarnessWorkspaceIntegration: Send + Sync {
         &self,
         _workspace_dir: &Path,
         _env: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        Ok(())
+    ) -> Result<TrustWriteOutcome, String> {
+        Ok(TrustWriteOutcome::Skipped)
     }
 
     /// Scans this harness's global and optional workspace-local MCP configuration files.

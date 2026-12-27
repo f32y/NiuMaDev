@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use nmd_base::format::{slugify_ascii_bounded, truncate_chars_ascii_ellipsis};
+use nmd_chat::harness::InstructionShimFile;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use uuid::Uuid;
 
@@ -13,7 +14,6 @@ use crate::error::{BotError, BotResult};
 pub const SOUL_FILE_NAME: &str = "SOUL.md";
 pub const MEMORY_FILE_NAME: &str = "MEMORY.md";
 pub const AGENTS_FILE_NAME: &str = "AGENTS.md";
-pub const CLAUDE_FILE_NAME: &str = "CLAUDE.md";
 pub const MEMORY_TOPICS_DIR: &str = "memory";
 pub const SKILLS_DIR: &str = "skills";
 
@@ -21,7 +21,6 @@ const MAX_SLUG_LEN: usize = 48;
 const MAX_HOME_FILE_BYTES: usize = 256 * 1024;
 const MAX_SPECIALTY_PREVIEW_CHARS: usize = 120;
 const STARTER_SOUL_MARKER: &str = "<!-- nmd-bot-starter-soul -->";
-const MANAGED_CLAUDE_MD: &str = "@AGENTS.md\n";
 
 /// Snapshot of text files loaded from a Bot's Home directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -306,11 +305,12 @@ pub fn read_home_text(path: &Path) -> BotResult<Option<String>> {
 }
 
 /// Creates a Bot's Home directory layout, seeding `SOUL.md` and `MEMORY.md` only if missing and
-/// updating managed `AGENTS.md` / `CLAUDE.md` files when changed.
+/// updating managed `AGENTS.md` plus harness-declared instruction shim files when changed.
 pub fn initialize_bot_home(
     home_dir: &Path,
     bot_name: &str,
     description: Option<&str>,
+    instruction_shims: &[InstructionShimFile],
 ) -> BotResult<BotHomeFiles> {
     fs::create_dir_all(home_dir.join(MEMORY_TOPICS_DIR))?;
     fs::create_dir_all(home_dir.join(SKILLS_DIR))?;
@@ -326,14 +326,18 @@ pub fn initialize_bot_home(
         atomic_write_text(&memory_path, &default_memory_template())?;
     }
 
-    sync_managed_home_files(home_dir, bot_name)?;
+    sync_managed_home_files(home_dir, bot_name, instruction_shims)?;
 
     read_bot_home_files(home_dir)
 }
 
-/// Ensures managed instruction files (`AGENTS.md`, `CLAUDE.md`) stay up to date without touching
-/// user- or bot-authored `SOUL.md` and `MEMORY.md`.
-pub fn sync_managed_home_files(home_dir: &Path, bot_name: &str) -> BotResult<()> {
+/// Ensures managed instruction files (`AGENTS.md` and harness-declared shims) stay up to date
+/// without touching user- or bot-authored `SOUL.md` and `MEMORY.md`.
+pub fn sync_managed_home_files(
+    home_dir: &Path,
+    bot_name: &str,
+    instruction_shims: &[InstructionShimFile],
+) -> BotResult<()> {
     fs::create_dir_all(home_dir)?;
     let agents_path = home_dir.join(AGENTS_FILE_NAME);
     let expected_agents = managed_agents_md(bot_name);
@@ -342,10 +346,12 @@ pub fn sync_managed_home_files(home_dir: &Path, bot_name: &str) -> BotResult<()>
         atomic_write_text(&agents_path, &expected_agents)?;
     }
 
-    let claude_path = home_dir.join(CLAUDE_FILE_NAME);
+    for shim in instruction_shims {
+        let shim_path = home_dir.join(shim.filename);
 
-    if read_home_text(&claude_path)?.as_deref() != Some(MANAGED_CLAUDE_MD) {
-        atomic_write_text(&claude_path, MANAGED_CLAUDE_MD)?;
+        if read_home_text(&shim_path)?.as_deref() != Some(shim.content) {
+            atomic_write_text(&shim_path, shim.content)?;
+        }
     }
 
     Ok(())

@@ -1,7 +1,9 @@
 //! CLI verification and onboarding preset scanning for ACP harnesses.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
+use futures::stream::{self, StreamExt};
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::harness::{HarnessProbe, OnboardingDetectState, OnboardingHarnessCandidate};
 use nmd_agent_core::time::now_ms;
@@ -11,8 +13,78 @@ use nmd_protocol::provider::{HarnessType, ProviderStatus, ProviderStatusSnapshot
 use nmd_storage::provider::ProviderConfig;
 
 use super::config::AcpConfigOps;
+use super::preset::AcpPresetPlugin;
 use super::presets::{ALL_ACP_PRESETS, find_acp_preset};
-use crate::shared::probe_helpers::{probe_resolved_cli_version, verify_standard_cli_provider};
+use crate::shared::probe_helpers::{
+    MAX_CONCURRENT_ONBOARDING_PROBES, probe_resolved_cli_version, verify_standard_cli_provider,
+};
+
+async fn probe_existing_acp_candidate(
+    provider: &ProviderConfig,
+    base_env: &BTreeMap<String, String>,
+    provider_envs: &BTreeMap<ProviderId, BTreeMap<String, String>>,
+) -> OnboardingHarnessCandidate {
+    let acp_preset_id = provider
+        .options
+        .preset
+        .as_deref()
+        .and_then(find_acp_preset)
+        .map(|plugin| plugin.preset_id());
+
+    let provider_env = provider_envs.get(&provider.id).unwrap_or(base_env);
+    let snap =
+        verify_standard_cli_provider(provider, &AcpConfigOps, true, true, provider_env).await;
+
+    let detect_state = if snap.installed && snap.status == ProviderStatus::Ready {
+        OnboardingDetectState::Installed
+    } else {
+        OnboardingDetectState::NotFound
+    };
+
+    OnboardingHarnessCandidate {
+        existing_provider_id: Some(provider.id.clone()),
+        acp_preset_id,
+        name: provider.name.clone(),
+        icon: provider.icon.clone(),
+        ty: provider.ty(),
+        is_builtin: provider.is_builtin,
+        detect_state,
+        resolved_path: snap.resolved_path,
+        version: snap.version,
+        currently_enabled: Some(provider.enabled),
+    }
+}
+
+async fn probe_acp_preset_candidate(
+    preset: &'static dyn AcpPresetPlugin,
+    resolved_path: PathBuf,
+    base_env: &BTreeMap<String, String>,
+) -> OnboardingHarnessCandidate {
+    let synthetic_id = ProviderId::from(preset.preset_id());
+
+    let snap = probe_resolved_cli_version(
+        &synthetic_id,
+        resolved_path,
+        Vec::new(),
+        base_env,
+        true,
+        now_ms(),
+    )
+    .await;
+
+    OnboardingHarnessCandidate {
+        existing_provider_id: None,
+        acp_preset_id: Some(preset.preset_id()),
+        name: preset.label().to_string(),
+        icon: preset.icon().to_string(),
+        ty: HarnessType::Acp,
+        is_builtin: false,
+        detect_state: OnboardingDetectState::Installed,
+        resolved_path: snap.resolved_path,
+        version: snap.version,
+        currently_enabled: None,
+    }
+}
 
 pub(crate) struct AcpProbe;
 
@@ -21,12 +93,13 @@ impl HarnessProbe for AcpProbe {
         &'a self,
         provider: &'a ProviderConfig,
         base_env: &'a BTreeMap<String, String>,
+        ignore_disabled: bool,
     ) -> BoxFuture<'a, ProviderStatusSnapshot> {
         Box::pin(verify_standard_cli_provider(
             provider,
             &AcpConfigOps,
             true,
-            false,
+            ignore_disabled,
             base_env,
         ))
     }
@@ -35,6 +108,7 @@ impl HarnessProbe for AcpProbe {
         &'a self,
         existing: &'a [ProviderConfig],
         base_env: &'a BTreeMap<String, String>,
+        provider_envs: &'a BTreeMap<ProviderId, BTreeMap<String, String>>,
     ) -> BoxFuture<'a, Vec<OnboardingHarnessCandidate>> {
         Box::pin(async move {
             let acp_existing: Vec<&ProviderConfig> = existing
@@ -59,80 +133,47 @@ impl HarnessProbe for AcpProbe {
                 }
             }
 
-            let mut candidates = Vec::with_capacity(acp_existing.len());
+            let existing_futs: Vec<BoxFuture<'_, OnboardingHarnessCandidate>> = acp_existing
+                .into_iter()
+                .map(|provider| {
+                    Box::pin(probe_existing_acp_candidate(
+                        provider,
+                        base_env,
+                        provider_envs,
+                    )) as BoxFuture<'_, OnboardingHarnessCandidate>
+                })
+                .collect();
 
-            for provider in acp_existing {
-                let acp_preset_id = provider
-                    .options
-                    .preset
-                    .as_deref()
-                    .and_then(find_acp_preset)
-                    .map(|plugin| plugin.preset_id());
+            let preset_futs: Vec<BoxFuture<'_, OnboardingHarnessCandidate>> = ALL_ACP_PRESETS
+                .iter()
+                .copied()
+                .filter_map(|preset| {
+                    let cmd = preset.default_command().trim();
 
-                let snap =
-                    verify_standard_cli_provider(provider, &AcpConfigOps, true, true, base_env)
-                        .await;
+                    if cmd.is_empty()
+                        || configured_presets.contains(&preset.preset_id().to_ascii_lowercase())
+                        || configured_commands.contains(&cmd.to_ascii_lowercase())
+                    {
+                        return None;
+                    }
 
-                let detect_state = if snap.installed && snap.status == ProviderStatus::Ready {
-                    OnboardingDetectState::Installed
-                } else {
-                    OnboardingDetectState::NotFound
-                };
+                    let resolved_path = LoginShellEnv::resolve_executable(cmd, base_env)?;
+                    Some(
+                        Box::pin(probe_acp_preset_candidate(preset, resolved_path, base_env))
+                            as BoxFuture<'_, OnboardingHarnessCandidate>,
+                    )
+                })
+                .collect();
 
-                candidates.push(OnboardingHarnessCandidate {
-                    existing_provider_id: Some(provider.id.clone()),
-                    acp_preset_id,
-                    name: provider.name.clone(),
-                    icon: provider.icon.clone(),
-                    ty: provider.ty(),
-                    is_builtin: provider.is_builtin,
-                    detect_state,
-                    resolved_path: snap.resolved_path,
-                    version: snap.version,
-                    currently_enabled: Some(provider.enabled),
-                });
-            }
+            let existing_fut = stream::iter(existing_futs)
+                .buffered(MAX_CONCURRENT_ONBOARDING_PROBES)
+                .collect::<Vec<_>>();
+            let presets_fut = stream::iter(preset_futs)
+                .buffered(MAX_CONCURRENT_ONBOARDING_PROBES)
+                .collect::<Vec<_>>();
 
-            for preset in ALL_ACP_PRESETS {
-                let cmd = preset.default_command().trim();
-
-                if cmd.is_empty() {
-                    continue;
-                }
-                if configured_presets.contains(&preset.preset_id().to_ascii_lowercase())
-                    || configured_commands.contains(&cmd.to_ascii_lowercase())
-                {
-                    continue;
-                }
-                let Some(resolved_path) = LoginShellEnv::resolve_executable(cmd, base_env) else {
-                    continue;
-                };
-
-                let synthetic_id = ProviderId::from(preset.preset_id());
-
-                let snap = probe_resolved_cli_version(
-                    &synthetic_id,
-                    resolved_path,
-                    Vec::new(),
-                    base_env,
-                    true,
-                    now_ms(),
-                )
-                .await;
-
-                candidates.push(OnboardingHarnessCandidate {
-                    existing_provider_id: None,
-                    acp_preset_id: Some(preset.preset_id()),
-                    name: preset.label().to_string(),
-                    icon: preset.icon().to_string(),
-                    ty: HarnessType::Acp,
-                    is_builtin: false,
-                    detect_state: OnboardingDetectState::Installed,
-                    resolved_path: snap.resolved_path,
-                    version: snap.version,
-                    currently_enabled: None,
-                });
-            }
+            let (mut candidates, preset_candidates) = tokio::join!(existing_fut, presets_fut);
+            candidates.extend(preset_candidates);
 
             candidates
         })

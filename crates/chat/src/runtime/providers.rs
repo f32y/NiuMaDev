@@ -1,22 +1,22 @@
 //! Provider CRUD, secret encryption, pool invalidation, status probing, model discovery, and defaults.
 
-pub use nmd_agent_core::drivers::default_builtin_providers;
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::{env, slice};
 
+use nmd_agent_core::harness::HarnessRegistry;
+use nmd_agent_core::provider_env::{
+    provider_has_custom_endpoint_with_ops, resolve_effective_provider_env_with_ops,
+};
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::ChatConfigOption;
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelDiscoveryOutcome, ModelDiscoverySource, ProviderStatusSnapshot,
-    ProviderType,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use nmd_storage::{CoalesceKey, DbWrite, StorageError};
-use tokio::runtime::Handle as TokioHandle;
 use tracing::warn;
 
 use super::{ChatRuntime, CommitMode, WriteCommit};
@@ -26,11 +26,10 @@ use crate::model_discovery::{
     EndpointModelFetchError, fetch_models_from_endpoint, resolve_endpoint_target,
 };
 use crate::provider_ops::{
-    EffectiveProviderEnv, extract_discovered_models_from_config_options, is_provider_runtime_equal,
-    provider_has_custom_endpoint, resolve_effective_provider_env, sanitize_endpoint_for_log,
+    EffectiveProviderEnv, extract_discovered_models_from_config_options, sanitize_endpoint_for_log,
     verify_provider_draft as run_verify_provider_draft, verify_provider_draft_with_base_env,
 };
-use crate::quota::{ProviderQuotaService, is_subscription_quota_provider};
+use crate::quota::{ProviderQuotaService, is_subscription_quota_provider_in_registry};
 use crate::time::now_ms;
 
 type LoadedProviderContext = (
@@ -191,6 +190,7 @@ impl ChatRuntime {
         let now = now_ms();
         let mut submitted_owned = submitted.to_vec();
         let cipher = Arc::clone(&self.cipher);
+        let harnesses_for_write = Arc::clone(&self.harnesses);
 
         let outcomes = self
             .db
@@ -213,10 +213,16 @@ impl ChatRuntime {
                 for item in &submitted_owned {
                     let previous = existing_by_id.remove(&item.id);
                     let saved = db.save_provider_with_secrets(item, &cipher, now)?;
-                    let runtime_changed = previous
-                        .as_ref()
-                        .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved.sanitized))
-                        || saved.secrets_changed;
+
+                    let runtime_changed = previous.as_ref().is_none_or(|prev| {
+                        harnesses_for_write
+                            .get(saved.sanitized.ty())
+                            .is_none_or(|harness| {
+                                !harness
+                                    .config_ops()
+                                    .is_runtime_config_equal(prev, &saved.sanitized)
+                            })
+                    }) || saved.secrets_changed;
                     results.push((previous, saved.sanitized, saved.redacted, runtime_changed));
                 }
 
@@ -245,7 +251,9 @@ impl ChatRuntime {
 
                 fallback_quota_ids.push(sanitized.id.clone());
 
-                if redacted.enabled && is_subscription_quota_provider(&redacted) {
+                if redacted.enabled
+                    && is_subscription_quota_provider_in_registry(&self.harnesses, &redacted)
+                {
                     invalidated_quota_ids.push(sanitized.id);
                 }
             }
@@ -303,7 +311,8 @@ impl ChatRuntime {
         existing_sort_order: Option<u32>,
         mode: CommitMode,
     ) -> Result<(ProviderConfig, WriteCommit<ProviderConfig>), ChatError> {
-        let template = builtin_provider_template(provider_id, existing_sort_order)?;
+        let template =
+            builtin_provider_template(&self.harnesses, provider_id, existing_sort_order)?;
         let now = now_ms();
         let pid = provider_id.clone();
         let pid_commit = provider_id.clone();
@@ -349,22 +358,8 @@ impl ChatRuntime {
     }
 
     pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
-        if TokioHandle::try_current().is_err()
-            && let Some(handle) = self.resolve_tokio_handle()
-        {
-            let factory = Arc::clone(&self.client_factory);
-            let pid = provider_id.cloned();
-
-            let _ = handle
-                .spawn(async move {
-                    factory.invalidate_provider_pools(pid.as_ref()).await;
-                })
-                .await;
-        } else {
-            self.client_factory
-                .invalidate_provider_pools(provider_id)
-                .await;
-        }
+        self.invalidate_pools_only(provider_id).await;
+        self.harnesses.invalidate_quota_caches(provider_id);
 
         if let Some(pid) = provider_id {
             self.quota_service.invalidate_provider(pid.clone());
@@ -430,7 +425,10 @@ impl ChatRuntime {
         draft: &ProviderConfig,
     ) -> Result<ProviderStatusSnapshot, ChatError> {
         let (provider_secrets, global_env) = self.read_provider_secrets(draft).await?;
-        Ok(run_verify_provider_draft(draft, &provider_secrets, &global_env, true).await)
+        Ok(
+            run_verify_provider_draft(&self.harnesses, draft, &provider_secrets, &global_env, true)
+                .await,
+        )
     }
 
     pub async fn probe_provider(
@@ -439,9 +437,17 @@ impl ChatRuntime {
     ) -> Result<ProviderStatusSnapshot, ChatError> {
         let (provider, provider_secrets, global_env, cached_models) =
             self.read_stored_provider_context(provider_id, true).await?;
-        let mut snapshot =
-            run_verify_provider_draft(&provider, &provider_secrets, &global_env, false).await;
+
+        let mut snapshot = run_verify_provider_draft(
+            &self.harnesses,
+            &provider,
+            &provider_secrets,
+            &global_env,
+            false,
+        )
+        .await;
         snapshot.discovered_models = cached_models;
+
         Ok(snapshot)
     }
 
@@ -476,10 +482,12 @@ impl ChatRuntime {
                 .unwrap_or_default();
             let base_env_clone = Arc::clone(&base_env);
             let global_env_clone = Arc::clone(&global_env);
+            let harnesses_clone = Arc::clone(&self.harnesses);
             let cached = model_caches.remove(&provider.id);
 
             handles.push(tokio::spawn(async move {
                 let mut snap = verify_provider_draft_with_base_env(
+                    &harnesses_clone,
                     &provider,
                     &provider_secrets,
                     &global_env_clone,
@@ -511,7 +519,7 @@ impl ChatRuntime {
         let (provider, secrets, global_env, _) = self
             .read_stored_provider_context(provider_id, false)
             .await?;
-        let effective_env = resolve_effective_provider_env(&provider, &secrets, &global_env);
+        let effective_env = self.resolve_effective_provider_env(&provider, &secrets, &global_env);
         self.discover_and_cache_provider_models(provider, effective_env, secrets.custom_api_key)
             .await
     }
@@ -521,7 +529,7 @@ impl ChatRuntime {
         draft: &ProviderConfig,
     ) -> Result<ModelDiscoveryOutcome, ChatError> {
         let (secrets, global_env) = self.read_provider_secrets(draft).await?;
-        let effective_env = resolve_effective_provider_env(draft, &secrets, &global_env);
+        let effective_env = self.resolve_effective_provider_env(draft, &secrets, &global_env);
 
         self.discover_and_cache_provider_models(
             draft.clone(),
@@ -540,10 +548,11 @@ impl ChatRuntime {
         let provider_id = provider.id.clone();
         let provider_kind = provider.ty();
 
-        let endpoint_target = if provider_has_custom_endpoint(&provider) {
+        let endpoint_target = if self.provider_has_custom_endpoint(&provider) {
             let shell_env = LoginShellEnv::resolve_async().await;
 
             resolve_endpoint_target(
+                &self.harnesses,
                 &provider,
                 &effective_env,
                 custom_api_key.as_deref(),
@@ -561,8 +570,11 @@ impl ChatRuntime {
                     self.persist_discovered_models(&provider_id, &models)
                         .await?;
 
-                    if provider_kind == ProviderType::Dsh {
-                        self.invalidate_provider_pools(Some(&provider_id)).await;
+                    if let Some(harness) = self.harnesses.get(provider_kind) {
+                        harness
+                            .runtime()
+                            .on_external_models_discovered(&provider_id)
+                            .await;
                     }
 
                     return Ok(ModelDiscoveryOutcome {
@@ -596,7 +608,7 @@ impl ChatRuntime {
         );
 
         let models = match (
-            self.client_factory.discover_provider_models(req).await,
+            self.discover_provider_models_via_runtime(req).await,
             &fallback_reason,
         ) {
             (Ok(models), _) => models,
@@ -657,12 +669,35 @@ impl ChatRuntime {
             .unwrap_or_default()
     }
 
+    pub(super) fn provider_has_custom_endpoint(&self, provider: &ProviderConfig) -> bool {
+        self.harnesses.get(provider.ty()).is_some_and(|harness| {
+            provider_has_custom_endpoint_with_ops(provider, harness.config_ops())
+        })
+    }
+
+    pub(super) fn resolve_effective_provider_env(
+        &self,
+        provider: &ProviderConfig,
+        secrets: &ResolvedProviderSecrets,
+        global_env: &[ResolvedEnvVar],
+    ) -> EffectiveProviderEnv {
+        match self.harnesses.get(provider.ty()) {
+            Some(harness) => resolve_effective_provider_env_with_ops(
+                provider,
+                harness.config_ops(),
+                secrets,
+                global_env,
+            ),
+            None => EffectiveProviderEnv::from_resolved_entries(global_env),
+        }
+    }
+
     pub(super) async fn resolve_provider_env(
         &self,
         provider: &ProviderConfig,
     ) -> Result<(BTreeMap<String, String>, Vec<String>), ChatError> {
         let (secrets, global_env) = self.read_provider_secrets(provider).await?;
-        let effective = resolve_effective_provider_env(provider, &secrets, &global_env);
+        let effective = self.resolve_effective_provider_env(provider, &secrets, &global_env);
         Ok((effective.overrides, effective.unset_env))
     }
 
@@ -678,7 +713,7 @@ impl ChatRuntime {
         }
 
         let pid = provider.id.clone();
-        let preserve_existing = provider_has_custom_endpoint(provider);
+        let preserve_existing = self.provider_has_custom_endpoint(provider);
         let now = now_ms();
 
         self.db
@@ -701,7 +736,11 @@ impl ChatRuntime {
     }
 
     pub async fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, ChatError> {
-        Ok(self.db.write(ensure_default_providers_in_db).await?)
+        let harnesses = Arc::clone(&self.harnesses);
+        Ok(self
+            .db
+            .write(move |db| ensure_default_providers_in_db(db, &harnesses))
+            .await?)
     }
 }
 
@@ -733,10 +772,12 @@ fn delete_provider_in_db(db: &mut DbWrite<'_>, pid: &ProviderId) -> Result<bool,
 }
 
 fn builtin_provider_template(
+    harnesses: &HarnessRegistry,
     provider_id: &ProviderId,
     existing_sort_order: Option<u32>,
 ) -> Result<ProviderConfig, ChatError> {
-    let mut template = default_builtin_providers()
+    let mut template = harnesses
+        .default_builtin_providers()
         .into_iter()
         .find(|entry| &entry.id == provider_id)
         .ok_or_else(|| {
@@ -771,6 +812,7 @@ fn reset_builtin_provider_in_db(
 /// Seeds built-in providers inside a write transaction when the `providers` table is empty.
 pub fn ensure_default_providers_in_db(
     db: &mut DbWrite<'_>,
+    harnesses: &HarnessRegistry,
 ) -> Result<Vec<ProviderConfig>, StorageError> {
     let existing = db.read().list_providers()?;
 
@@ -778,7 +820,7 @@ pub fn ensure_default_providers_in_db(
         return Ok(existing);
     }
 
-    let defaults = default_builtin_providers();
+    let defaults = harnesses.default_builtin_providers();
     let now = now_ms();
 
     db.transaction(|tx| {
@@ -793,6 +835,8 @@ pub fn ensure_default_providers_in_db(
 
 #[cfg(test)]
 mod tests {
+    use nmd_protocol::provider::ProviderType;
+
     use super::*;
 
     #[test]

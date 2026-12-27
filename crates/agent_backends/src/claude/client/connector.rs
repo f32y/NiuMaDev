@@ -6,19 +6,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::BoxFuture;
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::HarnessConfigOps;
 use nmd_agent_core::managed_process::{ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_core::provider_env::{
     contains_env_key, env_key_eq, get_env_value, sanitize_endpoint_for_log, set_env_key,
 };
 use nmd_agent_core::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::ProviderType;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::CLAUDE_FILE_CHECKPOINTING_ENV;
+use crate::claude::config::ClaudeConfigOps;
 use crate::claude::normalize::apply_env_overrides;
 
 #[derive(Clone, Debug)]
@@ -179,7 +179,7 @@ pub(super) fn secret_env_summary(env: &BTreeMap<String, String>, key: &str) -> S
 }
 
 pub(super) fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String>) -> String {
-    let config_dir = driver_for_kind(ProviderType::Claude).resolve_home_dir_in_env(env, None);
+    let config_dir = ClaudeConfigOps.resolve_home_dir_in_env(env, None);
 
     let Some(dir) = config_dir else {
         return "<unknown-config-dir>".to_string();

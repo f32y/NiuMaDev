@@ -14,8 +14,8 @@ use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::BoxFuture;
+use nmd_chat::harness::HarnessRegistry;
 use nmd_chat::host_events::HostEvent;
-use nmd_chat::provider_ops::{normalize_provider_mode_id, resolve_saved_model_choice};
 use nmd_chat::runtime::{ResumeChatRequest, new_local_chat_record};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationRecord,
@@ -25,7 +25,6 @@ use nmd_protocol::bot::{
     BotSessionMode, BotSummary, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
 };
 use nmd_protocol::chat::TurnOutcome;
-use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
@@ -406,7 +405,14 @@ impl BotRuntimeService {
             })
             .await?;
 
-        apply_bot_chat_overrides(&active, &provider, &chat, bot).await;
+        apply_bot_chat_overrides(
+            self.chat_runtime.harnesses(),
+            &active,
+            &provider,
+            &chat,
+            bot,
+        )
+        .await;
 
         Ok(active)
     }
@@ -602,6 +608,8 @@ impl BotActor {
             .map(|bot| (bot.id, bot.slug, bot.name))
             .collect();
 
+        let instruction_shims = self.chat_runtime.harnesses().collect_instruction_shims();
+
         let hydrated = run_blocking_io("Bot startup hydration", move || {
             let mut results = Vec::with_capacity(seed_inputs.len());
 
@@ -610,16 +618,17 @@ impl BotActor {
                     continue;
                 };
 
-                let files = initialize_bot_home(&home_dir, &name, None).unwrap_or_else(|error| {
-                    warn!(
-                        bot_id = bot_id.as_str(),
-                        slug = %slug,
-                        %error,
-                        "failed to initialize bot home directory during startup"
-                    );
+                let files = initialize_bot_home(&home_dir, &name, None, &instruction_shims)
+                    .unwrap_or_else(|error| {
+                        warn!(
+                            bot_id = bot_id.as_str(),
+                            slug = %slug,
+                            %error,
+                            "failed to initialize bot home directory during startup"
+                        );
 
-                    BotHomeFiles::default()
-                });
+                        BotHomeFiles::default()
+                    });
                 results.push((bot_id, files));
             }
 
@@ -697,6 +706,7 @@ impl BotActor {
         let bots_root = self.bots_root.clone();
         let name_for_fs = name.clone();
         let description = input.description.clone();
+        let instruction_shims = self.chat_runtime.harnesses().collect_instruction_shims();
 
         let (slug, home_dir, files) = run_blocking_io("Bot home init", move || {
             fs::create_dir_all(&bots_root)?;
@@ -706,7 +716,13 @@ impl BotActor {
                     || bots_root.join(candidate).exists()
             });
             let home_dir = resolve_bot_home_dir(&bots_root, &slug)?;
-            let files = initialize_bot_home(&home_dir, &name_for_fs, description.as_deref())?;
+
+            let files = initialize_bot_home(
+                &home_dir,
+                &name_for_fs,
+                description.as_deref(),
+                &instruction_shims,
+            )?;
 
             Ok((slug, home_dir, files))
         })
@@ -793,7 +809,11 @@ impl BotActor {
         if name_updated {
             let home_dir = resolve_bot_home_dir(&self.bots_root, &updated.slug)?;
             let next_name = updated.name.clone();
-            let _ = spawn_blocking(move || sync_managed_home_files(&home_dir, &next_name)).await;
+            let instruction_shims = self.chat_runtime.harnesses().collect_instruction_shims();
+            let _ = spawn_blocking(move || {
+                sync_managed_home_files(&home_dir, &next_name, &instruction_shims)
+            })
+            .await;
         }
 
         self.refresh_snapshots(false, false).await?;
@@ -1550,16 +1570,25 @@ struct AnsweredItemContext {
 }
 
 async fn apply_bot_chat_overrides(
+    harnesses: &HarnessRegistry,
     active: &ActiveChat,
     provider: &ProviderConfig,
     chat: &ChatRecord,
     bot: Option<&BotRecord>,
 ) {
+    let harness = harnesses.get(provider.ty());
+
     let mode_target = chat
         .last_mode_id
         .as_deref()
         .or_else(|| bot.and_then(|record| record.permission_mode.as_deref()))
-        .and_then(|raw| normalize_provider_mode_id(provider.ty(), raw));
+        .and_then(|raw| match harness {
+            Some(entry) => entry.config_ops().normalize_mode_id(raw),
+            None => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+        });
 
     if let Some(target_mode) = mode_target
         && !active.phase().is_working()
@@ -1598,9 +1627,17 @@ async fn apply_bot_chat_overrides(
     if let Some(raw_model) = model_target {
         let live_options = active.config_options();
         let model_opt = live_options.iter().find(|opt| opt.is_model());
+
         let resolved_model = model_opt
-            .and_then(|opt| resolve_saved_model_choice(provider.ty(), raw_model, &opt.options))
+            .and_then(|opt| {
+                harness.and_then(|entry| {
+                    entry
+                        .config_ops()
+                        .match_saved_model_slug(raw_model, &opt.options)
+                })
+            })
             .unwrap_or(raw_model);
+
         let model_id = model_opt.map_or_else(|| "model".to_string(), |opt| opt.id.clone());
         let already_matches = model_opt.is_some_and(|opt| opt.current_value == resolved_model);
 
@@ -1628,7 +1665,8 @@ async fn apply_bot_chat_overrides(
         let thought_opt = live_options.iter().find(|opt| opt.is_thought_level());
         let thought_id =
             thought_opt.map_or_else(|| "thought_level".to_string(), |opt| opt.id.clone());
-        let force_sync = provider.ty() == ProviderType::Claude;
+        let force_sync =
+            harness.is_some_and(|entry| entry.capabilities().requires_startup_thought_level_sync);
         let already_matches =
             !force_sync && thought_opt.is_some_and(|opt| opt.current_value == target_thought);
 

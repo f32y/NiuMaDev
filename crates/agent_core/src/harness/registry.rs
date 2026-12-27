@@ -340,6 +340,15 @@ impl HarnessRegistry {
         }
     }
 
+    /// Invalidates cached quota metadata across every registered harness with quota support.
+    pub fn invalidate_quota_caches(&self, provider_id: Option<&ProviderId>) {
+        for harness in &self.ordered {
+            if let Some(quota) = harness.quota() {
+                quota.invalidate_cache(provider_id);
+            }
+        }
+    }
+
     /// Shuts down all background pools and child processes across every registered harness.
     pub async fn shutdown_all(&self) {
         for harness in &self.ordered {

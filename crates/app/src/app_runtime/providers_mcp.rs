@@ -109,6 +109,8 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Vec<DiscoveredExternalMcp>, &mut AsyncApp) + 'static,
     ) {
+        let harnesses = Arc::clone(self.harnesses());
+
         bridge_bg(
             cx,
             async move {
@@ -117,7 +119,14 @@ impl AppRuntime {
                     .as_ref()
                     .map(|ws| Path::new(ws.root_path.as_str()));
                 let ws_id = workspace.as_ref().map(|ws| &ws.id);
-                discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
+
+                discover_external_mcp_configs(
+                    &harnesses,
+                    home_dir.as_deref(),
+                    ws_root,
+                    ws_id,
+                    now_ms(),
+                )
             },
             on_result,
         );
@@ -247,6 +256,7 @@ impl AppRuntime {
 
         let db = self.inner.db.clone();
         let cipher = Arc::clone(&self.inner.cipher);
+        let harnesses = Arc::clone(self.harnesses());
 
         bridge_tokio(
             cx,
@@ -269,7 +279,13 @@ impl AppRuntime {
                     .await
                     .unwrap_or_default();
 
-                run_detect_onboarding_harnesses(providers, secrets_by_provider, global_env).await
+                run_detect_onboarding_harnesses(
+                    harnesses,
+                    providers,
+                    secrets_by_provider,
+                    global_env,
+                )
+                .await
             },
             |res| res.unwrap_or_default(),
             on_result,

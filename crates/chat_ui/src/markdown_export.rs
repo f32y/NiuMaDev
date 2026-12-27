@@ -6,7 +6,9 @@ use std::fmt::Write as _;
 use chrono::DateTime;
 use nmd_base::format::format_elapsed_duration_ms;
 use nmd_base::utils::safe_markdown_fence as safe_fence;
-use nmd_chat_core::{format_async_question_reply_display, parse_async_question_reply_message};
+use nmd_chat_core::{
+    format_async_question_reply_display, parse_user_message_async_question_replies,
+};
 use nmd_protocol::chat::{
     NoticeLevel, NoticeType, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
     ToolCallStatus, TranscriptItem,
@@ -150,13 +152,11 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 let body = user.text.trim();
 
-                if !body.is_empty() {
-                    if let Some(replies) = parse_async_question_reply_message(body) {
-                        out.push_str(&format_async_question_reply_display(&replies));
-                    } else {
-                        out.push_str(body);
-                    }
-
+                if let Some(replies) = parse_user_message_async_question_replies(user) {
+                    out.push_str(&format_async_question_reply_display(&replies));
+                    out.push_str("\n\n");
+                } else if !body.is_empty() {
+                    out.push_str(body);
                     out.push_str("\n\n");
                 }
 

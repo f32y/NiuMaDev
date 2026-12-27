@@ -1,13 +1,14 @@
+//! Local data root discovery and conversation identifier validation for Antigravity.
+
 use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
+use nmd_agent_core::provider_env::get_env_value;
 use nmd_platform::path::{resolve_home_dir, resolve_home_dir_from_lookup};
 
-use crate::provider_env::get_env_value;
-
 /// Returns candidate Antigravity data roots (both CLI and Desktop directories).
-pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Vec<PathBuf> {
+pub(crate) fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
     let mut push_unique = |path: PathBuf| {
@@ -46,7 +47,7 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
     roots
 }
 
-pub fn is_valid_antigravity_id(id: &str) -> bool {
+pub(crate) fn is_valid_antigravity_id(id: &str) -> bool {
     let len = id.len();
     len > 0
         && len <= 128

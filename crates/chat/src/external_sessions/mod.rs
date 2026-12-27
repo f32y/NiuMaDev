@@ -1,6 +1,7 @@
+pub use nmd_agent_core::harness::ParsedExternalSummary;
 pub use nmd_agent_core::jsonl::{self, read_file_watermark};
 pub use paths::{
-    ExternalScanRootsOverride, ResolvedScanRoot, file_uri_to_local_path, is_path_in_workspace,
+    ExternalScanRootsOverride, file_uri_to_local_path, is_path_in_workspace,
     normalize_path_for_compare,
 };
 pub use service::{
@@ -20,11 +21,6 @@ pub use sync::{
 
 pub mod paths;
 
-mod antigravity;
-mod claude;
-mod codex;
-mod images;
-mod replay;
 mod service;
 mod sync;
 

@@ -1,6 +1,10 @@
+#[cfg(any(test, feature = "test-support"))]
 pub use client::{AcpClient, AcpLaunchConfig};
+#[cfg(any(test, feature = "test-support"))]
 pub use dialect::AcpDialect;
 
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use client::AcpClient;
 pub(crate) use harness::AcpHarness;
 
 #[doc(hidden)]

@@ -59,5 +59,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 nmd_bot.workspace = true
+nmd_chat = { workspace = true, features = ["test-support"] }
 nmd_relay_server = { path = "../relay_server" }
 tempfile.workspace = true

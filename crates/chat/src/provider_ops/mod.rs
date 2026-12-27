@@ -1,6 +1,4 @@
-pub use nmd_agent_backends::claude::normalize::claude_models_to_discovered;
-pub use nmd_agent_backends::codex::normalize::codex_models_to_discovered;
-pub use nmd_agent_backends::dsh::normalize::dsh_catalog_to_discovered;
+pub use nmd_agent_core::harness::{OnboardingDetectState, OnboardingHarnessCandidate};
 pub use nmd_agent_core::provider_env::{
     CuratedProviderModel, EffectiveProviderEnv, PendingChatOptions, antigravity_args_have_endpoint,
     antigravity_endpoint_from_args, apply_driver_dir_env, apply_env_overrides_and_unsets,
@@ -12,15 +10,15 @@ pub use nmd_agent_core::provider_env::{
     get_env_value, is_provider_runtime_equal, is_sensitive_env_name, normalize_provider_mode_id,
     parse_dotenv, parse_shell_args, provider_custom_api_env_names, provider_has_custom_endpoint,
     remove_env_key, resolve_custom_endpoint_base_url, resolve_effective_provider_env,
-    resolve_effective_thought_option, resolve_effective_thought_option_with_policy,
-    resolve_provider_api_protocol, resolve_provider_command, resolve_provider_default_mode,
-    resolve_provider_thought_level, resolve_saved_model_choice, sanitize_endpoint_for_log,
-    set_env_key,
+    resolve_effective_provider_env_with_ops, resolve_effective_thought_option,
+    resolve_effective_thought_option_with_policy, resolve_provider_api_protocol,
+    resolve_provider_command, resolve_provider_default_mode, resolve_provider_thought_level,
+    resolve_saved_model_choice, sanitize_endpoint_for_log, set_env_key,
 };
+pub use nmd_agent_core::utils::parse_cli_version;
 pub use probe::{
-    OnboardingDetectState, OnboardingHarnessCandidate, build_acp_preset_provider_config,
-    detect_onboarding_harnesses, detect_onboarding_harnesses_with_env, parse_cli_version,
-    verify_provider_draft,
+    build_acp_preset_provider_config, detect_onboarding_harnesses,
+    detect_onboarding_harnesses_with_env, verify_provider_draft,
 };
 
 pub(crate) use probe::verify_provider_draft_with_base_env;

@@ -26,13 +26,14 @@ use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, AnsweredAsyncQuestionIndex, AnsweredAsyncQuestionKey,
     AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, TurnDiffAccumulator,
-    extract_thought_headline, format_assistant_reply_preview, parse_answered_async_question_key,
+    async_question_answers_to_reply_entries, extract_thought_headline,
+    format_assistant_reply_preview, parse_answered_async_question_key,
     parse_async_question_reply_message, parse_user_message_async_question_replies,
     truncate_preview_text,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem, ToolDiff,
-    TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
+    AssistantMessageItem, AsyncQuestionAnswer, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem,
+    ToolDiff, TranscriptItem, TurnOutcome, UserMessageItem, settle_turn_plan_steps,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -258,17 +259,60 @@ struct PreparsedAssistantMarkdown {
 struct PreparsedAsyncUserReply {
     text_len: usize,
     digest: Option<ContentDigest>,
+    structured_fp: u64,
     replies: Option<Arc<[AsyncQuestionReplyEntry]>>,
     answered_keys: Arc<[AnsweredAsyncQuestionKey]>,
 }
 
+pub(super) fn hash_async_question_answers(
+    hasher: &mut DefaultHasher,
+    answers: Option<&[AsyncQuestionAnswer]>,
+) {
+    let Some(list) = answers.filter(|list| !list.is_empty()) else {
+        0usize.hash(hasher);
+        return;
+    };
+
+    list.len().hash(hasher);
+
+    for entry in list {
+        entry.source_message_id.hash(hasher);
+        entry.question_index.hash(hasher);
+        entry.question.hash(hasher);
+        entry.answer.hash(hasher);
+    }
+}
+
+fn structured_async_replies_fp(answers: Option<&[AsyncQuestionAnswer]>) -> u64 {
+    if answers.is_none_or(<[AsyncQuestionAnswer]>::is_empty) {
+        return 0;
+    }
+
+    fingerprint_of(|h| hash_async_question_answers(h, answers))
+}
+
+fn has_async_question_reply_payload(user: &UserMessageItem) -> bool {
+    user.async_question_replies
+        .as_deref()
+        .is_some_and(|list| !list.is_empty())
+        || user
+            .text
+            .trim_end()
+            .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG)
+}
+
 fn decode_async_reply_payload(
-    text: &str,
+    user: &UserMessageItem,
 ) -> (
     Option<Arc<[AsyncQuestionReplyEntry]>>,
     Arc<[AnsweredAsyncQuestionKey]>,
 ) {
-    let parsed = parse_async_question_reply_message(text);
+    let parsed = user
+        .async_question_replies
+        .as_deref()
+        .filter(|list| !list.is_empty())
+        .map(async_question_answers_to_reply_entries)
+        .or_else(|| parse_async_question_reply_message(&user.text));
 
     let answered_keys: Arc<[AnsweredAsyncQuestionKey]> = if let Some(ref replies) = parsed {
         let mut seen = FxHashSet::default();
@@ -409,12 +453,13 @@ impl PreparsedTranscriptMarkdown {
     fn take_async_user_reply(
         &mut self,
         item_idx: usize,
-        item_id: &TranscriptItemId,
-        text: &str,
+        user: &UserMessageItem,
+        structured_fp: u64,
     ) -> Option<PreparsedAsyncUserReply> {
         let trusted = self.is_trusted_index(item_idx);
-        take_matching(&mut self.async_user_replies, item_id, |entry| {
-            matches_preparsed_text(trusted, entry.text_len, entry.digest, text)
+        take_matching(&mut self.async_user_replies, &user.id, |entry| {
+            entry.structured_fp == structured_fp
+                && matches_preparsed_text(trusted, entry.text_len, entry.digest, &user.text)
         })
     }
 }
@@ -482,20 +527,18 @@ fn preparse_transcript_markdown_impl(
                         .insert(sub.id.clone(), (trimmed.len(), digest, blocks));
                 }
             }
-            TranscriptItem::UserMessage(user)
-                if user
-                    .text
-                    .trim_end()
-                    .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG) =>
-            {
+            TranscriptItem::UserMessage(user) if has_async_question_reply_payload(user) => {
                 let digest = (!trusted).then(|| ContentDigest::of_str(&user.text));
-                let (replies, answered_keys) = decode_async_reply_payload(&user.text);
+                let structured_fp =
+                    structured_async_replies_fp(user.async_question_replies.as_deref());
+                let (replies, answered_keys) = decode_async_reply_payload(user);
 
                 out.async_user_replies.insert(
                     user.id.clone(),
                     PreparsedAsyncUserReply {
                         text_len: user.text.len(),
                         digest,
+                        structured_fp,
                         replies,
                         answered_keys,
                     },
@@ -536,6 +579,7 @@ struct CachedAsyncUserReply {
     version: Option<u64>,
     text_len: usize,
     text_digest: Option<ContentDigest>,
+    structured_fp: u64,
     replies: Option<Arc<[AsyncQuestionReplyEntry]>>,
     answered_keys: Arc<[AnsweredAsyncQuestionKey]>,
 }
@@ -824,11 +868,7 @@ impl TranscriptGrouper {
         item_version: Option<u64>,
         preparsed: Option<&mut PreparsedTranscriptMarkdown>,
     ) -> bool {
-        if !user
-            .text
-            .trim_end()
-            .ends_with(ASYNC_QUESTION_REPLY_CLOSE_TAG)
-        {
+        if !has_async_question_reply_payload(user) {
             // A replacement may keep the transcript ID but cease to be a reply.
             if self.async_reply_cache.remove(&user.id).is_some() {
                 self.answered_async_index_dirty = true;
@@ -836,12 +876,15 @@ impl TranscriptGrouper {
             return false;
         }
 
+        let structured_fp = structured_async_replies_fp(user.async_question_replies.as_deref());
+
         let needs_parse = match self.async_reply_cache.get(&user.id) {
             Some(existing) => {
                 if let (Some(prev_ver), Some(cur_ver)) = (existing.version, item_version) {
                     prev_ver != cur_ver
                 } else {
-                    existing.text_len != user.text.len()
+                    existing.structured_fp != structured_fp
+                        || existing.text_len != user.text.len()
                         || existing.text_digest != Some(ContentDigest::of_str(&user.text))
                 }
             }
@@ -850,11 +893,11 @@ impl TranscriptGrouper {
 
         if needs_parse {
             let (replies, answered_keys) = if let Some(pre) = preparsed
-                .and_then(|cache| cache.take_async_user_reply(item_idx, &user.id, &user.text))
+                .and_then(|cache| cache.take_async_user_reply(item_idx, user, structured_fp))
             {
                 (pre.replies, pre.answered_keys)
             } else {
-                decode_async_reply_payload(&user.text)
+                decode_async_reply_payload(user)
             };
 
             let text_digest = item_version
@@ -865,6 +908,7 @@ impl TranscriptGrouper {
                 version: item_version,
                 text_len: user.text.len(),
                 text_digest,
+                structured_fp,
                 replies,
                 answered_keys,
             };
@@ -1356,9 +1400,15 @@ impl TranscriptGrouper {
 
             match item {
                 TranscriptItem::UserMessage(user) => {
+                    let has_structured = user
+                        .async_question_replies
+                        .as_deref()
+                        .is_some_and(|list| !list.is_empty());
+
                     let async_replies = if !self.async_reply_cache.is_empty()
-                        && user.attachments.is_empty()
-                        && user.references.as_ref().is_none_or(Vec::is_empty)
+                        && (has_structured
+                            || (user.attachments.is_empty()
+                                && user.references.as_ref().is_none_or(Vec::is_empty)))
                     {
                         self.async_reply_cache
                             .get(&user.id)

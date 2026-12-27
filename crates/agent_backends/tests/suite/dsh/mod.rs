@@ -4,16 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use nmd_base::error::DomainErrorCode;
-use nmd_base::id::{McpServerId, ProviderId, WorkspaceId};
-use nmd_chat::agent_client::SharedAgentClient;
-use nmd_chat::dsh::normalize::{
+use nmd_agent_backends::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
 };
-use nmd_chat::dsh::{DshClient, DshProcessPool, DshSharedServer, parse_http_url};
+use nmd_agent_backends::dsh::{DshClient, DshProcessPool, DshSharedServer, parse_http_url};
+use nmd_agent_backends::{HarnessTestOverrides, builtin_registry_with_overrides};
+use nmd_base::error::DomainErrorCode;
+use nmd_base::id::{McpServerId, ProviderId, WorkspaceId};
+use nmd_chat::agent_client::SharedAgentClient;
+use nmd_chat::harness::HarnessRegistryInit;
 use nmd_chat::mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
-use nmd_chat::runtime::DefaultAgentClientFactory;
 use nmd_protocol::chat::{BackgroundTaskStatus, NoticeType, SlashCommandType, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
@@ -165,15 +166,23 @@ async fn setup_dsh_harness(
         state: Arc::clone(&fake),
     });
     let pool = DshProcessPool::with_options(connector, idle_shutdown, Duration::from_secs(10));
-    let factory = Arc::new(DefaultAgentClientFactory::with_dsh_pool(Arc::clone(&pool)));
+
+    let harnesses = builtin_registry_with_overrides(
+        HarnessRegistryInit::default(),
+        HarnessTestOverrides {
+            dsh_pool: Some(Arc::clone(&pool)),
+            ..HarnessTestOverrides::default()
+        },
+    );
+
     let provider = make_dsh_provider("dsh", home_path, true, Vec::new());
 
-    BackendTestHarness::start(
+    BackendTestHarness::start_with_registry(
         "ws-dsh",
         "DSH Workspace",
         Some("dsh"),
         provider,
-        factory,
+        harnesses,
         5,
         DshBackend { fake, pool },
     )

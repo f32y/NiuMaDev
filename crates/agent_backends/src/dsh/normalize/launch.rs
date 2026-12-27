@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
 
+use nmd_agent_core::harness::HarnessConfigOps;
 use nmd_agent_core::normalize_common::iter_enabled_mcp_servers;
 use nmd_agent_core::provider_env::{
-    get_env_value, provider_custom_api_env_names, provider_has_custom_endpoint,
-    resolve_custom_endpoint_base_url, resolve_effective_thought_option,
-    resolve_provider_api_protocol, validate_custom_endpoint_url,
+    get_env_value, provider_has_custom_endpoint_with_ops,
+    resolve_custom_endpoint_base_url_with_ops, resolve_effective_thought_option,
+    resolve_provider_api_protocol_with_ops, validate_custom_endpoint_url,
 };
 use nmd_base::format::sanitize_ascii_ident;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
@@ -26,6 +27,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{DSH_CUSTOM_PROVIDER_ID, MAX_SERVER_NAME_LEN};
+use crate::dsh::config::DshConfigOps;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DshCustomModelPatch {
@@ -181,17 +183,20 @@ pub fn build_dsh_custom_endpoint_patch(
     env_overrides: &BTreeMap<String, String>,
     discovered_models: &[DiscoveredProviderModel],
 ) -> Option<DshCustomEndpointPatch> {
-    if provider.ty() != ProviderType::Dsh || !provider_has_custom_endpoint(provider) {
+    if provider.ty() != ProviderType::Dsh
+        || !provider_has_custom_endpoint_with_ops(provider, &DshConfigOps)
+    {
         return None;
     }
 
-    let raw_base = resolve_custom_endpoint_base_url(provider, env_overrides)?;
+    let raw_base =
+        resolve_custom_endpoint_base_url_with_ops(provider, &DshConfigOps, env_overrides)?;
 
     // Verify the URL parses as http/https, then preserve user path without trailing slash.
     validate_custom_endpoint_url(&raw_base)?;
     let base_url = raw_base.trim().trim_end_matches('/').to_string();
 
-    let protocol = resolve_provider_api_protocol(&provider.options);
+    let protocol = resolve_provider_api_protocol_with_ops(&provider.options, &DshConfigOps);
 
     let api = match protocol {
         ProviderApiProtocol::OpenAi => "openai-completions",
@@ -293,7 +298,7 @@ pub fn build_dsh_custom_endpoint_patch(
 
     let api_key_env = candidate_key_env
         .into_iter()
-        .chain(provider_custom_api_env_names(&provider.options).1)
+        .chain(DshConfigOps.custom_api_spec(&provider.options).api_key_env)
         .find(|name| get_env_value(env_overrides, name).is_some_and(|val| !val.trim().is_empty()))
         .map(str::to_string);
 

@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
-#[cfg(windows)]
-use std::env;
-use std::fs;
-use std::path::Path;
+use std::sync::Arc;
 
+use nmd_agent_core::harness::{
+    HarnessRegistry, HarnessTemplate, HarnessTemplateGroup, MockHarness, OnboardingHarnessCandidate,
+};
 use nmd_agent_core::provider_env::{
     build_command_preview_for_platform, parse_shell_args_for_platform,
 };
 use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatus, ProviderType,
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderStatus,
+    ProviderStatusSnapshot, ProviderType,
 };
 use nmd_storage::provider::{
     CustomModelEntry, HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
@@ -24,16 +25,13 @@ use super::apply_env_overrides_and_unsets;
 use super::{
     OnboardingDetectState, PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay,
     apply_provider_model_curation, apply_resolved_env, build_acp_preset_provider_config,
-    build_command_preview, build_prestart_config_options, claude_models_to_discovered,
-    default_mode_option_for_provider, detect_onboarding_harnesses_with_env,
-    extract_discovered_models_from_config_options, is_provider_runtime_equal,
-    is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
-    provider_custom_api_env_names, provider_has_custom_endpoint, resolve_effective_provider_env,
-    resolve_effective_thought_option, resolve_provider_command, resolve_provider_default_mode,
-    resolve_saved_model_choice, verify_provider_draft,
+    build_command_preview, build_prestart_config_options, default_mode_option_for_provider,
+    detect_onboarding_harnesses_with_env, extract_discovered_models_from_config_options,
+    is_provider_runtime_equal, is_sensitive_env_name, parse_cli_version, parse_dotenv,
+    parse_shell_args, provider_custom_api_env_names, provider_has_custom_endpoint,
+    resolve_effective_provider_env, resolve_effective_thought_option, resolve_provider_command,
+    resolve_provider_default_mode, resolve_saved_model_choice, verify_provider_draft,
 };
-use crate::claude::normalize::ClaudeModelDescriptor;
-use crate::runtime::default_builtin_providers;
 use crate::thought_level_memory::ModelThoughtLevelMemory;
 
 type EnvExpect<'a> = &'a [(&'a str, Option<&'a str>)];
@@ -445,41 +443,51 @@ fn extract_discovered_models_attaches_thought_levels() {
 }
 
 #[tokio::test]
-async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
+async fn verify_provider_draft_handles_disabled_unregistered_and_mock_probe() {
+    let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
+        MockHarness::new(ProviderType::Claude).with_verify_fn(|provider, _env, _ignore| {
+            ProviderStatusSnapshot {
+                provider_id: provider.id.clone(),
+                status: ProviderStatus::Ready,
+                installed: true,
+                resolved_path: Some("/usr/local/bin/mock-claude".to_string()),
+                version: Some("2.4.1".to_string()),
+                checked_at_ms: 1,
+                error: None,
+                discovered_models: None,
+            }
+        }),
+    )]);
+
     let empty_secrets = ResolvedProviderSecrets::default();
     let mut disabled = sample_claude_provider();
     disabled.enabled = false;
 
     assert_eq!(
-        verify_provider_draft(&disabled, &empty_secrets, &[], false)
+        verify_provider_draft(&harnesses, &disabled, &empty_secrets, &[], false)
             .await
             .status,
         ProviderStatus::Disabled
     );
 
-    let mut missing = sample_claude_provider();
-    missing.options.command = "/nonexistent/path/nmd-missing-cli-binary".to_string();
+    let ready = sample_claude_provider();
+    let snap = verify_provider_draft(&harnesses, &ready, &empty_secrets, &[], true).await;
+    assert_eq!(snap.status, ProviderStatus::Ready);
+    assert!(snap.installed);
+    assert_eq!(snap.version.as_deref(), Some("2.4.1"));
 
-    let snap = verify_provider_draft(&missing, &empty_secrets, &[], true).await;
-    assert_eq!(snap.status, ProviderStatus::NotFound);
-    assert!(!snap.installed);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let script = dir.path().join("fake-claude");
-        fs::write(&script, "#!/bin/sh\necho '2.4.1 (Fake Claude)'\n").expect("write script");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
-        let mut ready = sample_claude_provider();
-        ready.options.command = script.to_string_lossy().into_owned();
-
-        let snap = verify_provider_draft(&ready, &empty_secrets, &[], true).await;
-        assert_eq!(snap.status, ProviderStatus::Ready);
-        assert!(snap.installed);
-        assert_eq!(snap.version.as_deref(), Some("2.4.1"));
-    }
+    let unregistered = test_provider(
+        "dsh",
+        "DSH",
+        "deepseek",
+        true,
+        2,
+        HarnessOptions::default_for(ProviderType::Dsh),
+    );
+    let err_snap =
+        verify_provider_draft(&harnesses, &unregistered, &empty_secrets, &[], true).await;
+    assert_eq!(err_snap.status, ProviderStatus::Error);
+    assert!(!err_snap.installed);
 }
 
 #[test]
@@ -837,149 +845,137 @@ fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution
 }
 
 #[test]
-fn build_acp_preset_provider_config_validates_presets() {
-    let gemini = build_acp_preset_provider_config("gemini-cli", 4).expect("gemini preset");
-    assert_eq!(gemini.name, "Gemini CLI");
-    assert_eq!(gemini.icon, "gemini-cli");
-    assert!(gemini.enabled && !gemini.is_builtin);
-    assert_eq!(gemini.sort_order, 4);
+fn build_acp_preset_provider_config_reads_registered_templates() {
+    const TEMPLATES: &[HarnessTemplate] = &[
+        HarnessTemplate {
+            ty: ProviderType::Acp,
+            preset_id: Some("mock-acp"),
+            group: HarnessTemplateGroup::AcpPreset,
+            label: "Mock ACP",
+            icon: "mock-acp",
+            default_command: "mock-acp-bin",
+            default_args: &["--acp"],
+        },
+        HarnessTemplate {
+            ty: ProviderType::Acp,
+            preset_id: Some("custom"),
+            group: HarnessTemplateGroup::AcpPreset,
+            label: "Custom",
+            icon: "acp",
+            default_command: "",
+            default_args: &[],
+        },
+    ];
 
-    assert_eq!(gemini.ty(), ProviderType::Acp);
-    assert_eq!(gemini.options.preset.as_deref(), Some("gemini-cli"));
-    assert_eq!(gemini.options.command, "gemini");
-    assert_eq!(gemini.options.args, ["--acp"]);
+    let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
+        MockHarness::new(ProviderType::Acp).with_templates(TEMPLATES),
+    )]);
+
+    let built =
+        build_acp_preset_provider_config(&harnesses, "mock-acp", 4).expect("mock-acp preset");
+    assert_eq!(built.name, "Mock ACP");
+    assert_eq!(built.icon, "mock-acp");
+    assert!(built.enabled && !built.is_builtin);
+    assert_eq!(built.sort_order, 4);
+    assert_eq!(built.ty(), ProviderType::Acp);
+    assert_eq!(built.options.preset.as_deref(), Some("mock-acp"));
 
     for invalid in ["custom", "nonexistent"] {
-        assert!(build_acp_preset_provider_config(invalid, 5).is_none());
+        assert!(build_acp_preset_provider_config(&harnesses, invalid, 5).is_none());
     }
-}
-
-fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
-    #[cfg(windows)]
-    {
-        let path = dir.join(format!("{name}.cmd"));
-        fs::write(&path, format!("@echo off\r\necho {version_output}\r\n"))
-            .expect("write windows stub cli");
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\necho \"{version_output}\"\n"))
-            .expect("write unix stub cli");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod unix stub cli");
-    }
-}
-
-fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut env_map =
-        BTreeMap::from([("PATH".to_string(), bin_dir.to_string_lossy().into_owned())]);
-
-    #[cfg(windows)]
-    for key in ["SystemRoot", "COMSPEC", "PATHEXT"] {
-        if let Ok(value) = env::var(key) {
-            env_map.insert(key.to_string(), value);
-        }
-    }
-
-    env_map
 }
 
 #[tokio::test]
-async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets() {
-    let temp_dir = tempfile::tempdir().expect("temp dir");
+async fn detect_onboarding_harnesses_preserves_existing_order_before_discovered_presets() {
+    let p_first = test_provider(
+        "p-first",
+        "First",
+        "codex",
+        true,
+        0,
+        HarnessOptions::default_for(ProviderType::Codex),
+    );
 
-    for (name, ver) in [
-        ("claude", "claude 1.4.2"),
-        ("npx", "10.9.0"),
-        ("gemini", "gemini 0.3.1"),
-        ("opencode", "opencode 0.8.0"),
-    ] {
-        write_stub_cli(temp_dir.path(), name, ver);
-    }
+    let p_second = test_provider(
+        "p-second",
+        "Second",
+        "claude",
+        true,
+        1,
+        HarnessOptions::default_for(ProviderType::Claude),
+    );
 
-    let mut providers = default_builtin_providers();
-
-    if let Some(claude) = providers.iter_mut().find(|p| p.id.as_str() == "claude") {
-        claude.enabled = false;
-    }
-
-    let existing_opencode =
-        build_acp_preset_provider_config("opencode", 4).expect("opencode preset");
-    providers.push(existing_opencode.clone());
+    let harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![
+        Arc::new(
+            MockHarness::new(ProviderType::Claude).with_onboarding_candidates(vec![
+                OnboardingHarnessCandidate {
+                    existing_provider_id: Some(p_second.id.clone()),
+                    acp_preset_id: None,
+                    name: "Second".to_string(),
+                    icon: "claude".to_string(),
+                    ty: ProviderType::Claude,
+                    is_builtin: true,
+                    detect_state: OnboardingDetectState::Installed,
+                    resolved_path: Some("/bin/claude".to_string()),
+                    version: Some("1.4.2".to_string()),
+                    currently_enabled: Some(true),
+                },
+            ]),
+        ),
+        Arc::new(
+            MockHarness::new(ProviderType::Codex).with_onboarding_candidates(vec![
+                OnboardingHarnessCandidate {
+                    existing_provider_id: Some(p_first.id.clone()),
+                    acp_preset_id: None,
+                    name: "First".to_string(),
+                    icon: "codex".to_string(),
+                    ty: ProviderType::Codex,
+                    is_builtin: true,
+                    detect_state: OnboardingDetectState::NotFound,
+                    resolved_path: None,
+                    version: None,
+                    currently_enabled: Some(true),
+                },
+            ]),
+        ),
+        Arc::new(
+            MockHarness::new(ProviderType::Acp).with_onboarding_candidates(vec![
+                OnboardingHarnessCandidate {
+                    existing_provider_id: None,
+                    acp_preset_id: Some("gemini-cli"),
+                    name: "Gemini CLI".to_string(),
+                    icon: "gemini-cli".to_string(),
+                    ty: ProviderType::Acp,
+                    is_builtin: false,
+                    detect_state: OnboardingDetectState::Installed,
+                    resolved_path: Some("/bin/gemini".to_string()),
+                    version: Some("0.3.1".to_string()),
+                    currently_enabled: None,
+                },
+            ]),
+        ),
+    ]));
 
     let candidates = detect_onboarding_harnesses_with_env(
-        providers,
+        harnesses,
+        vec![p_first.clone(), p_second.clone()],
         BTreeMap::new(),
         Vec::new(),
-        controlled_path_env(temp_dir.path()),
+        BTreeMap::new(),
     )
     .await;
 
-    let npx_state = OnboardingDetectState::AvailableViaPackageRunner {
-        runner: "npx".to_string(),
-    };
-
-    for (id, expected_state, expected_ver, expected_enabled) in [
-        (
-            "claude",
-            OnboardingDetectState::Installed,
-            Some("1.4.2"),
-            Some(Some(false)),
-        ),
-        ("antigravity", OnboardingDetectState::NotFound, None, None),
-        ("dsh", npx_state, None, None),
-    ] {
-        let candidate = candidates
-            .iter()
-            .find(|c| c.existing_provider_id.as_ref().map(|p| p.as_str()) == Some(id))
-            .unwrap_or_else(|| panic!("missing candidate {id}"));
-        assert_eq!(candidate.detect_state, expected_state);
-
-        if let Some(ver) = expected_ver {
-            assert_eq!(candidate.version.as_deref(), Some(ver));
-        }
-        if let Some(enabled) = expected_enabled {
-            assert_eq!(candidate.currently_enabled, enabled);
-        }
-    }
-
-    for (preset_id, existing_id, expected_ver) in [
-        ("gemini-cli", None, Some("0.3.1")),
-        ("opencode", Some(&existing_opencode.id), None),
-    ] {
-        let matches: Vec<_> = candidates
-            .iter()
-            .filter(|c| c.acp_preset_id == Some(preset_id))
-            .collect();
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].existing_provider_id.as_ref(), existing_id);
-        assert_eq!(matches[0].detect_state, OnboardingDetectState::Installed);
-
-        if let Some(ver) = expected_ver {
-            assert_eq!(matches[0].version.as_deref(), Some(ver));
-        }
-    }
-
-    write_stub_cli(temp_dir.path(), "dsh", "dsh 0.2.5");
-
-    let candidates_with_dsh = detect_onboarding_harnesses_with_env(
-        default_builtin_providers(),
-        BTreeMap::new(),
-        Vec::new(),
-        controlled_path_env(temp_dir.path()),
-    )
-    .await;
-
-    let local_dsh = candidates_with_dsh
-        .iter()
-        .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
-        .expect("local dsh candidate");
-    assert_eq!(local_dsh.detect_state, OnboardingDetectState::Installed);
-    assert_eq!(local_dsh.version.as_deref(), Some("0.2.5"));
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(
+        candidates[0].existing_provider_id.as_ref(),
+        Some(&p_first.id)
+    );
+    assert_eq!(
+        candidates[1].existing_provider_id.as_ref(),
+        Some(&p_second.id)
+    );
+    assert_eq!(candidates[2].existing_provider_id, None);
+    assert_eq!(candidates[2].acp_preset_id, Some("gemini-cli"));
 }
 
 #[test]
@@ -1150,7 +1146,7 @@ fn provider_has_custom_endpoint_checks_custom_api_env_and_antigravity_args() {
         cfg
     };
 
-    let builtins = default_builtin_providers();
+    let builtins = MockHarness::registry_with_default_profiles().default_builtin_providers();
 
     let codex_base = builtins
         .iter()
@@ -1380,29 +1376,4 @@ fn custom_endpoint_live_curation_uses_discovered_models_and_strict_thought_level
         ..Default::default()
     });
     assert!(!is_provider_runtime_equal(&dsh_custom, &dsh_custom_edited));
-
-    let claude_discovered = claude_models_to_discovered(
-        &[
-            ClaudeModelDescriptor {
-                value: "claude-opus-4-6".to_string(),
-                display_name: "Claude Opus 4.6".to_string(),
-                description: None,
-                supported_efforts: vec!["low".to_string(), "high".to_string(), "max".to_string()],
-                supports_adaptive_thinking: true,
-            },
-            ClaudeModelDescriptor {
-                value: "claude-haiku-4-5".to_string(),
-                display_name: "Claude Haiku 4.5".to_string(),
-                description: None,
-                supported_efforts: Vec::new(),
-                supports_adaptive_thinking: false,
-            },
-        ],
-        Some("claude-opus-4-6"),
-    );
-
-    assert_eq!(claude_discovered.len(), 2);
-    assert_eq!(claude_discovered[0].is_default, Some(true));
-    assert!(claude_discovered[0].options.is_some());
-    assert!(claude_discovered[1].options.is_none());
 }

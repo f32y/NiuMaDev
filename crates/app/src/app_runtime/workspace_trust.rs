@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use nmd_base::id::WorkspaceId;
 use nmd_chat::provider_ops::{
-    apply_driver_dir_env, apply_resolved_env, resolve_effective_provider_env,
+    EffectiveProviderEnv, apply_resolved_env, resolve_effective_provider_env_with_ops,
 };
 use nmd_chat::workspace::{
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceTrustEnvOptions,
-    approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
-    resolve_agent_trust_preset, should_pre_trust_workspace,
+    approve_workspace_scripts_and_pre_trust, harness_supports_workspace_trust,
+    prepare_workspace_pre_trust, should_pre_trust_workspace,
 };
 use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
@@ -30,7 +30,7 @@ impl AppRuntime {
         global_auto_pre_trust: bool,
     ) -> bool {
         should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy)
-            && resolve_agent_trust_preset(provider.ty()).is_some()
+            && harness_supports_workspace_trust(self.harnesses(), provider.ty())
     }
 
     async fn load_trust_context(
@@ -64,6 +64,7 @@ impl AppRuntime {
         let (stored_trust, env_opts) = self.load_trust_context(&workspace.id, provider).await;
 
         prepare_workspace_pre_trust(
+            self.harnesses(),
             workspace,
             provider.ty(),
             global_auto_pre_trust,
@@ -87,6 +88,7 @@ impl AppRuntime {
         let mut to_persist = None;
 
         let result = approve_workspace_scripts_and_pre_trust(
+            self.harnesses(),
             workspace,
             Some(provider.ty()),
             global_auto_pre_trust,
@@ -126,6 +128,7 @@ impl AppRuntime {
 
         let provider_clone = provider.clone();
         let cipher = Arc::clone(&self.inner.cipher);
+        let harnesses = Arc::clone(self.harnesses());
 
         let effective = self
             .inner
@@ -136,17 +139,26 @@ impl AppRuntime {
                     .unwrap_or_default();
                 let global_env = db.resolve_global_env(&cipher).unwrap_or_default();
 
-                Ok(resolve_effective_provider_env(
-                    &provider_clone,
-                    &provider_secrets,
-                    &global_env,
-                ))
+                Ok(match harnesses.get(provider_clone.ty()) {
+                    Some(harness) => resolve_effective_provider_env_with_ops(
+                        &provider_clone,
+                        harness.config_ops(),
+                        &provider_secrets,
+                        &global_env,
+                    ),
+                    None => EffectiveProviderEnv::from_resolved_entries(&global_env),
+                })
             })
             .await
             .unwrap_or_default();
 
         apply_resolved_env(&mut env_map, &effective);
-        apply_driver_dir_env(&mut env_map, &provider.options);
+
+        if let Some(harness) = self.harnesses().get(provider.ty()) {
+            harness
+                .config_ops()
+                .apply_dir_env(&mut env_map, &provider.options);
+        }
 
         WorkspaceTrustEnvOptions {
             agent_home,

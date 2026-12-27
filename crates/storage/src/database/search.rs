@@ -471,7 +471,7 @@ fn load_candidate_chats(
             workspace_id: WorkspaceId::from(workspace_id),
             workspace_name,
             provider_id: provider_id.filter(|v| !v.is_empty()).map(ProviderId::from),
-            provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
+            provider_type: ProviderType::parse_or_fallback(&provider_kind_raw),
             cwd,
             effective_title,
             lifecycle: ChatLifecycle::parse(&lifecycle_raw),

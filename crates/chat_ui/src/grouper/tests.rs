@@ -6,12 +6,13 @@ use gpui::SharedString;
 use nmd_base::id::{ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
     AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id,
-    format_assistant_reply_preview, format_async_question_reply_message,
+    build_conversation_outline_entries, format_assistant_reply_preview,
+    format_async_question_reply_message,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, AsyncQuestionAttachment, HtmlRenderRef, PlanStep, PlanStepStatus,
-    QuestionAnswerOutcome, QuestionField, ThoughtItem, ToolCallStatus, ToolCallType, ToolDiff,
-    ToolDiffChangeType, TranscriptItem, TurnOutcome, UserMessageItem,
+    AssistantMessageItem, AsyncQuestionAnswer, AsyncQuestionAttachment, HtmlRenderRef, PlanStep,
+    PlanStepStatus, QuestionAnswerOutcome, QuestionField, ThoughtItem, ToolCallStatus,
+    ToolCallType, ToolDiff, ToolDiffChangeType, TranscriptItem, TurnOutcome, UserMessageItem,
 };
 use nmd_protocol::fixtures::{
     assistant_msg_at, html_tool_call_at, question_field_text, thought_msg_at, tool_call,
@@ -530,6 +531,60 @@ fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok
     assert_eq!(grouper.async_reply_cache.len(), 1);
     assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
     assert!(!grouper.answered_async_index.is_message_answered("m-2", 1));
+}
+
+#[test]
+fn structured_async_question_replies_render_receipt_and_mark_answered_without_xml() {
+    let structured_reply = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from("r-struct"),
+        turn: 1,
+        text: "Pick?\nOption A".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        async_question_replies: Some(vec![AsyncQuestionAnswer {
+            source_message_id: "m-struct".to_string(),
+            question_index: 0,
+            question: "Pick?".to_string(),
+            answer: "Option A".to_string(),
+        }]),
+        created_at_ms: 1_000,
+    }));
+
+    let sealed = PreparsedHistoryItems::new(vec![structured_reply.clone()]);
+    let (items, mut preparsed) = sealed.into_parts();
+    assert_eq!(preparsed.async_user_replies.len(), 1);
+
+    let versions = vec![42u64];
+    let mut grouper = TranscriptGrouper::new();
+    reconcile_versioned(&mut grouper, &items, &versions, Some(&mut preparsed));
+
+    assert!(preparsed.is_empty());
+    assert!(
+        grouper
+            .answered_async_index
+            .is_message_answered("m-struct", 1)
+    );
+    assert_eq!(grouper.len(), 1);
+
+    match grouper.get(0).expect("row").as_ref() {
+        PreparedRow::QuestionAnswer(qa) => {
+            assert_eq!(qa.outcome, QuestionAnswerOutcome::Answered);
+            assert_eq!(qa.entries.len(), 1);
+            assert_eq!(qa.entries[0].question, "Pick?");
+            assert_eq!(qa.entries[0].answer, "Option A");
+        }
+        other => panic!("expected QuestionAnswer row, got {other:?}"),
+    }
+
+    let outline = build_conversation_outline_entries(&[(0, &structured_reply)]);
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].user_preview, "Option A");
+
+    let exported = crate::format_chat_as_markdown(
+        &crate::ChatExportMetadata::default(),
+        from_ref(&structured_reply),
+    );
+    assert!(exported.contains("> Pick?\n\nOption A"));
 }
 
 #[test]

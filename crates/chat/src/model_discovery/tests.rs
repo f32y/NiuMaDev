@@ -311,7 +311,31 @@ fn protocol_parsers_filter_non_chat_models_and_extract_metadata() {
 }
 
 #[test]
-fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
+fn resolve_endpoint_target_uses_harness_spec_cloud_skip_and_protocol_override() {
+    use nmd_agent_core::harness::{CustomApiEnvSpec, HarnessRegistry, MockHarness};
+
+    let harnesses = HarnessRegistry::from_harnesses(vec![
+        Arc::new(
+            MockHarness::new(ProviderType::Claude).with_custom_api_spec(CustomApiEnvSpec {
+                endpoint_env: Some("ANTHROPIC_BASE_URL"),
+                api_key_env: Some("ANTHROPIC_API_KEY"),
+                cloud_backend_envs: &["CLAUDE_CODE_USE_BEDROCK"],
+                default_protocol: ProviderApiProtocol::Anthropic,
+                ..CustomApiEnvSpec::default()
+            }),
+        ),
+        Arc::new(
+            MockHarness::new(ProviderType::Dsh).with_custom_api_spec(CustomApiEnvSpec {
+                endpoint_env: Some("DSH_BASE_URL"),
+                extra_endpoint_envs: &["DEEPSEEK_BASE_URL"],
+                api_key_env: Some("DEEPSEEK_API_KEY"),
+                default_protocol: ProviderApiProtocol::OpenAi,
+                ..CustomApiEnvSpec::default()
+            }),
+        ),
+        Arc::new(MockHarness::new(ProviderType::Codex)),
+    ]);
+
     let claude = make_provider(
         "claude-custom",
         HarnessOptions {
@@ -325,66 +349,50 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
 
     let env = EffectiveProviderEnv::default();
     let shell = BTreeMap::new();
-    let target =
-        resolve_endpoint_target(&claude, &env, Some("sk-ant-1"), &shell).expect("claude target");
+    let target = resolve_endpoint_target(&harnesses, &claude, &env, Some("sk-ant-1"), &shell)
+        .expect("claude target");
     assert_eq!(target.protocol, ProviderApiProtocol::Anthropic);
     assert_eq!(
         target.auth,
         EndpointAuth::AnthropicKeyWithBearerFallback("sk-ant-1".to_string())
     );
-    let mut claude_bedrock = claude.clone();
 
+    let mut claude_bedrock = claude.clone();
     let mut bedrock_env = EffectiveProviderEnv::default();
     bedrock_env
         .overrides
         .insert("CLAUDE_CODE_USE_BEDROCK".to_string(), "1".to_string());
+
     assert!(
-        resolve_endpoint_target(&claude_bedrock, &bedrock_env, Some("sk-ant-1"), &shell).is_none()
+        resolve_endpoint_target(
+            &harnesses,
+            &claude_bedrock,
+            &bedrock_env,
+            Some("sk-ant-1"),
+            &shell
+        )
+        .is_none()
     );
 
-    // An explicit protocol override bypasses the Bedrock auto-skip.
+    // An explicit protocol override bypasses the cloud-backend auto-skip.
     claude_bedrock.options.set_custom_api(Some(
         ProviderApiConfig::with_plaintext_key("https://proxy.example", "sk-ant-1")
             .with_protocol(Some(ProviderApiProtocol::OpenAi)),
     ));
-    let override_target =
-        resolve_endpoint_target(&claude_bedrock, &bedrock_env, Some("sk-ant-1"), &shell)
-            .expect("override target");
+
+    let override_target = resolve_endpoint_target(
+        &harnesses,
+        &claude_bedrock,
+        &bedrock_env,
+        Some("sk-ant-1"),
+        &shell,
+    )
+    .expect("override target");
     assert_eq!(override_target.protocol, ProviderApiProtocol::OpenAi);
     assert_eq!(
         override_target.auth,
         EndpointAuth::Bearer("sk-ant-1".to_string())
     );
-
-    let gemini_acp = make_provider(
-        "gemini-acp",
-        HarnessOptions {
-            preset: Some("gemini-cli".to_string()),
-            custom_api: Some(ProviderApiConfig::with_plaintext_key(
-                "https://gemini-proxy.example",
-                "gm-key",
-            )),
-            ..HarnessOptions::default_for(ProviderType::Acp)
-        },
-    );
-    let gemini_target =
-        resolve_endpoint_target(&gemini_acp, &env, Some("gm-key"), &shell).expect("gemini target");
-    assert_eq!(gemini_target.protocol, ProviderApiProtocol::Gemini);
-
-    let agy = make_provider(
-        "agy-custom",
-        HarnessOptions {
-            args: vec![
-                "--cloud_code_endpoint".to_string(),
-                "https://cc.example".to_string(),
-            ],
-            ..HarnessOptions::default_for(ProviderType::Antigravity)
-        },
-    );
-    let agy_target = resolve_endpoint_target(&agy, &env, None, &shell).expect("agy target");
-
-    assert_eq!(agy_target.protocol, ProviderApiProtocol::CloudCode);
-    assert_eq!(agy_target.base_url, "https://cc.example");
 
     let mut dsh = make_provider("dsh-env", HarnessOptions::default_for(ProviderType::Dsh));
 
@@ -406,14 +414,16 @@ fn resolve_endpoint_target_defaults_protocol_by_driver_and_honors_override() {
     dsh_env
         .overrides
         .insert("DEEPSEEK_API_KEY".to_string(), "sk-ds".to_string());
-    let dsh_target = resolve_endpoint_target(&dsh, &dsh_env, None, &shell).expect("dsh target");
+
+    let dsh_target =
+        resolve_endpoint_target(&harnesses, &dsh, &dsh_env, None, &shell).expect("dsh target");
     assert_eq!(dsh_target.protocol, ProviderApiProtocol::OpenAi);
     assert_eq!(dsh_target.base_url, "https://ds-proxy.example/v1");
     assert_eq!(dsh_target.auth, EndpointAuth::Bearer("sk-ds".to_string()));
 
     let codex_no_endpoint =
         make_provider("codex", HarnessOptions::default_for(ProviderType::Codex));
-    assert!(resolve_endpoint_target(&codex_no_endpoint, &env, None, &shell).is_none());
+    assert!(resolve_endpoint_target(&harnesses, &codex_no_endpoint, &env, None, &shell).is_none());
 }
 
 #[tokio::test]

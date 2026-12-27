@@ -8,6 +8,7 @@ mod turn_and_streaming;
 
 use std::time::Duration;
 
+use nmd_agent_core::harness::{HarnessCapabilities, HarnessRegistry, MockHarness};
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BackgroundTaskType, ChatBackendMeta, McpPermissionTarget,
@@ -22,7 +23,9 @@ use tokio::sync::broadcast;
 use tokio::time::sleep;
 
 use super::*;
-use crate::agent_client::{PromptOutcome, PromptStopReason, TranscriptEvent, TurnCheckpointType};
+use crate::agent_client::{
+    ClientSessionPolicy, PromptOutcome, PromptStopReason, TranscriptEvent, TurnCheckpointType,
+};
 use crate::host_events::HostEventBus;
 use crate::test_support::{ScriptedAgentClient, ScriptedAgentHandle, TurnScript};
 
@@ -99,6 +102,7 @@ pub(super) struct ActiveChatHarness {
     pub(super) mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
     pub(super) prompt_injector: Option<Arc<dyn PromptInjector>>,
     pub(super) host_events: Option<HostEventBus>,
+    pub(super) harnesses: Arc<HarnessRegistry>,
     seed_db: bool,
 }
 
@@ -139,6 +143,7 @@ impl ActiveChatHarness {
             mcp_approvals: None,
             prompt_injector: None,
             host_events: None,
+            harnesses: MockHarness::registry_with_default_profiles(),
             seed_db: true,
         }
     }
@@ -155,6 +160,11 @@ impl ActiveChatHarness {
 
     pub(super) fn with_provider_id(mut self, id: &str) -> Self {
         self.record.provider_id = Some(ProviderId::from(id));
+        self
+    }
+
+    pub(super) fn with_harnesses(mut self, harnesses: Arc<HarnessRegistry>) -> Self {
+        self.harnesses = harnesses;
         self
     }
 
@@ -248,6 +258,18 @@ impl ActiveChatHarness {
         self
     }
 
+    pub(super) fn with_session_policy(mut self, policy: ClientSessionPolicy) -> Self {
+        let ty = self.record.provider_type;
+
+        let harness = MockHarness::new(ty).with_capabilities(HarnessCapabilities {
+            default_session_policy: policy,
+            ..HarnessCapabilities::default()
+        });
+        self.harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![Arc::new(harness)]));
+
+        self
+    }
+
     async fn seed_if_enabled(&self) {
         if !self.seed_db {
             return;
@@ -302,6 +324,7 @@ impl ActiveChatHarness {
             auto_allow_mcp_in_auto_mode: false,
             prompt_injector: self.prompt_injector,
             host_events: self.host_events,
+            harnesses: self.harnesses,
         };
 
         (self.dir, self.db, self.blobs, self.workspace, init)

@@ -3,11 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use nmd_agent_core::agent_client::PromptSubmission;
+use nmd_agent_core::harness::{HarnessConfigOps, format_plain_async_question_replies};
 use nmd_agent_core::normalize_common::{iter_enabled_mcp_servers, mcp_transport_to_json_object};
 use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_protocol::chat::SlashCommand;
 use nmd_storage::mcp::McpServerConfig;
 use serde_json::{Map, Value, json};
+
+use crate::codex::config::CodexConfigOps;
 
 pub fn normalize_codex_skills(response: &Value) -> Vec<SlashCommand> {
     let mut skills = Vec::new();
@@ -209,8 +212,27 @@ pub fn map_prompt_to_codex_inputs(
     submission: &PromptSubmission,
     skills_by_name: &HashMap<String, SlashCommand>,
 ) -> Vec<Value> {
-    let (resolved_text, skill_inputs) =
-        extract_codex_skill_inputs(&submission.text, skills_by_name);
+    let effective_text = if let Some(replies) = submission
+        .async_question_replies
+        .as_deref()
+        .filter(|list| !list.is_empty())
+    {
+        let encoded = CodexConfigOps.encode_async_question_reply(replies);
+        let plain = format_plain_async_question_replies(replies);
+
+        if !plain.is_empty()
+            && let Some(prefix) = submission.text.strip_suffix(&plain)
+            && !prefix.is_empty()
+        {
+            format!("{prefix}{encoded}")
+        } else {
+            encoded
+        }
+    } else {
+        submission.text.clone()
+    };
+
+    let (resolved_text, skill_inputs) = extract_codex_skill_inputs(&effective_text, skills_by_name);
     let mut inputs = Vec::new();
 
     if !resolved_text.is_empty() {

@@ -7,9 +7,9 @@ use gpui_tokio::spawn_blocking;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{ExternalChatId, TranscriptItemId};
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTaskStatus, BlobRef, ChatPhase, FileReference, NoticeItem,
-    NoticeLevel, NoticeType, QueuePauseReason, QueuedPromptItem, SubagentStatus, TranscriptItem,
-    TurnOutcome, UserMessageItem, ViewSlotPatch, derive_last_model_activity_at_ms,
+    ArtifactStatus, AsyncQuestionAnswer, BackgroundTaskStatus, BlobRef, ChatPhase, FileReference,
+    NoticeItem, NoticeLevel, NoticeType, QueuePauseReason, QueuedPromptItem, SubagentStatus,
+    TranscriptItem, TurnOutcome, UserMessageItem, ViewSlotPatch, derive_last_model_activity_at_ms,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -45,6 +45,7 @@ pub(super) enum SteerRpcContext {
         request_id: String,
         source_message_id: String,
         reply_message: String,
+        replies: Vec<AsyncQuestionAnswer>,
         reply: oneshot::Sender<Result<(), ChatError>>,
     },
 }
@@ -125,7 +126,10 @@ impl SessionSupervisor {
                 async_question_message_id: async_question
                     .as_ref()
                     .map(|source| source.message_id.clone()),
-                async_question_replies: None,
+                async_question_replies: async_question
+                    .as_ref()
+                    .map(|source| source.replies.clone())
+                    .filter(|list| !list.is_empty()),
                 attachments,
                 references: refs_opt,
                 created_at_ms: now_ms(),
@@ -149,11 +153,17 @@ impl SessionSupervisor {
 
             Ok(())
         } else {
+            let structured_replies = async_question
+                .as_ref()
+                .map(|source| source.replies.clone())
+                .filter(|list| !list.is_empty());
+
             self.start_turn(
                 text,
                 attachments,
                 references,
                 async_question,
+                structured_replies,
                 correlation_id,
             )
         }
@@ -165,6 +175,7 @@ impl SessionSupervisor {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
         async_question: Option<AsyncQuestionSourceOwned>,
+        async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
         correlation_id: Option<String>,
     ) -> Result<(), ChatError> {
         let Some(client) = self.conn.client.clone() else {
@@ -206,7 +217,10 @@ impl SessionSupervisor {
             None => text.clone(),
         };
 
-        let title_prompt = (self.config.custom_title.is_none()
+        let structured_replies = async_question_replies.filter(|list| !list.is_empty());
+
+        let title_prompt = (structured_replies.is_none()
+            && self.config.custom_title.is_none()
             && self.config.auto_title.is_empty()
             && is_nameable_prompt_text(&text))
         .then(|| text.clone());
@@ -217,7 +231,7 @@ impl SessionSupervisor {
             text,
             attachments,
             references: (!references.is_empty()).then_some(references.clone()),
-            async_question_replies: None,
+            async_question_replies: structured_replies.clone(),
             created_at_ms: started_at_ms,
         };
 
@@ -260,6 +274,7 @@ impl SessionSupervisor {
             attachments: prompt_attachments,
             references,
             title_prompt,
+            async_question_replies: structured_replies,
             started_at_ms,
             prompt_injector: self.turn.prompt_injector.clone(),
         };
@@ -315,6 +330,7 @@ impl SessionSupervisor {
                 images,
                 references: dispatch.references,
                 title_prompt: dispatch.title_prompt,
+                async_question_replies: dispatch.async_question_replies,
             };
 
             let result = dispatch
@@ -639,6 +655,7 @@ impl SessionSupervisor {
             item.attachments,
             item.references.unwrap_or_default(),
             None,
+            item.async_question_replies,
             correlation_id,
         );
 
@@ -663,6 +680,7 @@ impl SessionSupervisor {
                 .map(|message_id| AsyncQuestionSourceOwned {
                     message_id,
                     pending_request_id: None,
+                    replies: item.async_question_replies.unwrap_or_default(),
                 }),
             correlation_id,
         );
@@ -888,11 +906,13 @@ impl SessionSupervisor {
                     let text = item.text.clone();
                     let attachments = item.attachments.clone();
                     let references = item.references.clone().unwrap_or_default();
+                    let async_question_replies = item.async_question_replies.clone();
 
                     self.start_native_steer(
                         text,
                         attachments,
                         references,
+                        async_question_replies,
                         SteerRpcContext::Queued { item, reply },
                     );
                 } else {
@@ -935,6 +955,7 @@ impl SessionSupervisor {
                 text.clone(),
                 attachments.clone(),
                 references.clone(),
+                None,
                 SteerRpcContext::Fresh {
                     text,
                     attachments,
@@ -965,6 +986,7 @@ impl SessionSupervisor {
         text: String,
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
+        async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
         context: SteerRpcContext,
     ) {
         let Some(client) = self.conn.client.clone() else {
@@ -1008,6 +1030,7 @@ impl SessionSupervisor {
                 images,
                 references,
                 title_prompt: None,
+                async_question_replies: async_question_replies.filter(|list| !list.is_empty()),
             };
 
             let result = client.steer_turn(external_chat_id, submission).await;
@@ -1094,39 +1117,52 @@ impl SessionSupervisor {
                     return;
                 }
 
-                let (text, attachments, references, async_question, reply) = match context {
-                    SteerRpcContext::Queued { item, reply } => {
-                        self.turn.queued_correlation_ids.remove(&item.id);
-                        (item.text, item.attachments, item.references, None, reply)
-                    }
-                    SteerRpcContext::Fresh {
-                        text,
-                        attachments,
-                        references,
-                        reply,
-                    } => (
-                        text,
-                        attachments,
-                        (!references.is_empty()).then_some(references),
-                        None,
-                        reply,
-                    ),
-                    SteerRpcContext::AsyncQuestion {
-                        request_id,
-                        source_message_id,
-                        reply_message,
-                        reply,
-                    } => (
-                        reply_message,
-                        Vec::new(),
-                        None,
-                        Some(AsyncQuestionSourceOwned {
-                            message_id: source_message_id,
-                            pending_request_id: Some(request_id),
-                        }),
-                        reply,
-                    ),
-                };
+                let (text, attachments, references, async_question, async_question_replies, reply) =
+                    match context {
+                        SteerRpcContext::Queued { item, reply } => {
+                            self.turn.queued_correlation_ids.remove(&item.id);
+
+                            (
+                                item.text,
+                                item.attachments,
+                                item.references,
+                                None,
+                                item.async_question_replies,
+                                reply,
+                            )
+                        }
+                        SteerRpcContext::Fresh {
+                            text,
+                            attachments,
+                            references,
+                            reply,
+                        } => (
+                            text,
+                            attachments,
+                            (!references.is_empty()).then_some(references),
+                            None,
+                            None,
+                            reply,
+                        ),
+                        SteerRpcContext::AsyncQuestion {
+                            request_id,
+                            source_message_id,
+                            reply_message,
+                            replies,
+                            reply,
+                        } => (
+                            reply_message,
+                            Vec::new(),
+                            None,
+                            Some(AsyncQuestionSourceOwned {
+                                message_id: source_message_id,
+                                pending_request_id: Some(request_id),
+                                replies: Vec::new(),
+                            }),
+                            (!replies.is_empty()).then_some(replies),
+                            reply,
+                        ),
+                    };
 
                 let item = Box::new(UserMessageItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -1134,7 +1170,7 @@ impl SessionSupervisor {
                     text,
                     attachments,
                     references,
-                    async_question_replies: None,
+                    async_question_replies: async_question_replies.filter(|list| !list.is_empty()),
                     created_at_ms,
                 });
 
@@ -1173,6 +1209,7 @@ impl SessionSupervisor {
                     request_id,
                     source_message_id,
                     reply_message,
+                    replies,
                     reply,
                 } => {
                     let res = self.handle_submit_prompt(
@@ -1182,6 +1219,7 @@ impl SessionSupervisor {
                         Some(AsyncQuestionSourceOwned {
                             message_id: source_message_id,
                             pending_request_id: Some(request_id.clone()),
+                            replies,
                         }),
                         None,
                     );
@@ -1219,6 +1257,7 @@ impl SessionSupervisor {
                     request_id,
                     source_message_id,
                     reply_message,
+                    replies,
                     reply,
                 } => {
                     let res = self.handle_submit_prompt(
@@ -1228,6 +1267,7 @@ impl SessionSupervisor {
                         Some(AsyncQuestionSourceOwned {
                             message_id: source_message_id,
                             pending_request_id: Some(request_id.clone()),
+                            replies,
                         }),
                         None,
                     );

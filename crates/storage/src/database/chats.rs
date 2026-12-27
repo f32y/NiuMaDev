@@ -73,7 +73,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         chat_id,
         workspace_id,
         provider_id,
-        provider_type: ProviderType::parse(&provider_kind_raw).unwrap_or(ProviderType::Acp),
+        provider_type: ProviderType::parse_or_fallback(&provider_kind_raw),
         external_chat_id,
         cwd,
         title,
@@ -195,10 +195,7 @@ impl DbRead<'_> {
             |row| {
                 let mut c = RowCursor::new(row);
                 let kind_raw = c.text()?;
-                Ok((
-                    ProviderType::parse(&kind_raw).unwrap_or(ProviderType::Acp),
-                    c.id()?,
-                ))
+                Ok((ProviderType::parse_or_fallback(&kind_raw), c.id()?))
             },
         )
     }

@@ -13,7 +13,8 @@ use super::{
     ActiveChatHarness, async_question_prompt, bg_task, perm_prompt, question_field, wait_phase,
 };
 use crate::agent_client::{
-    ArtifactUpsertData, PromptOutcome, PromptStopReason, QuestionDecision, TranscriptEvent,
+    ArtifactUpsertData, ClientSessionPolicy, PromptOutcome, PromptStopReason, QuestionDecision,
+    TranscriptEvent,
 };
 use crate::host_events::{HostAttentionEvent, HostAttentionType, HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
@@ -217,6 +218,11 @@ async fn cancelling_background_wait_emits_cancelled_without_turn_finished_attent
         .build();
 
     let opened = ActiveChatHarness::new("chat-bg-domain", "ws-bg", ProviderType::Antigravity)
+        .with_session_policy(ClientSessionPolicy {
+            supports_reactive_background_activity: true,
+            awaits_background_work_after_turn: true,
+            ..ClientSessionPolicy::default()
+        })
         .without_seed()
         .with_title("Build")
         .with_client(Arc::new(scripted), events_rx)

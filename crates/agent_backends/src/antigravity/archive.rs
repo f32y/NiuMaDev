@@ -7,7 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nmd_agent_core::antigravity_paths::resolve_antigravity_roots;
 use nmd_agent_core::harness::{
     HarnessArchiveSpec, HarnessSessionArchive, ParsedExternalSummary, PreparedArchiveRoot,
 };
@@ -29,6 +28,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::paths::resolve_antigravity_roots;
 use crate::session_logs::antigravity::{
     AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
 };

@@ -39,6 +39,7 @@ use nmd_bot::{
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
+use nmd_chat::harness::{HarnessRegistry, HarnessRegistryInit};
 use nmd_chat::host_events::HostEvent;
 #[cfg(test)]
 use nmd_chat::provider_ops::OnboardingHarnessCandidate;
@@ -495,11 +496,18 @@ fn hydrate_shell_state_from_db(
     })
 }
 
+fn build_app_harness_registry() -> Arc<HarnessRegistry> {
+    nmd_agent_backends::builtin_registry(HarnessRegistryInit {
+        client_identity: ClientIdentity::new(APP_NAME, APP_VERSION),
+    })
+}
+
 fn run_startup_db_hydration(
     db: &mut DbWrite<'_>,
     cipher: &SecretCipher,
+    harnesses: &HarnessRegistry,
 ) -> Result<StartupDbHydration, StorageError> {
-    ensure_default_providers_in_db(db)?;
+    ensure_default_providers_in_db(db, harnesses)?;
 
     // Purge any temporary workspaces left behind by an earlier crash or forced exit before
     // hydrating the shell state so ephemeral directories never survive across restarts.
@@ -569,9 +577,11 @@ impl AppRuntime {
             load_or_create_secret_key(&data_dir.join("secret.key"), &APP_KEYRING_IDENTITY)
                 .context("failed to load or create secret encryption key")?;
         let cipher = Arc::new(SecretCipher::new(&secret_key));
+        let harnesses = build_app_harness_registry();
         let cipher_for_init = Arc::clone(&cipher);
+        let harnesses_for_init = Arc::clone(&harnesses);
         let (db, startup) = Database::open_and_hydrate(&db_path, move |db| {
-            run_startup_db_hydration(db, &cipher_for_init)
+            run_startup_db_hydration(db, &cipher_for_init, &harnesses_for_init)
         })
         .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
 
@@ -582,6 +592,7 @@ impl AppRuntime {
             db,
             startup,
             cipher,
+            harnesses,
             client_factory,
         )
     }
@@ -598,9 +609,11 @@ impl AppRuntime {
     ) -> Result<Self> {
         fs::create_dir_all(scratch_dir)?;
         let cipher = Arc::new(SecretCipher::ephemeral());
+        let harnesses = build_app_harness_registry();
         let cipher_for_init = Arc::clone(&cipher);
+        let harnesses_for_init = Arc::clone(&harnesses);
         let (db, startup) = Database::open_in_memory_and_hydrate(move |db| {
-            run_startup_db_hydration(db, &cipher_for_init)
+            run_startup_db_hydration(db, &cipher_for_init, &harnesses_for_init)
         })
         .context("failed to open in-memory SQLite")?;
 
@@ -611,10 +624,12 @@ impl AppRuntime {
             db,
             startup,
             cipher,
+            harnesses,
             client_factory,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_stores_and_build(
         data_dir: Option<PathBuf>,
         storage_root: &Path,
@@ -622,6 +637,7 @@ impl AppRuntime {
         db: Database,
         mut startup: StartupDbHydration,
         cipher: Arc<SecretCipher>,
+        harnesses: Arc<HarnessRegistry>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
         let blobs = Arc::new(
@@ -641,15 +657,19 @@ impl AppRuntime {
         let prefs = &startup.state.persisted_app_state.preferences;
         let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
 
-        let mut config =
-            ChatRuntimeConfig::new(db.clone(), Arc::clone(&blobs), Arc::clone(&html_renders));
+        let mut config = ChatRuntimeConfig::new(
+            db.clone(),
+            Arc::clone(&blobs),
+            Arc::clone(&html_renders),
+            harnesses,
+        );
         config.cipher = Arc::clone(&cipher);
-        config.client_identity = ClientIdentity::new(APP_NAME, APP_VERSION);
         config.client_factory = client_factory;
         config.coalesce_ms = DEFAULT_COALESCE_MS;
         config.discover_mcp_bridge_binary = true;
         config.debug_log_dir = data_dir.as_ref().map(|dir| dir.join("logs"));
         config.initial_mcp_approvals = Some(startup.persisted_mcp_approvals);
+
         config.initial_external_sync_monitoring_enabled =
             Some(prefs.monitor_external_session_changes);
         config.initial_mcp_shared_idle_shutdown = Some(prefs.mcp_shared_idle_shutdown);
@@ -687,6 +707,10 @@ impl AppRuntime {
                 onboarding_candidates_override: Mutex::new(None),
             }),
         })
+    }
+
+    pub fn harnesses(&self) -> &Arc<HarnessRegistry> {
+        self.inner.chat_runtime.harnesses()
     }
 
     #[cfg(test)]

@@ -3,7 +3,10 @@
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_protocol::chat::{FileReference, OutlineEntry, TranscriptItem};
 
-use crate::interactions::parse_async_question_reply_message;
+use crate::interactions::{
+    AsyncQuestionReplyEntry, parse_async_question_reply_message,
+    parse_user_message_async_question_replies,
+};
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 
@@ -214,22 +217,29 @@ pub fn format_assistant_reply_preview(markdown: &str, max_chars: usize) -> Optio
     }
 }
 
+fn format_async_question_answers_preview(
+    replies: &[AsyncQuestionReplyEntry],
+    max_chars: usize,
+) -> Option<String> {
+    let answers: Vec<&str> = replies
+        .iter()
+        .map(|entry| entry.answer.trim())
+        .filter(|ans| !ans.is_empty())
+        .collect();
+
+    (!answers.is_empty()).then(|| collapse_whitespace_truncated(&answers.join(" · "), max_chars))
+}
+
 pub fn format_user_message_preview(
     text: &str,
     attachment_count: usize,
     references: &[FileReference],
     max_chars: usize,
 ) -> String {
-    if let Some(replies) = parse_async_question_reply_message(text) {
-        let answers: Vec<&str> = replies
-            .iter()
-            .map(|entry| entry.answer.trim())
-            .filter(|ans| !ans.is_empty())
-            .collect();
-
-        if !answers.is_empty() {
-            return collapse_whitespace_truncated(&answers.join(" · "), max_chars);
-        }
+    if let Some(replies) = parse_async_question_reply_message(text)
+        && let Some(preview) = format_async_question_answers_preview(&replies, max_chars)
+    {
+        return preview;
     }
 
     let collapsed = collapse_whitespace_truncated(text, max_chars);
@@ -296,16 +306,24 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
             }
         }
 
+        let user_preview = parse_user_message_async_question_replies(user)
+            .and_then(|replies| {
+                format_async_question_answers_preview(&replies, OUTLINE_PREVIEW_MAX_CHARS)
+            })
+            .unwrap_or_else(|| {
+                format_user_message_preview(
+                    &user.text,
+                    user.attachments.len(),
+                    user.references.as_deref().unwrap_or(&[]),
+                    OUTLINE_PREVIEW_MAX_CHARS,
+                )
+            });
+
         entries.push(OutlineEntry {
             item_id: user.id.clone(),
             seq,
             turn: user.turn,
-            user_preview: format_user_message_preview(
-                &user.text,
-                user.attachments.len(),
-                user.references.as_deref().unwrap_or(&[]),
-                OUTLINE_PREVIEW_MAX_CHARS,
-            ),
+            user_preview,
             assistant_preview,
             created_at_ms: user.created_at_ms,
         });

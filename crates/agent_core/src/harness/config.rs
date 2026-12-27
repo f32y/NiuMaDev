@@ -327,6 +327,10 @@ pub fn format_plain_async_question_replies(replies: &[AsyncQuestionAnswer]) -> S
         let q = reply.question.trim();
         let a = reply.answer.trim();
 
+        if a.is_empty() {
+            continue;
+        }
+
         if q.is_empty() {
             sections.push(a.to_string());
         } else {

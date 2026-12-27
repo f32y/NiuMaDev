@@ -310,3 +310,54 @@ pub fn extract_http_host_port(url: &str) -> Option<String> {
 
     Some(format!("{host}:{port}"))
 }
+
+/// Extracts a semver-like version string from CLI `--version` stdout or stderr output.
+pub fn parse_cli_version(stdout: &str, stderr: &str) -> Option<String> {
+    let combined = if stdout.trim().is_empty() {
+        stderr
+    } else {
+        stdout
+    };
+
+    for line in combined.lines().take(6) {
+        for raw_token in line.split_whitespace() {
+            let cleaned = raw_token
+                .trim_matches(|ch: char| {
+                    matches!(ch, '(' | ')' | ',' | ';' | '[' | ']' | '"' | '\'')
+                })
+                .trim_start_matches(['v', 'V']);
+
+            if looks_like_semver(cleaned) {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn looks_like_semver(token: &str) -> bool {
+    let core = token.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    if let Some(patch) = parts.next()
+        && (patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+
+    parts.next().is_none()
+}

@@ -1,10 +1,11 @@
+#[cfg(any(test, feature = "test-support"))]
 pub use client::CodexClient;
 #[cfg(any(test, feature = "test-support"))]
 pub use pool::{
-    CodexCatalog, CodexServerConfig, CodexServerConnector, CodexServerMessage, CodexSharedServer,
-    ConnectedCodexServer, DEFAULT_CODEX_IDLE_SHUTDOWN,
+    CodexCatalog, CodexPoolKey, CodexProcessPool, CodexServerConfig, CodexServerConnector,
+    CodexServerMessage, CodexSharedServer, ConnectedCodexServer, DEFAULT_CODEX_IDLE_SHUTDOWN,
+    ProcessCodexConnector,
 };
-pub use pool::{CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 
 pub(crate) use harness::CodexHarness;
 

@@ -589,3 +589,45 @@ async fn probe_antigravity_quota(
         ProviderQuotaSource::Cli,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_normalization_parses_prefixed_json_groups_and_disables_updater() {
+        let stdout = "Initializing CLI...\n{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Pro\",\"description\":\"Pro models\",\"buckets\":[{\"id\":\"gem-5h\",\"window\":\"5h\",\"remaining_fraction\":0.75,\"reset_time\":\"2026-06-01T15:00:00Z\"},{\"id\":\"gem-7d\",\"window\":\"weekly\",\"remaining_fraction\":0.4,\"reset_time\":\"1970-01-01T00:00:00Z\"}]}]}}}";
+        let payload = parse_embedded_json_object(stdout).expect("json payload");
+
+        let snap = normalize_antigravity_usage_response(
+            ProviderId::from("antigravity"),
+            Some(&payload),
+            "",
+            1_750_000_000_000,
+            ProviderQuotaSource::Cli,
+        )
+        .expect("snapshot");
+
+        assert_eq!(snap.status, ProviderQuotaStatus::Ok);
+        assert_eq!(snap.windows.len(), 2);
+        assert_eq!(snap.windows[0].group.as_deref(), Some("Gemini Pro"));
+        assert_eq!(snap.windows[0].used_percent, 25.0);
+        assert!(snap.windows[0].resets_at_ms.is_some());
+        assert_eq!(snap.windows[1].used_percent, 60.0);
+        // Epoch-0 reset timestamp must be omitted.
+        assert_eq!(snap.windows[1].resets_at_ms, None);
+
+        let mut env = BTreeMap::new();
+        env.insert(
+            "agy_cli_disable_auto_update".to_string(),
+            "false".to_string(),
+        );
+        apply_antigravity_usage_env(&mut env);
+
+        assert_eq!(
+            env.get(ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV_KEY)
+                .map(String::as_str),
+            Some("true")
+        );
+    }
+}

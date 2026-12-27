@@ -12,7 +12,7 @@ use crate::shared::workspace_helpers::{discover_mcp_json_file, resolve_agent_hom
 
 const CURSOR_GLOBAL_MCP_ORIGIN: ExternalMcpOrigin = ExternalMcpOrigin {
     key: "cursor-global",
-    display_name: "Cursor",
+    display_name: "Cursor (~/.cursor/mcp.json)",
     scope: McpServerScope::Global,
 };
 

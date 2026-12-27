@@ -5,7 +5,7 @@ use std::sync::Arc;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::{
-    HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
+    HarnessConfigOps, HarnessQuota, NormalizedQuotaUpdate, QuotaProbeContext, QuotaProbeOutcome,
 };
 use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_f64, lenient_opt_u32, lenient_timestamp_ms,
@@ -13,6 +13,7 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::ProviderId;
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{
     ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
@@ -22,8 +23,11 @@ use serde::Deserialize;
 use serde::de::Deserializer;
 use serde_json::Value;
 
+use super::config::CodexConfigOps;
 use super::pool::{CodexPoolKey, CodexProcessPool};
-use crate::shared::quota_helpers::{clamp_used_percent, finalize_quota_windows};
+use crate::shared::quota_helpers::{
+    clamp_used_percent, finalize_quota_windows, not_installed_quota_snapshot,
+};
 
 const SESSION_WINDOW_MINS: u32 = 5 * 60;
 const WEEK_WINDOW_MINS: u32 = 7 * 24 * 60;
@@ -46,6 +50,17 @@ impl HarnessQuota for CodexQuota {
     ) -> BoxFuture<'a, Result<QuotaProbeOutcome, ChatError>> {
         Box::pin(async move {
             let opts = &ctx.provider.options;
+            let launch = CodexConfigOps.build_launch_spec(opts);
+
+            if LoginShellEnv::resolve_executable(&launch.command, &ctx.env.env).is_none() {
+                return Ok(QuotaProbeOutcome {
+                    snapshot: not_installed_quota_snapshot(
+                        ctx.provider.id.clone(),
+                        HarnessType::Codex,
+                        ctx.checked_at_ms,
+                    ),
+                });
+            }
 
             let key = CodexPoolKey {
                 provider_id: ctx.provider.id.clone(),
@@ -439,4 +454,82 @@ pub(crate) fn normalize_codex_live_quota_update(
         email,
         require_display_data: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn codex_normalization_filters_model_limits_and_classifies_accounts() {
+        let account = json!({
+            "account": {
+                "type": "chatgpt",
+                "email": "bob@example.com",
+                "planType": "pro"
+            },
+            "requiresOpenaiAuth": false
+        });
+
+        let response = json!({
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "planType": "pro",
+                    "primary": { "usedPercent": 35.0, "windowDurationMins": 300, "resetsAt": 1_750_005_000 },
+                    "secondary": { "usedPercent": 80.0, "windowDurationMins": 10080, "resetsAt": 1_750_500_000 },
+                    "credits": { "hasCredits": true, "unlimited": false, "balance": "1,250.5" }
+                }
+            }
+        });
+
+        let snap = normalize_codex_rate_limits(
+            ProviderId::from("codex"),
+            Some(&response),
+            Some(&account),
+            1_750_000_000_000,
+            ProviderQuotaSource::Rpc,
+        );
+
+        assert_eq!(snap.status, ProviderQuotaStatus::Ok);
+        assert_eq!(snap.plan_type.as_deref(), Some("pro"));
+        assert_eq!(snap.email.as_deref(), Some("bob@example.com"));
+        assert_eq!(snap.windows.len(), 2);
+        assert_eq!(snap.windows[0].window_type, QuotaWindowType::Session);
+        assert_eq!(snap.windows[1].window_type, QuotaWindowType::Weekly);
+        assert_eq!(
+            snap.extra_usage,
+            Some(QuotaExtraUsage::Credits {
+                enabled: true,
+                balance: Some(1250.5),
+                unlimited: false,
+            })
+        );
+
+        assert!(
+            normalize_codex_live_quota_update(
+                &json!({
+                    "limitId": "o3-mini",
+                    "primary": { "usedPercent": 99.0 }
+                }),
+                None,
+            )
+            .is_none()
+        );
+
+        let api_key = normalize_codex_rate_limits(
+            ProviderId::from("codex"),
+            None,
+            Some(&json!({ "account": { "type": "apiKey" } })),
+            1_000,
+            ProviderQuotaSource::Rpc,
+        );
+
+        assert_eq!(
+            api_key.unavailable_reason,
+            Some(ProviderQuotaUnavailableReason::ApiKey)
+        );
+    }
 }

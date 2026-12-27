@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nmd_base::id::ProviderId;
-use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
+use nmd_protocol::chat::{AsyncQuestionAnswer, ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, HarnessType, ProviderStatus, ProviderStatusSnapshot,
 };
@@ -18,10 +18,11 @@ use super::Harness;
 use super::archive::HarnessSessionArchive;
 use super::config::{
     CustomApiEnvSpec, HarnessConfigOps, apply_dir_field_env, default_is_runtime_config_equal,
-    resolve_dot_dir_in_env,
+    format_plain_async_question_replies, resolve_dot_dir_in_env,
 };
 use super::descriptor::{
-    EffectiveHarnessMeta, HarnessCapabilities, HarnessDescriptor, HarnessTemplate, HarnessUiSpec,
+    BuiltinProfileSpec, EffectiveHarnessMeta, HarnessCapabilities, HarnessDescriptor,
+    HarnessTemplate, HarnessUiSpec,
 };
 use super::quota::HarnessQuota;
 use super::registry::HarnessRegistry;
@@ -47,10 +48,17 @@ type DiscoverModelsFn = dyn Fn(ClientSpawnRequest) -> BoxFuture<'static, Result<
     + Send
     + Sync;
 
-type VerifyProviderFn =
-    dyn Fn(&ProviderConfig, &BTreeMap<String, String>) -> ProviderStatusSnapshot + Send + Sync;
+type VerifyProviderFn = dyn Fn(&ProviderConfig, &BTreeMap<String, String>, bool) -> ProviderStatusSnapshot
+    + Send
+    + Sync;
+
+type AutoAllowMcpFn = dyn Fn(&HarnessOptions) -> bool + Send + Sync;
 
 type CustomApiSpecFn = dyn Fn(&HarnessOptions) -> CustomApiEnvSpec + Send + Sync;
+
+type EncodeAsyncQuestionReplyFn = dyn Fn(&[AsyncQuestionAnswer]) -> String + Send + Sync;
+
+type NormalizeModelSlugFn = dyn Fn(&str) -> String + Send + Sync;
 
 /// In-memory `AgentClient` that keeps its event channel open until `close()` or drop
 /// and lets tests push arbitrary [`ClientEvent`]s on demand.
@@ -91,17 +99,62 @@ const MOCK_AUTH_GUIDANCE: ProviderAuthGuidanceTemplate = ProviderAuthGuidanceTem
 };
 
 const MOCK_DESCRIPTORS: [HarnessDescriptor; HarnessType::COUNT] = [
-    mock_descriptor(HarnessType::Antigravity, "antigravity", "Antigravity"),
-    mock_descriptor(HarnessType::Claude, "claude", "Claude"),
-    mock_descriptor(HarnessType::Codex, "codex", "Codex"),
-    mock_descriptor(HarnessType::Dsh, "dsh", "DSH"),
-    mock_descriptor(HarnessType::Acp, "acp", "ACP"),
+    mock_descriptor(HarnessType::Antigravity, "antigravity", "Antigravity", None),
+    mock_descriptor(HarnessType::Claude, "claude", "Claude", None),
+    mock_descriptor(HarnessType::Codex, "codex", "Codex", None),
+    mock_descriptor(HarnessType::Dsh, "dsh", "DSH", None),
+    mock_descriptor(HarnessType::Acp, "acp", "ACP", None),
+];
+
+const MOCK_BUILTIN_DESCRIPTORS: [HarnessDescriptor; HarnessType::COUNT] = [
+    mock_descriptor(
+        HarnessType::Antigravity,
+        "antigravity",
+        "Antigravity",
+        Some(BuiltinProfileSpec {
+            id: "antigravity",
+            sort_order: 0,
+            is_default: true,
+        }),
+    ),
+    mock_descriptor(
+        HarnessType::Claude,
+        "claude",
+        "Claude",
+        Some(BuiltinProfileSpec {
+            id: "claude",
+            sort_order: 1,
+            is_default: false,
+        }),
+    ),
+    mock_descriptor(
+        HarnessType::Codex,
+        "codex",
+        "Codex",
+        Some(BuiltinProfileSpec {
+            id: "codex",
+            sort_order: 2,
+            is_default: false,
+        }),
+    ),
+    mock_descriptor(
+        HarnessType::Dsh,
+        "dsh",
+        "DSH",
+        Some(BuiltinProfileSpec {
+            id: "dsh",
+            sort_order: 3,
+            is_default: false,
+        }),
+    ),
+    mock_descriptor(HarnessType::Acp, "acp", "ACP", None),
 ];
 
 const fn mock_descriptor(
     ty: HarnessType,
     id_prefix: &'static str,
     display_name: &'static str,
+    builtin_default_profile: Option<BuiltinProfileSpec>,
 ) -> HarnessDescriptor {
     HarnessDescriptor {
         ty,
@@ -111,7 +164,7 @@ const fn mock_descriptor(
         default_icon: id_prefix,
         default_accent_color: "#6366f1",
         default_command_hint: id_prefix,
-        builtin_default_profile: None,
+        builtin_default_profile,
         ui: HarnessUiSpec::native(None, &[]),
         auth_guidance: MOCK_AUTH_GUIDANCE,
         quick_env_presets: &[],
@@ -132,6 +185,10 @@ pub struct MockHarness {
     dot_dir: Option<&'static str>,
     extra_path_search_dirs: Vec<PathBuf>,
     shared_mcp_grant_scope: Option<String>,
+    full_access_mode_choice: Option<ConfigSelectOption>,
+    auto_allow_mcp_fn: Option<Arc<AutoAllowMcpFn>>,
+    encode_async_question_reply_fn: Option<Arc<EncodeAsyncQuestionReplyFn>>,
+    normalize_model_slug_fn: Option<Arc<NormalizeModelSlugFn>>,
     spawn_fn: Option<Arc<SpawnClientFn>>,
     discover_models_fn: Option<Arc<DiscoverModelsFn>>,
     verify_fn: Option<Arc<VerifyProviderFn>>,
@@ -159,6 +216,10 @@ impl MockHarness {
             dot_dir: None,
             extra_path_search_dirs: Vec::new(),
             shared_mcp_grant_scope: None,
+            full_access_mode_choice: None,
+            auto_allow_mcp_fn: None,
+            encode_async_question_reply_fn: None,
+            normalize_model_slug_fn: None,
             spawn_fn: None,
             discover_models_fn: None,
             verify_fn: None,
@@ -180,6 +241,20 @@ impl MockHarness {
             .iter()
             .copied()
             .map(|ty| Arc::new(Self::new(ty)) as Arc<dyn Harness>)
+            .collect();
+
+        Arc::new(HarnessRegistry::from_harnesses(harnesses))
+    }
+
+    /// Creates a registry with built-in default profiles for every native [`HarnessType`].
+    pub fn registry_with_default_profiles() -> Arc<HarnessRegistry> {
+        let harnesses: Vec<Arc<dyn Harness>> = HarnessType::ALL
+            .iter()
+            .copied()
+            .map(|ty| {
+                Arc::new(Self::new(ty).with_descriptor(&MOCK_BUILTIN_DESCRIPTORS[ty.index()]))
+                    as Arc<dyn Harness>
+            })
             .collect();
 
         Arc::new(HarnessRegistry::from_harnesses(harnesses))
@@ -261,9 +336,38 @@ impl MockHarness {
         self
     }
 
+    pub fn with_full_access_mode_choice(mut self, choice: ConfigSelectOption) -> Self {
+        self.full_access_mode_choice = Some(choice);
+        self
+    }
+
+    pub fn with_encode_async_question_reply<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&[AsyncQuestionAnswer]) -> String + Send + Sync + 'static,
+    {
+        self.encode_async_question_reply_fn = Some(Arc::new(f));
+        self
+    }
+
+    pub fn with_normalize_current_model_slug<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&str) -> String + Send + Sync + 'static,
+    {
+        self.normalize_model_slug_fn = Some(Arc::new(f));
+        self
+    }
+
+    pub fn with_auto_allow_mcp_fn<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&HarnessOptions) -> bool + Send + Sync + 'static,
+    {
+        self.auto_allow_mcp_fn = Some(Arc::new(f));
+        self
+    }
+
     pub fn with_verify_fn<F>(mut self, f: F) -> Self
     where
-        F: Fn(&ProviderConfig, &BTreeMap<String, String>) -> ProviderStatusSnapshot
+        F: Fn(&ProviderConfig, &BTreeMap<String, String>, bool) -> ProviderStatusSnapshot
             + Send
             + Sync
             + 'static,
@@ -398,6 +502,10 @@ impl HarnessConfigOps for MockHarness {
         self.capabilities.default_session_policy
     }
 
+    fn auto_allow_mcp_in_auto_mode(&self, options: &HarnessOptions) -> bool {
+        self.auto_allow_mcp_fn.as_ref().is_some_and(|f| f(options))
+    }
+
     fn apply_dir_env(&self, env: &mut BTreeMap<String, String>, options: &HarnessOptions) {
         apply_dir_field_env(self.descriptor.ui.dir_field, env, options);
     }
@@ -442,6 +550,30 @@ impl HarnessConfigOps for MockHarness {
             "default",
             vec![ConfigSelectOption::new("default", "Default")],
         )
+    }
+
+    fn full_access_mode_choice(&self) -> ConfigSelectOption {
+        self.full_access_mode_choice.clone().unwrap_or_else(|| {
+            ConfigSelectOption::new("full-access", "Full access")
+                .with_description("Auto-approve all tool permission requests without asking.")
+                .with_elevated_permission(true)
+        })
+    }
+
+    fn encode_async_question_reply(&self, replies: &[AsyncQuestionAnswer]) -> String {
+        if let Some(f) = self.encode_async_question_reply_fn.as_ref() {
+            return f(replies);
+        }
+
+        format_plain_async_question_replies(replies)
+    }
+
+    fn normalize_current_model_slug(&self, slug: &str) -> String {
+        if let Some(f) = self.normalize_model_slug_fn.as_ref() {
+            return f(slug);
+        }
+
+        slug.to_string()
     }
 }
 
@@ -506,22 +638,23 @@ impl HarnessProbe for MockHarness {
         &'a self,
         provider: &'a ProviderConfig,
         base_env: &'a BTreeMap<String, String>,
+        ignore_disabled: bool,
     ) -> BoxFuture<'a, ProviderStatusSnapshot> {
         let snapshot = if let Some(verify_fn) = self.verify_fn.as_ref() {
-            verify_fn(provider, base_env)
+            verify_fn(provider, base_env, ignore_disabled)
         } else {
+            let active = provider.enabled || ignore_disabled;
+
             ProviderStatusSnapshot {
                 provider_id: provider.id.clone(),
-                status: if provider.enabled {
+                status: if active {
                     ProviderStatus::Ready
                 } else {
                     ProviderStatus::Disabled
                 },
-                installed: provider.enabled,
-                resolved_path: provider
-                    .enabled
-                    .then(|| format!("/mock/{}", self.descriptor.id_prefix)),
-                version: provider.enabled.then(|| "1.0.0".to_string()),
+                installed: active,
+                resolved_path: active.then(|| format!("/mock/{}", self.descriptor.id_prefix)),
+                version: active.then(|| "1.0.0".to_string()),
                 checked_at_ms: now_ms(),
                 error: None,
                 discovered_models: None,
@@ -535,6 +668,7 @@ impl HarnessProbe for MockHarness {
         &'a self,
         _existing: &'a [ProviderConfig],
         _base_env: &'a BTreeMap<String, String>,
+        _provider_envs: &'a BTreeMap<ProviderId, BTreeMap<String, String>>,
     ) -> BoxFuture<'a, Vec<OnboardingHarnessCandidate>> {
         let candidates = self.onboarding_candidates.clone();
         Box::pin(async move { candidates })

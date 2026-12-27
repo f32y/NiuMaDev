@@ -1,12 +1,16 @@
 //! Serialized live session mode switching, config option updates, full-access overlay, and
 //! sticky thought levels inside `SessionSupervisor`.
 
+use std::sync::Arc;
+
+use nmd_agent_core::harness::HarnessRegistry;
 use nmd_agent_core::provider_env::{
-    config_options_have_native_full_access, ensure_full_access_mode_choice,
+    config_options_have_native_full_access, ensure_full_access_mode_choice_with_option,
+    provider_has_custom_endpoint_with_ops,
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
-use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ViewSlotPatch};
+use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ConfigSelectOption, ViewSlotPatch};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::provider::ModelThoughtLevelsPolicy;
@@ -15,12 +19,9 @@ use tokio::sync::oneshot;
 
 use super::supervisor::{InternalEvent, PendingConfigCmd, SessionSupervisor};
 use crate::agent_client::{PromptOutcome, PromptStopReason, SharedAgentClient};
-use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::external_sessions::refresh_chat_sync_watermark;
-use crate::provider_ops::{
-    provider_has_custom_endpoint, resolve_effective_thought_option_with_policy,
-};
+use crate::provider_ops::resolve_effective_thought_option_with_policy;
 use crate::thought_level_memory::{is_thought_level_option_id, resolve_model_switch_thought_level};
 use crate::time::now_ms;
 
@@ -73,9 +74,24 @@ pub(super) fn extract_selected_model_and_thought(
     )
 }
 
+pub(super) fn harness_full_access_mode_choice(
+    harnesses: &HarnessRegistry,
+    provider_kind: ProviderType,
+) -> ConfigSelectOption {
+    harnesses
+        .get(provider_kind)
+        .map(|harness| harness.config_ops().full_access_mode_choice())
+        .unwrap_or_else(|| {
+            ConfigSelectOption::new("full-access", "Full access")
+                .with_description("Auto-approve all tool permission requests without asking.")
+                .with_elevated_permission(true)
+        })
+}
+
 pub(super) fn resolve_client_full_access_mode(
     mode_id: &str,
     full_access_active: &mut bool,
+    harnesses: &HarnessRegistry,
     provider_kind: ProviderType,
 ) -> Option<String> {
     if !*full_access_active {
@@ -87,29 +103,30 @@ pub(super) fn resolve_client_full_access_mode(
         return None;
     }
 
-    Some(
-        driver_for_kind(provider_kind)
-            .full_access_mode_choice()
-            .value,
-    )
+    Some(harness_full_access_mode_choice(harnesses, provider_kind).value)
 }
 
 pub(super) fn apply_client_full_access_overlay(
     options: &mut [ChatConfigOption],
     full_access_active: &mut bool,
+    harnesses: &HarnessRegistry,
     provider_kind: ProviderType,
 ) -> bool {
     if !*full_access_active {
         return false;
     }
 
+    let full_access_choice = harness_full_access_mode_choice(harnesses, provider_kind);
     let mut updated = false;
 
     for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
-        if let Some(overlay_mode) =
-            resolve_client_full_access_mode(&opt.current_value, full_access_active, provider_kind)
-        {
-            updated |= ensure_full_access_mode_choice(opt, provider_kind);
+        if let Some(overlay_mode) = resolve_client_full_access_mode(
+            &opt.current_value,
+            full_access_active,
+            harnesses,
+            provider_kind,
+        ) {
+            updated |= ensure_full_access_mode_choice_with_option(opt, full_access_choice.clone());
 
             if opt.current_value != overlay_mode {
                 opt.current_value = overlay_mode;
@@ -129,6 +146,7 @@ impl SessionSupervisor {
         apply_client_full_access_overlay(
             &mut options,
             &mut self.config.full_access_active,
+            &self.harnesses,
             self.conn.provider_kind,
         );
 
@@ -149,6 +167,7 @@ impl SessionSupervisor {
             apply_client_full_access_overlay(
                 &mut options,
                 &mut self.config.full_access_active,
+                &self.harnesses,
                 self.conn.provider_kind,
             );
 
@@ -161,6 +180,7 @@ impl SessionSupervisor {
             resolve_client_full_access_mode(
                 &mode_id,
                 &mut self.config.full_access_active,
+                &self.harnesses,
                 self.conn.provider_kind,
             )
             .unwrap_or(mode_id)
@@ -198,18 +218,28 @@ impl SessionSupervisor {
         false
     }
 
+    fn normalize_model_slug(&self, slug: &str) -> String {
+        self.harnesses
+            .get(self.conn.provider_kind)
+            .map(|h| h.config_ops().normalize_current_model_slug(slug))
+            .unwrap_or_else(|| slug.to_string())
+    }
+
     fn record_thought_level_selection(&mut self, value: &str, record_manual: bool) {
         let (active_model, _) =
             extract_selected_model_and_thought(&self.publisher.slots().config_options);
+        let normalized_model = active_model
+            .as_deref()
+            .map(|slug| self.normalize_model_slug(slug));
 
         if record_manual {
             self.config
                 .thought_level_tracker
-                .record_manual_selection(active_model.as_deref(), Some(value));
+                .record_manual_selection(normalized_model.as_deref(), Some(value));
         } else {
             self.config
                 .thought_level_tracker
-                .seed_if_absent(active_model.as_deref(), Some(value));
+                .seed_if_absent(normalized_model.as_deref(), Some(value));
         }
     }
 
@@ -246,9 +276,8 @@ impl SessionSupervisor {
                     .iter()
                     .find(|opt| opt.is_mode());
 
-                let full_access_value = driver_for_kind(self.conn.provider_kind)
-                    .full_access_mode_choice()
-                    .value;
+                let full_access_value =
+                    harness_full_access_mode_choice(&self.harnesses, self.conn.provider_kind).value;
 
                 let client_side_full_access = mode_id == full_access_value
                     && !self.config.driver_has_native_full_access
@@ -400,9 +429,13 @@ impl SessionSupervisor {
         let mut options = self.publisher.slots().config_options.clone();
         let mut updated = false;
 
+        let full_access_choice =
+            harness_full_access_mode_choice(&self.harnesses, self.conn.provider_kind);
+
         for opt in options.iter_mut().filter(|opt| opt.is_mode()) {
             if client_side_full_access {
-                updated |= ensure_full_access_mode_choice(opt, self.conn.provider_kind);
+                updated |=
+                    ensure_full_access_mode_choice_with_option(opt, full_access_choice.clone());
             }
             if opt.current_value != mode_id {
                 opt.current_value = mode_id.clone();
@@ -496,8 +529,16 @@ impl SessionSupervisor {
                 .find(|opt| opt.is_thought_level())
                 .cloned();
 
-            let sticky = self.config.thought_level_tracker.get_sticky(Some(&value));
+            let sticky_key = self.normalize_model_slug(&value);
+
+            let sticky = self
+                .config
+                .thought_level_tracker
+                .get_sticky(Some(&sticky_key))
+                .or_else(|| self.config.thought_level_tracker.get_sticky(Some(&value)));
+
             let db = self.db.clone();
+            let harnesses = Arc::clone(&self.harnesses);
             let chat_id = self.chat_id.clone();
             let internal_tx = self.internal_tx.clone();
             let model_slug = value;
@@ -505,6 +546,7 @@ impl SessionSupervisor {
             tokio::spawn(async move {
                 let rpc_outcome = run_thought_sync_after_model_switch(
                     &db,
+                    &harnesses,
                     &chat_id,
                     &client,
                     external_chat_id,
@@ -551,6 +593,8 @@ impl SessionSupervisor {
 
         self.drain_client_events_inline().await;
 
+        let normalized_slug = self.normalize_model_slug(&model_slug);
+
         let synced_thought_value = match rpc_outcome {
             ThoughtSyncRpcOutcome::Updated {
                 thought_id,
@@ -561,7 +605,7 @@ impl SessionSupervisor {
                     self.apply_config_options_update(follow_up_options, (&thought_id, &target));
                     self.config
                         .thought_level_tracker
-                        .seed_if_absent(Some(&model_slug), Some(&target));
+                        .seed_if_absent(Some(&normalized_slug), Some(&target));
                     self.publisher.flush();
                     self.commit_state_change(true);
                 }
@@ -572,7 +616,7 @@ impl SessionSupervisor {
                 if let Some(ref value) = seeded {
                     self.config
                         .thought_level_tracker
-                        .seed_if_absent(Some(&model_slug), Some(value));
+                        .seed_if_absent(Some(&normalized_slug), Some(value));
                 }
 
                 seeded
@@ -698,6 +742,7 @@ impl SessionSupervisor {
 #[allow(clippy::too_many_arguments)]
 async fn run_thought_sync_after_model_switch(
     db: &Database,
+    harnesses: &Arc<HarnessRegistry>,
     chat_id: &ChatId,
     client: &SharedAgentClient,
     external_chat_id: ExternalChatId,
@@ -707,24 +752,38 @@ async fn run_thought_sync_after_model_switch(
     sticky: Option<&str>,
 ) -> ThoughtSyncRpcOutcome {
     let provider_id_read = provider_id.clone();
+    let harnesses_read = Arc::clone(harnesses);
 
-    let (provider_settings, has_custom_endpoint, discovered_models) = db
+    let (provider_type, provider_settings, has_custom_endpoint, discovered_models) = db
         .read(move |db| {
             let provider = db.get_provider(&provider_id_read)?;
-            let has_custom = provider.as_ref().is_some_and(provider_has_custom_endpoint);
+            let ty = provider.as_ref().map(|p| p.ty());
+
+            let has_custom = provider.as_ref().is_some_and(|p| {
+                harnesses_read
+                    .get(p.ty())
+                    .is_some_and(|h| provider_has_custom_endpoint_with_ops(p, h.config_ops()))
+            });
+
             let settings = provider.and_then(|p| p.models);
             let cached = db
                 .get_provider_model_cache(&provider_id_read)?
                 .unwrap_or_default();
 
-            Ok((settings, has_custom, cached))
+            Ok((ty, settings, has_custom, cached))
         })
         .await
-        .unwrap_or((None, false, Vec::new()));
+        .unwrap_or((None, None, false, Vec::new()));
+
+    let normalized_slug = provider_type
+        .and_then(|ty| harnesses.get(ty))
+        .map(|h| h.config_ops().normalize_current_model_slug(model_slug))
+        .unwrap_or_else(|| model_slug.to_string());
+    let effective_slug = normalized_slug.as_str();
 
     let spec = provider_settings
         .as_ref()
-        .and_then(|settings| settings.thought_level_spec(model_slug));
+        .and_then(|settings| settings.thought_level_spec(effective_slug));
 
     if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
         return ThoughtSyncRpcOutcome::Seeded(None);
@@ -738,7 +797,7 @@ async fn run_thought_sync_after_model_switch(
 
     let has_discovered_entry = discovered_models
         .iter()
-        .any(|entry| entry.slug == model_slug);
+        .any(|entry| entry.slug == effective_slug);
 
     let effective_target = if !has_custom_levels
         && !(has_custom_endpoint && has_discovered_entry)
@@ -748,7 +807,7 @@ async fn run_thought_sync_after_model_switch(
         Some((native.id.clone(), native.current_value.clone(), None))
     } else {
         resolve_effective_thought_option_with_policy(
-            model_slug,
+            effective_slug,
             native_opt,
             &discovered_models,
             provider_settings.as_ref(),
@@ -769,7 +828,7 @@ async fn run_thought_sync_after_model_switch(
     };
 
     let target_thought = resolve_model_switch_thought_level(
-        Some(model_slug),
+        Some(effective_slug),
         provider_settings.as_ref(),
         sticky,
         None,

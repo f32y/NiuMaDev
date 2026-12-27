@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use nmd_agent_core::harness::{
     DiscoveredExternalMcp, ExternalMcpOrigin, HarnessConfigOps, HarnessWorkspaceIntegration,
+    TrustWriteOutcome,
 };
 use nmd_agent_core::provider_env::get_env_value;
 use nmd_agent_core::time::now_ms;
@@ -13,8 +14,8 @@ use serde_json::{Map, Value};
 
 use super::config::ClaudeConfigOps;
 use crate::shared::workspace_helpers::{
-    TrustWriteOutcome, clean_posix_path, collect_path_forms, discover_mcp_servers_key_file,
-    mutate_json_trust_config, resolve_agent_home_in_env,
+    clean_posix_path, collect_path_forms, discover_mcp_servers_key_file, mutate_json_trust_config,
+    resolve_agent_home_in_env,
 };
 
 const CLAUDE_SENSITIVE_REPO_PATHS: &[&str] =
@@ -22,7 +23,7 @@ const CLAUDE_SENSITIVE_REPO_PATHS: &[&str] =
 
 const CLAUDE_GLOBAL_MCP_ORIGIN: ExternalMcpOrigin = ExternalMcpOrigin {
     key: "claude-global",
-    display_name: "Claude Code",
+    display_name: "Claude Code (~/.claude.json)",
     scope: McpServerScope::Global,
 };
 
@@ -41,16 +42,10 @@ impl HarnessWorkspaceIntegration for ClaudeWorkspaceIntegration {
         &self,
         workspace_dir: &Path,
         env: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<TrustWriteOutcome, String> {
         let agent_home = resolve_agent_home_in_env(env);
         let target = workspace_dir.to_string_lossy().into_owned();
-        let outcome = grant_claude_workspace_trust(&[target], &agent_home, env);
-
-        match outcome {
-            TrustWriteOutcome::Granted
-            | TrustWriteOutcome::Unchanged
-            | TrustWriteOutcome::Skipped => Ok(()),
-        }
+        Ok(grant_claude_workspace_trust(&[target], &agent_home, env))
     }
 
     fn discover_external_mcp_blocking(
@@ -178,4 +173,74 @@ fn claude_trust_keys_for_path(folder_path: &str) -> Vec<String> {
     }
 
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn claude_trust_skips_missing_file_grants_once_present_and_avoids_verbatim_prefix() {
+        let dir = TempDir::new().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        let project = dir.path().join("repo-claude");
+        fs::create_dir_all(&fake_home).expect("create fake home");
+        fs::create_dir_all(&project).expect("create project");
+
+        let env_map = BTreeMap::new();
+        let targets = vec![project.to_string_lossy().to_string()];
+
+        assert_eq!(
+            grant_claude_workspace_trust(&targets, &fake_home, &env_map),
+            TrustWriteOutcome::Skipped
+        );
+
+        let claude_json = fake_home.join(".claude.json");
+        fs::write(&claude_json, "{\"theme\":\"dark\"}\n").expect("seed claude json");
+
+        assert_eq!(
+            grant_claude_workspace_trust(&targets, &fake_home, &env_map),
+            TrustWriteOutcome::Granted
+        );
+        assert_eq!(
+            grant_claude_workspace_trust(&targets, &fake_home, &env_map),
+            TrustWriteOutcome::Unchanged
+        );
+
+        let raw = fs::read_to_string(&claude_json).expect("read claude json");
+        assert!(raw.contains("\"hasTrustDialogAccepted\": true"));
+        assert!(!raw.contains(r"\\?\"));
+        assert!(!raw.contains("//?/"));
+    }
+
+    #[test]
+    fn claude_mcp_discovery_honors_claude_config_dir_env() {
+        let dir = TempDir::new().expect("temp dir");
+        let custom_dir = dir.path().join("claude-profile");
+        fs::create_dir_all(&custom_dir).expect("create custom dir");
+
+        fs::write(
+            custom_dir.join(".claude.json"),
+            "{\"mcpServers\":{\"custom_claude\":{\"command\":\"claude-mcp\"}}}",
+        )
+        .expect("write claude json");
+
+        let env_map = BTreeMap::from([
+            ("HOME".to_string(), dir.path().to_string_lossy().to_string()),
+            (
+                "CLAUDE_CONFIG_DIR".to_string(),
+                custom_dir.to_string_lossy().to_string(),
+            ),
+        ]);
+
+        let discovered = ClaudeWorkspaceIntegration.discover_external_mcp_blocking(None, &env_map);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].origin.key, "claude-global");
+        assert_eq!(discovered[0].servers.len(), 1);
+        assert_eq!(discovered[0].servers[0].name, "custom_claude");
+    }
 }

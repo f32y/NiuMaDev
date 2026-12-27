@@ -188,3 +188,85 @@ impl HarnessRuntime for DshHarness {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use nmd_protocol::provider::DiscoveredProviderModel;
+    use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
+
+    use super::*;
+
+    fn sample_dsh_request(models: Vec<DiscoveredProviderModel>) -> ClientSpawnRequest {
+        let mut options = HarnessOptions::default_for(HarnessType::Dsh);
+        options.set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
+            "https://custom-dsh.example/v1",
+            "sk-dsh-1",
+        )));
+
+        let provider = ProviderConfig {
+            id: ProviderId::from("dsh-custom"),
+            name: "DSH Custom".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options,
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        ClientSpawnRequest {
+            provider,
+            cwd: PathBuf::from("/tmp/repo"),
+            additional_dirs: Vec::new(),
+            env_overrides: BTreeMap::from([
+                (
+                    "DSH_BASE_URL".to_string(),
+                    "https://custom-dsh.example/v1".to_string(),
+                ),
+                ("DEEPSEEK_API_KEY".to_string(), "sk-dsh-1".to_string()),
+            ]),
+            unset_env: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_bridge_binary: None,
+            debug_log_path: None,
+            discovered_models: models,
+            telemetry: None,
+        }
+    }
+
+    #[test]
+    fn build_dsh_pool_key_includes_custom_endpoint_fingerprint() {
+        let req_a = sample_dsh_request(vec![DiscoveredProviderModel {
+            slug: "model-a".to_string(),
+            name: "Model A".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        }]);
+
+        let req_b = sample_dsh_request(vec![DiscoveredProviderModel {
+            slug: "model-b".to_string(),
+            name: "Model B".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        }]);
+
+        let (key_a, patch_a) = build_dsh_pool_key(&req_a).expect("key a");
+        let (key_b, patch_b) = build_dsh_pool_key(&req_b).expect("key b");
+
+        assert!(patch_a.is_some());
+        assert!(patch_b.is_some());
+        assert_ne!(
+            key_a.custom_endpoint_fingerprint,
+            key_b.custom_endpoint_fingerprint
+        );
+        assert_ne!(key_a, key_b);
+    }
+}

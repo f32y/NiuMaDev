@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use nmd_agent_core::antigravity_paths::resolve_antigravity_roots;
-use nmd_agent_core::harness::HarnessWorkspaceIntegration;
+use nmd_agent_core::harness::{HarnessWorkspaceIntegration, TrustWriteOutcome};
 use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
 use serde_json::Value;
 
+use super::paths::resolve_antigravity_roots;
 use crate::shared::workspace_helpers::{
-    TrustWriteOutcome, canonicalize_trust_path, mutate_json_trust_config, normalize_comparison_key,
+    canonicalize_trust_path, mutate_json_trust_config, normalize_comparison_key,
     resolve_agent_home_in_env,
 };
 
@@ -30,17 +30,15 @@ impl HarnessWorkspaceIntegration for AntigravityWorkspaceIntegration {
         &self,
         workspace_dir: &Path,
         env: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<TrustWriteOutcome, String> {
         let agent_home = resolve_agent_home_in_env(env);
         let target = workspace_dir.to_string_lossy().into_owned();
-        let outcome = grant_antigravity_workspace_trust(&[target], &agent_home, env);
 
-        match outcome {
-            TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => Ok(()),
-            TrustWriteOutcome::Skipped => {
-                Err("Failed writing Antigravity workspace trust config".to_string())
-            }
-        }
+        Ok(grant_antigravity_workspace_trust(
+            &[target],
+            &agent_home,
+            env,
+        ))
     }
 }
 
@@ -114,4 +112,51 @@ pub(crate) fn grant_antigravity_workspace_trust(
 
         TrustWriteOutcome::Granted
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn antigravity_trust_creates_settings_honors_home_overrides_and_avoids_verbatim_prefix() {
+        let dir = TempDir::new().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        let project = dir.path().join("repo-ag");
+        fs::create_dir_all(&fake_home).expect("create fake home");
+        fs::create_dir_all(&project).expect("create project");
+
+        let targets = vec![project.to_string_lossy().to_string()];
+        let empty_env = BTreeMap::new();
+
+        assert_eq!(
+            grant_antigravity_workspace_trust(&targets, &fake_home, &empty_env),
+            TrustWriteOutcome::Granted
+        );
+        assert_eq!(
+            grant_antigravity_workspace_trust(&targets, &fake_home, &empty_env),
+            TrustWriteOutcome::Unchanged
+        );
+
+        let default_settings = fake_home.join(".gemini/antigravity-cli/settings.json");
+        let raw = fs::read_to_string(&default_settings).expect("read default settings");
+        assert!(!raw.contains(r"\\?\"));
+        assert!(!raw.contains("//?/"));
+
+        let custom_ag_home = dir.path().join("custom-ag-home");
+        let override_env = BTreeMap::from([(
+            "ANTIGRAVITY_HOME".to_string(),
+            custom_ag_home.to_string_lossy().to_string(),
+        )]);
+
+        assert_eq!(
+            grant_antigravity_workspace_trust(&targets, &fake_home, &override_env),
+            TrustWriteOutcome::Granted
+        );
+        assert!(custom_ag_home.join("settings.json").is_file());
+    }
 }

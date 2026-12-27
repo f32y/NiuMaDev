@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::{env, fs};
 
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::harness::{DiscoveredExternalMcp, ExternalMcpOrigin};
+use nmd_agent_core::harness::{DiscoveredExternalMcp, ExternalMcpOrigin, TrustWriteOutcome};
 use nmd_agent_core::provider_env::get_env_value;
 use nmd_base::id::{McpServerId, WorkspaceId};
 use nmd_base::path::strip_windows_verbatim_prefix;
@@ -24,14 +24,6 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item};
 use uuid::Uuid;
-
-/// Outcome of a native workspace trust config file write attempt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrustWriteOutcome {
-    Granted,
-    Unchanged,
-    Skipped,
-}
 
 /// Parsed MCP server list and non-fatal warnings returned by generic config parsers.
 #[derive(Clone, Debug, Default)]

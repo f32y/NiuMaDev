@@ -16,7 +16,6 @@ use nmd_agent_core::agent_client::{
     RewindChatOutcome, RewindChatRequest, SteerOutcome, TurnCheckpointType, build_workspace_roots,
     normalize_chat_title,
 };
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_agent_core::json_rpc::JsonRpcId;
@@ -26,7 +25,6 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStopOutcome,
     is_thought_level_option_id,
 };
-use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -38,6 +36,7 @@ use self::notifications::{
     extract_response_thread_id, is_codex_method_unavailable, map_codex_error,
     map_codex_resume_error, settle_turn_from_status, spawn_message_pump,
 };
+use crate::codex::descriptor::codex_capabilities;
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
     build_codex_config_options, build_codex_sandbox_policy, get_codex_mode_preset,
@@ -476,9 +475,7 @@ impl AgentClient for CodexClient {
                     supports_rewind_conversation: true,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
-                    session_policy: Some(
-                        driver_for_kind(ProviderType::Codex).default_session_policy(),
-                    ),
+                    session_policy: Some(codex_capabilities().default_session_policy),
                 },
             })
         })

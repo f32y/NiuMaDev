@@ -1,6 +1,8 @@
 //! ACP dialect helpers and legacy dialect dispatch wrapper.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 
 use nmd_agent_core::agent_client::{ClientEvent, ClientSessionPolicy};
@@ -13,9 +15,11 @@ use tokio::sync::mpsc;
 
 use crate::acp::normalize::normalize_session_update_params;
 use crate::acp::subagent_dialects::normalize_opencode_child_update;
+#[cfg(any(test, feature = "test-support"))]
 use crate::antigravity::AntigravityDialectPlugin;
 use crate::shared::acp_transport::AcpDialectHook;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcpDialect {
     Antigravity,
@@ -23,6 +27,7 @@ pub enum AcpDialect {
     Generic,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn create_dialect_hook(
     dialect: AcpDialect,
     env_overrides: &BTreeMap<String, String>,

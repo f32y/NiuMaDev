@@ -28,13 +28,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use nmd_agent_core::harness::HarnessRegistry;
 use nmd_agent_core::provider_env::config_options_have_native_full_access;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_chat_core::{
-    InitialTranscriptWindow, TranscriptStreamKey, parse_async_question_reply_message,
+    InitialTranscriptWindow, TranscriptStreamKey, parse_user_message_async_question_replies,
     record_answered_async_question_replies,
 };
 use nmd_protocol::bot::BotSessionMeta;
@@ -54,7 +55,10 @@ use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use self::background_tasks::{max_user_message_turn, scan_transcript_indices};
-use self::config::{apply_client_full_access_overlay, extract_selected_model_and_thought};
+use self::config::{
+    apply_client_full_access_overlay, extract_selected_model_and_thought,
+    harness_full_access_mode_choice,
+};
 use self::interactions::PendingInteractionStore;
 use self::supervisor::{
     CheckpointState, ConfigState, ConnectionState, InteractionState, SessionCmd, SessionSupervisor,
@@ -64,7 +68,6 @@ use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, OwnedProcessTree, PermissionDecision,
     SharedAgentClient, UrlDecision, normalize_chat_title,
 };
-use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::external_sessions::LOCAL_WRITE_SUPPRESSION_MS;
 use crate::host_events::HostEventBus;
@@ -171,6 +174,7 @@ pub struct ActiveChatInit {
     pub publisher_config: ViewPublisherConfig,
     pub db: Database,
     pub blobs: Arc<BlobStore>,
+    pub harnesses: Arc<HarnessRegistry>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
     pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
     pub auto_allow_mcp_in_auto_mode: bool,
@@ -250,6 +254,7 @@ impl ChatHandle {
             publisher_config,
             db,
             blobs,
+            harnesses,
             thought_level_memory,
             mcp_approvals,
             auto_allow_mcp_in_auto_mode,
@@ -296,13 +301,18 @@ impl ChatHandle {
             initial_slots.latest_plan_artifact = seeded_plan_artifact;
         }
 
-        let driver = driver_for_kind(record.provider_type);
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
-        let driver_policy = capabilities
-            .session_policy
-            .unwrap_or_else(|| driver.default_session_policy());
-        let full_access_value = driver.full_access_mode_choice().value;
+
+        let driver_policy = capabilities.session_policy.unwrap_or_else(|| {
+            harnesses
+                .get(record.provider_type)
+                .map(|harness| harness.capabilities().default_session_policy)
+                .unwrap_or_default()
+        });
+
+        let full_access_value =
+            harness_full_access_mode_choice(&harnesses, record.provider_type).value;
         let mut full_access_active = !driver_has_native_full_access
             && driver_policy.supports_client_side_full_access_overlay
             && record.last_mode_id.as_deref() == Some(full_access_value.as_str());
@@ -310,6 +320,7 @@ impl ChatHandle {
         apply_client_full_access_overlay(
             &mut initial_slots.config_options,
             &mut full_access_active,
+            &harnesses,
             record.provider_type,
         );
 
@@ -317,7 +328,10 @@ impl ChatHandle {
             initial_slots.rewind_capabilities = Some(if client.is_some() {
                 capabilities.rewind_capabilities()
             } else {
-                driver_for_kind(record.provider_type).rewind_capabilities()
+                harnesses
+                    .get(record.provider_type)
+                    .map(|harness| harness.capabilities().rewind)
+                    .unwrap_or_default()
             });
         }
 
@@ -471,6 +485,7 @@ impl ChatHandle {
             cwd: record.cwd.clone(),
             db,
             blobs,
+            harnesses,
             host_events,
             status_tx,
             last_local_activity_ms: Arc::clone(&last_local_activity_ms),
@@ -1343,7 +1358,7 @@ pub(super) fn collect_answered_async_questions(items: &[TranscriptItem]) -> Hash
 
     for item in items {
         if let TranscriptItem::UserMessage(user) = item
-            && let Some(replies) = parse_async_question_reply_message(&user.text)
+            && let Some(replies) = parse_user_message_async_question_replies(user)
         {
             record_answered_async_question_replies(&mut answered, &replies);
         }

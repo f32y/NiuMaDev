@@ -145,6 +145,7 @@ impl PromptQueue {
                     || item.references != references
                 {
                     item.async_question_message_id = None;
+                    item.async_question_replies = None;
                 }
 
                 item.text = text;
@@ -317,5 +318,54 @@ mod tests {
                 .is_err(),
             "queue must reject items above MAX_QUEUED_PROMPTS"
         );
+    }
+
+    #[test]
+    fn update_item_clears_structured_async_replies_only_when_content_changes() {
+        use nmd_protocol::chat::{AsyncQuestionAnswer, QueuedPromptItem};
+
+        let replies = vec![AsyncQuestionAnswer {
+            source_message_id: "msg-deploy".to_string(),
+            question_index: 0,
+            question: "Deploy target?".to_string(),
+            answer: "Staging".to_string(),
+        }];
+
+        let mut queue = PromptQueue::new();
+
+        queue
+            .enqueue_item(QueuedPromptItem {
+                id: "q-1".to_string(),
+                text: "Deploy target?\nStaging".to_string(),
+                async_question_message_id: Some("msg-deploy".to_string()),
+                async_question_replies: Some(replies.clone()),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1,
+                editing: Some(true),
+            })
+            .expect("enqueue async reply");
+
+        // Saving identical content keeps the structured reply binding intact.
+        assert!(queue.update_item(
+            "q-1",
+            "Deploy target?\nStaging".to_string(),
+            Vec::new(),
+            None,
+        ));
+
+        let unchanged = &queue.snapshot()[0];
+        assert_eq!(
+            unchanged.async_question_message_id.as_deref(),
+            Some("msg-deploy")
+        );
+        assert_eq!(unchanged.async_question_replies.as_ref(), Some(&replies));
+
+        // Editing the text detaches both the message ID and structured answers.
+        assert!(queue.update_item("q-1", "Cancel deployment".to_string(), Vec::new(), None));
+        let edited = &queue.snapshot()[0];
+        assert_eq!(edited.text, "Cancel deployment");
+        assert_eq!(edited.async_question_message_id, None);
+        assert_eq!(edited.async_question_replies, None);
     }
 }

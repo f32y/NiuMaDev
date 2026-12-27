@@ -12,8 +12,8 @@ use tokio::time::sleep;
 use super::super::*;
 use super::{ActiveChatHarness, bg_task};
 use crate::agent_client::{
-    BoxFuture, LoadedSubagentHistory, PromptOutcome, PromptStopReason, PromptSubmission,
-    SubagentDelta, TranscriptEvent,
+    BoxFuture, ClientSessionPolicy, LoadedSubagentHistory, PromptOutcome, PromptStopReason,
+    PromptSubmission, SubagentDelta, TranscriptEvent,
 };
 use crate::test_support::TestAgentClient;
 
@@ -66,7 +66,14 @@ async fn background_task_keeps_phase_prompting_until_reactive_followup_settles()
         task_id: "conv-1/task-42".to_string(),
     });
 
+    let bg_policy = ClientSessionPolicy {
+        supports_reactive_background_activity: true,
+        awaits_background_work_after_turn: true,
+        ..ClientSessionPolicy::default()
+    };
+
     let opened = ActiveChatHarness::new("chat-bg-hold", "ws-bg", ProviderType::Antigravity)
+        .with_session_policy(bg_policy)
         .with_client(client, events_rx)
         .open()
         .await;
@@ -136,7 +143,14 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
         task_id: "conv-2/task-stop".to_string(),
     });
 
+    let bg_policy = ClientSessionPolicy {
+        supports_reactive_background_activity: true,
+        awaits_background_work_after_turn: true,
+        ..ClientSessionPolicy::default()
+    };
+
     let opened = ActiveChatHarness::new("chat-bg-cancel", "ws-bg-2", ProviderType::Antigravity)
+        .with_session_policy(bg_policy)
         .with_client(client, events_rx)
         .open()
         .await;
@@ -166,6 +180,7 @@ async fn background_wait_cancel_and_daemon_task_return_to_ready() {
 
     let daemon_opened =
         ActiveChatHarness::new("chat-bg-daemon", "ws-bg-2", ProviderType::Antigravity)
+            .with_session_policy(bg_policy)
             .with_client(daemon_client, daemon_rx)
             .open()
             .await;
@@ -269,7 +284,15 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
         events_tx,
         poll_count: Arc::clone(&poll_count),
     });
+
+    let bg_policy = ClientSessionPolicy {
+        supports_reactive_background_activity: true,
+        awaits_background_work_after_turn: true,
+        ..ClientSessionPolicy::default()
+    };
+
     let opened = ActiveChatHarness::new("chat-poll-settle", "ws-poll", ProviderType::Antigravity)
+        .with_session_policy(bg_policy)
         .with_client(client, events_rx)
         .open()
         .await;

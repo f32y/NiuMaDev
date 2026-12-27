@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_agent_backends::builtin_registry;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::PermissionDecision;
 use nmd_chat::error::ChatError;
+use nmd_chat::harness::{HarnessRegistry, HarnessRegistryInit};
 use nmd_chat::runtime::{
     AgentClientFactory, ChatRuntime, ChatRuntimeConfig, CreateChatRequest, ForkChatRequest,
     ResumeChatRequest, RewindChatRequest,
@@ -52,6 +54,52 @@ impl<S> BackendTestHarness<S> {
         coalesce_ms: u64,
         state: S,
     ) -> Self {
+        Self::start_inner(
+            workspace_id,
+            workspace_name,
+            default_provider_id,
+            provider,
+            builtin_registry(HarnessRegistryInit::default()),
+            Some(factory),
+            coalesce_ms,
+            state,
+        )
+        .await
+    }
+
+    pub async fn start_with_registry(
+        workspace_id: &str,
+        workspace_name: &str,
+        default_provider_id: Option<&str>,
+        provider: ProviderConfig,
+        harnesses: Arc<HarnessRegistry>,
+        coalesce_ms: u64,
+        state: S,
+    ) -> Self {
+        Self::start_inner(
+            workspace_id,
+            workspace_name,
+            default_provider_id,
+            provider,
+            harnesses,
+            None,
+            coalesce_ms,
+            state,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_inner(
+        workspace_id: &str,
+        workspace_name: &str,
+        default_provider_id: Option<&str>,
+        provider: ProviderConfig,
+        harnesses: Arc<HarnessRegistry>,
+        factory: Option<Arc<dyn AgentClientFactory>>,
+        coalesce_ms: u64,
+        state: S,
+    ) -> Self {
         let temp = TempDir::new().expect("temp dir");
         let workspace_dir = temp.path().join("workspace");
         fs::create_dir_all(&workspace_dir).expect("create workspace");
@@ -80,9 +128,10 @@ impl<S> BackendTestHarness<S> {
         .await
         .expect("seed runtime env");
 
-        let mut config = ChatRuntimeConfig::new(db, Arc::clone(&blobs), Arc::clone(&html_renders));
+        let mut config =
+            ChatRuntimeConfig::new(db, Arc::clone(&blobs), Arc::clone(&html_renders), harnesses);
         config.coalesce_ms = coalesce_ms;
-        config.client_factory = Some(factory);
+        config.client_factory = factory;
         let runtime = ChatRuntime::start(config).await.expect("start runtime");
 
         Self {

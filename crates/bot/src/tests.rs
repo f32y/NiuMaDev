@@ -14,15 +14,13 @@ use nmd_chat::active_chat::PromptInjector;
 use nmd_chat::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, SharedAgentClient, TranscriptEvent,
 };
+use nmd_chat::harness::{InstructionShimFile, MockHarness};
 use nmd_chat::host_events::{HostAttentionType, HostEvent};
 use nmd_chat::mcp::{
     BotMcpContext, BuiltinMcpEndpoint, BuiltinMcpGrant, HTML_RENDER_TOOL_NAME,
     post_mcp_loopback_request,
 };
-use nmd_chat::runtime::{
-    AgentClientFactory, ChatRuntimeConfig, default_builtin_providers,
-    ensure_default_providers_in_db,
-};
+use nmd_chat::runtime::{AgentClientFactory, ChatRuntimeConfig, ensure_default_providers_in_db};
 use nmd_chat::test_support::{
     ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
 };
@@ -49,8 +47,8 @@ use tokio::time::{sleep, timeout};
 
 use crate::error::{BotError, BotResult};
 use crate::home::{
-    AGENTS_FILE_NAME, BotHomeFiles, CLAUDE_FILE_NAME, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR,
-    SKILLS_DIR, SOUL_FILE_NAME, allocate_unique_slug, atomic_write_text, extract_specialty_preview,
+    AGENTS_FILE_NAME, BotHomeFiles, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR, SKILLS_DIR,
+    SOUL_FILE_NAME, allocate_unique_slug, atomic_write_text, extract_specialty_preview,
     initialize_bot_home, is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir,
     resolve_home_subpath, slugify_bot_name,
 };
@@ -129,10 +127,12 @@ impl TestBotStack {
         let dir = TempDir::new().expect("temp dir");
         let db = Database::open_in_memory().expect("in-memory sqlite");
         let cipher = Arc::new(SecretCipher::ephemeral());
-        let provider_id = default_builtin_providers()[0].id.clone();
+        let harnesses = MockHarness::registry_with_default_profiles();
+        let provider_id = harnesses.default_builtin_providers()[0].id.clone();
+        let harnesses_for_seed = Arc::clone(&harnesses);
 
-        db.write(|db| {
-            ensure_default_providers_in_db(db)?;
+        db.write(move |db| {
+            ensure_default_providers_in_db(db, &harnesses_for_seed)?;
             Ok(())
         })
         .await
@@ -141,7 +141,7 @@ impl TestBotStack {
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-        let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
+        let mut cfg = ChatRuntimeConfig::new(db.clone(), blobs, html_renders, harnesses);
         cfg.cipher = cipher;
         cfg.client_factory = Some(factory);
         let chat_runtime = ChatRuntime::start(cfg).await.expect("start chat runtime");
@@ -211,7 +211,10 @@ impl TestBotStack {
         hibernated: bool,
         tab_order: i64,
     ) -> (ChatRecord, ProviderConfig) {
-        let provider = default_builtin_providers()
+        let provider = self
+            .chat_runtime
+            .harnesses()
+            .default_builtin_providers()
             .into_iter()
             .find(|p| p.id == self.provider_id)
             .expect("provider");
@@ -344,11 +347,21 @@ fn slug_validation_allocation_and_path_traversal_guards() {
     let bots_root = dir.path().join("bots");
     let home_dir = resolve_bot_home_dir(&bots_root, "scout").expect("valid home dir");
     assert!(resolve_bot_home_dir(&bots_root, "../outside").is_err());
-    initialize_bot_home(&home_dir, "Scout", None).expect("init home");
+
+    let shims = [InstructionShimFile {
+        filename: "SHIM.md",
+        content: "@AGENTS.md\n",
+    }];
+    initialize_bot_home(&home_dir, "Scout", None, &shims).expect("init home");
+
     assert!(home_dir.join(SOUL_FILE_NAME).is_file());
     assert!(home_dir.join(MEMORY_FILE_NAME).is_file());
     assert!(home_dir.join(AGENTS_FILE_NAME).is_file());
-    assert!(home_dir.join(CLAUDE_FILE_NAME).is_file());
+    assert!(home_dir.join("SHIM.md").is_file());
+    assert_eq!(
+        fs::read_to_string(home_dir.join("SHIM.md")).expect("read shim"),
+        "@AGENTS.md\n"
+    );
     assert!(home_dir.join(MEMORY_TOPICS_DIR).is_dir());
     assert!(home_dir.join(SKILLS_DIR).is_dir());
 
@@ -1884,7 +1897,10 @@ async fn dormant_bot_chat_answer_wakes_once_without_double_delivery_and_applies_
         .await
         .expect("create bot");
 
-    let provider = default_builtin_providers()
+    let provider = stack
+        .chat_runtime
+        .harnesses()
+        .default_builtin_providers()
         .into_iter()
         .find(|p| p.id == stack.provider_id)
         .expect("provider");
@@ -2184,7 +2200,10 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
         .await
         .expect("create bot");
 
-    let provider = default_builtin_providers()
+    let provider = stack
+        .chat_runtime
+        .harnesses()
+        .default_builtin_providers()
         .into_iter()
         .find(|p| p.id == stack.provider_id)
         .expect("provider");

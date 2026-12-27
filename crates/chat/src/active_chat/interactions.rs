@@ -5,16 +5,19 @@ use std::future::Future;
 use std::mem;
 use std::sync::Arc;
 
+use nmd_agent_core::harness::format_plain_async_question_replies;
 use nmd_base::id::{SubagentId, TranscriptItemId};
+#[cfg(test)]
+use nmd_chat_core::{AsyncQuestionReplyEntry, async_question_answers_to_reply_entries};
 use nmd_chat_core::{
-    AsyncQuestionReplyEntry, async_question_item_id, build_async_question_prompt,
-    format_async_question_reply_message, is_async_question_message_answered,
+    build_async_question_prompt, is_async_question_message_answered,
     normalize_question_receipt_entries,
 };
 use nmd_protocol::chat::{
-    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt, QuestionAnswerItem,
-    QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType, QuestionField,
-    QuestionFieldType, QuestionPrompt, TranscriptItem, UrlPrompt,
+    AsyncQuestionAnswer, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, PermissionPrompt,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestType, QuestionField, QuestionFieldType, QuestionPrompt, TranscriptItem,
+    UrlPrompt,
 };
 use nmd_storage::CoalesceKey;
 use nmd_storage::mcp::normalize_mcp_server_key;
@@ -68,6 +71,7 @@ pub(super) enum QuestionBeginOutcome {
     AsyncSubmit {
         source_message_id: String,
         reply_message: String,
+        replies: Vec<AsyncQuestionAnswer>,
         turn_in_flight: bool,
         needs_resume: bool,
     },
@@ -330,6 +334,7 @@ impl ChatHandle {
             QuestionBeginOutcome::AsyncSubmit {
                 source_message_id,
                 reply_message,
+                replies,
                 turn_in_flight,
                 needs_resume,
             } => {
@@ -348,6 +353,7 @@ impl ChatHandle {
                         request_id: question_request_id.to_owned(),
                         source_message_id,
                         reply_message,
+                        replies,
                         try_steer: turn_in_flight,
                         verify_still_submitting: needs_resume,
                         reply,
@@ -574,17 +580,16 @@ impl SessionSupervisor {
             QuestionDecision::Accepted { answers } => {
                 let source_message_id = source_message_id.clone();
 
-                let entries = build_async_question_reply_entries(
-                    &source_message_id,
-                    &pending.prompt,
-                    &answers,
-                )?;
-                let reply_message = format_async_question_reply_message(&entries);
+                let replies =
+                    build_async_question_answers(&source_message_id, &pending.prompt, &answers)?;
+                let reply_message = format_plain_async_question_replies(&replies);
+
                 *submitting = true;
 
                 Ok(QuestionBeginOutcome::AsyncSubmit {
                     source_message_id,
                     reply_message,
+                    replies,
                     turn_in_flight: self.turn.turn_in_flight,
                     needs_resume: self.conn.client.is_none(),
                 })
@@ -605,11 +610,13 @@ impl SessionSupervisor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_complete_async_question_submit(
         &mut self,
         request_id: String,
         source_message_id: String,
         reply_message: String,
+        replies: Vec<AsyncQuestionAnswer>,
         try_steer: bool,
         verify_still_submitting: bool,
         reply: oneshot::Sender<Result<(), ChatError>>,
@@ -633,14 +640,18 @@ impl SessionSupervisor {
         }
 
         if try_steer && self.can_try_native_steer() {
+            let structured_replies = (!replies.is_empty()).then(|| replies.clone());
+
             self.start_native_steer(
                 reply_message.clone(),
                 Vec::new(),
                 Vec::new(),
+                structured_replies,
                 SteerRpcContext::AsyncQuestion {
                     request_id,
                     source_message_id,
                     reply_message,
+                    replies,
                     reply,
                 },
             );
@@ -655,6 +666,7 @@ impl SessionSupervisor {
             Some(AsyncQuestionSourceOwned {
                 message_id: source_message_id,
                 pending_request_id: Some(request_id.clone()),
+                replies,
             }),
             None,
         );
@@ -841,11 +853,11 @@ pub(super) fn build_question_receipt(
     }
 }
 
-pub(super) fn build_async_question_reply_entries(
+pub(super) fn build_async_question_answers(
     source_message_id: &str,
     prompt: &QuestionPrompt,
     answers: &BTreeMap<String, Value>,
-) -> Result<Vec<AsyncQuestionReplyEntry>, ChatError> {
+) -> Result<Vec<AsyncQuestionAnswer>, ChatError> {
     let incomplete = || ChatError::invalid_request("Complete every question before submitting");
     let mut entries = Vec::with_capacity(prompt.questions.len());
     let mut any_answered = false;
@@ -873,8 +885,9 @@ pub(super) fn build_async_question_reply_entries(
 
         // Emit an empty receipt entry for skipped optional fields so batch completion checks
         // still see every question index after transcript reload.
-        entries.push(AsyncQuestionReplyEntry {
-            question_item_id: async_question_item_id(source_message_id, idx),
+        entries.push(AsyncQuestionAnswer {
+            source_message_id: source_message_id.to_string(),
+            question_index: idx,
             question: field.prompt.clone(),
             answer: trimmed.to_string(),
         });
@@ -885,6 +898,16 @@ pub(super) fn build_async_question_reply_entries(
     }
 
     Ok(entries)
+}
+
+#[cfg(test)]
+pub(super) fn build_async_question_reply_entries(
+    source_message_id: &str,
+    prompt: &QuestionPrompt,
+    answers: &BTreeMap<String, Value>,
+) -> Result<Vec<AsyncQuestionReplyEntry>, ChatError> {
+    build_async_question_answers(source_message_id, prompt, answers)
+        .map(|items| async_question_answers_to_reply_entries(&items))
 }
 
 fn validate_async_field_value(ty: QuestionFieldType, value: &Value) -> Result<(), ChatError> {

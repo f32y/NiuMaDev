@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use nmd_base::id::{ProviderId, WorkspaceId};
+use nmd_chat::harness::{CustomApiEnvSpec, HarnessRegistry, MockHarness};
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig, CreateChatRequest};
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt};
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
-use nmd_protocol::provider::{ModelDiscoverySource, ModelOptionDescriptor, ProviderType};
+use nmd_protocol::provider::{
+    ModelDiscoverySource, ModelOptionDescriptor, ProviderApiProtocol, ProviderType,
+};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -127,7 +130,19 @@ async fn runtime_refresh_uses_endpoint_falls_back_on_404_and_preserves_cache_acr
         })
         .build_factory();
 
-    let mut cfg = ChatRuntimeConfig::new(db, blobs, html);
+    let openai_spec = CustomApiEnvSpec {
+        endpoint_env: Some("OPENAI_BASE_URL"),
+        api_key_env: Some("OPENAI_API_KEY"),
+        default_protocol: ProviderApiProtocol::OpenAi,
+        ..CustomApiEnvSpec::default()
+    };
+
+    let harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![
+        Arc::new(MockHarness::new(ProviderType::Codex).with_custom_api_spec(openai_spec)),
+        Arc::new(MockHarness::new(ProviderType::Acp).with_custom_api_spec(openai_spec)),
+    ]));
+
+    let mut cfg = ChatRuntimeConfig::new(db, blobs, html, harnesses);
     cfg.client_factory = Some(factory);
     let runtime = ChatRuntime::new(cfg);
 

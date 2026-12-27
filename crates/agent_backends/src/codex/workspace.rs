@@ -7,6 +7,7 @@ use std::path::Path;
 
 use nmd_agent_core::harness::{
     DiscoveredExternalMcp, ExternalMcpOrigin, HarnessConfigOps, HarnessWorkspaceIntegration,
+    TrustWriteOutcome,
 };
 use nmd_agent_core::time::now_ms;
 use nmd_base::path::strip_windows_verbatim_prefix;
@@ -15,7 +16,7 @@ use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 
 use super::config::CodexConfigOps;
 use crate::shared::workspace_helpers::{
-    TrustWriteOutcome, canonicalize_trust_path, discover_mcp_toml_file, normalize_comparison_key,
+    canonicalize_trust_path, discover_mcp_toml_file, normalize_comparison_key,
     resolve_agent_home_in_env, with_path_lock, write_trust_file_atomically,
 };
 
@@ -23,7 +24,7 @@ const CODEX_SENSITIVE_REPO_PATHS: &[&str] = &[".codex/config.toml", ".codex/hook
 
 const CODEX_GLOBAL_MCP_ORIGIN: ExternalMcpOrigin = ExternalMcpOrigin {
     key: "codex-global",
-    display_name: "Codex",
+    display_name: "Codex (~/.codex/config.toml)",
     scope: McpServerScope::Global,
 };
 
@@ -48,17 +49,10 @@ impl HarnessWorkspaceIntegration for CodexWorkspaceIntegration {
         &self,
         workspace_dir: &Path,
         env: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<TrustWriteOutcome, String> {
         let agent_home = resolve_agent_home_in_env(env);
         let target = workspace_dir.to_string_lossy().into_owned();
-        let outcome = grant_codex_workspace_trust(&[target], &agent_home, env);
-
-        match outcome {
-            TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => Ok(()),
-            TrustWriteOutcome::Skipped => {
-                Err("Failed writing Codex workspace trust config".to_string())
-            }
-        }
+        Ok(grant_codex_workspace_trust(&[target], &agent_home, env))
     }
 
     fn discover_external_mcp_blocking(
@@ -225,4 +219,102 @@ pub(crate) fn upsert_codex_project_trust_content(
 
 fn normalize_to_crlf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_storage::mcp::McpTransportConfig;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::shared::workspace_helpers::parse_mcp_toml;
+
+    #[test]
+    fn codex_trust_upsert_preserves_comments_bom_crlf_and_is_idempotent() {
+        let initial = "\u{feff}# User Codex config\r\nmodel = \"gpt-5.4\"\r\n\r\n[notes]\r\nbody = \"\"\"\r\n[projects.\"/fake\"]\r\ntrust_level = \"untrusted\"\r\n\"\"\"\r\n";
+        let updated = upsert_codex_project_trust_content(initial, r"\\?\C:\Projects\demo");
+
+        assert!(updated.starts_with('\u{feff}'));
+        assert!(updated.contains("\r\n"));
+        assert!(updated.contains("# User Codex config"));
+        assert!(updated.contains("[projects.\"/fake\"]"));
+        assert!(updated.contains("trust_level = \"trusted\""));
+        assert!(!updated.contains(r"\\?\"));
+        assert_eq!(
+            upsert_codex_project_trust_content(&updated, r"C:\Projects\demo"),
+            updated
+        );
+    }
+
+    #[test]
+    fn codex_grant_trust_writes_config_without_verbatim_prefix() {
+        let dir = TempDir::new().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        let project = dir.path().join("repo-codex");
+        fs::create_dir_all(&fake_home).expect("create fake home");
+        fs::create_dir_all(&project).expect("create project");
+
+        let env_map = BTreeMap::from([(
+            "CODEX_HOME".to_string(),
+            fake_home.join(".codex").to_string_lossy().to_string(),
+        )]);
+        let targets = vec![project.to_string_lossy().to_string()];
+
+        assert_eq!(
+            grant_codex_workspace_trust(&targets, &fake_home, &env_map),
+            TrustWriteOutcome::Granted
+        );
+        assert_eq!(
+            grant_codex_workspace_trust(&targets, &fake_home, &env_map),
+            TrustWriteOutcome::Unchanged
+        );
+
+        let raw =
+            fs::read_to_string(fake_home.join(".codex/config.toml")).expect("read codex config");
+        assert!(raw.contains("trust_level = \"trusted\""));
+        assert!(!raw.contains(r"\\?\"));
+        assert!(!raw.contains("//?/"));
+    }
+
+    #[test]
+    fn parse_codex_mcp_toml_handles_subtables_and_inline_headers() {
+        let codex_toml = r#"
+# Codex config
+model = "gpt-5.4"
+
+[mcp_servers.fs_tools]
+command = "node"
+args = ["fs.js", "--readonly"]
+
+[mcp_servers.fs_tools.env]
+ROOT = "/tmp"
+
+[mcp_servers."remote-http"]
+url = "https://codex-mcp.example.com/v1"
+http_headers = { "X-Api-Key" = "secret-123" }
+enabled = true
+"#;
+        let parsed = parse_mcp_toml(codex_toml, McpServerScope::Global, None, 30);
+
+        assert_eq!(parsed.servers.len(), 2);
+        assert!(parsed.warnings.is_empty());
+        assert!(parsed.servers.iter().any(|s| {
+            s.name == "fs_tools"
+                && matches!(
+                    &s.transport,
+                    McpTransportConfig::Stdio {
+                        command, args, env, ..
+                    }
+                        if command == "node" && args.len() == 2 && env.len() == 1
+                )
+        }));
+        assert!(parsed.servers.iter().any(|s| {
+            s.name == "remote-http"
+                && matches!(
+                    &s.transport,
+                    McpTransportConfig::Http { url, headers, .. }
+                        if url == "https://codex-mcp.example.com/v1" && headers.len() == 1
+                )
+        }));
+    }
 }

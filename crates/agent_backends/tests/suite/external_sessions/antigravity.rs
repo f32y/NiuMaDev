@@ -1,15 +1,69 @@
+use std::path::Path;
 use std::{fs, slice};
 
+use nmd_chat::external_sessions::{
+    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, hydrate_external_chat_file,
+    scan_external_chats_on_disk,
+};
 use nmd_protocol::chat::TranscriptItem;
+use nmd_protocol::provider::HarnessType;
 use nmd_protocol::workspace::ExternalChatSource;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::external_db::{AntigravitySummaryRow, write_antigravity_summaries_db_for_test};
+use rusqlite::{Connection, params};
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::super::*;
-use super::{antigravity_provider, sample_workspace};
+use super::{antigravity_provider, sample_workspace, test_harnesses};
+
+struct AntigravitySummarySeed {
+    conversation_id: &'static str,
+    title: &'static str,
+    preview: &'static str,
+    step_count: i64,
+    last_modified_time: &'static str,
+    workspace_uris: String,
+    parent_conversation_id: &'static str,
+    nesting_depth: i64,
+}
+
+fn write_antigravity_summaries_db(db_path: &Path, rows: &[AntigravitySummarySeed]) {
+    let conn = Connection::open(db_path).expect("open summaries sqlite");
+
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT,
+            preview TEXT,
+            step_count INTEGER,
+            last_modified_time TEXT,
+            workspace_uris TEXT,
+            parent_conversation_id TEXT,
+            nesting_depth INTEGER
+        );",
+    )
+    .expect("create conversation_summaries table");
+
+    for row in rows {
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, preview, step_count, last_modified_time,
+                workspace_uris, parent_conversation_id, nesting_depth
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.conversation_id,
+                row.title,
+                row.preview,
+                row.step_count,
+                row.last_modified_time,
+                row.workspace_uris,
+                row.parent_conversation_id,
+                row.nesting_depth,
+            ],
+        )
+        .expect("insert summary row");
+    }
+}
 
 #[tokio::test]
 async fn antigravity_real_cli_schema_parses_source_title_cwd_and_skips_internal() {
@@ -113,18 +167,17 @@ async fn antigravity_real_cli_schema_parses_source_title_cwd_and_skips_internal(
 
     fs::write(sub_logs.join("transcript.jsonl"), &main_transcript).unwrap();
 
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().unwrap();
     let blobs = BlobStore::open(tmp.path().join("blobs")).unwrap();
     let workspace = sample_workspace(&ws_dir);
     let provider = antigravity_provider("p-ag");
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(Vec::new()),
-        codex_dirs: Some(Vec::new()),
-        antigravity_dirs: Some(vec![ag_dir.clone()]),
-    };
+    let overrides =
+        ExternalScanRootsOverride::new().with_roots(HarnessType::Antigravity, vec![ag_dir.clone()]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         slice::from_ref(&provider),
@@ -140,6 +193,7 @@ async fn antigravity_real_cli_schema_parses_source_title_cwd_and_skips_internal(
     assert!(candidates[0].cwd_matches_workspace);
 
     let hydrated = hydrate_external_chat_file(
+        &harnesses,
         ExternalChatSource::Antigravity,
         &main_logs.join("transcript_full.jsonl"),
         &blobs,
@@ -201,53 +255,52 @@ async fn antigravity_desktop_summaries_db_enriches_brain_and_lists_pb_sessions()
     );
     let uris_json = json!([ws_uri]).to_string();
 
-    write_antigravity_summaries_db_for_test(
+    write_antigravity_summaries_db(
         &desktop_root.join("conversation_summaries.db"),
         &[
-            AntigravitySummaryRow {
-                conversation_id: "desk-jsonl-1".to_string(),
-                title: "Desktop JSONL Session".to_string(),
-                preview: "Preview text".to_string(),
+            AntigravitySummarySeed {
+                conversation_id: "desk-jsonl-1",
+                title: "Desktop JSONL Session",
+                preview: "Preview text",
                 step_count: 12,
-                last_modified_time: "2026-04-12 10:00:00+00:00".to_string(),
+                last_modified_time: "2026-04-12 10:00:00+00:00",
                 workspace_uris: uris_json.clone(),
-                parent_conversation_id: String::new(),
+                parent_conversation_id: "",
                 nesting_depth: 0,
             },
-            AntigravitySummaryRow {
-                conversation_id: "desk-sub-1".to_string(),
-                title: "Subagent".to_string(),
-                preview: "Internal helper".to_string(),
+            AntigravitySummarySeed {
+                conversation_id: "desk-sub-1",
+                title: "Subagent",
+                preview: "Internal helper",
                 step_count: 4,
-                last_modified_time: "2026-04-12 10:01:00+00:00".to_string(),
+                last_modified_time: "2026-04-12 10:01:00+00:00",
                 workspace_uris: uris_json.clone(),
-                parent_conversation_id: "desk-jsonl-1".to_string(),
+                parent_conversation_id: "desk-jsonl-1",
                 nesting_depth: 1,
             },
-            AntigravitySummaryRow {
-                conversation_id: "desk-pb-1".to_string(),
-                title: "Legacy Desktop PB Session".to_string(),
-                preview: "Fix graphics memory tree".to_string(),
+            AntigravitySummarySeed {
+                conversation_id: "desk-pb-1",
+                title: "Legacy Desktop PB Session",
+                preview: "Fix graphics memory tree",
                 step_count: 86,
-                last_modified_time: "2026-04-11 08:30:00.500+00:00".to_string(),
+                last_modified_time: "2026-04-11 08:30:00.500+00:00",
                 workspace_uris: uris_json.clone(),
-                parent_conversation_id: String::new(),
+                parent_conversation_id: "",
                 nesting_depth: 0,
             },
             // Ghost DB row with no .pb/.db file on disk must be skipped.
-            AntigravitySummaryRow {
-                conversation_id: "desk-ghost-1".to_string(),
-                title: "Deleted Desktop Session".to_string(),
-                preview: "Gone".to_string(),
+            AntigravitySummarySeed {
+                conversation_id: "desk-ghost-1",
+                title: "Deleted Desktop Session",
+                preview: "Gone",
                 step_count: 10,
-                last_modified_time: "2026-04-10 08:30:00+00:00".to_string(),
+                last_modified_time: "2026-04-10 08:30:00+00:00",
                 workspace_uris: uris_json,
-                parent_conversation_id: String::new(),
+                parent_conversation_id: "",
                 nesting_depth: 0,
             },
         ],
-    )
-    .unwrap();
+    );
 
     let line = json!({
         "step_index": 0,
@@ -261,17 +314,16 @@ async fn antigravity_desktop_summaries_db_enriches_brain_and_lists_pb_sessions()
     fs::write(sub_logs.join("transcript.jsonl"), &line).unwrap();
     fs::write(convs_dir.join("desk-pb-1.pb"), b"fake-pb-bytes").unwrap();
 
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().unwrap();
     let workspace = sample_workspace(&ws_dir);
     let provider = antigravity_provider("p-ag");
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(Vec::new()),
-        codex_dirs: Some(Vec::new()),
-        antigravity_dirs: Some(vec![desktop_root.clone()]),
-    };
+    let overrides = ExternalScanRootsOverride::new()
+        .with_roots(HarnessType::Antigravity, vec![desktop_root.clone()]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses,
         &db,
         &workspace,
         slice::from_ref(&provider),

@@ -201,11 +201,13 @@ impl AppTestBuilder {
         claude: Option<PathBuf>,
         codex: Option<PathBuf>,
     ) -> Self {
-        self.external_scan_roots = Some(ExternalScanRootsOverride {
-            claude_dirs: Some(claude.into_iter().collect()),
-            codex_dirs: Some(codex.into_iter().collect()),
-            antigravity_dirs: Some(Vec::new()),
-        });
+        self.external_scan_roots = Some(
+            ExternalScanRootsOverride::default()
+                .with_roots(ProviderType::Claude, claude.into_iter().collect())
+                .with_roots(ProviderType::Codex, codex.into_iter().collect())
+                .with_roots(ProviderType::Antigravity, Vec::new()),
+        );
+
         self
     }
 

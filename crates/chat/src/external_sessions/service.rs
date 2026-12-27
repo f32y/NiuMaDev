@@ -1,4 +1,6 @@
-use std::borrow::Cow;
+//! Parallel two-stage external session discovery, SQLite watermark cache reconciliation,
+//! previewing, and lazy SQLite import driven through [`HarnessSessionArchive`].
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -8,16 +10,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use gpui_tokio::spawn_blocking;
-use nmd_agent_backends::session_logs::{
-    DecodeDetail, LogRecord, PreviewSink, SessionMetaAcc, SummarySink,
-};
 use nmd_agent_core::agent_client::ListedExternalChat;
 use nmd_agent_core::error::ChatError;
+use nmd_agent_core::harness::{
+    HarnessRegistry, HarnessSessionArchive, ParsedExternalSummary, PreparedArchiveRoot,
+};
+use nmd_agent_core::jsonl::{FileWatermark, read_file_watermark};
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
+use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
-use nmd_protocol::provider::ProviderType;
+use nmd_protocol::provider::{HarnessType, ProviderType};
 use nmd_protocol::workspace::{
     ChatLifecycle, ChatType, ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview,
     ExternalChatSource, ExternalChatSyncState,
@@ -28,220 +32,16 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord, WorkspaceConfig,
 };
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
-use serde_json::Value;
 use uuid::Uuid;
 
-use super::antigravity::{
-    AntigravityCwdIndex, collect_antigravity_db_only_summaries, collect_antigravity_files,
-    extract_antigravity_conv_id, hydrate_antigravity_file, parse_antigravity_summary,
-    preview_antigravity_file,
-};
-use super::claude::{
-    collect_claude_files, hydrate_claude_file, parse_claude_summary, preview_claude_file,
-};
-use super::codex::{
-    collect_codex_files, hydrate_codex_file, load_codex_session_index, parse_codex_summary,
-    preview_codex_file,
-};
-use super::images::ExternalImageImporter;
-use super::jsonl::{
-    FileWatermark, JsonlScanPass, ScanControl, for_each_jsonl_line, for_each_jsonl_value,
-    parse_jsonl_bytes, read_file_watermark, scan_jsonl_bounded,
-};
-use super::paths::{
-    ExternalScanRootsOverride, ParsedExternalSummary, is_path_in_workspace,
-    resolve_antigravity_scan_roots, resolve_claude_scan_roots, resolve_codex_scan_roots,
-    single_line_truncate,
-};
-use super::replay::DualChannelHydrator;
+use super::paths::{ExternalScanRootsOverride, is_path_in_workspace};
 use super::sync::inspect_chat_external_sync;
 
 pub const DEFAULT_MAX_FILES_PER_SOURCE: usize = 200;
 pub const DEFAULT_PREVIEW_MAX_MESSAGES: usize = 40;
 pub const MAX_PREVIEW_MESSAGES: usize = 200;
 
-const HEAD_MODEL_BUDGET_BYTES: u64 = 64 * 1024;
-
-/// Source codec hooks shared by the bounded summary scan, preview, and full hydration drivers.
-pub(super) trait ExternalSessionSource {
-    type State: Default;
-
-    const SOURCE: ExternalChatSource;
-
-    fn read_path<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
-        Cow::Borrowed(path)
-    }
-
-    fn prefilter_line(
-        &self,
-        line: &[u8],
-        meta: &SessionMetaAcc,
-        pass: Option<JsonlScanPass>,
-    ) -> bool;
-
-    fn decode(
-        &self,
-        record: &Value,
-        detail: DecodeDetail,
-        state: &mut Self::State,
-        out: &mut Vec<LogRecord>,
-    );
-}
-
-/// Sorts discovered session files by modification time descending and caps the list.
-pub(super) fn sort_and_truncate_files(
-    mut files: Vec<(PathBuf, FileWatermark)>,
-    max_files: usize,
-) -> Vec<(PathBuf, FileWatermark)> {
-    files.sort_by_key(|(_, watermark)| Reverse(watermark.mtime_ms));
-    files.truncate(max_files);
-    files
-}
-
-/// Runs the shared bounded JSONL summary scan for any [`ExternalSessionSource`].
-pub(super) fn scan_external_summary<S: ExternalSessionSource>(
-    source: &S,
-    path: &Path,
-    watermark: FileWatermark,
-    resolve: impl FnOnce(&SummarySink) -> Option<(ExternalChatId, String, Option<String>)>,
-) -> Option<ParsedExternalSummary> {
-    let (provider_type, head_needs_cwd, head_needs_id) = match S::SOURCE {
-        ExternalChatSource::Claude => (ProviderType::Claude, true, false),
-        ExternalChatSource::Codex => (ProviderType::Codex, true, true),
-        ExternalChatSource::Antigravity => (ProviderType::Antigravity, false, false),
-        ExternalChatSource::Dsh => (ProviderType::Dsh, false, false),
-        ExternalChatSource::Acp => (ProviderType::Acp, false, false),
-    };
-
-    let read_path = source.read_path(path);
-
-    let read_size = if read_path.as_ref() == path {
-        watermark.size_bytes
-    } else {
-        read_file_watermark(&read_path).map_or(watermark.size_bytes, |meta| meta.size_bytes)
-    };
-
-    let mut state = S::State::default();
-    let mut sink = SummarySink::default();
-    let mut records = Vec::new();
-
-    scan_jsonl_bounded(&read_path, read_size, |line, bytes_read, pass| {
-        if source.prefilter_line(line, &sink.meta, Some(pass))
-            && let Some(record) = parse_jsonl_bytes(line)
-        {
-            records.clear();
-            source.decode(&record, DecodeDetail::SummaryOnly, &mut state, &mut records);
-
-            if !sink.apply(&records, pass == JsonlScanPass::Full) {
-                return if pass == JsonlScanPass::Tail {
-                    ScanControl::StopPass
-                } else {
-                    ScanControl::Abort
-                };
-            }
-        }
-
-        if pass == JsonlScanPass::Head
-            && sink.meta.first_user_text.is_some()
-            && sink.meta.created_at_ms.is_some()
-            && (!head_needs_cwd || sink.meta.cwd.is_some())
-            && (!head_needs_id || sink.meta.external_id.is_some())
-            && (sink.meta.model.is_some() || bytes_read >= HEAD_MODEL_BUDGET_BYTES)
-        {
-            ScanControl::StopPass
-        } else {
-            ScanControl::Continue
-        }
-    });
-
-    let (external_chat_id, title, cwd) = resolve(&sink)?;
-    let preview_snippet = sink.meta.preview_snippet();
-    let message_count = sink.message_count();
-    let fallback_ts = watermark.mtime_ms;
-
-    Some(ParsedExternalSummary {
-        source: S::SOURCE,
-        provider_type,
-        external_chat_id,
-        file_path: path.to_string_lossy().to_string(),
-        watermark,
-        cwd,
-        title,
-        preview_snippet,
-        model: sink.meta.model,
-        git_branch: sink.meta.git_branch,
-        message_count,
-        created_at_ms: sink.meta.created_at_ms.unwrap_or(fallback_ts),
-        updated_at_ms: sink.meta.updated_at_ms.unwrap_or(fallback_ts),
-        skipped: sink.meta.excluded || !sink.saw_any_message,
-    })
-}
-
-/// Runs the shared bounded preview scan for any [`ExternalSessionSource`].
-pub(super) fn preview_external_file<S: ExternalSessionSource>(
-    source: &S,
-    path: &Path,
-    external_chat_id: &ExternalChatId,
-    max_messages: usize,
-    finish: impl FnOnce(&mut PreviewSink) -> (String, Option<String>),
-) -> Option<ExternalChatPreview> {
-    let read_path = source.read_path(path);
-    let mut state = S::State::default();
-    let mut sink = PreviewSink::new(max_messages);
-    let mut records = Vec::new();
-
-    for_each_jsonl_line(&read_path, None, |line, _| {
-        if !source.prefilter_line(line, &sink.meta, None) {
-            return true;
-        }
-        let Some(record) = parse_jsonl_bytes(line) else {
-            return true;
-        };
-
-        records.clear();
-        source.decode(&record, DecodeDetail::SummaryOnly, &mut state, &mut records);
-
-        sink.apply(&records)
-    })
-    .ok()?;
-
-    let (title, cwd) = finish(&mut sink);
-    Some(
-        sink.into_collector()
-            .into_preview(S::SOURCE, external_chat_id, title, cwd),
-    )
-}
-
-/// Runs the shared full transcript hydration pass for any [`ExternalSessionSource`].
-pub(super) fn hydrate_external_file<S: ExternalSessionSource>(
-    source: &S,
-    path: &Path,
-    blobs: &BlobStore,
-) -> Vec<TranscriptItem> {
-    let prefix = match S::SOURCE {
-        ExternalChatSource::Claude => "claude",
-        ExternalChatSource::Codex => "codex",
-        ExternalChatSource::Antigravity => "ag",
-        ExternalChatSource::Dsh => "dsh",
-        ExternalChatSource::Acp => "acp",
-    };
-
-    let mut state = S::State::default();
-    let mut hydrator = DualChannelHydrator::new(prefix);
-    let mut image_importer = ExternalImageImporter::new(blobs);
-    let mut records = Vec::new();
-
-    let _ = for_each_jsonl_value(path, |record| {
-        records.clear();
-        source.decode(&record, DecodeDetail::Full, &mut state, &mut records);
-        hydrator.apply_records(records.drain(..), &mut image_importer);
-        true
-    });
-
-    hydrator.into_items()
-}
-
-/// Remote session discovered via an agent driver's `list_chats` RPC.
+/// Remote session discovered via an agent client's `list_chats` RPC.
 #[derive(Clone, Debug)]
 pub struct DiscoveredRemoteChat {
     pub provider_id: ProviderId,
@@ -296,72 +96,6 @@ pub fn commit_external_scan_cache_updates(
     }
 }
 
-enum SourceRootData {
-    Claude,
-    Codex {
-        index_titles: HashMap<String, String>,
-    },
-    Antigravity {
-        cwd_index: AntigravityCwdIndex,
-        db_only_summaries: Vec<ParsedExternalSummary>,
-    },
-}
-
-struct DiscoveredSourceRoot {
-    provider_ids: Vec<ProviderId>,
-    files: Vec<(PathBuf, FileWatermark)>,
-    data: SourceRootData,
-}
-
-impl DiscoveredSourceRoot {
-    fn enrich_cached(&self, path: &Path, summary: &mut ParsedExternalSummary) -> bool {
-        match &self.data {
-            SourceRootData::Claude => false,
-            SourceRootData::Codex { index_titles } => {
-                if let Some(indexed) = index_titles.get(summary.external_chat_id.as_str())
-                    && summary.title != *indexed
-                {
-                    summary.title = indexed.clone();
-                    return true;
-                }
-
-                false
-            }
-            SourceRootData::Antigravity { cwd_index, .. } => {
-                if summary.cwd.is_none()
-                    && let Some(conv_id) = extract_antigravity_conv_id(path)
-                    && let Some(enriched) = cwd_index.resolve_cwd(
-                        &conv_id,
-                        summary.preview_snippet.as_deref(),
-                        Some(summary.created_at_ms),
-                    )
-                {
-                    summary.cwd = Some(enriched);
-                    return true;
-                }
-
-                false
-            }
-        }
-    }
-
-    fn parse_summary(
-        &self,
-        path: &Path,
-        watermark: FileWatermark,
-    ) -> Option<ParsedExternalSummary> {
-        match &self.data {
-            SourceRootData::Claude => parse_claude_summary(path, watermark),
-            SourceRootData::Codex { index_titles } => {
-                parse_codex_summary(path, watermark, index_titles)
-            }
-            SourceRootData::Antigravity { cwd_index, .. } => {
-                parse_antigravity_summary(path, watermark, cwd_index)
-            }
-        }
-    }
-}
-
 struct ParseJob {
     path: PathBuf,
     watermark: FileWatermark,
@@ -377,9 +111,10 @@ fn scan_worker_count(job_count: usize) -> usize {
 
 /// Executes lock-free, multi-threaded local external session discovery and summary parsing.
 ///
-/// Stage 1 enumerates Claude, Codex, and Antigravity directories and sidecar indices concurrently.
-/// Stage 2 parses cache-miss JSONL files in parallel with dynamic work-stealing (largest first).
+/// Stage 1 discovers scan roots and sidecar indices concurrently across all archive harnesses.
+/// Stage 2 parses cache-miss files in parallel with dynamic work-stealing (largest first).
 pub fn run_parallel_external_disk_scan(
+    harnesses: &HarnessRegistry,
     snapshot: &ExternalScanDbSnapshot,
     workspace: &WorkspaceConfig,
     providers: &[ProviderConfig],
@@ -388,65 +123,33 @@ pub fn run_parallel_external_disk_scan(
 ) -> (Vec<ExternalChatCandidate>, ExternalScanCacheUpdates) {
     let scan_now = now_ms();
 
-    // Stage 1: discover all three sources and load their metadata indices in parallel.
-    let discovered_roots: Vec<DiscoveredSourceRoot> = thread::scope(|scope| {
-        let claude = scope.spawn(|| {
-            resolve_claude_scan_roots(providers, roots_override)
-                .into_iter()
-                .map(|r| DiscoveredSourceRoot {
-                    provider_ids: r.provider_ids,
-                    files: collect_claude_files(&r.path, max_files_per_source),
-                    data: SourceRootData::Claude,
-                })
-                .collect::<Vec<_>>()
-        });
+    let archive_harnesses: Vec<(HarnessType, &dyn HarnessSessionArchive)> = harnesses
+        .all()
+        .iter()
+        .filter_map(|harness| {
+            let archive = harness.archive()?;
+            archive
+                .archive_spec()
+                .supports_disk_scan
+                .then_some((harness.ty(), archive))
+        })
+        .collect();
 
-        let codex = scope.spawn(|| {
-            resolve_codex_scan_roots(providers, roots_override)
-                .into_iter()
-                .map(|r| DiscoveredSourceRoot {
-                    provider_ids: r.provider_ids,
-                    files: collect_codex_files(&r.path, max_files_per_source),
-                    data: SourceRootData::Codex {
-                        index_titles: load_codex_session_index(&r.path),
-                    },
-                })
-                .collect::<Vec<_>>()
-        });
-
-        let ag = scope.spawn(|| {
-            resolve_antigravity_scan_roots(providers, roots_override)
-                .into_iter()
-                .map(|r| {
-                    let cwd_index = AntigravityCwdIndex::load(&r.path);
-                    let files = collect_antigravity_files(&r.path, max_files_per_source);
-                    let covered: HashSet<String> = files
-                        .iter()
-                        .filter_map(|(p, _)| extract_antigravity_conv_id(p))
-                        .collect();
-
-                    let db_only_summaries = collect_antigravity_db_only_summaries(
-                        &r.path,
-                        &cwd_index,
-                        &covered,
-                        max_files_per_source,
-                    );
-
-                    DiscoveredSourceRoot {
-                        provider_ids: r.provider_ids,
-                        files,
-                        data: SourceRootData::Antigravity {
-                            cwd_index,
-                            db_only_summaries,
-                        },
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
-
-        [claude, codex, ag]
+    // Stage 1: discover all archive roots and load their sidecar indices in parallel.
+    let discovered_roots: Vec<Box<dyn PreparedArchiveRoot>> = thread::scope(|scope| {
+        let handles: Vec<_> = archive_harnesses
             .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
+            .map(|(ty, archive)| {
+                let overrides = roots_override.and_then(|ov| ov.dirs_for(ty));
+                scope.spawn(move || {
+                    archive.discover_roots_blocking(providers, overrides, max_files_per_source)
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
             .collect()
     });
 
@@ -456,7 +159,7 @@ pub fn run_parallel_external_disk_scan(
     let mut parse_jobs: Vec<ParseJob> = Vec::new();
 
     for (root_idx, root) in discovered_roots.iter().enumerate() {
-        for (path, watermark) in &root.files {
+        for (path, watermark) in root.files() {
             let path_str = path.to_string_lossy().to_string();
             seen_paths.insert(path_str.clone());
 
@@ -467,7 +170,7 @@ pub fn run_parallel_external_disk_scan(
                     cache_upserts.push(summary_to_cache_record(&summary, scan_now));
                 }
                 if !summary.skipped {
-                    parsed_entries.push((summary, root.provider_ids.clone()));
+                    parsed_entries.push((summary, root.provider_ids().to_vec()));
                 }
             } else {
                 parse_jobs.push(ParseJob {
@@ -478,13 +181,8 @@ pub fn run_parallel_external_disk_scan(
             }
         }
 
-        if let SourceRootData::Antigravity {
-            db_only_summaries, ..
-        } = &root.data
-        {
-            for summary in db_only_summaries {
-                parsed_entries.push((summary.clone(), root.provider_ids.clone()));
-            }
+        for summary in root.synthetic_summaries() {
+            parsed_entries.push((summary.clone(), root.provider_ids().to_vec()));
         }
     }
 
@@ -498,8 +196,8 @@ pub fn run_parallel_external_disk_scan(
 
         let run_job = |job: &ParseJob| {
             let root = &roots_ref[job.root_idx];
-            root.parse_summary(&job.path, job.watermark)
-                .map(|summary| (summary, root.provider_ids.clone()))
+            root.parse_summary_blocking(&job.path, job.watermark)
+                .map(|summary| (summary, root.provider_ids().to_vec()))
         };
 
         let worker_results: Vec<Vec<(ParsedExternalSummary, Vec<ProviderId>)>> =
@@ -594,7 +292,7 @@ pub fn run_parallel_external_disk_scan(
 
         by_key
             .entry(key)
-            .and_modify(|prev| merge_candidate_in_place(prev, candidate.clone()))
+            .and_modify(|prev| merge_candidate_in_place(harnesses, prev, candidate.clone()))
             .or_insert(candidate);
     }
 
@@ -610,9 +308,10 @@ pub fn run_parallel_external_disk_scan(
     )
 }
 
-/// Scans Claude Code, Codex, and Antigravity local session stores across all configured provider
-/// directories, using `external_chat_cache` to skip unchanged files.
+/// Scans all disk-backed harness session stores across configured provider directories, using
+/// `external_chat_cache` to skip unchanged files.
 pub async fn scan_external_chats_on_disk(
+    harnesses: Arc<HarnessRegistry>,
     db: &Database,
     workspace: &WorkspaceConfig,
     providers: &[ProviderConfig],
@@ -629,6 +328,7 @@ pub async fn scan_external_chats_on_disk(
 
     let (candidates, updates) = spawn_blocking(move || {
         run_parallel_external_disk_scan(
+            &harnesses,
             &snapshot,
             &workspace,
             &providers,
@@ -651,8 +351,9 @@ pub async fn scan_external_chats_on_disk(
     candidates
 }
 
-/// Merges protocol-discovered remote sessions (ACP / DSH) into an existing candidate list.
+/// Merges protocol-discovered remote sessions into an existing candidate list.
 pub fn merge_remote_external_chats(
+    harnesses: &HarnessRegistry,
     mut existing: Vec<ExternalChatCandidate>,
     remote: Vec<DiscoveredRemoteChat>,
     db: DbRead<'_>,
@@ -675,23 +376,23 @@ pub fn merge_remote_external_chats(
         let cwd_matches = is_path_in_workspace(cwd.as_deref(), workspace);
         let existing_rec = existing_index.get(&key);
         let was_deleted = tombstones.contains(&key);
-
-        let source = match discovered.provider_type {
-            ProviderType::Antigravity => ExternalChatSource::Antigravity,
-            ProviderType::Claude => ExternalChatSource::Claude,
-            ProviderType::Codex => ExternalChatSource::Codex,
-            ProviderType::Dsh | ProviderType::Acp => ExternalChatSource::Acp,
-        };
-
+        let source = discovered.provider_type;
         let updated_at_ms = discovered.chat.updated_at_ms.unwrap_or(fallback_now);
 
         let title = discovered
             .chat
             .title
             .as_deref()
-            .map(|t| single_line_truncate(t, 120))
+            .map(|t| collapse_whitespace_truncated(t, 120))
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| format!("{} Session", discovered.provider_type.as_str()));
+            .unwrap_or_else(|| {
+                let label = harnesses
+                    .get(discovered.provider_type)
+                    .map_or(discovered.provider_type.as_str(), |h| {
+                        h.descriptor().display_name
+                    });
+                format!("{label} Session")
+            });
 
         let candidate = ExternalChatCandidate {
             source,
@@ -719,7 +420,7 @@ pub fn merge_remote_external_chats(
 
         by_key
             .entry(key)
-            .and_modify(|prev| merge_candidate_in_place(prev, candidate.clone()))
+            .and_modify(|prev| merge_candidate_in_place(harnesses, prev, candidate.clone()))
             .or_insert(candidate);
     }
 
@@ -729,42 +430,62 @@ pub fn merge_remote_external_chats(
     out
 }
 
+fn minimal_file_candidate(
+    source: ExternalChatSource,
+    external_chat_id: ExternalChatId,
+    file_path: &Path,
+) -> ExternalChatCandidate {
+    ExternalChatCandidate {
+        source,
+        provider_type: source,
+        backend_id: source.as_str().to_string(),
+        external_chat_id,
+        title: String::new(),
+        cwd: None,
+        cwd_matches_workspace: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+        message_count: None,
+        preview_snippet: None,
+        model: None,
+        git_branch: None,
+        file_path: Some(file_path.to_string_lossy().into_owned()),
+        file_size_bytes: None,
+        matched_provider_ids: None,
+        already_imported: false,
+        existing_chat_id: None,
+        existing_lifecycle: None,
+        was_deleted: false,
+        has_external_update: None,
+    }
+}
+
 /// Reads bounded preview messages from a local external session file.
 pub fn preview_external_chat_file(
+    harnesses: &HarnessRegistry,
     source: ExternalChatSource,
     external_chat_id: &ExternalChatId,
     file_path: &Path,
     max_messages: usize,
 ) -> Option<ExternalChatPreview> {
     let limit = max_messages.clamp(1, MAX_PREVIEW_MESSAGES);
-
-    match source {
-        ExternalChatSource::Claude => preview_claude_file(file_path, external_chat_id, limit),
-        ExternalChatSource::Codex => preview_codex_file(file_path, external_chat_id, limit),
-        ExternalChatSource::Antigravity => {
-            let cwd_index = file_path
-                .ancestors()
-                .nth(5)
-                .map(AntigravityCwdIndex::load)
-                .unwrap_or_default();
-            preview_antigravity_file(file_path, external_chat_id, &cwd_index, limit)
-        }
-        ExternalChatSource::Dsh | ExternalChatSource::Acp => None,
-    }
+    let archive = harnesses.get(source)?.archive()?;
+    let candidate = minimal_file_candidate(source, external_chat_id.clone(), file_path);
+    archive.preview_file_blocking(&candidate, limit)
 }
 
 /// Reconstructs transcript items from a local external session file.
 pub fn hydrate_external_chat_file(
+    harnesses: &HarnessRegistry,
     source: ExternalChatSource,
     file_path: &Path,
     blobs: &BlobStore,
 ) -> Vec<TranscriptItem> {
-    match source {
-        ExternalChatSource::Claude => hydrate_claude_file(file_path, blobs),
-        ExternalChatSource::Codex => hydrate_codex_file(file_path, blobs),
-        ExternalChatSource::Antigravity => hydrate_antigravity_file(file_path, blobs),
-        ExternalChatSource::Dsh | ExternalChatSource::Acp => Vec::new(),
-    }
+    let Some(archive) = harnesses.get(source).and_then(|h| h.archive()) else {
+        return Vec::new();
+    };
+    let candidate = minimal_file_candidate(source, ExternalChatId::from(""), file_path);
+    archive.hydrate_file_blocking(&candidate, blobs)
 }
 
 /// Disk and blob-store artifacts prepared off the SQLite writer thread before committing an import.
@@ -776,6 +497,7 @@ pub struct PreparedExternalChatImport {
 
 /// Performs pure disk and `BlobStore` hydration for an external chat import without touching SQLite.
 pub fn prepare_external_chat_import(
+    harnesses: &HarnessRegistry,
     blobs: &BlobStore,
     candidate: &ExternalChatCandidate,
     should_hydrate: bool,
@@ -787,7 +509,12 @@ pub fn prepare_external_chat_import(
     let path = Path::new(file_path);
 
     let items = if should_hydrate {
-        hydrate_external_chat_file(candidate.source, path, blobs)
+        harnesses
+            .get(candidate.source)
+            .and_then(|h| h.archive())
+            .map_or_else(Vec::new, |archive| {
+                archive.hydrate_file_blocking(candidate, blobs)
+            })
     } else {
         Vec::new()
     };
@@ -915,12 +642,12 @@ pub fn commit_prepared_external_chat(
 
     let disk_watermark = prepared.disk_watermark;
 
-    let title = Some(single_line_truncate(&candidate.title, 120))
+    let title = Some(collapse_whitespace_truncated(&candidate.title, 120))
         .filter(|t| !t.is_empty())
         .or_else(|| {
             items.iter().find_map(|item| match item {
                 TranscriptItem::UserMessage(user) if !user.text.trim().is_empty() => {
-                    Some(single_line_truncate(&user.text, 120))
+                    Some(collapse_whitespace_truncated(&user.text, 120))
                 }
                 _ => None,
             })
@@ -1018,6 +745,7 @@ pub fn commit_prepared_external_chat(
 /// Disk hydration and `BlobStore` writes execute on a blocking worker before the brief SQLite
 /// write transaction commits the imported records.
 pub async fn import_external_chat(
+    harnesses: Arc<HarnessRegistry>,
     db: &Database,
     blobs: Arc<BlobStore>,
     workspace: WorkspaceConfig,
@@ -1043,7 +771,7 @@ pub async fn import_external_chat(
         let candidate_for_io = candidate.clone();
 
         spawn_blocking(move || {
-            prepare_external_chat_import(&blobs, &candidate_for_io, should_hydrate)
+            prepare_external_chat_import(&harnesses, &blobs, &candidate_for_io, should_hydrate)
         })
         .await
         .map_err(|err| {
@@ -1157,7 +885,24 @@ fn summary_to_cache_record(
     }
 }
 
-fn merge_candidate_in_place(prev: &mut ExternalChatCandidate, next: ExternalChatCandidate) {
+fn is_placeholder_session_title(harnesses: &HarnessRegistry, ty: HarnessType, title: &str) -> bool {
+    if title.is_empty() {
+        return true;
+    }
+
+    let Some(harness) = harnesses.get(ty) else {
+        return false;
+    };
+
+    title == format!("{} Session", harness.descriptor().display_name)
+        || title == format!("{} Session", ty.as_str())
+}
+
+fn merge_candidate_in_place(
+    harnesses: &HarnessRegistry,
+    prev: &mut ExternalChatCandidate,
+    next: ExternalChatCandidate,
+) {
     if let Some(next_ids) = next.matched_provider_ids {
         let ids = prev.matched_provider_ids.get_or_insert_with(Vec::new);
 
@@ -1168,9 +913,8 @@ fn merge_candidate_in_place(prev: &mut ExternalChatCandidate, next: ExternalChat
         }
     }
 
-    if (prev.title.is_empty() || prev.title == "Antigravity Session")
-        && !next.title.is_empty()
-        && next.title != "Antigravity Session"
+    if is_placeholder_session_title(harnesses, prev.provider_type, &prev.title)
+        && !is_placeholder_session_title(harnesses, next.provider_type, &next.title)
     {
         prev.title = next.title;
     }

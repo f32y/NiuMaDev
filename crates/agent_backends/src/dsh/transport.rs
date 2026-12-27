@@ -49,6 +49,7 @@ pub struct DshSessionAuth {
 pub struct DshRpcError {
     pub code: String,
     pub message: String,
+    #[allow(dead_code)]
     pub details: Value,
 }
 
@@ -85,10 +86,6 @@ pub struct DshStreamHandle {
 }
 
 impl DshStreamHandle {
-    pub fn stream_id(&self) -> &str {
-        &self.stream_id
-    }
-
     pub fn cancel(&self) {
         if self.cancelled.swap(true, Ordering::SeqCst) {
             return;

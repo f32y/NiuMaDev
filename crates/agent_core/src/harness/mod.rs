@@ -20,11 +20,13 @@ pub use quota::{
 };
 pub use registry::{HarnessRegistry, HarnessRegistryInit};
 pub use runtime::{
-    ClientSpawnRequest, HarnessProbe, HarnessRuntime, OnboardingDetectState,
-    OnboardingHarnessCandidate,
+    ClientSpawnRequest, HarnessProbe, HarnessRuntime, MODEL_DISCOVERY_TIMEOUT,
+    OnboardingDetectState, OnboardingHarnessCandidate, discover_models_via_spawned_client,
+    discover_per_model_options_via_client,
 };
 pub use workspace::{
     DiscoveredExternalMcp, ExternalMcpOrigin, HarnessDiagnostics, HarnessWorkspaceIntegration,
+    TrustWriteOutcome,
 };
 
 pub mod archive;

@@ -19,7 +19,6 @@ use nmd_storage::provider::{
 };
 
 use crate::agent_client::ClientSessionPolicy;
-use crate::background_task_output::resolve_antigravity_task_log_path;
 use crate::normalize_common::{
     CLAUDE_FULL_ACCESS_UI_MODE, CLAUDE_MODE_PRESETS, CODEX_BYPASS_PERMISSIONS_FLAG,
     CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS, DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID,
@@ -709,14 +708,6 @@ impl ProviderDriver for AntigravityDriver {
 
     fn trust_preset(&self) -> Option<AgentTrustPreset> {
         Some(AgentTrustPreset::Antigravity)
-    }
-
-    fn resolve_background_task_log(
-        &self,
-        task: &BackgroundTask,
-        external_chat_id: Option<&str>,
-    ) -> Option<PathBuf> {
-        resolve_antigravity_task_log_path(task, external_chat_id)
     }
 }
 

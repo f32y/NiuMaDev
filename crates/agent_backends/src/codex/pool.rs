@@ -599,10 +599,12 @@ impl CodexSharedServer {
         self.host.process_tracker()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_subscriber_count(&self) -> usize {
         self.host.active_subscriber_count()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_running(&self) -> bool {
         self.host.is_running()
     }
@@ -741,6 +743,7 @@ pub struct CodexProcessPool {
 }
 
 impl CodexProcessPool {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(connector: Arc<dyn CodexServerConnector>) -> Arc<Self> {
         Self::with_client_identity(connector, ClientIdentity::default())
     }
@@ -757,6 +760,7 @@ impl CodexProcessPool {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_options(
         connector: Arc<dyn CodexServerConnector>,
         idle_shutdown: Duration,
@@ -785,10 +789,12 @@ impl CodexProcessPool {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn client_identity(&self) -> &ClientIdentity {
         &self.client_identity
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn acquire(&self, key: CodexPoolKey) -> Arc<CodexSharedServer> {
         self.acquire_with_debug_log(key, None)
     }
@@ -820,6 +826,7 @@ impl CodexProcessPool {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pool_size(&self) -> usize {
         self.pool.len()
     }

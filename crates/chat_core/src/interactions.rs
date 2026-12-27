@@ -5,8 +5,8 @@ use std::hash::BuildHasher;
 
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    QuestionAnswerReceiptEntry, QuestionField, QuestionFieldType, QuestionPrompt,
-    QuestionPromptDeliveryMode, QuestionPromptSource, UserMessageItem,
+    AsyncQuestionAnswer, QuestionAnswerReceiptEntry, QuestionField, QuestionFieldType,
+    QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, UserMessageItem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -249,10 +249,37 @@ pub fn parse_async_question_reply_message(text: &str) -> Option<Vec<AsyncQuestio
     (!replies.is_empty()).then_some(replies)
 }
 
-/// Parses a pure async-question reply `UserMessageItem` (no attachments or file references).
+/// Converts structured `AsyncQuestionAnswer` items into `AsyncQuestionReplyEntry` records for
+/// answered-index tracking and UI receipt rendering.
+pub fn async_question_answers_to_reply_entries(
+    answers: &[AsyncQuestionAnswer],
+) -> Vec<AsyncQuestionReplyEntry> {
+    answers
+        .iter()
+        .map(|entry| AsyncQuestionReplyEntry {
+            question_item_id: async_question_item_id(
+                &entry.source_message_id,
+                entry.question_index,
+            ),
+            question: entry.question.clone(),
+            answer: entry.answer.clone(),
+        })
+        .collect()
+}
+
+/// Parses an async-question reply `UserMessageItem`, preferring structured `async_question_replies`
+/// and falling back to legacy markup in `user.text` when no attachments or references are present.
 pub fn parse_user_message_async_question_replies(
     user: &UserMessageItem,
 ) -> Option<Vec<AsyncQuestionReplyEntry>> {
+    if let Some(replies) = user
+        .async_question_replies
+        .as_deref()
+        .filter(|list| !list.is_empty())
+    {
+        return Some(async_question_answers_to_reply_entries(replies));
+    }
+
     if !user.attachments.is_empty()
         || user
             .references

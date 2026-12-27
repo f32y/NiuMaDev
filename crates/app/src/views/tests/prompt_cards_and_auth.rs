@@ -12,9 +12,7 @@ use nmd_chat::agent_client::{
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
-use nmd_chat_core::{
-    async_question_request_id, fold_optional_freeform_fields, parse_async_question_reply_message,
-};
+use nmd_chat_core::{async_question_request_id, fold_optional_freeform_fields};
 use nmd_chat_ui::{ChatViewEvent, PreparedRow};
 use nmd_protocol::chat::{
     ChatPhase, PermissionOption, PermissionOptionType, PlanStep, PlanStepStatus, QuestionFieldType,
@@ -1192,9 +1190,7 @@ async fn async_and_optional_question_cards_lifecycle_and_focus(cx: &mut TestAppC
 
     let steered = handle.recorded_steers();
     assert_eq!(steered.len(), 1);
-    let parsed = parse_async_question_reply_message(&steered[0].text).expect("steered reply");
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].answer, "Staging");
+    assert_eq!(steered[0].text, "Which target cluster?\nStaging");
     assert!(h.bounds("reopen-async-question-btn:async-ui-1").is_none());
 
     // 4. Skip optional question -> delivers Declined.

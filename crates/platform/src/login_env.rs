@@ -421,17 +421,8 @@ fn unix_fallback_path_dirs_with_extra(
     if let Some(home) = home {
         dirs.push(home.join(".local").join("bin"));
         dirs.extend(extra_home_dirs.iter().cloned());
-        dirs.push(home.join(".gemini").join("antigravity").join("bin"));
-        dirs.push(home.join(".antigravity").join("antigravity").join("bin"));
 
         if platform == "macos" {
-            dirs.push(
-                home.join("Library")
-                    .join("Application Support")
-                    .join("Antigravity")
-                    .join("bin"),
-            );
-
             dirs.push(home.join("Library").join("pnpm"));
             dirs.push(home.join("Library").join("pnpm").join("bin"));
         } else {
@@ -605,6 +596,8 @@ mod tests {
 
     use super::*;
 
+    static LOGIN_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn parse_nul_delimited_env_handles_values_with_equals_and_invalid_entries() {
         let raw = b"FOO=bar\0EMPTY=\0=missing_key\0COMPLEX=a=b=c\0\xFF\xFE=bad\0\0";
@@ -618,6 +611,7 @@ mod tests {
 
     #[test]
     fn invalidate_clears_cached_entry_and_bumps_generation() {
+        let _guard = LOGIN_ENV_TEST_LOCK.lock();
         let before = LOGIN_ENV_CACHE.lock().generation;
 
         let _ = LoginShellEnv::resolve_for_platform("windows");
@@ -651,21 +645,15 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let existing_custom = temp.path().join("custom-first");
         let local_bin = temp.path().join(".local").join("bin");
-        let agy_bin = temp.path().join(".gemini").join("antigravity").join("bin");
-
-        let app_support_agy = temp
-            .path()
-            .join("Library")
-            .join("Application Support")
-            .join("Antigravity")
-            .join("bin");
+        let pnpm_bin = temp.path().join("Library").join("pnpm").join("bin");
+        let npm_global_bin = temp.path().join(".npm-global").join("bin");
 
         fs::create_dir_all(&existing_custom).expect("create custom dir");
         fs::create_dir_all(&local_bin).expect("create local bin");
-        fs::create_dir_all(&agy_bin).expect("create agy bin");
-        fs::create_dir_all(&app_support_agy).expect("create app support agy bin");
+        fs::create_dir_all(&pnpm_bin).expect("create pnpm bin");
+        fs::create_dir_all(&npm_global_bin).expect("create npm global bin");
 
-        let initial_path = env::join_paths([&existing_custom, &agy_bin])
+        let initial_path = env::join_paths([&existing_custom, &pnpm_bin])
             .expect("join initial PATH")
             .to_string_lossy()
             .into_owned();
@@ -680,11 +668,11 @@ mod tests {
         let resolved: Vec<PathBuf> = env::split_paths(env_map.get("PATH").expect("PATH")).collect();
 
         assert_eq!(resolved[0], existing_custom);
-        assert_eq!(resolved[1], agy_bin);
+        assert_eq!(resolved[1], pnpm_bin);
         assert!(resolved.contains(&local_bin));
-        assert!(resolved.contains(&app_support_agy));
+        assert!(resolved.contains(&npm_global_bin));
         assert_eq!(
-            resolved.iter().filter(|entry| **entry == agy_bin).count(),
+            resolved.iter().filter(|entry| **entry == pnpm_bin).count(),
             1,
             "existing fallback dir must not be duplicated"
         );
@@ -836,6 +824,8 @@ mod tests {
 
     #[test]
     fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
+        let _guard = LOGIN_ENV_TEST_LOCK.lock();
+
         use tempfile::TempDir;
 
         let temp = TempDir::new().expect("temp dir");
@@ -861,6 +851,8 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn extra_fallback_path_provider_uses_login_home_with_user_priority_for_all_callers() {
+        let _guard = LOGIN_ENV_TEST_LOCK.lock();
+
         use std::slice;
 
         use tempfile::TempDir;

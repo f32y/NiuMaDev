@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
+use nmd_chat::harness::MockHarness;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_mobile::{AppPhase, CoreObserver, MobileCore, StateObserver};
 use nmd_protocol::chat::{
@@ -93,6 +94,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
             db.clone(),
             Arc::clone(&blobs),
             Arc::clone(&html_renders),
+            MockHarness::registry_with_default_profiles(),
         ))
         .await
         .unwrap();

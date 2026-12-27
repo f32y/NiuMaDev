@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use nmd_agent_core::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 use nmd_agent_core::harness::HarnessDiagnostics;
 use nmd_base::path::normalize_local_path;
 use nmd_protocol::chat::BackgroundTask;
+
+use super::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 pub(crate) struct AntigravityDiagnostics;
 

@@ -3,6 +3,12 @@ use std::{fs, slice};
 
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
+use nmd_chat::external_sessions::{
+    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, LOCAL_WRITE_SUPPRESSION_MS,
+    build_local_activity_sync_status, import_external_chat, inspect_chat_external_sync,
+    refresh_chat_sync_watermark_if_changed, scan_external_chats_on_disk,
+};
+use nmd_protocol::provider::HarnessType;
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState};
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -10,8 +16,7 @@ use nmd_storage::records::ChatRecordPatch;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::super::*;
-use super::{antigravity_provider, claude_provider, sample_workspace};
+use super::{antigravity_provider, claude_provider, sample_workspace, test_harnesses};
 
 #[tokio::test]
 async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
@@ -34,6 +39,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     )
     .unwrap();
 
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(tmp.path().join("blobs")).unwrap());
     let workspace = sample_workspace(&ws_dir);
@@ -49,13 +55,11 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     .await
     .unwrap();
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(vec![claude_dir.clone()]),
-        codex_dirs: Some(Vec::new()),
-        antigravity_dirs: Some(Vec::new()),
-    };
+    let overrides =
+        ExternalScanRootsOverride::new().with_roots(HarnessType::Claude, vec![claude_dir.clone()]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         slice::from_ref(&provider),
@@ -65,6 +69,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     .await;
 
     let (first, out1) = import_external_chat(
+        harnesses.clone(),
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -78,6 +83,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
 
     // Re-importing an already-closed chat deduplicates and keeps it closed.
     let (closed_again, out_closed) = import_external_chat(
+        harnesses.clone(),
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -109,6 +115,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     .unwrap();
 
     let (second, out2) = import_external_chat(
+        harnesses.clone(),
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -140,6 +147,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     .unwrap();
 
     let (third, out3) = import_external_chat(
+        harnesses,
         &db,
         Arc::clone(&blobs),
         workspace.clone(),
@@ -181,6 +189,7 @@ async fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks()
     .to_string();
 
     fs::write(&ag_file, format!("{initial_line}\n")).unwrap();
+    let harnesses = test_harnesses();
     let db = Database::open_in_memory().unwrap();
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
     let workspace = sample_workspace(&ws_dir);
@@ -196,13 +205,11 @@ async fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks()
     .await
     .unwrap();
 
-    let overrides = ExternalScanRootsOverride {
-        claude_dirs: Some(Vec::new()),
-        codex_dirs: Some(Vec::new()),
-        antigravity_dirs: Some(vec![ag_root]),
-    };
+    let overrides =
+        ExternalScanRootsOverride::new().with_roots(HarnessType::Antigravity, vec![ag_root]);
 
     let candidates = scan_external_chats_on_disk(
+        harnesses.clone(),
         &db,
         &workspace,
         slice::from_ref(&provider),
@@ -211,7 +218,7 @@ async fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks()
     )
     .await;
     let ag_cand = candidates.into_iter().next().expect("ag candidate");
-    let (record, _) = import_external_chat(&db, blobs, workspace, provider, ag_cand)
+    let (record, _) = import_external_chat(harnesses, &db, blobs, workspace, provider, ag_cand)
         .await
         .unwrap();
 

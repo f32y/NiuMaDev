@@ -20,8 +20,8 @@ use super::rows::{
     TurnInterruptedRow, UserRow,
 };
 use super::{
-    CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, fingerprint_of, hash_versioned_item,
-    hash_versioned_slice, reuse_or_build,
+    CachedRow, PreparsedTranscriptMarkdown, PrevRowsByKey, fingerprint_of,
+    hash_async_question_answers, hash_versioned_item, hash_versioned_slice, reuse_or_build,
 };
 use crate::artifact_card::clamp_artifact_card_summary;
 use crate::background_task_card::PreformattedInlineOutput;
@@ -63,8 +63,12 @@ pub(super) fn build_or_reuse_user_row(
 ) -> CachedRow {
     if let Some(replies) = async_replies {
         let key = SharedString::from(format!("user-qa-{}", user.id.as_str()));
+
         let fp = fingerprint_of(|hasher| {
-            hash_versioned_item(hasher, &user.id, version, |h| user.text.hash(h));
+            hash_versioned_item(hasher, &user.id, version, |h| {
+                user.text.hash(h);
+                hash_async_question_answers(h, user.async_question_replies.as_deref());
+            });
         });
 
         return reuse_or_build(key, fp, prev_by_key, |key| {

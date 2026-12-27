@@ -1,8 +1,9 @@
 //! Built-in [`HarnessRegistry`] assembly with the sole exhaustive [`HarnessType`] instantiation match.
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use nmd_agent_core::harness::{Harness, HarnessRegistry, HarnessRegistryInit};
+use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
 
 use crate::acp::AcpHarness;
@@ -15,6 +16,17 @@ use crate::dsh::DshHarness;
 #[cfg(any(test, feature = "test-support"))]
 use crate::dsh::{DshProcessPool, DshServerConnector};
 
+fn register_builtin_fallback_paths(registry: &Arc<HarnessRegistry>) {
+    static FALLBACK_PATHS_ONCE: Once = Once::new();
+
+    FALLBACK_PATHS_ONCE.call_once(|| {
+        let reg = Arc::clone(registry);
+        LoginShellEnv::set_extra_fallback_path_provider(Some(Arc::new(move |home, platform| {
+            reg.collect_extra_path_search_dirs(home, platform)
+        })));
+    });
+}
+
 /// Builds the production [`HarnessRegistry`] registering every built-in harness backend.
 pub fn builtin_registry(init: HarnessRegistryInit) -> Arc<HarnessRegistry> {
     let harnesses = HarnessType::ALL
@@ -23,7 +35,10 @@ pub fn builtin_registry(init: HarnessRegistryInit) -> Arc<HarnessRegistry> {
         .map(|ty| instantiate_builtin(ty, &init))
         .collect();
 
-    Arc::new(HarnessRegistry::from_harnesses(harnesses))
+    let registry = Arc::new(HarnessRegistry::from_harnesses(harnesses));
+    register_builtin_fallback_paths(&registry);
+
+    registry
 }
 
 fn instantiate_builtin(ty: HarnessType, init: &HarnessRegistryInit) -> Arc<dyn Harness> {
@@ -903,8 +918,11 @@ mod tests {
         ];
 
         // Onboarding scans return only matching harness candidates and detect disabled binaries.
+        let empty_provider_envs = BTreeMap::new();
         let acp_probe = harness_of(&reg, HarnessType::Acp).probe();
-        let acp_candidates = acp_probe.detect_onboarding_candidates(&mixed, &env).await;
+        let acp_candidates = acp_probe
+            .detect_onboarding_candidates(&mixed, &env, &empty_provider_envs)
+            .await;
         assert!(acp_candidates.iter().all(|c| c.ty == HarnessType::Acp));
         let acp_entry = acp_candidates
             .iter()
@@ -914,7 +932,9 @@ mod tests {
         assert_eq!(acp_entry.currently_enabled, Some(false));
 
         let dsh_probe = harness_of(&reg, HarnessType::Dsh).probe();
-        let dsh_candidates = dsh_probe.detect_onboarding_candidates(&mixed, &env).await;
+        let dsh_candidates = dsh_probe
+            .detect_onboarding_candidates(&mixed, &env, &empty_provider_envs)
+            .await;
         assert_eq!(dsh_candidates.len(), 2);
         assert!(dsh_candidates.iter().all(|c| c.ty == HarnessType::Dsh));
         let dsh_bin_entry = dsh_candidates
@@ -925,11 +945,18 @@ mod tests {
         assert_eq!(dsh_bin_entry.currently_enabled, Some(false));
 
         // Regular verification reports Disabled for disabled providers.
-        let dsh_verify = dsh_probe.verify_provider(&disabled_dsh_npx, &env).await;
+        let dsh_verify = dsh_probe
+            .verify_provider(&disabled_dsh_npx, &env, false)
+            .await;
         assert_eq!(dsh_verify.status, ProviderStatus::Disabled);
 
-        let acp_verify = acp_probe.verify_provider(&disabled_acp, &env).await;
+        let acp_verify = acp_probe.verify_provider(&disabled_acp, &env, false).await;
         assert_eq!(acp_verify.status, ProviderStatus::Disabled);
+
+        // ignore_disabled = true probes disabled providers instead of returning Disabled.
+        let acp_ignore_disabled = acp_probe.verify_provider(&disabled_acp, &env, true).await;
+        assert_eq!(acp_ignore_disabled.status, ProviderStatus::Ready);
+        assert!(acp_ignore_disabled.installed);
 
         // Unquoted DSH binary path containing spaces resolves and probes cleanly.
         let spaced_dir = temp.path().join("my dsh tools");
@@ -947,7 +974,9 @@ mod tests {
         let mut spaced_provider =
             ProviderConfig::test("dsh-spaced", "DSH Spaced", HarnessType::Dsh);
         spaced_provider.options.command = spaced_dsh.to_string_lossy().into_owned();
-        let spaced_snap = dsh_probe.verify_provider(&spaced_provider, &env).await;
+        let spaced_snap = dsh_probe
+            .verify_provider(&spaced_provider, &env, false)
+            .await;
         assert_eq!(spaced_snap.status, ProviderStatus::Ready);
         assert!(spaced_snap.installed);
         assert_eq!(spaced_snap.version.as_deref(), Some("0.2.5"));
@@ -1067,5 +1096,60 @@ mod tests {
             Some(vec!["/tmp/chart.png".to_string()])
         );
         assert_eq!(claude_read.input_summary.as_deref(), Some("tmp/chart.png"));
+    }
+
+    #[tokio::test]
+    async fn claude_pool_invalidation_keeps_scoped_quota_names_until_quota_cache_invalidated() {
+        let harness = ClaudeHarness::new();
+        let provider_id = ProviderId::from("claude-reconnect-test");
+
+        update_scoped_limit_name_cache(
+            harness.scoped_names(),
+            &provider_id,
+            true,
+            ClaudeScopedLimitNames {
+                overage_included: Some("Fable".to_string()),
+            },
+        );
+
+        let info = json!({
+            "rateLimitType": "seven_day_overage_included",
+            "utilization": 0.42,
+            "resetsAt": 1_800_000_000i64,
+        });
+
+        // Pool invalidation on session reconnect must preserve scoped quota window names.
+        harness.runtime().invalidate_pool(Some(&provider_id)).await;
+
+        let scoped_before = harness
+            .scoped_names()
+            .read()
+            .get(&provider_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let after_pool_invalidation =
+            normalize_claude_live_quota_update(&info, None, &scoped_before)
+                .expect("scoped window update must survive pool invalidation");
+        assert_eq!(after_pool_invalidation.windows.len(), 1);
+        assert_eq!(after_pool_invalidation.windows[0].id, "seven_day_fable");
+
+        // Quota cache invalidation on provider change clears the cached model mapping.
+        harness
+            .quota()
+            .expect("claude quota")
+            .invalidate_cache(Some(&provider_id));
+
+        let scoped_after = harness
+            .scoped_names()
+            .read()
+            .get(&provider_id)
+            .cloned()
+            .unwrap_or_default();
+
+        assert!(
+            normalize_claude_live_quota_update(&info, None, &scoped_after).is_none(),
+            "quota cache invalidation must clear cached scoped names"
+        );
     }
 }

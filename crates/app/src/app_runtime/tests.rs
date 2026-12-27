@@ -155,7 +155,8 @@ impl StartupHarness {
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-        let mut config = ChatRuntimeConfig::new(db.clone(), blobs, html_renders);
+        let harnesses = build_app_harness_registry();
+        let mut config = ChatRuntimeConfig::new(db.clone(), blobs, html_renders, harnesses);
         config.client_factory = Some(factory);
 
         let runtime = ChatRuntime::start(config).await.expect("start runtime");

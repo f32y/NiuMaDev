@@ -11,12 +11,10 @@ mod tests;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use nmd_agent_core::drivers::{
-    driver_for_kind, protocol_api_key_env_names, protocol_bearer_token_env_names,
-};
+use nmd_agent_core::harness::{CustomApiEnvSpec, HarnessRegistry};
 use nmd_agent_core::provider_env::{
-    EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_has_custom_endpoint,
-    resolve_custom_endpoint_base_url, resolve_provider_api_protocol,
+    EffectiveProviderEnv, apply_resolved_env, get_env_value, provider_has_custom_endpoint_with_ops,
+    resolve_custom_endpoint_base_url_with_ops, resolve_provider_api_protocol_with_ops,
 };
 use nmd_agent_core::utils::is_loopback_host;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol};
@@ -90,31 +88,38 @@ impl EndpointModelFetchError {
 /// Resolves whether a provider should discover models via direct HTTP against its custom
 /// endpoint, along with the effective protocol, base URL, auth strategy, and proxy settings.
 pub fn resolve_endpoint_target(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     effective_env: &EffectiveProviderEnv,
     custom_api_key: Option<&str>,
     base_shell_env: &BTreeMap<String, String>,
 ) -> Option<ResolvedEndpointTarget> {
-    if !provider_has_custom_endpoint(provider) {
+    let harness = harnesses.get(provider.ty())?;
+    let config_ops = harness.config_ops();
+
+    if !provider_has_custom_endpoint_with_ops(provider, config_ops) {
         return None;
     }
 
     let mut merged_env = base_shell_env.clone();
     apply_resolved_env(&mut merged_env, effective_env);
 
-    let driver = driver_for_kind(provider.ty());
+    let spec = config_ops.custom_api_spec(&provider.options);
 
     // Cloud-routed deployments (Bedrock / Vertex / Foundry) use provider-specific auth and
     // endpoints unless the user selected an API protocol override.
     if provider.options.custom_api_protocol().is_none()
-        && cloud_backend_enabled(driver.cloud_backend_env_names(), &merged_env)
+        && cloud_backend_enabled(spec.cloud_backend_envs, &merged_env)
     {
         return None;
     }
 
-    let base_url = resolve_custom_endpoint_base_url(provider, &effective_env.overrides)?;
-    let protocol = resolve_provider_api_protocol(&provider.options);
-    let auth = resolve_endpoint_auth(provider, protocol, effective_env, custom_api_key);
+    let base_url =
+        resolve_custom_endpoint_base_url_with_ops(provider, config_ops, &effective_env.overrides)?;
+    let protocol = resolve_provider_api_protocol_with_ops(&provider.options, config_ops);
+
+    let auth = resolve_endpoint_auth(harnesses, &spec, protocol, effective_env, custom_api_key);
+
     let proxy_env = collect_proxy_env(&merged_env);
 
     Some(ResolvedEndpointTarget {
@@ -146,16 +151,16 @@ pub async fn fetch_models_from_endpoint(
 }
 
 fn resolve_endpoint_auth(
-    provider: &ProviderConfig,
+    harnesses: &HarnessRegistry,
+    spec: &CustomApiEnvSpec,
     protocol: ProviderApiProtocol,
     effective_env: &EffectiveProviderEnv,
     custom_api_key: Option<&str>,
 ) -> EndpointAuth {
     let trimmed_custom_key = custom_api_key.map(str::trim).filter(|val| !val.is_empty());
-    let driver = driver_for_kind(provider.ty());
-    let driver_key_env = driver.custom_api_env_names(&provider.options).1;
-    let driver_extra_keys = driver.extra_custom_api_key_env_names(&provider.options);
-    let protocol_keys = protocol_api_key_env_names(protocol);
+    let driver_key_env = spec.api_key_env;
+    let driver_extra_keys = spec.extra_api_key_envs;
+    let protocol_keys = harnesses.protocol_api_key_env_names(protocol);
 
     let first_env = |primary_names: &[&str]| {
         primary_names
@@ -179,10 +184,10 @@ fn resolve_endpoint_auth(
                 return EndpointAuth::AnthropicKeyWithBearerFallback(key);
             }
 
-            let bearer_names = protocol_bearer_token_env_names(protocol);
+            let bearer_names = harnesses.protocol_bearer_token_env_names(protocol);
 
-            if let Some(token) = driver
-                .bearer_token_env_names()
+            if let Some(token) = spec
+                .bearer_token_envs
                 .iter()
                 .chain(bearer_names.iter())
                 .find_map(|name| get_non_empty_env(&effective_env.overrides, name))

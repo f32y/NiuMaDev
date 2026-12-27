@@ -305,7 +305,7 @@ pub(crate) fn signed_in_quota_entries<'a>(
 
 #[cfg(test)]
 mod tests {
-    use nmd_chat::runtime::default_builtin_providers;
+    use nmd_chat::harness::HarnessRegistryInit;
     use nmd_protocol::provider::ProviderType;
     use nmd_protocol::quota::{ProviderQuotaSource, ProviderQuotaStatus};
     use nmd_storage::provider::{ProviderApiConfig, ProviderEnvVar};
@@ -342,7 +342,8 @@ mod tests {
 
     #[test]
     fn signed_in_quota_entries_excludes_providers_with_custom_endpoints() {
-        let mut providers = default_builtin_providers();
+        let mut providers = nmd_agent_backends::builtin_registry(HarnessRegistryInit::default())
+            .default_builtin_providers();
 
         for provider in &mut providers {
             match provider.ty() {

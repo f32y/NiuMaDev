@@ -46,5 +46,11 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+nmd_agent_backends = { path = ".", features = ["test-support"] }
+nmd_chat = { workspace = true, features = ["test-support"] }
 nmd_storage = { workspace = true, features = ["test-support"] }
+rmcp.workspace = true
 tempfile.workspace = true

@@ -27,6 +27,7 @@ uniffi.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(not(target_os = "ios"))'.dev-dependencies]
+nmd_agent_backends.workspace = true
+nmd_chat = { workspace = true, features = ["test-support"] }
 nmd_remote = { workspace = true, features = ["host", "client"] }
-nmd_chat.workspace = true
 nmd_storage.workspace = true

@@ -11,138 +11,121 @@ use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
     BackgroundTaskOutputSnapshot,
 };
+use nmd_protocol::provider::HarnessType;
 
-use crate::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
-use crate::drivers::all_drivers;
+use crate::harness::HarnessRegistry;
 
 pub const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;
 
-/// Resolves the on-disk log file for a background task if one exists.
-pub fn resolve_background_task_log_path(
-    task: &BackgroundTask,
-    external_chat_id: Option<&str>,
-) -> Option<PathBuf> {
-    if let Some(raw_file) = task
+fn resolve_direct_task_log_path(task: &BackgroundTask) -> Option<PathBuf> {
+    let raw_file = task
         .output_file
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let normalized = normalize_local_path(raw_file);
-        let direct = to_native_path_buf(&normalized);
+        .filter(|s| !s.is_empty())?;
+    let normalized = normalize_local_path(raw_file);
+    let direct = to_native_path_buf(&normalized);
 
-        if direct.is_file() {
-            return Some(direct);
-        }
-
-        if let Some(cwd) = task.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let joined = Path::new(cwd).join(&normalized);
-            if joined.is_file() {
-                return Some(joined);
-            }
-        }
+    if direct.is_file() {
+        return Some(direct);
     }
 
-    all_drivers()
-        .iter()
-        .find_map(|driver| driver.resolve_background_task_log(task, external_chat_id))
-}
-
-/// Antigravity driver resolver for brain task logs under `.system_generated/tasks/`.
-pub(crate) fn resolve_antigravity_task_log_path(
-    task: &BackgroundTask,
-    external_chat_id: Option<&str>,
-) -> Option<PathBuf> {
-    let mut conv_candidates: Vec<&str> = Vec::new();
-
-    if let Some((prefix, _)) = task.task_id.as_str().split_once('/')
-        && is_valid_antigravity_id(prefix)
-    {
-        conv_candidates.push(prefix);
-    }
-
-    if let Some(ext) = external_chat_id
-        && is_valid_antigravity_id(ext)
-        && !conv_candidates.contains(&ext)
-    {
-        conv_candidates.push(ext);
-    }
-
-    if conv_candidates.is_empty() {
-        return None;
-    }
-
-    if let Some(raw_file) = task
-        .output_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let normalized = normalize_local_path(raw_file);
-
-        if !normalized.contains(['/', '\\']) {
-            let roots = resolve_antigravity_roots(&BTreeMap::new());
-
-            for root in &roots {
-                for conv_id in &conv_candidates {
-                    let candidate = root
-                        .join("brain")
-                        .join(conv_id)
-                        .join(".system_generated")
-                        .join("tasks")
-                        .join(&normalized);
-
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some((_, suffix)) = task.task_id.as_str().split_once('/')
-        && !suffix.is_empty()
-        && !suffix.contains(['/', '\\'])
-    {
-        let file_name = if suffix.ends_with(".log") {
-            suffix.to_string()
-        } else {
-            format!("{suffix}.log")
-        };
-
-        let roots = resolve_antigravity_roots(&BTreeMap::new());
-
-        for root in &roots {
-            for conv_id in &conv_candidates {
-                let candidate = root
-                    .join("brain")
-                    .join(conv_id)
-                    .join(".system_generated")
-                    .join("tasks")
-                    .join(&file_name);
-
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
+    if let Some(cwd) = task.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let joined = Path::new(cwd).join(&normalized);
+        if joined.is_file() {
+            return Some(joined);
         }
     }
 
     None
 }
 
-/// Reads bounded tail output for a background task from disk or falls back to summary previews.
+/// Resolves the on-disk log file for a background task using direct file paths only.
+pub fn resolve_background_task_log_path(
+    task: &BackgroundTask,
+    _external_chat_id: Option<&str>,
+) -> Option<PathBuf> {
+    resolve_direct_task_log_path(task)
+}
+
+/// Resolves the on-disk log file for a background task via direct path lookup followed by
+/// harness-specific diagnostics lookup for `harness_type` and effective provider `env`.
+pub fn resolve_background_task_log_path_with_registry(
+    task: &BackgroundTask,
+    external_chat_id: Option<&str>,
+    harness_type: Option<HarnessType>,
+    env: &BTreeMap<String, String>,
+    harnesses: &HarnessRegistry,
+) -> Option<PathBuf> {
+    if let Some(direct) = resolve_direct_task_log_path(task) {
+        return Some(direct);
+    }
+
+    if let Some(ty) = harness_type {
+        return harnesses
+            .get(ty)
+            .and_then(|h| h.diagnostics())
+            .and_then(|d| d.resolve_background_task_log_blocking(task, external_chat_id, env));
+    }
+
+    harnesses.all().iter().find_map(|harness| {
+        harness
+            .diagnostics()
+            .and_then(|d| d.resolve_background_task_log_blocking(task, external_chat_id, env))
+    })
+}
+
+/// Builds an I/O-free preview snapshot from the task summary fields without reading disk logs.
+pub fn background_task_output_preview_snapshot(
+    chat_id: ChatId,
+    task: BackgroundTask,
+) -> BackgroundTaskOutputSnapshot {
+    load_background_task_output_from_path(chat_id, task, None)
+}
+
+/// Reads bounded tail output for a background task from disk (direct path) or falls back to
+/// summary previews.
 pub fn load_background_task_output_blocking(
     chat_id: ChatId,
     task: BackgroundTask,
     external_chat_id: Option<&str>,
 ) -> BackgroundTaskOutputSnapshot {
+    let resolved_path = resolve_background_task_log_path(&task, external_chat_id);
+    load_background_task_output_from_path(chat_id, task, resolved_path.as_deref())
+}
+
+/// Reads bounded tail output for a background task using direct path lookup plus harness
+/// diagnostics resolution from `harnesses`.
+pub fn load_background_task_output_with_registry(
+    chat_id: ChatId,
+    task: BackgroundTask,
+    external_chat_id: Option<&str>,
+    harness_type: Option<HarnessType>,
+    env: &BTreeMap<String, String>,
+    harnesses: &HarnessRegistry,
+) -> BackgroundTaskOutputSnapshot {
+    let resolved_path = resolve_background_task_log_path_with_registry(
+        &task,
+        external_chat_id,
+        harness_type,
+        env,
+        harnesses,
+    );
+
+    load_background_task_output_from_path(chat_id, task, resolved_path.as_deref())
+}
+
+fn load_background_task_output_from_path(
+    chat_id: ChatId,
+    task: BackgroundTask,
+    log_path: Option<&Path>,
+) -> BackgroundTaskOutputSnapshot {
     let streaming = task.status.is_active();
     let mut truncated = false;
     let mut chunks = Vec::new();
 
-    if let Some(path) = resolve_background_task_log_path(&task, external_chat_id)
-        && let Ok(raw_bytes) = fs::read(&path)
+    if let Some(path) = log_path
+        && let Ok(raw_bytes) = fs::read(path)
     {
         let slice = if raw_bytes.len() > MAX_BG_TASK_LOG_BYTES {
             truncated = true;

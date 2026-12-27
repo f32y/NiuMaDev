@@ -4765,8 +4765,13 @@ dependencies = [
  "gpui_tokio",
  "hex",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nmd_agent_backends",
  "nmd_agent_core",
  "nmd_base",
+ "nmd_chat",
  "nmd_chat_core",
  "nmd_mcp",
  "nmd_platform",
@@ -4774,6 +4779,7 @@ dependencies = [
  "nmd_storage",
  "parking_lot 0.13.0",
  "reqwest",
+ "rmcp",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4826,6 +4832,7 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
+ "nmd_agent_backends",
  "nmd_app_core",
  "nmd_base",
  "nmd_bot",
@@ -4909,7 +4916,6 @@ dependencies = [
 name = "nmd_chat"
 version = "0.1.0"
 dependencies = [
- "agent-client-protocol",
  "base64 0.23.1",
  "bytes",
  "chrono",
@@ -4917,7 +4923,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "nmd_agent_backends",
  "nmd_agent_core",
  "nmd_base",
  "nmd_chat",
@@ -4934,9 +4939,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "url",
  "uuid",
@@ -5053,6 +5055,7 @@ dependencies = [
 name = "nmd_mobile"
 version = "0.1.0"
 dependencies = [
+ "nmd_agent_backends",
  "nmd_base",
  "nmd_chat",
  "nmd_chat_core",

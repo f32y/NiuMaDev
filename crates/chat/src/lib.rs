@@ -1,9 +1,8 @@
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use nmd_agent_backends::{acp, claude, codex, dsh};
 pub use nmd_agent_core::{
-    ChatError, DEFAULT_COALESCE_MS, agent_client, drivers, ensure_items_diffs_precomputed, error,
-    host_events, load_background_task_output_blocking, thought_level_memory,
+    ChatError, DEFAULT_COALESCE_MS, agent_client, background_task_output_preview_snapshot, drivers,
+    ensure_items_diffs_precomputed, error, harness, host_events,
+    load_background_task_output_blocking, load_background_task_output_with_registry,
+    thought_level_memory,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -13,12 +12,10 @@ pub use runtime::ChatRuntime;
 pub use subagent_coordinator::SubagentStreamHandle;
 
 #[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use nmd_agent_backends::{acp, claude, codex, dsh};
+pub(crate) use nmd_agent_core::view_publisher;
 pub(crate) use nmd_agent_core::{
-    background_task_output, diff_builder, mcp_approvals, normalize_common, time, transcript_reducer,
+    background_task_output, diff_builder, mcp_approvals, time, transcript_reducer,
 };
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use nmd_agent_core::{stdio_transport, view_publisher};
 
 // Public chat runtime facade and service modules.
 pub mod active_chat;

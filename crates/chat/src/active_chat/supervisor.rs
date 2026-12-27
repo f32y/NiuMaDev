@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nmd_agent_core::harness::HarnessRegistry;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
@@ -19,11 +20,11 @@ use nmd_chat_core::{
     is_async_question_message_answered, record_answered_async_question_id,
 };
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch,
-    ChatPhase, ChatSnapshot, ConversationOutline, FileReference, PlanStep, QueuePauseReason,
-    QueuedPromptItem, RewindScope, SlashCommand, SubagentStatus, SubagentStopOutcome,
-    SubagentViewSnapshot, TranscriptItem, TurnCheckpointRecord, TurnOutcome, TurnStatusItem,
-    ViewSlotPatch, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+    ArtifactStatus, AsyncQuestionAnswer, BackgroundTask, BackgroundTaskStatus, BlobRef,
+    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
+    PlanStep, QueuePauseReason, QueuedPromptItem, RewindScope, SlashCommand, SubagentStatus,
+    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, TurnCheckpointRecord, TurnOutcome,
+    TurnStatusItem, ViewSlotPatch, derive_last_model_activity_at_ms, settle_turn_plan_steps,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
@@ -60,7 +61,6 @@ use crate::agent_client::{
     PermissionDecision, PromptOutcome, QuestionDecision, SharedAgentClient, SteerOutcome,
     UrlDecision,
 };
-use crate::drivers::driver_for_kind;
 use crate::error::ChatError;
 use crate::host_events::HostEventBus;
 use crate::mcp_approvals::McpApprovalStore;
@@ -100,6 +100,7 @@ pub(super) struct PendingTurnDispatch {
     pub(super) attachments: Vec<BlobRef>,
     pub(super) references: Vec<FileReference>,
     pub(super) title_prompt: Option<String>,
+    pub(super) async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
     pub(super) started_at_ms: u64,
     pub(super) prompt_injector: Option<Arc<dyn PromptInjector>>,
 }
@@ -259,6 +260,7 @@ pub(super) struct CheckpointState {
 pub(super) struct AsyncQuestionSourceOwned {
     pub(super) message_id: String,
     pub(super) pending_request_id: Option<String>,
+    pub(super) replies: Vec<AsyncQuestionAnswer>,
 }
 
 pub(super) enum SessionCmd {
@@ -434,6 +436,7 @@ pub(super) enum SessionCmd {
         request_id: String,
         source_message_id: String,
         reply_message: String,
+        replies: Vec<AsyncQuestionAnswer>,
         try_steer: bool,
         verify_still_submitting: bool,
         reply: oneshot::Sender<Result<(), ChatError>>,
@@ -640,6 +643,7 @@ pub(super) struct SessionSupervisor {
     pub(super) cwd: String,
     pub(super) db: Database,
     pub(super) blobs: Arc<BlobStore>,
+    pub(super) harnesses: Arc<HarnessRegistry>,
     pub(super) host_events: Option<HostEventBus>,
     pub(super) status_tx: watch::Sender<SessionStatusSnapshot>,
     pub(super) last_local_activity_ms: Arc<AtomicU64>,
@@ -1007,6 +1011,7 @@ impl SessionSupervisor {
                 request_id,
                 source_message_id,
                 reply_message,
+                replies,
                 try_steer,
                 verify_still_submitting,
                 reply,
@@ -1015,6 +1020,7 @@ impl SessionSupervisor {
                     request_id,
                     source_message_id,
                     reply_message,
+                    replies,
                     try_steer,
                     verify_still_submitting,
                     reply,
@@ -1311,10 +1317,12 @@ impl SessionSupervisor {
     }
 
     pub(super) fn session_policy(&self) -> ClientSessionPolicy {
-        self.conn
-            .capabilities
-            .session_policy
-            .unwrap_or_else(|| driver_for_kind(self.conn.provider_kind).default_session_policy())
+        self.conn.capabilities.session_policy.unwrap_or_else(|| {
+            self.harnesses
+                .get(self.conn.provider_kind)
+                .map(|harness| harness.capabilities().default_session_policy)
+                .unwrap_or_default()
+        })
     }
 
     pub(super) fn effective_title(&self) -> &str {
@@ -1499,9 +1507,13 @@ impl SessionSupervisor {
         );
         tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
         self.config.thought_level_tracker = tracker;
+
         self.publisher
             .replace_slot(ViewSlotPatch::RewindCapabilities(
-                driver_for_kind(provider_kind).rewind_capabilities(),
+                self.harnesses
+                    .get(provider_kind)
+                    .map(|harness| harness.capabilities().rewind)
+                    .unwrap_or_default(),
             ));
 
         true

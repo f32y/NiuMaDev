@@ -23,7 +23,6 @@ use nmd_agent_core::agent_client::{
     PromptSubmission, ProviderTelemetryHandle, RewindChatOutcome, RewindChatRequest,
     normalize_chat_title, sanitize_additional_dirs,
 };
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::harness::QuotaProbeOutcome;
 use nmd_agent_core::interaction_bridge::PendingInteractionMap;
@@ -38,7 +37,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown, is_thought_level_option_id,
 };
-use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
+use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::quota::ProviderQuotaSource;
 use nmd_storage::mcp::McpServerConfig;
 use parking_lot::Mutex;
@@ -51,6 +50,7 @@ use uuid::Uuid;
 use self::connector::{ProcessClaudeConnector, summarize_claude_account_for_log};
 use self::control::{fail_pending_state, send_claude_control_request};
 use self::incoming::handle_incoming_message;
+use crate::claude::descriptor::claude_capabilities;
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeStartMode,
     DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS, build_claude_cli_args, build_claude_config_options,
@@ -723,9 +723,7 @@ impl AgentClient for ClaudeClient {
                     supports_rewind_conversation: true,
                     supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
-                    session_policy: Some(
-                        driver_for_kind(ProviderType::Claude).default_session_policy(),
-                    ),
+                    session_policy: Some(claude_capabilities().default_session_policy),
                 },
             })
         })

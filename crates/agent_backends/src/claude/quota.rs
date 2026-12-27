@@ -124,6 +124,17 @@ impl HarnessQuota for ClaudeQuota {
             Ok(QuotaProbeOutcome { snapshot })
         })
     }
+
+    fn invalidate_cache(&self, provider_id: Option<&ProviderId>) {
+        let mut cache = self.scoped_names.write();
+
+        match provider_id {
+            Some(id) => {
+                cache.remove(id);
+            }
+            None => cache.clear(),
+        }
+    }
 }
 
 struct StandardWindowSpec {
@@ -743,5 +754,142 @@ async fn probe_claude_usage_standalone(
         Err(_) => Err(ChatError::internal(
             "Timed out while probing Claude Code usage",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_normalization_handles_windows_model_scoped_extra_usage_and_live_events() {
+        let account = json!({
+            "email": "alice@example.com",
+            "subscriptionType": "max",
+            "apiProvider": "firstParty"
+        });
+
+        let response = json!({
+            "subscription_type": "max",
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": {
+                    "utilization": 24.5,
+                    "resets_at": "2026-06-01T15:00:00.000Z"
+                },
+                "seven_day": {
+                    "utilization": 61.2,
+                    "resets_at": "2026-06-05T00:00:00.000Z"
+                },
+                "model_scoped": [
+                    {
+                        "display_name": "Fable",
+                        "utilization": 12.0,
+                        "resets_at": "2026-06-05T00:00:00.000Z"
+                    }
+                ],
+                "extra_usage": {
+                    "is_enabled": true,
+                    "monthly_limit": 5000,
+                    "used_credits": 1250,
+                    "utilization": 25.0,
+                    "currency": "usd"
+                }
+            }
+        });
+
+        let (snap, scoped) = normalize_claude_usage_response(
+            ProviderId::from("claude-code"),
+            Some(&response),
+            Some(&account),
+            1_750_000_000_000,
+            ProviderQuotaSource::Sdk,
+        );
+
+        assert_eq!(snap.status, ProviderQuotaStatus::Ok);
+        assert_eq!(snap.plan_type.as_deref(), Some("max"));
+        assert_eq!(snap.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(
+            snap.windows
+                .iter()
+                .map(|w| w.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["five_hour", "seven_day", "seven_day_fable"]
+        );
+        assert_eq!(snap.windows[0].used_percent, 24.5);
+        assert_eq!(scoped.overage_included.as_deref(), Some("Fable"));
+        assert_eq!(
+            snap.extra_usage,
+            Some(QuotaExtraUsage::Currency {
+                enabled: true,
+                currency_code: "USD".to_string(),
+                spent: Some(12.5),
+                limit: Some(50.0),
+                spent_percent: Some(25.0),
+                balance: None,
+                disabled_reason: None,
+            })
+        );
+
+        // Live rate_limit_event scales 0..1 -> 0..100 and epoch seconds -> ms.
+        let live_standard = normalize_claude_live_quota_update(
+            &json!({
+                "rateLimitType": "five_hour",
+                "utilization": 0.425,
+                "resetsAt": 1_750_005_000
+            }),
+            None,
+            &scoped,
+        )
+        .expect("five_hour live update");
+
+        assert_eq!(live_standard.windows.len(), 1);
+        assert_eq!(live_standard.windows[0].used_percent, 42.5);
+        assert_eq!(
+            live_standard.windows[0].resets_at_ms,
+            Some(1_750_005_000_000)
+        );
+
+        let live_scoped = normalize_claude_live_quota_update(
+            &json!({
+                "rateLimitType": "seven_day_overage_included",
+                "utilization": 0.3,
+                "resetsAt": 1_750_100_000
+            }),
+            None,
+            &scoped,
+        )
+        .expect("scoped live update");
+
+        assert_eq!(live_scoped.windows.len(), 1);
+        assert_eq!(live_scoped.windows[0].id, "seven_day_fable");
+        assert_eq!(live_scoped.windows[0].used_percent, 30.0);
+
+        // Logged-out account reporting tokenSource: "none" is classified as NotSignedIn.
+        let (logged_out, _) = normalize_claude_usage_response(
+            ProviderId::from("claude-code"),
+            None,
+            Some(&json!({ "apiProvider": "firstParty", "tokenSource": "none" })),
+            1_000,
+            ProviderQuotaSource::Sdk,
+        );
+        assert_eq!(logged_out.status, ProviderQuotaStatus::Unavailable);
+        assert_eq!(
+            logged_out.unavailable_reason,
+            Some(ProviderQuotaUnavailableReason::NotSignedIn)
+        );
+
+        let (api_key, _) = normalize_claude_usage_response(
+            ProviderId::from("claude-code"),
+            Some(&json!({ "rate_limits_available": false, "rate_limits": null })),
+            Some(&json!({ "apiKeySource": "env", "apiProvider": "firstParty" })),
+            1_000,
+            ProviderQuotaSource::Sdk,
+        );
+
+        assert_eq!(
+            api_key.unavailable_reason,
+            Some(ProviderQuotaUnavailableReason::ApiKey)
+        );
     }
 }

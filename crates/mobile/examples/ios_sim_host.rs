@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::{env, fs};
 
 use nmd_base::id::{ToolCallId, TranscriptItemId, WorkspaceId};
+use nmd_chat::harness::HarnessRegistryInit;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::chat::{
     AssistantMessageItem, NoticeItem, NoticeLevel, NoticeType, PlanStep, PlanStepStatus,
@@ -44,10 +45,13 @@ async fn main() {
     let html_renders =
         Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
 
+    let harnesses = nmd_agent_backends::builtin_registry(HarnessRegistryInit::default());
+
     let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
         db.clone(),
         Arc::clone(&blobs),
         Arc::clone(&html_renders),
+        harnesses,
     ))
     .await
     .expect("start runtime");

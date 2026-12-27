@@ -41,6 +41,7 @@ pub struct RefreshTokenUsageOptions {
 #[derive(Clone, Debug)]
 pub struct ResolvedTokenUsageContext {
     pub env: BTreeMap<String, String>,
+    pub extra_silent_env: Vec<(&'static str, &'static str)>,
     pub cwd: PathBuf,
     pub timezone: String,
 }
@@ -84,11 +85,9 @@ pub trait TokenUsageProbeBackend: Send + Sync + 'static {
             let probe_now = self.now_ms();
 
             probe_ccusage_token_usage(
-                ctx.env,
-                ctx.cwd,
+                ctx,
                 probe_now,
                 range_days,
-                ctx.timezone,
                 include_sessions,
                 timeout_duration,
             )

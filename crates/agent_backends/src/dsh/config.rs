@@ -13,7 +13,7 @@ use nmd_agent_core::normalize_common::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_PROVIDER_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID,
     build_dsh_web_cli_args, ensure_npx_yes_arg, options_from_presets, parse_dsh_command_line_pure,
 };
-use nmd_agent_core::provider_env::provider_has_custom_endpoint;
+use nmd_agent_core::provider_env::provider_has_custom_endpoint_with_ops;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::ProviderApiProtocol;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
@@ -113,8 +113,8 @@ impl HarnessConfigOps for DshConfigOps {
     }
 
     fn is_runtime_config_equal(&self, left: &ProviderConfig, right: &ProviderConfig) -> bool {
-        let models_affect_runtime =
-            provider_has_custom_endpoint(left) || provider_has_custom_endpoint(right);
+        let models_affect_runtime = provider_has_custom_endpoint_with_ops(left, self)
+            || provider_has_custom_endpoint_with_ops(right, self);
 
         default_is_runtime_config_equal(&DSH_DESCRIPTOR, left, right)
             && (!models_affect_runtime || left.models == right.models)

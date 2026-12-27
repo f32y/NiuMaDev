@@ -158,18 +158,27 @@ pub fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> b
         .is_some_and(mode_option_has_native_full_access)
 }
 
-pub fn ensure_full_access_mode_choice(
+pub fn ensure_full_access_mode_choice_with_option(
     opt: &mut ChatConfigOption,
-    provider_kind: ProviderType,
+    full_access_choice: ConfigSelectOption,
 ) -> bool {
     if mode_option_has_native_full_access(opt) {
         return false;
     }
 
-    opt.options
-        .push(driver_for_kind(provider_kind).full_access_mode_choice());
+    opt.options.push(full_access_choice);
 
     true
+}
+
+pub fn ensure_full_access_mode_choice(
+    opt: &mut ChatConfigOption,
+    provider_kind: ProviderType,
+) -> bool {
+    ensure_full_access_mode_choice_with_option(
+        opt,
+        driver_for_kind(provider_kind).full_access_mode_choice(),
+    )
 }
 
 pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {

@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nmd_base::FieldPatch;
 use nmd_base::id::WorkspaceId;
+use nmd_chat::harness::MockHarness;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_relay_server::auth::sha256_hex;
@@ -64,6 +65,7 @@ impl TestRemoteHost {
             db,
             Arc::clone(&blobs),
             Arc::clone(&html_renders),
+            MockHarness::registry_with_default_profiles(),
         ))
         .await
         .unwrap();

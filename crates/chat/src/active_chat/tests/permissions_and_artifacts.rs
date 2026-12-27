@@ -13,8 +13,8 @@ use super::{
     ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, user_msg_item, wait_phase,
 };
 use crate::agent_client::{
-    ArtifactUpsertData, BoxFuture, PermissionDecision, PromptOutcome, PromptStopReason,
-    PromptSubmission, TranscriptEvent,
+    ArtifactUpsertData, BoxFuture, ClientSessionPolicy, PermissionDecision, PromptOutcome,
+    PromptStopReason, PromptSubmission, TranscriptEvent,
 };
 use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
 
@@ -254,6 +254,10 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
         "ws-agy-auto-mcp",
         ProviderType::Antigravity,
     )
+    .with_session_policy(ClientSessionPolicy {
+        auto_allows_mcp_in_auto_mode: true,
+        ..ClientSessionPolicy::default()
+    })
     .without_seed()
     .with_provider_id("antigravity")
     .with_last_mode("auto")
@@ -890,6 +894,10 @@ async fn set_config_option_mode_full_access_matches_set_mode_on_acp_without_nati
     let (scripted, events_rx, handle) = ScriptedAgentClient::builder().build();
 
     let opened = ActiveChatHarness::new("chat-acp-mode", "ws-acp-mode", ProviderType::Acp)
+        .with_session_policy(ClientSessionPolicy {
+            supports_client_side_full_access_overlay: true,
+            ..ClientSessionPolicy::default()
+        })
         .with_initial_slots(ViewSlots {
             phase: ChatPhase::Ready,
             config_options: vec![initial_mode],

@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nmd_agent_backends::codex::{CodexClient, CodexProcessPool};
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::McpServerId;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{AgentClient, OpenSessionRequest, PromptStopReason};
-use nmd_chat::codex::{CodexClient, CodexProcessPool};
 use nmd_protocol::chat::{RewindScope, SlashCommandType, TranscriptItem};
 use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::provider::ProviderModelSettings;

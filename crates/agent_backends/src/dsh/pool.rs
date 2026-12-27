@@ -75,10 +75,12 @@ pub struct DshServerConfig {
 
 #[derive(Clone, Debug)]
 pub struct DshCatalog {
+    #[allow(dead_code)]
     pub base_url: String,
     pub agent_version: Option<String>,
     pub models: Option<DshModelCatalog>,
     pub permissions: Option<DshPermissionCatalog>,
+    #[allow(dead_code)]
     pub host_home: Option<String>,
 }
 
@@ -87,6 +89,7 @@ pub enum DshServerMessage {
         session_id: String,
         key: String,
         value: Value,
+        #[allow(dead_code)]
         seq: i64,
     },
     SessionStatusUpdated {
@@ -1050,10 +1053,12 @@ impl DshSharedServer {
         self.host.process_tracker()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_subscriber_count(&self) -> usize {
         self.host.active_subscriber_count()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_running(&self) -> bool {
         self.host.is_running()
     }
@@ -1192,6 +1197,7 @@ impl DshProcessPool {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn acquire_with_debug_log(
         &self,
         key: DshPoolKey,
@@ -1223,10 +1229,12 @@ impl DshProcessPool {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pool_size(&self) -> usize {
         self.pool.len()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn servers_for_provider(&self, provider_id: &ProviderId) -> Vec<Arc<DshSharedServer>> {
         self.pool.servers_for_provider(provider_id)
     }

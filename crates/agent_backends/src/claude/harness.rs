@@ -14,7 +14,6 @@ use nmd_agent_core::harness::{
 };
 use nmd_agent_core::provider_env::extract_discovered_models_from_config_options;
 use nmd_agent_core::stdio_transport::StdioTransportConfig;
-use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{DiscoveredProviderModel, HarnessType};
 use nmd_storage::provider::HarnessOptions;
 use parking_lot::RwLock;
@@ -44,6 +43,11 @@ impl ClaudeHarness {
             scoped_names,
             quota,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scoped_names(&self) -> &ScopedLimitNameCache {
+        &self.scoped_names
     }
 }
 
@@ -171,19 +175,6 @@ impl HarnessRuntime for ClaudeHarness {
             match discovered {
                 Ok(result) => result,
                 Err(_) => Err(ChatError::internal("Timed out discovering Claude models")),
-            }
-        })
-    }
-
-    fn invalidate_pool<'a>(&'a self, provider_id: Option<&'a ProviderId>) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let mut cache = self.scoped_names.write();
-
-            match provider_id {
-                Some(id) => {
-                    cache.remove(id);
-                }
-                None => cache.clear(),
             }
         })
     }

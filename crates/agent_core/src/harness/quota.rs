@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nmd_base::FieldPatch;
+use nmd_base::id::ProviderId;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaExtraUsage, QuotaWindow};
 use nmd_storage::provider::ProviderConfig;
@@ -60,4 +61,8 @@ pub trait HarnessQuota: Send + Sync {
         &'a self,
         ctx: QuotaProbeContext<'a>,
     ) -> BoxFuture<'a, Result<QuotaProbeOutcome, ChatError>>;
+
+    /// Clears cached quota metadata (such as provider-scoped window names) when provider
+    /// settings or credentials change.
+    fn invalidate_cache(&self, _provider_id: Option<&ProviderId>) {}
 }

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use nmd_agent_backends::codex::{CodexServerConfig, CodexServerConnector, ConnectedCodexServer};
 use nmd_chat::agent_client::BoxFuture;
-use nmd_chat::codex::{CodexServerConfig, CodexServerConnector, ConnectedCodexServer};
 use nmd_chat::error::ChatError;
 use parking_lot::Mutex;
 use serde_json::{Value, json};

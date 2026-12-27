@@ -462,9 +462,11 @@ impl OnboardingDialog {
                         continue;
                     }
 
-                    if let Some(config) =
-                        build_acp_preset_provider_config(preset_id, next_sort_order)
-                    {
+                    if let Some(config) = build_acp_preset_provider_config(
+                        store_ref.runtime().harnesses(),
+                        preset_id,
+                        next_sort_order,
+                    ) {
                         next_sort_order = next_sort_order.saturating_add(1);
                         new_preset_row_ids.push((row.key.clone(), config.id.clone()));
                         batch_configs.push(config);

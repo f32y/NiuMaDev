@@ -37,7 +37,6 @@ const SILENT_NPX_ENV_OVERRIDES: &[(&str, &str)] = &[
     ("npm_config_update_notifier", "false"),
     ("npm_config_fund", "false"),
     ("npm_config_audit", "false"),
-    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,9 +113,13 @@ pub fn build_ccusage_args(
     args
 }
 
-/// Applies silent headless `npx` environment overrides, removing Windows case-variants first.
-pub fn apply_ccusage_env(env: &mut BTreeMap<String, String>) {
-    for &(key, value) in SILENT_NPX_ENV_OVERRIDES {
+/// Applies silent headless `npx` environment overrides plus harness-supplied silent probe
+/// variables, removing Windows case-variants first.
+pub fn apply_ccusage_env(env: &mut BTreeMap<String, String>, extra_silent_env: &[(&str, &str)]) {
+    for &(key, value) in SILENT_NPX_ENV_OVERRIDES
+        .iter()
+        .chain(extra_silent_env.iter())
+    {
         set_env_key(env, key, value);
     }
 }
@@ -676,14 +679,19 @@ fn unavailable_npx_snapshot(
 
 /// Probes local token usage via `npx ccusage@latest`, falling back once to offline npx cache on failure.
 pub async fn probe_ccusage_token_usage(
-    mut env: BTreeMap<String, String>,
-    cwd: PathBuf,
+    context: super::service::ResolvedTokenUsageContext,
     now_ms: u64,
     range_days: u32,
-    timezone: String,
     include_sessions: bool,
     timeout_duration: Duration,
 ) -> Result<TokenUsageSnapshot, ChatError> {
+    let super::service::ResolvedTokenUsageContext {
+        mut env,
+        extra_silent_env,
+        cwd,
+        timezone,
+    } = context;
+
     let range_days = clamp_token_usage_range_days(Some(range_days));
     let anchor = local_date_from_ms(now_ms);
     let since_date_obj = compute_since_date(range_days, anchor);
@@ -695,7 +703,7 @@ pub async fn probe_ccusage_token_usage(
         ));
     };
 
-    apply_ccusage_env(&mut env);
+    apply_ccusage_env(&mut env, &extra_silent_env);
 
     let attempt = |offline_npx: bool| {
         let executable = executable.clone();

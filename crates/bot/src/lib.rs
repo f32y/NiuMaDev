@@ -9,10 +9,10 @@ pub use self::extensions::{
     OutboundExternalMessage,
 };
 pub use self::home::{
-    AGENTS_FILE_NAME, BotHomeFiles, CLAUDE_FILE_NAME, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR,
-    SKILLS_DIR, SOUL_FILE_NAME, allocate_unique_slug, extract_specialty_preview,
-    initialize_bot_home, is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir,
-    resolve_home_subpath, slugify_bot_name,
+    AGENTS_FILE_NAME, BotHomeFiles, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR, SKILLS_DIR,
+    SOUL_FILE_NAME, allocate_unique_slug, extract_specialty_preview, initialize_bot_home,
+    is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir, resolve_home_subpath,
+    slugify_bot_name,
 };
 pub use self::items::{
     AnswerBotItemResult, BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest,

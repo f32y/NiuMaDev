@@ -1,144 +1,59 @@
-use std::collections::{BTreeMap, HashSet};
-use std::env;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
 
-use nmd_agent_core::utils::{BoundedCommandError, BoundedCommandSpec, run_bounded_command};
+use nmd_agent_core::harness::{HarnessRegistry, OnboardingHarnessCandidate};
+use nmd_agent_core::provider_env::{
+    EffectiveProviderEnv, apply_resolved_env, resolve_effective_provider_env_with_ops,
+};
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
-use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot, ProviderType};
-use nmd_storage::provider::{HarnessOptions, ProviderConfig};
+use nmd_protocol::provider::{ProviderStatus, ProviderStatusSnapshot};
+use nmd_storage::provider::ProviderConfig;
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use uuid::Uuid;
 
-use super::{
-    EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env, parse_shell_args,
-    resolve_effective_provider_env, resolve_provider_command,
-};
-use crate::drivers::{ACP_PRESETS, driver_for_kind, resolve_dsh_command};
-use crate::normalize_common::extract_pinned_dsh_package_version;
 use crate::time::now_ms;
 
-const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
-const VERSION_PROBE_MAX_BYTES: usize = 4_096;
+/// Constructs a new persisted `ProviderConfig` from a named harness template preset.
+/// Returns `None` for presets without a default command (such as `"custom"`) or unknown preset IDs.
+pub fn build_acp_preset_provider_config(
+    harnesses: &HarnessRegistry,
+    preset_id: &str,
+    sort_order: u32,
+) -> Option<ProviderConfig> {
+    for harness in harnesses.all() {
+        let Some(template) = harness
+            .templates()
+            .iter()
+            .find(|tpl| tpl.preset_id == Some(preset_id) && !tpl.default_command.trim().is_empty())
+        else {
+            continue;
+        };
 
-/// Extracts a semver-like version string from CLI `--version` stdout/stderr output.
-pub fn parse_cli_version(stdout: &str, stderr: &str) -> Option<String> {
-    let combined = if stdout.trim().is_empty() {
-        stderr
-    } else {
-        stdout
-    };
+        let short_uid = &Uuid::new_v4().to_string()[..8];
 
-    for line in combined.lines().take(6) {
-        for raw_token in line.split_whitespace() {
-            let cleaned = raw_token
-                .trim_matches(|ch: char| {
-                    matches!(ch, '(' | ')' | ',' | ';' | '[' | ']' | '"' | '\'')
-                })
-                .trim_start_matches(['v', 'V']);
-
-            if looks_like_semver(cleaned) {
-                return Some(cleaned.to_string());
-            }
-        }
+        return Some(ProviderConfig {
+            id: ProviderId::from(format!("{preset_id}-{short_uid}")),
+            name: template.label.to_string(),
+            icon: template.icon.to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: harness.default_options(Some(preset_id)),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order,
+        });
     }
 
     None
 }
 
-fn looks_like_semver(token: &str) -> bool {
-    let core = token.split(['-', '+']).next().unwrap_or("");
-    let mut parts = core.split('.');
-
-    let Some(major) = parts.next() else {
-        return false;
-    };
-    let Some(minor) = parts.next() else {
-        return false;
-    };
-    if major.is_empty()
-        || minor.is_empty()
-        || !major.bytes().all(|b| b.is_ascii_digit())
-        || !minor.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
-    }
-    if let Some(patch) = parts.next()
-        && (patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return false;
-    }
-
-    parts.next().is_none()
-}
-
-/// Installation classification returned for each Harness candidate during onboarding.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OnboardingDetectState {
-    /// Executable is directly installed on the host and ready to launch.
-    Installed,
-    /// Harness is only available via an on-demand package runner (e.g. `npx`) rather than a
-    /// locally installed binary.
-    AvailableViaPackageRunner { runner: String },
-    /// Executable was not found in the effective environment `PATH`.
-    NotFound,
-}
-
-/// Candidate Harness discovered during the first-launch onboarding scan.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OnboardingHarnessCandidate {
-    pub existing_provider_id: Option<ProviderId>,
-    pub acp_preset_id: Option<&'static str>,
-    pub name: String,
-    pub icon: String,
-    pub ty: ProviderType,
-    pub is_builtin: bool,
-    pub detect_state: OnboardingDetectState,
-    pub resolved_path: Option<String>,
-    pub version: Option<String>,
-    pub currently_enabled: Option<bool>,
-}
-
-/// Constructs a new persisted `ProviderConfig` from a named `ACP_PRESETS` entry.
-/// Returns `None` for `"custom"` or unknown preset IDs.
-pub fn build_acp_preset_provider_config(
-    preset_id: &str,
-    sort_order: u32,
-) -> Option<ProviderConfig> {
-    let preset = ACP_PRESETS
-        .iter()
-        .find(|entry| entry.id == preset_id && !entry.default_command.trim().is_empty())?;
-    let short_uid = &Uuid::new_v4().to_string()[..8];
-
-    Some(ProviderConfig {
-        id: ProviderId::from(format!("{}-{short_uid}", preset.id)),
-        name: preset.label.to_string(),
-        icon: preset.id.to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options: HarnessOptions {
-            preset: Some(preset.id.to_string()),
-            command: preset.default_command.to_string(),
-            args: preset
-                .default_args
-                .iter()
-                .map(|arg| (*arg).to_string())
-                .collect(),
-            ..HarnessOptions::default_for(ProviderType::Acp)
-        },
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order,
-    })
-}
-
-/// Verifies a provider configuration (saved or unsaved draft) by resolving its executable
-/// and probing `--version` with a short bounded timeout.
+/// Verifies a provider configuration (saved or unsaved draft) by resolving its effective
+/// environment and delegating to the registered harness probe.
 pub async fn verify_provider_draft(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     provider_secrets: &ResolvedProviderSecrets,
     global_env: &[ResolvedEnvVar],
@@ -147,6 +62,7 @@ pub async fn verify_provider_draft(
     let base_env = LoginShellEnv::resolve_async().await;
 
     verify_provider_draft_with_base_env(
+        harnesses,
         provider,
         provider_secrets,
         global_env,
@@ -157,6 +73,7 @@ pub async fn verify_provider_draft(
 }
 
 pub(crate) async fn verify_provider_draft_with_base_env(
+    harnesses: &HarnessRegistry,
     provider: &ProviderConfig,
     provider_secrets: &ResolvedProviderSecrets,
     global_env: &[ResolvedEnvVar],
@@ -178,64 +95,7 @@ pub(crate) async fn verify_provider_draft_with_base_env(
         };
     }
 
-    let resolved_env = resolve_effective_provider_env(provider, provider_secrets, global_env);
-    let mut full_env = base_env.clone();
-    apply_resolved_env(&mut full_env, &resolved_env);
-    apply_driver_dir_env(&mut full_env, &provider.options);
-
-    if provider.ty() == ProviderType::Dsh {
-        let parsed = resolve_dsh_command(&provider.options.command);
-
-        if parsed.executable.is_empty() {
-            return ProviderStatusSnapshot {
-                provider_id: provider.id.clone(),
-                status: ProviderStatus::Error,
-                installed: false,
-                resolved_path: None,
-                version: None,
-                checked_at_ms,
-                error: Some("Command path cannot be empty".to_string()),
-                discovered_models: None,
-            };
-        }
-        let Some(resolved_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
-        else {
-            return ProviderStatusSnapshot {
-                provider_id: provider.id.clone(),
-                status: ProviderStatus::NotFound,
-                installed: false,
-                resolved_path: None,
-                version: None,
-                checked_at_ms,
-                error: Some(format!(
-                    "Executable '{}' was not found in PATH",
-                    parsed.executable
-                )),
-                discovered_models: None,
-            };
-        };
-
-        let resolved_display = resolved_path.to_string_lossy().into_owned();
-
-        if parsed.is_npx
-            && let Some(pinned) = extract_pinned_dsh_package_version(&parsed.prefix_args)
-        {
-            return ProviderStatusSnapshot {
-                provider_id: provider.id.clone(),
-                status: ProviderStatus::Ready,
-                installed: true,
-                resolved_path: Some(resolved_display),
-                version: Some(pinned),
-                checked_at_ms,
-                error: None,
-                discovered_models: None,
-            };
-        }
-    }
-
-    let (raw_command, _) = resolve_provider_command(&provider.options);
-
-    if raw_command.trim().is_empty() {
+    let Some(harness) = harnesses.get(provider.ty()) else {
         return ProviderStatusSnapshot {
             provider_id: provider.id.clone(),
             status: ProviderStatus::Error,
@@ -243,383 +103,146 @@ pub(crate) async fn verify_provider_draft_with_base_env(
             resolved_path: None,
             version: None,
             checked_at_ms,
-            error: Some("Command path cannot be empty".to_string()),
-            discovered_models: None,
-        };
-    }
-
-    let (probe_binary, probe_prefix_args) = split_command_for_probe(&raw_command);
-
-    let Some(resolved_path) = LoginShellEnv::resolve_executable(&probe_binary, &full_env) else {
-        return ProviderStatusSnapshot {
-            provider_id: provider.id.clone(),
-            status: ProviderStatus::NotFound,
-            installed: false,
-            resolved_path: None,
-            version: None,
-            checked_at_ms,
-            error: Some(format!("Executable '{probe_binary}' was not found in PATH")),
+            error: Some(format!(
+                "Unsupported harness type '{}'",
+                provider.ty().as_str()
+            )),
             discovered_models: None,
         };
     };
 
-    let tolerate_probe_failure = driver_for_kind(provider.ty()).tolerates_version_probe_failure();
+    let resolved_env = resolve_effective_provider_env_with_ops(
+        provider,
+        harness.config_ops(),
+        provider_secrets,
+        global_env,
+    );
 
-    probe_resolved_cli_version(
-        &provider.id,
-        resolved_path,
-        probe_prefix_args,
-        &full_env,
-        tolerate_probe_failure,
-        checked_at_ms,
-    )
-    .await
-}
+    let mut full_env = base_env.clone();
+    apply_resolved_env(&mut full_env, &resolved_env);
+    harness
+        .config_ops()
+        .apply_dir_env(&mut full_env, &provider.options);
 
-async fn probe_resolved_cli_version(
-    provider_id: &ProviderId,
-    resolved_path: PathBuf,
-    mut probe_prefix_args: Vec<String>,
-    full_env: &BTreeMap<String, String>,
-    is_generic_acp: bool,
-    checked_at_ms: u64,
-) -> ProviderStatusSnapshot {
-    let resolved_display = resolved_path.to_string_lossy().into_owned();
-
-    let make_snapshot = |status, installed, version, error| ProviderStatusSnapshot {
-        provider_id: provider_id.clone(),
-        status,
-        installed,
-        resolved_path: Some(resolved_display.clone()),
-        version,
-        checked_at_ms,
-        error,
-        discovered_models: None,
-    };
-
-    probe_prefix_args.push("--version".to_string());
-    let cwd = env::current_dir().unwrap_or_else(|_| env::temp_dir());
-
-    match run_bounded_command(BoundedCommandSpec {
-        label: "CLI version probe",
-        executable: resolved_path,
-        args: probe_prefix_args,
-        cwd: &cwd,
-        env: full_env,
-        timeout: CLI_VERIFY_TIMEOUT,
-        max_stdout_bytes: VERSION_PROBE_MAX_BYTES * 16,
-        max_stderr_bytes: VERSION_PROBE_MAX_BYTES,
-    })
-    .await
-    {
-        Ok(output) => {
-            let version = parse_cli_version(&output.stdout, &output.stderr);
-            let succeeded = output.exit_code == Some(0);
-
-            if succeeded || version.is_some() || is_generic_acp {
-                make_snapshot(ProviderStatus::Ready, true, version, None)
-            } else {
-                let detail = first_non_empty_line(&output.stderr)
-                    .or_else(|| first_non_empty_line(&output.stdout))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| match output.exit_code {
-                        Some(code) => format!("Exited with status {code}"),
-                        None => "Exited abnormally".to_string(),
-                    });
-
-                make_snapshot(ProviderStatus::Error, true, None, Some(detail))
-            }
-        }
-        Err(BoundedCommandError::NotFound) => make_snapshot(
-            ProviderStatus::Error,
-            false,
-            None,
-            Some("Failed to execute CLI: executable not found".to_string()),
-        ),
-        Err(BoundedCommandError::SpawnFailed(err)) => make_snapshot(
-            ProviderStatus::Error,
-            false,
-            None,
-            Some(format!("Failed to execute CLI: {err}")),
-        ),
-        Err(BoundedCommandError::TimedOut(_)) => {
-            if is_generic_acp {
-                make_snapshot(ProviderStatus::Ready, true, None, None)
-            } else {
-                make_snapshot(
-                    ProviderStatus::Error,
-                    true,
-                    None,
-                    Some("Timed out probing CLI version (2s)".to_string()),
-                )
-            }
-        }
-        Err(BoundedCommandError::Failed(err)) => {
-            if is_generic_acp {
-                make_snapshot(ProviderStatus::Ready, true, None, None)
-            } else {
-                make_snapshot(ProviderStatus::Error, true, None, Some(err.to_string()))
-            }
-        }
-    }
+    harness
+        .probe()
+        .verify_provider(provider, &full_env, ignore_disabled)
+        .await
 }
 
 /// Concurrently detects all configured providers (ignoring `enabled = false`) plus any
-/// unconfigured `ACP_PRESETS` whose default CLI executable exists on `PATH`.
+/// unconfigured harness preset templates whose default CLI executable exists on `PATH`.
 pub async fn detect_onboarding_harnesses(
+    harnesses: Arc<HarnessRegistry>,
     providers: Vec<ProviderConfig>,
     secrets_by_provider: BTreeMap<ProviderId, ResolvedProviderSecrets>,
     global_env: Vec<ResolvedEnvVar>,
 ) -> Vec<OnboardingHarnessCandidate> {
     let base_env = LoginShellEnv::resolve_async().await;
-    detect_onboarding_harnesses_with_env(providers, secrets_by_provider, global_env, base_env).await
+
+    detect_onboarding_harnesses_with_env(
+        harnesses,
+        providers,
+        secrets_by_provider,
+        global_env,
+        base_env,
+    )
+    .await
 }
 
 /// Same as `detect_onboarding_harnesses` with an explicit caller-supplied base environment
 /// (used by deterministic tests).
 pub async fn detect_onboarding_harnesses_with_env(
+    harnesses: Arc<HarnessRegistry>,
     providers: Vec<ProviderConfig>,
     secrets_by_provider: BTreeMap<ProviderId, ResolvedProviderSecrets>,
     global_env: Vec<ResolvedEnvVar>,
     base_env: BTreeMap<String, String>,
 ) -> Vec<OnboardingHarnessCandidate> {
-    let base_env = Arc::new(base_env);
-    let global_env = Arc::new(global_env);
-    let mut configured_acp_presets: HashSet<String> = HashSet::new();
-    let mut configured_acp_commands: HashSet<String> = HashSet::new();
+    let mut global_only_env = base_env.clone();
+    let resolved_global = EffectiveProviderEnv::from_resolved_entries(&global_env);
+    apply_resolved_env(&mut global_only_env, &resolved_global);
+
+    let mut provider_envs = BTreeMap::new();
 
     for provider in &providers {
-        if provider.ty() == ProviderType::Acp {
-            if let Some(preset) = provider.options.preset.as_deref()
-                && !preset.trim().is_empty()
-            {
-                configured_acp_presets.insert(preset.trim().to_ascii_lowercase());
-            }
+        let Some(harness) = harnesses.get(provider.ty()) else {
+            continue;
+        };
 
-            let cmd = provider.options.command.trim();
-
-            if !cmd.is_empty() {
-                configured_acp_commands.insert(cmd.to_ascii_lowercase());
-            }
-        }
-    }
-
-    let mut existing_handles = Vec::with_capacity(providers.len());
-
-    for provider in providers {
         let provider_secrets = secrets_by_provider
             .get(&provider.id)
             .cloned()
             .unwrap_or_default();
-        let base_env = Arc::clone(&base_env);
-        let global_env = Arc::clone(&global_env);
-        existing_handles.push(tokio::spawn(async move {
-            detect_existing_provider_candidate(&provider, &provider_secrets, &global_env, &base_env)
+
+        let resolved_env = resolve_effective_provider_env_with_ops(
+            provider,
+            harness.config_ops(),
+            &provider_secrets,
+            &global_env,
+        );
+
+        let mut full_env = base_env.clone();
+        apply_resolved_env(&mut full_env, &resolved_env);
+        harness
+            .config_ops()
+            .apply_dir_env(&mut full_env, &provider.options);
+        provider_envs.insert(provider.id.clone(), full_env);
+    }
+
+    let providers = Arc::new(providers);
+    let global_only_env = Arc::new(global_only_env);
+    let provider_envs = Arc::new(provider_envs);
+    let mut handles = Vec::with_capacity(harnesses.len());
+
+    for harness in harnesses.all() {
+        let harness = Arc::clone(harness);
+        let providers = Arc::clone(&providers);
+        let global_only_env = Arc::clone(&global_only_env);
+        let provider_envs = Arc::clone(&provider_envs);
+
+        handles.push(tokio::spawn(async move {
+            harness
+                .probe()
+                .detect_onboarding_candidates(&providers, &global_only_env, &provider_envs)
                 .await
         }));
     }
 
-    let mut global_only_env = (*base_env).clone();
-    let resolved_global = EffectiveProviderEnv::from_resolved_entries(&global_env);
-    apply_resolved_env(&mut global_only_env, &resolved_global);
+    let mut raw_candidates = Vec::new();
 
-    let global_only_env = Arc::new(global_only_env);
-    let mut acp_handles = Vec::new();
-
-    for preset in ACP_PRESETS {
-        let cmd = preset.default_command.trim();
-
-        if cmd.is_empty() {
-            continue;
-        }
-        if configured_acp_presets.contains(&preset.id.to_ascii_lowercase())
-            || configured_acp_commands.contains(&cmd.to_ascii_lowercase())
-        {
-            continue;
-        }
-        let Some(resolved_path) = LoginShellEnv::resolve_executable(cmd, &global_only_env) else {
-            continue;
-        };
-
-        let env_ref = Arc::clone(&global_only_env);
-
-        acp_handles.push(tokio::spawn(async move {
-            let synthetic_id = ProviderId::from(preset.id);
-
-            let snap = probe_resolved_cli_version(
-                &synthetic_id,
-                resolved_path,
-                Vec::new(),
-                &env_ref,
-                true,
-                now_ms(),
-            )
-            .await;
-
-            OnboardingHarnessCandidate {
-                existing_provider_id: None,
-                acp_preset_id: Some(preset.id),
-                name: preset.label.to_string(),
-                icon: preset.id.to_string(),
-                ty: ProviderType::Acp,
-                is_builtin: false,
-                detect_state: OnboardingDetectState::Installed,
-                resolved_path: snap.resolved_path,
-                version: snap.version,
-                currently_enabled: None,
-            }
-        }));
-    }
-
-    let mut candidates = Vec::with_capacity(existing_handles.len() + acp_handles.len());
-
-    for handle in existing_handles {
-        if let Ok(candidate) = handle.await {
-            candidates.push(candidate);
+    for handle in handles {
+        if let Ok(mut batch) = handle.await {
+            raw_candidates.append(&mut batch);
         }
     }
 
-    for handle in acp_handles {
-        if let Ok(candidate) = handle.await {
-            candidates.push(candidate);
+    let existing_order: HashMap<&ProviderId, usize> = providers
+        .iter()
+        .enumerate()
+        .map(|(idx, provider)| (&provider.id, idx))
+        .collect();
+
+    let mut existing_candidates = Vec::new();
+    let mut discovered_candidates = Vec::new();
+
+    for candidate in raw_candidates {
+        if candidate.existing_provider_id.is_some() {
+            existing_candidates.push(candidate);
+        } else {
+            discovered_candidates.push(candidate);
         }
     }
 
-    candidates
-}
+    existing_candidates.sort_by_key(|candidate| {
+        candidate
+            .existing_provider_id
+            .as_ref()
+            .and_then(|id| existing_order.get(id).copied())
+            .unwrap_or(usize::MAX)
+    });
 
-async fn detect_existing_provider_candidate(
-    provider: &ProviderConfig,
-    provider_secrets: &ResolvedProviderSecrets,
-    global_env: &[ResolvedEnvVar],
-    base_env: &BTreeMap<String, String>,
-) -> OnboardingHarnessCandidate {
-    let acp_preset_id = if provider.ty() == ProviderType::Acp {
-        provider.options.preset.as_deref().and_then(|id| {
-            ACP_PRESETS
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| entry.id)
-        })
-    } else {
-        None
-    };
+    existing_candidates.extend(discovered_candidates);
 
-    if provider.ty() == ProviderType::Dsh {
-        let parsed = resolve_dsh_command(&provider.options.command);
-
-        if parsed.is_npx {
-            let resolved_env =
-                resolve_effective_provider_env(provider, provider_secrets, global_env);
-            let mut full_env = base_env.clone();
-            apply_resolved_env(&mut full_env, &resolved_env);
-            apply_driver_dir_env(&mut full_env, &provider.options);
-
-            // Check whether a standalone local `dsh` binary is installed before falling back
-            // to reporting on-demand `npx` availability.
-            if let Some(local_dsh) = LoginShellEnv::resolve_executable("dsh", &full_env) {
-                let snap = probe_resolved_cli_version(
-                    &provider.id,
-                    local_dsh,
-                    Vec::new(),
-                    &full_env,
-                    false,
-                    now_ms(),
-                )
-                .await;
-
-                if snap.installed && snap.status == ProviderStatus::Ready {
-                    return OnboardingHarnessCandidate {
-                        existing_provider_id: Some(provider.id.clone()),
-                        acp_preset_id: None,
-                        name: provider.name.clone(),
-                        icon: provider.icon.clone(),
-                        ty: provider.ty(),
-                        is_builtin: provider.is_builtin,
-                        detect_state: OnboardingDetectState::Installed,
-                        resolved_path: snap.resolved_path,
-                        version: snap.version,
-                        currently_enabled: Some(provider.enabled),
-                    };
-                }
-            }
-
-            if let Some(npx_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
-            {
-                let version = extract_pinned_dsh_package_version(&parsed.prefix_args);
-
-                return OnboardingHarnessCandidate {
-                    existing_provider_id: Some(provider.id.clone()),
-                    acp_preset_id: None,
-                    name: provider.name.clone(),
-                    icon: provider.icon.clone(),
-                    ty: provider.ty(),
-                    is_builtin: provider.is_builtin,
-                    detect_state: OnboardingDetectState::AvailableViaPackageRunner {
-                        runner: parsed.executable.clone(),
-                    },
-                    resolved_path: Some(npx_path.to_string_lossy().into_owned()),
-                    version,
-                    currently_enabled: Some(provider.enabled),
-                };
-            }
-
-            return OnboardingHarnessCandidate {
-                existing_provider_id: Some(provider.id.clone()),
-                acp_preset_id: None,
-                name: provider.name.clone(),
-                icon: provider.icon.clone(),
-                ty: provider.ty(),
-                is_builtin: provider.is_builtin,
-                detect_state: OnboardingDetectState::NotFound,
-                resolved_path: None,
-                version: None,
-                currently_enabled: Some(provider.enabled),
-            };
-        }
-    }
-
-    let snap =
-        verify_provider_draft_with_base_env(provider, provider_secrets, global_env, base_env, true)
-            .await;
-
-    let detect_state = if snap.installed && snap.status == ProviderStatus::Ready {
-        OnboardingDetectState::Installed
-    } else {
-        OnboardingDetectState::NotFound
-    };
-
-    OnboardingHarnessCandidate {
-        existing_provider_id: Some(provider.id.clone()),
-        acp_preset_id,
-        name: provider.name.clone(),
-        icon: provider.icon.clone(),
-        ty: provider.ty(),
-        is_builtin: provider.is_builtin,
-        detect_state,
-        resolved_path: snap.resolved_path,
-        version: snap.version,
-        currently_enabled: Some(provider.enabled),
-    }
-}
-
-fn split_command_for_probe(raw_command: &str) -> (String, Vec<String>) {
-    let trimmed = raw_command.trim();
-    let direct_path = PathBuf::from(trimmed);
-
-    if direct_path.exists() {
-        return (trimmed.to_string(), Vec::new());
-    }
-
-    let tokens = parse_shell_args(trimmed);
-
-    if let Some((first, rest)) = tokens.split_first() {
-        (first.clone(), rest.to_vec())
-    } else {
-        (trimmed.to_string(), Vec::new())
-    }
-}
-
-fn first_non_empty_line(text: &str) -> Option<&str> {
-    text.lines().map(str::trim).find(|line| !line.is_empty())
+    existing_candidates
 }

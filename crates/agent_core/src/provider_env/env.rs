@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 use url::Url;
 
 use crate::drivers::driver_for_kind;
+use crate::harness::HarnessConfigOps;
 
 /// Sanitizes an endpoint URL for diagnostic logs by removing userinfo, query string, and fragment
 /// so embedded tokens or credentials are never emitted to log files.
@@ -41,6 +42,74 @@ pub fn provider_custom_api_env_names(
     options: &HarnessOptions,
 ) -> (Option<&'static str>, Option<&'static str>) {
     driver_for_kind(options.ty()).custom_api_env_names(options)
+}
+
+/// Returns the effective HTTP API protocol using `config_ops` as default protocol source.
+pub fn resolve_provider_api_protocol_with_ops(
+    options: &HarnessOptions,
+    config_ops: &dyn HarnessConfigOps,
+) -> ProviderApiProtocol {
+    options
+        .custom_api_protocol()
+        .unwrap_or_else(|| config_ops.custom_api_spec(options).default_protocol)
+}
+
+/// Resolves the custom API base URL for `provider` using `config_ops`.
+pub fn resolve_custom_endpoint_base_url_with_ops(
+    provider: &ProviderConfig,
+    config_ops: &dyn HarnessConfigOps,
+    env_overrides: &BTreeMap<String, String>,
+) -> Option<String> {
+    let custom_endpoint = provider.options.custom_api_endpoint();
+
+    if !custom_endpoint.is_empty() {
+        return Some(custom_endpoint.to_string());
+    }
+
+    let spec = config_ops.custom_api_spec(&provider.options);
+
+    for env_name in spec
+        .endpoint_env
+        .into_iter()
+        .chain(spec.extra_endpoint_envs.iter().copied())
+    {
+        if let Some(val) = get_env_value(env_overrides, env_name)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
+
+    config_ops
+        .custom_endpoint_from_options(&provider.options)
+        .map(str::to_string)
+}
+
+/// Returns whether `provider` configures a custom API endpoint using `config_ops`.
+pub fn provider_has_custom_endpoint_with_ops(
+    provider: &ProviderConfig,
+    config_ops: &dyn HarnessConfigOps,
+) -> bool {
+    if !provider.options.custom_api_endpoint().is_empty() {
+        return true;
+    }
+
+    let spec = config_ops.custom_api_spec(&provider.options);
+
+    for env_name in spec
+        .endpoint_env
+        .into_iter()
+        .chain(spec.extra_endpoint_envs.iter().copied())
+    {
+        if provider_env_has_non_empty_var(provider, env_name) {
+            return true;
+        }
+    }
+
+    config_ops
+        .custom_endpoint_from_options(&provider.options)
+        .is_some()
 }
 
 /// Returns the effective HTTP API protocol for a provider's custom endpoint,
@@ -368,6 +437,24 @@ impl EffectiveProviderEnv {
     }
 }
 
+/// Resolves effective environment overrides and unsets using `config_ops` in precedence order:
+/// global environment -> provider environment -> dedicated Custom API endpoint & key fields.
+pub fn resolve_effective_provider_env_with_ops(
+    provider: &ProviderConfig,
+    config_ops: &dyn HarnessConfigOps,
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
+) -> EffectiveProviderEnv {
+    let spec = config_ops.custom_api_spec(&provider.options);
+
+    resolve_effective_provider_env_inner(
+        provider,
+        (spec.endpoint_env, spec.api_key_env),
+        provider_secrets,
+        global_env,
+    )
+}
+
 /// Resolves effective environment overrides and unsets in precedence order:
 /// global environment -> provider environment -> dedicated Custom API endpoint & key fields.
 /// Driver home/config directories are applied separately by each driver connector (or
@@ -377,13 +464,22 @@ pub fn resolve_effective_provider_env(
     provider_secrets: &ResolvedProviderSecrets,
     global_env: &[ResolvedEnvVar],
 ) -> EffectiveProviderEnv {
+    let env_names = provider_custom_api_env_names(&provider.options);
+    resolve_effective_provider_env_inner(provider, env_names, provider_secrets, global_env)
+}
+
+fn resolve_effective_provider_env_inner(
+    provider: &ProviderConfig,
+    (endpoint_env_name, key_env_name): (Option<&'static str>, Option<&'static str>),
+    provider_secrets: &ResolvedProviderSecrets,
+    global_env: &[ResolvedEnvVar],
+) -> EffectiveProviderEnv {
     let mut overrides = BTreeMap::new();
     let mut unset_set = BTreeSet::new();
 
     apply_resolved_env_entries(global_env, &mut overrides, &mut unset_set);
     apply_resolved_env_entries(&provider_secrets.env_vars, &mut overrides, &mut unset_set);
 
-    let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(&provider.options);
     let custom_api = provider.options.custom_api();
     let custom_endpoint = provider.options.custom_api_endpoint();
 

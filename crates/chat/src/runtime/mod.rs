@@ -1,10 +1,8 @@
 //! Top-level async runtime facade coordinating SQLite storage, active chat sessions,
 //! providers, workspaces, MCP approvals, and host lifecycle events.
 
-pub use self::providers::{default_builtin_providers, ensure_default_providers_in_db};
-pub use crate::client_factory::{
-    AgentClientFactory, ClientIdentity, ClientSpawnRequest, DefaultAgentClientFactory,
-};
+pub use self::providers::ensure_default_providers_in_db;
+pub use crate::client_factory::{AgentClientFactory, ClientIdentity, ClientSpawnRequest};
 
 mod external_sync;
 mod fork;
@@ -16,9 +14,9 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
 
 use gpui_tokio::spawn_blocking;
+use nmd_agent_core::harness::HarnessRegistry;
 use nmd_base::FieldPatch;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, WorkspaceId,
@@ -32,7 +30,7 @@ use nmd_protocol::chat::{
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
-use nmd_protocol::provider::ProviderType;
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -49,8 +47,7 @@ use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{Database, DbRead, DbWrite, StorageError, TranscriptStorageTarget};
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{OnceCell, broadcast, oneshot, watch};
-use tokio::time::timeout;
+use tokio::sync::{OnceCell, broadcast, mpsc, oneshot, watch};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -60,7 +57,7 @@ use crate::active_chat::{
     ActiveChat, MAX_HYDRATED_TRANSCRIPT_ITEMS, PromptInjector, RewindChatOutcome,
 };
 use crate::agent_client::{
-    BoxFuture, ClaudeUsageProbeData, PermissionDecision, QuestionDecision, UrlDecision,
+    BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient, UrlDecision,
     normalize_chat_title,
 };
 use crate::client_factory::{
@@ -75,11 +72,9 @@ use crate::mcp::{
     SharedMcpStatus, discover_mcp_bridge_binary,
 };
 use crate::mcp_approvals::McpApprovalStore;
-use crate::provider_ops::{EffectiveProviderEnv, apply_driver_dir_env, apply_resolved_env};
-use crate::quota::service::CodexRateLimitsPair;
+use crate::provider_ops::{EffectiveProviderEnv, apply_resolved_env};
 use crate::quota::{
-    ProviderQuotaService, QuotaActorRunner, QuotaProbeBackend, QuotaServiceConfig,
-    ResolvedQuotaProbeEnv,
+    ProviderQuotaService, QuotaActorRunner, QuotaProbeBackend, QuotaProbeEnv, QuotaServiceConfig,
 };
 use crate::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
@@ -134,9 +129,9 @@ pub struct ChatRuntimeConfig {
     pub db: Database,
     pub blobs: Arc<BlobStore>,
     pub html_renders: Arc<HtmlRenderStore>,
+    pub harnesses: Arc<HarnessRegistry>,
     pub cipher: Arc<SecretCipher>,
     pub coalesce_ms: u64,
-    pub client_identity: ClientIdentity,
     pub mcp_bridge_binary: Option<String>,
     pub discover_mcp_bridge_binary: bool,
     pub debug_log_dir: Option<PathBuf>,
@@ -148,14 +143,19 @@ pub struct ChatRuntimeConfig {
 }
 
 impl ChatRuntimeConfig {
-    pub fn new(db: Database, blobs: Arc<BlobStore>, html_renders: Arc<HtmlRenderStore>) -> Self {
+    pub fn new(
+        db: Database,
+        blobs: Arc<BlobStore>,
+        html_renders: Arc<HtmlRenderStore>,
+        harnesses: Arc<HarnessRegistry>,
+    ) -> Self {
         Self {
             db,
             blobs,
             html_renders,
+            harnesses,
             cipher: Arc::new(SecretCipher::ephemeral()),
             coalesce_ms: DEFAULT_COALESCE_MS,
-            client_identity: ClientIdentity::default(),
             mcp_bridge_binary: None,
             discover_mcp_bridge_binary: false,
             debug_log_dir: None,
@@ -213,11 +213,12 @@ pub struct ChatRuntime {
     db: Database,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
+    harnesses: Arc<HarnessRegistry>,
     cipher: Arc<SecretCipher>,
     mcp_server: OnceCell<Arc<BuiltinMcpServer>>,
     builtin_tool_providers: SharedBuiltinToolProviders,
     prompt_injector: RwLock<Option<Arc<dyn PromptInjector>>>,
-    client_factory: Arc<dyn AgentClientFactory>,
+    client_factory: Option<Arc<dyn AgentClientFactory>>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
     next_lifecycle_epoch: AtomicU64,
@@ -315,12 +316,6 @@ impl ChatRuntime {
     /// Synchronously constructs a `ChatRuntime` backed by the `Database` actor handle, stores,
     /// and workspace caches without performing any blocking database I/O.
     pub fn new(config: ChatRuntimeConfig) -> Arc<Self> {
-        let client_factory = config.client_factory.unwrap_or_else(|| {
-            Arc::new(DefaultAgentClientFactory::with_client_identity(
-                config.client_identity,
-            ))
-        });
-
         let thought_level_memory = config
             .thought_level_memory
             .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
@@ -361,11 +356,12 @@ impl ChatRuntime {
             db: config.db,
             blobs: config.blobs,
             html_renders: config.html_renders,
+            harnesses: config.harnesses,
             cipher: config.cipher,
             mcp_server: OnceCell::new(),
             builtin_tool_providers: Arc::new(RwLock::new(Vec::new())),
             prompt_injector: RwLock::new(None),
-            client_factory,
+            client_factory: config.client_factory,
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
             next_lifecycle_epoch: AtomicU64::new(1),
@@ -469,13 +465,16 @@ impl ChatRuntime {
         if let Some(runner) = self.quota_actor_runner.lock().take() {
             let backend: Arc<dyn QuotaProbeBackend> = Arc::new(RuntimeQuotaBackend {
                 runtime: Arc::downgrade(self),
+                harnesses: Arc::clone(&self.harnesses),
             });
             let host_events = self.host_events.clone();
             tokio::spawn(runner.run(backend, host_events, QuotaServiceConfig::default()));
         }
 
         if let Some(runner) = self.token_usage_actor_runner.lock().take() {
-            let backend: Arc<dyn TokenUsageProbeBackend> = Arc::new(RuntimeTokenUsageBackend);
+            let backend: Arc<dyn TokenUsageProbeBackend> = Arc::new(RuntimeTokenUsageBackend {
+                harnesses: Arc::clone(&self.harnesses),
+            });
             tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
         }
 
@@ -548,6 +547,62 @@ impl ChatRuntime {
             debug_log_path,
             discovered_models: Vec::new(),
             telemetry: None,
+        }
+    }
+
+    pub(super) async fn spawn_client(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {
+        if let Some(factory) = &self.client_factory {
+            return factory.spawn_client(request).await;
+        }
+
+        let ty = request.provider.ty();
+        let harness = self.harnesses.get(ty).ok_or_else(|| {
+            ChatError::unsupported(format!("Harness '{}' is not registered", ty.as_str()))
+        })?;
+
+        harness.runtime().spawn_client(request).await
+    }
+
+    pub(super) async fn discover_provider_models_via_runtime(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> Result<Vec<DiscoveredProviderModel>, ChatError> {
+        if let Some(factory) = &self.client_factory {
+            return factory.discover_provider_models(request).await;
+        }
+
+        let ty = request.provider.ty();
+        let harness = self.harnesses.get(ty).ok_or_else(|| {
+            ChatError::unsupported(format!("Harness '{}' is not registered", ty.as_str()))
+        })?;
+
+        harness.runtime().discover_models(request).await
+    }
+
+    pub(super) async fn invalidate_pools_only(&self, provider_id: Option<&ProviderId>) {
+        if TokioHandle::try_current().is_err()
+            && let Some(handle) = self.resolve_tokio_handle()
+        {
+            let harnesses = Arc::clone(&self.harnesses);
+            let factory = self.client_factory.clone();
+            let pid = provider_id.cloned();
+
+            let _ = handle
+                .spawn(async move {
+                    harnesses.invalidate_all_pools(pid.as_ref()).await;
+                    if let Some(factory) = factory {
+                        factory.invalidate_provider_pools(pid.as_ref()).await;
+                    }
+                })
+                .await;
+        } else {
+            self.harnesses.invalidate_all_pools(provider_id).await;
+            if let Some(factory) = &self.client_factory {
+                factory.invalidate_provider_pools(provider_id).await;
+            }
         }
     }
 
@@ -637,6 +692,10 @@ impl ChatRuntime {
 
     pub fn html_renders(&self) -> &Arc<HtmlRenderStore> {
         &self.html_renders
+    }
+
+    pub fn harnesses(&self) -> &Arc<HarnessRegistry> {
+        &self.harnesses
     }
 
     pub fn host_events(&self) -> &HostEventBus {
@@ -796,7 +855,7 @@ impl ChatRuntime {
     }
 
     pub(super) fn sync_provider_mcp_auto_allow(&self, provider: &ProviderConfig) {
-        let enabled = provider_auto_allow_mcp_in_auto_mode(provider);
+        let enabled = provider_auto_allow_mcp_in_auto_mode(&self.harnesses, provider);
         self.for_each_active_chat(|chat| {
             if chat.provider_id() == provider.id {
                 chat.set_auto_allow_mcp_in_auto_mode(enabled);
@@ -1751,7 +1810,12 @@ impl ChatRuntime {
             chat.close().await;
         }
 
-        self.client_factory.shutdown().await;
+        self.harnesses.shutdown_all().await;
+
+        if let Some(factory) = &self.client_factory {
+            factory.shutdown().await;
+        }
+
         self.shared_mcp_service.shutdown().await;
 
         if let Some(mcp_server) = self.mcp_server.get() {
@@ -1812,7 +1876,9 @@ fn is_chat_empty_in_db_read(db: DbRead<'_>, chat_id: &ChatId) -> Result<bool, St
     Ok(side_chats.is_empty())
 }
 
-struct RuntimeTokenUsageBackend;
+struct RuntimeTokenUsageBackend {
+    harnesses: Arc<HarnessRegistry>,
+}
 
 impl TokenUsageProbeBackend for RuntimeTokenUsageBackend {
     fn resolve_context(&self) -> BoxFuture<'_, Result<ResolvedTokenUsageContext, ChatError>> {
@@ -1826,6 +1892,7 @@ impl TokenUsageProbeBackend for RuntimeTokenUsageBackend {
                 env,
                 cwd,
                 timezone: resolve_local_timezone(),
+                extra_silent_env: self.harnesses.collect_silent_probe_env(),
             })
         })
     }
@@ -1833,9 +1900,14 @@ impl TokenUsageProbeBackend for RuntimeTokenUsageBackend {
 
 struct RuntimeQuotaBackend {
     runtime: Weak<ChatRuntime>,
+    harnesses: Arc<HarnessRegistry>,
 }
 
 impl QuotaProbeBackend for RuntimeQuotaBackend {
+    fn harnesses(&self) -> &Arc<HarnessRegistry> {
+        &self.harnesses
+    }
+
     fn list_providers(&self) -> BoxFuture<'_, Result<Vec<ProviderConfig>, ChatError>> {
         Box::pin(async move {
             match self.runtime.upgrade() {
@@ -1848,7 +1920,7 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
     fn resolve_probe_env(
         &self,
         provider: ProviderConfig,
-    ) -> BoxFuture<'_, Result<ResolvedQuotaProbeEnv, ChatError>> {
+    ) -> BoxFuture<'_, Result<QuotaProbeEnv, ChatError>> {
         Box::pin(async move {
             let rt = self
                 .runtime
@@ -1857,7 +1929,6 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
 
             let (env_overrides, unset_env) = rt.resolve_provider_env(&provider).await?;
             let mut env = LoginShellEnv::resolve_async().await;
-            apply_driver_dir_env(&mut env, &provider.options);
 
             apply_resolved_env(
                 &mut env,
@@ -1867,7 +1938,13 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
                 },
             );
 
-            Ok(ResolvedQuotaProbeEnv {
+            if let Some(harness) = self.harnesses.get(provider.ty()) {
+                harness
+                    .config_ops()
+                    .apply_dir_env(&mut env, &provider.options);
+            }
+
+            Ok(QuotaProbeEnv {
                 env,
                 env_overrides,
                 unset_env,
@@ -1881,63 +1958,20 @@ impl QuotaProbeBackend for RuntimeQuotaBackend {
         })
     }
 
-    fn read_active_claude_usage(
-        &self,
-        provider_id: ProviderId,
-        timeout_duration: Duration,
-    ) -> BoxFuture<'_, Result<Option<ClaudeUsageProbeData>, ChatError>> {
-        Box::pin(async move {
-            let Some(rt) = self.runtime.upgrade() else {
-                return Ok(None);
-            };
-
-            let client = rt
-                .active_chats
-                .lock()
-                .values()
-                .find_map(|active| active.live_client_if_provider(&provider_id));
-
-            let Some(client) = client else {
-                return Ok(None);
-            };
-
-            match timeout(timeout_duration, client.read_claude_usage()).await {
-                Ok(result) => result,
-                Err(_) => Err(ChatError::internal(
-                    "Timed out while reading Claude Code usage",
-                )),
-            }
-        })
-    }
-
-    fn probe_codex_rate_limits(
-        &self,
-        provider: ProviderConfig,
-        env: ResolvedQuotaProbeEnv,
-        timeout_duration: Duration,
-    ) -> BoxFuture<'_, Result<CodexRateLimitsPair, ChatError>> {
-        Box::pin(async move {
-            let rt = self
-                .runtime
-                .upgrade()
-                .ok_or_else(|| ChatError::not_ready("Chat runtime has been shut down"))?;
-
-            let mut request =
-                rt.build_spawn_request(provider, env.cwd, env.env_overrides, env.unset_env);
-            request.mcp_bridge_binary = None;
-            request.debug_log_path = env.debug_log_path;
-
-            rt.client_factory
-                .probe_codex_rate_limits(request, timeout_duration)
-                .await
-        })
+    fn active_client_for_provider(&self, provider_id: &ProviderId) -> Option<SharedAgentClient> {
+        let rt = self.runtime.upgrade()?;
+        let chats = rt.active_chats.lock();
+        chats
+            .values()
+            .find_map(|active| active.live_client_if_provider(provider_id))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::time::Duration;
 
+    use nmd_agent_core::harness::MockHarness;
     use nmd_base::id::BotId;
     use nmd_protocol::workspace::WorkspaceType;
     use nmd_storage::mcp::{McpServerScope, McpTransportConfig};
@@ -1945,9 +1979,10 @@ mod tests {
     use rmcp::model::{CallToolResult, JsonObject, Tool};
     use serde_json::{Map, Value, json};
     use tempfile::TempDir;
+    use tokio::time::timeout;
 
     use super::*;
-    use crate::client_factory::{build_acp_launch_config, resolve_provider_debug_log_path};
+    use crate::client_factory::resolve_provider_debug_log_path;
     use crate::host_events::HostAttentionType;
     use crate::mcp::{
         BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME, SharedMcpState, post_mcp_loopback_request,
@@ -1958,7 +1993,13 @@ mod tests {
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
         let html_renders =
             Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
-        ChatRuntimeConfig::new(db, blobs, html_renders)
+
+        ChatRuntimeConfig::new(
+            db,
+            blobs,
+            html_renders,
+            MockHarness::registry_with_default_profiles(),
+        )
     }
 
     async fn started_test_runtime() -> (TempDir, Arc<ChatRuntime>) {
@@ -1996,22 +2037,9 @@ mod tests {
     }
 
     #[test]
-    fn acp_launch_config_forwards_unset_env_and_debug_log_file() {
-        let make_req =
-            |provider, dirs: &[&str], unset: &[&str], debug_log_path| ClientSpawnRequest {
-                provider,
-                cwd: PathBuf::from("/tmp/repo"),
-                additional_dirs: dirs.iter().map(|s| (*s).to_string()).collect(),
-                env_overrides: BTreeMap::new(),
-                unset_env: unset.iter().map(|s| (*s).to_string()).collect(),
-                mcp_servers: Vec::new(),
-                mcp_bridge_binary: None,
-                debug_log_path,
-                discovered_models: Vec::new(),
-                telemetry: None,
-            };
-
-        let mut antigravity = default_builtin_providers()
+    fn resolve_provider_debug_log_path_respects_debug_log_flag() {
+        let mut antigravity = MockHarness::registry_with_default_profiles()
+            .default_builtin_providers()
             .into_iter()
             .find(|p| p.ty() == ProviderType::Antigravity)
             .expect("antigravity builtin");
@@ -2022,39 +2050,6 @@ mod tests {
         let log_path = resolve_provider_debug_log_path(Some(&log_dir), &antigravity, 12345)
             .expect("debug log path");
         assert_eq!(log_path, log_dir.join("antigravity-12345.log"));
-
-        let launch = build_acp_launch_config(
-            &make_req(
-                antigravity,
-                &[
-                    "/tmp/shared-lib",
-                    "  ",
-                    "/tmp/repo",
-                    "/tmp/shared-lib",
-                    "/tmp/docs",
-                ],
-                &["HTTP_PROXY", "NODE_OPTIONS"],
-                Some(log_path.clone()),
-            ),
-            ClientIdentity::default(),
-        )
-        .expect("build antigravity launch config");
-
-        assert_eq!(launch.unset_env, vec!["HTTP_PROXY", "NODE_OPTIONS"]);
-        assert_eq!(launch.debug_log_path, Some(log_path.clone()));
-        assert!(
-            launch
-                .args
-                .windows(2)
-                .any(|w| w[0] == "--log-file" && w[1] == log_path.to_string_lossy())
-        );
-
-        let add_dir_values: Vec<&str> = launch
-            .args
-            .windows(2)
-            .filter_map(|w| (w[0] == "--add-dir").then_some(w[1].as_str()))
-            .collect();
-        assert_eq!(add_dir_values, vec!["/tmp/shared-lib", "/tmp/docs"]);
 
         let generic_acp = ProviderConfig {
             id: ProviderId::from("custom-acp"),
@@ -2078,16 +2073,6 @@ mod tests {
             resolve_provider_debug_log_path(Some(&log_dir), &generic_acp, 999),
             None
         );
-
-        let generic_launch = build_acp_launch_config(
-            &make_req(generic_acp, &["/tmp/shared-lib"], &["SECRET_KEY"], None),
-            ClientIdentity::default(),
-        )
-        .expect("build generic acp launch config");
-
-        assert_eq!(generic_launch.unset_env, vec!["SECRET_KEY"]);
-        assert_eq!(generic_launch.debug_log_path, None);
-        assert!(!generic_launch.args.iter().any(|arg| arg == "--add-dir"));
     }
 
     #[tokio::test]
@@ -2161,7 +2146,10 @@ mod tests {
     #[tokio::test]
     async fn prepare_chat_mcp_servers_skips_failed_shared_mcp_and_records_failure() {
         let (dir, runtime) = started_test_runtime().await;
-        let provider = default_builtin_providers()
+
+        let provider = runtime
+            .harnesses()
+            .default_builtin_providers()
             .into_iter()
             .next()
             .expect("builtin");
@@ -2283,7 +2271,9 @@ mod tests {
             .expect("resolve context");
         assert_eq!(resolved_bot_id, Some(bot_id.clone()));
 
-        let provider = default_builtin_providers()
+        let provider = runtime
+            .harnesses()
+            .default_builtin_providers()
             .into_iter()
             .next()
             .expect("builtin");
@@ -2564,6 +2554,7 @@ mod tests {
             auto_allow_mcp_in_auto_mode: false,
             prompt_injector: None,
             host_events: Some(runtime.host_events().clone()),
+            harnesses: Arc::clone(runtime.harnesses()),
         };
         let active = ActiveChat::open(init).await;
         runtime.register_active_chat(chat_id.clone(), Arc::clone(&active));
@@ -2615,6 +2606,147 @@ mod tests {
         assert!(db_page.has_more_before);
         assert_eq!(db_page.items[0].id().as_str(), "a1");
         assert_eq!(db_page.items[1].id().as_str(), "u2");
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resolve_probe_env_and_background_task_env_prioritize_config_dir_and_merge_global_env()
+    {
+        use nmd_agent_core::harness::{HarnessDescriptor, HarnessUiSpec, MockHarness};
+        use nmd_storage::provider::{
+            ProviderAuthGuidanceTemplate, ProviderDirFieldSpec, ProviderEnvVar,
+        };
+
+        static CLAUDE_DIR_DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
+            ty: ProviderType::Claude,
+            id_prefix: "claude",
+            display_name: "Claude",
+            profile_default_name: "Claude",
+            default_icon: "claude",
+            default_accent_color: "#D97757",
+            default_command_hint: "claude",
+            builtin_default_profile: None,
+            ui: HarnessUiSpec::native(
+                Some(ProviderDirFieldSpec {
+                    env_var: "CLAUDE_CONFIG_DIR",
+                    i18n_label_key: "dir",
+                }),
+                &[],
+            ),
+            auth_guidance: ProviderAuthGuidanceTemplate {
+                default_binary: None,
+                login_subcommand: None,
+                api_key_env_var: None,
+                custom_hint_i18n_key: None,
+            },
+            quick_env_presets: &[],
+            silent_probe_env: &[],
+            instruction_shims: &[],
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![Arc::new(
+            MockHarness::new(ProviderType::Claude).with_descriptor(&CLAUDE_DIR_DESCRIPTOR),
+        )]));
+
+        let runtime =
+            ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders, harnesses))
+                .await
+                .expect("start runtime");
+
+        runtime
+            .set_global_env(&[
+                ProviderEnvVar {
+                    id: "g-dir".to_string(),
+                    name: "CLAUDE_CONFIG_DIR".to_string(),
+                    value: "/wrong-global-dir".to_string(),
+                    enabled: true,
+                    sensitive: false,
+                    unset: None,
+                    redacted: None,
+                },
+                ProviderEnvVar {
+                    id: "g-ag".to_string(),
+                    name: "AG_HOME".to_string(),
+                    value: "/custom-global-ag".to_string(),
+                    enabled: true,
+                    sensitive: false,
+                    unset: None,
+                    redacted: None,
+                },
+            ])
+            .await
+            .expect("save global env");
+
+        let provider = ProviderConfig {
+            id: ProviderId::from("claude-dir-precedence"),
+            name: "Claude Dir".to_string(),
+            icon: "claude".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: HarnessOptions {
+                config_dir: "/expected-config-dir".to_string(),
+                ..HarnessOptions::default_for(ProviderType::Claude)
+            },
+            env: vec![ProviderEnvVar {
+                id: "p-unset".to_string(),
+                name: "CLAUDE_CONFIG_DIR".to_string(),
+                value: String::new(),
+                enabled: true,
+                sensitive: false,
+                unset: Some(true),
+                redacted: None,
+            }],
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let saved_provider = provider.clone();
+
+        runtime
+            .db()
+            .write(move |db| db.upsert_provider(&saved_provider, 1))
+            .await
+            .expect("seed provider");
+
+        let quota_backend = RuntimeQuotaBackend {
+            runtime: Arc::downgrade(&runtime),
+            harnesses: Arc::clone(runtime.harnesses()),
+        };
+
+        let probe_env = quota_backend
+            .resolve_probe_env(provider.clone())
+            .await
+            .expect("resolve_probe_env");
+        assert_eq!(
+            probe_env.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/expected-config-dir")
+        );
+
+        let bg_env_with_provider = runtime
+            .resolve_background_task_env(Some(provider.id.clone()))
+            .await;
+
+        assert_eq!(
+            bg_env_with_provider
+                .get("CLAUDE_CONFIG_DIR")
+                .map(String::as_str),
+            Some("/expected-config-dir")
+        );
+
+        let bg_env_without_provider = runtime.resolve_background_task_env(None).await;
+        assert_eq!(
+            bg_env_without_provider.get("AG_HOME").map(String::as_str),
+            Some("/custom-global-ag")
+        );
 
         runtime.shutdown().await;
     }

@@ -39,6 +39,7 @@ impl AppRuntime {
         on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
     ) {
         let db = self.inner.db.clone();
+        let harnesses = Arc::clone(self.harnesses());
         #[cfg(test)]
         let overrides = self.inner.external_scan_roots_override.lock().clone();
         #[cfg(not(test))]
@@ -56,6 +57,7 @@ impl AppRuntime {
                     .unwrap_or_default();
 
                 let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
+                    &harnesses,
                     &snapshot,
                     &workspace,
                     &providers,
@@ -109,6 +111,7 @@ impl AppRuntime {
     ) {
         let runtime = self.chat_runtime();
         let db = self.inner.db.clone();
+        let harnesses = Arc::clone(self.harnesses());
 
         bridge_tokio(
             cx,
@@ -123,6 +126,7 @@ impl AppRuntime {
 
                 db.read(move |db| {
                     Ok(merge_remote_external_chats(
+                        &harnesses,
                         current_candidates,
                         remote,
                         db,
@@ -151,10 +155,13 @@ impl AppRuntime {
         cx: &mut App,
         on_result: impl FnOnce(Option<ExternalChatPreview>, &mut AsyncApp) + 'static,
     ) {
+        let harnesses = Arc::clone(self.harnesses());
+
         bridge_bg(
             cx,
             async move {
                 preview_external_chat_file(
+                    &harnesses,
                     source,
                     &external_chat_id,
                     Path::new(&file_path),
@@ -177,12 +184,13 @@ impl AppRuntime {
     ) {
         let db = self.inner.db.clone();
         let blobs = Arc::clone(&self.inner.blobs);
+        let harnesses = Arc::clone(self.harnesses());
 
         bridge_tokio_err(
             cx,
             async move {
                 let _ = db.flush().await;
-                import_external_chat(&db, blobs, workspace, provider, candidate)
+                import_external_chat(harnesses, &db, blobs, workspace, provider, candidate)
                     .await
                     .map_err(|err| err.to_string())
             },
@@ -201,6 +209,7 @@ impl AppRuntime {
     ) {
         let db = self.inner.db.clone();
         let blobs = Arc::clone(&self.inner.blobs);
+        let harnesses = Arc::clone(self.harnesses());
 
         bridge_tokio(
             cx,
@@ -214,6 +223,7 @@ impl AppRuntime {
                     let title = candidate.title.clone();
 
                     match import_external_chat(
+                        Arc::clone(&harnesses),
                         &db,
                         Arc::clone(&blobs),
                         workspace.clone(),

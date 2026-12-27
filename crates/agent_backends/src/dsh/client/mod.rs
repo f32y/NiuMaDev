@@ -14,7 +14,6 @@ use nmd_agent_core::agent_client::{
     OwnedProcessTree, ProcessOwnership, PromptOutcome, PromptStopReason, PromptSubmission,
     TranscriptEvent, normalize_chat_title,
 };
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::interaction_bridge::PendingInteractionMap;
 use nmd_base::id::{ExternalChatId, SubagentId};
@@ -22,7 +21,6 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SlashCommandType, SteeringMode,
     SubagentStopOutcome, TokenUsageBreakdown, is_thought_level_option_id,
 };
-use nmd_protocol::provider::ProviderType;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -35,6 +33,7 @@ use self::events::{
     handle_live_follow_frame, map_prompt_rpc_error, spawn_server_message_pump,
 };
 use self::subagent::{normalize_dsh_subagent_history, schedule_subagent_discovery};
+use crate::dsh::descriptor::dsh_capabilities;
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
     DSH_PLAN_MODE_ID, DshConfigSnapshot, DshPlanProjection, ParsedDshToolCall,
@@ -680,9 +679,7 @@ impl AgentClient for DshClient {
                     supports_rewind_conversation: false,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
-                    session_policy: Some(
-                        driver_for_kind(ProviderType::Dsh).default_session_policy(),
-                    ),
+                    session_policy: Some(dsh_capabilities().default_session_policy),
                 },
             })
         })

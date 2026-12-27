@@ -3,10 +3,10 @@ mod fake_cli;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_agent_backends::claude::{ClaudeClient, ClaudeStreamConnector};
 use nmd_base::error::DomainErrorCode;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{AgentClient, ClientEvent, OpenSessionRequest};
-use nmd_chat::claude::{ClaudeClient, ClaudeStreamConnector};
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::stdio_transport::{
     MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioTransportConfig, WriteCancelOutcome,

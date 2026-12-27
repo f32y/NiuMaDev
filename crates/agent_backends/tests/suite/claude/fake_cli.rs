@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nmd_agent_backends::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
 use nmd_chat::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
-use nmd_chat::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmd_chat::stdio_transport::StdioTransportConfig;

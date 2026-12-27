@@ -1,6 +1,8 @@
-pub use client::{ClaudeClient, ClaudeLaunchConfig, send_ephemeral_control_request};
 #[cfg(any(test, feature = "test-support"))]
-pub use client::{ClaudeStreamConnector, ConnectedClaudeStreams};
+pub use client::{
+    ClaudeClient, ClaudeLaunchConfig, ClaudeStreamConnector, ConnectedClaudeStreams,
+    send_ephemeral_control_request,
+};
 
 pub(crate) use harness::ClaudeHarness;
 

@@ -1,4 +1,4 @@
-pub use nmd_agent_core::antigravity_paths::{is_valid_antigravity_id, resolve_antigravity_roots};
+pub(crate) use super::paths::{is_valid_antigravity_id, resolve_antigravity_roots};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;

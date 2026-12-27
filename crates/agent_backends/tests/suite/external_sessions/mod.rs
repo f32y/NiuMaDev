@@ -3,14 +3,21 @@ mod scan_and_hydrate;
 mod sync_and_reimport;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nmd_agent_backends::builtin_registry;
+use nmd_agent_core::harness::{HarnessRegistry, HarnessRegistryInit};
 use nmd_base::id::{ProviderId, WorkspaceId};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::WorkspaceConfig;
+
+pub(super) fn test_harnesses() -> Arc<HarnessRegistry> {
+    builtin_registry(HarnessRegistryInit::default())
+}
 
 pub(super) fn sample_workspace(root: &Path) -> WorkspaceConfig {
     WorkspaceConfig {

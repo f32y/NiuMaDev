@@ -152,11 +152,6 @@ pub fn extract_ag_timestamp_ms(record: &Value) -> Option<u64> {
     js::parse_value_ref::<AgRecordHeaderDto>(record).and_then(|dto| dto.timestamp)
 }
 
-/// Extracts a model slug from an Antigravity record, optionally filtering `"inherit"`.
-pub fn extract_ag_model(record: &Value, ignore_inherit: bool) -> Option<String> {
-    js::parse_value_ref::<AgRecordHeaderDto>(record)?.resolve_model(record, ignore_inherit)
-}
-
 /// Extracts total token usage reported on an Antigravity transcript record.
 pub fn extract_ag_tokens(record: &Value) -> Option<u64> {
     record

@@ -456,6 +456,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_attention_skips_during_quiet_hours_and_sends_outside() {
         use nmd_base::id::{ChatId, WorkspaceId};
+        use nmd_chat::harness::MockHarness;
         use nmd_chat::host_events::HostAttentionType;
         use nmd_chat::runtime::ChatRuntimeConfig;
         use nmd_protocol::remote::{
@@ -477,9 +478,11 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders))
-            .await
-            .unwrap();
+        let harnesses = MockHarness::registry_with_default_profiles();
+        let runtime =
+            ChatRuntime::start(ChatRuntimeConfig::new(db, blobs, html_renders, harnesses))
+                .await
+                .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (hit_tx, mut hit_rx) = mpsc::unbounded_channel::<()>();
@@ -615,9 +618,8 @@ mod tests {
     async fn bot_needs_you_item_delivers_encrypted_question_asked_push() {
         use nmd_base::id::ChatId;
         use nmd_bot::{BotRuntimeService, BotServiceConfig, CreateBotInput, CreateBotItemRequest};
-        use nmd_chat::runtime::{
-            ChatRuntimeConfig, default_builtin_providers, ensure_default_providers_in_db,
-        };
+        use nmd_chat::harness::MockHarness;
+        use nmd_chat::runtime::{ChatRuntimeConfig, ensure_default_providers_in_db};
         use nmd_protocol::bot::{BotActorType, BotItemQuestion, BotItemStatus};
         use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment};
         use nmd_remote_core::open_push_payload;
@@ -635,11 +637,13 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let db = Database::open_in_memory().unwrap();
-        let providers = default_builtin_providers();
+        let harnesses = MockHarness::registry_with_default_profiles();
+        let providers = harnesses.default_builtin_providers();
         let provider_id = providers[0].id.clone();
+        let harnesses_for_seed = Arc::clone(&harnesses);
 
-        db.write(|db| {
-            ensure_default_providers_in_db(db)?;
+        db.write(move |db| {
+            ensure_default_providers_in_db(db, &harnesses_for_seed)?;
             Ok(())
         })
         .await
@@ -647,9 +651,16 @@ mod tests {
 
         let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
         let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
-        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(db.clone(), blobs, html_renders))
-            .await
-            .unwrap();
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db.clone(),
+            blobs,
+            html_renders,
+            harnesses,
+        ))
+        .await
+        .unwrap();
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (body_tx, mut body_rx) = mpsc::unbounded_channel::<String>();

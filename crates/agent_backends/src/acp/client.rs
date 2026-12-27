@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,9 +32,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::acp::dialect::{
-    AcpDialect, create_dialect_hook, normalize_summary_only_acp_background_task,
-};
+use crate::acp::dialect::normalize_summary_only_acp_background_task;
+#[cfg(any(test, feature = "test-support"))]
+use crate::acp::dialect::{AcpDialect, create_dialect_hook};
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, extract_acp_prompt_usage_metrics,
@@ -44,6 +46,7 @@ use crate::shared::acp_transport::{AcpDialectHook, AcpTransportLaunch};
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 pub struct AcpLaunchConfig {
     pub command: String,
@@ -125,6 +128,7 @@ pub struct AcpClient {
 }
 
 impl AcpClient {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn spawn(
         config: AcpLaunchConfig,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), ChatError> {

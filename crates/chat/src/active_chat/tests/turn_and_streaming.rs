@@ -17,8 +17,9 @@ use super::{
     ActiveChatHarness, bg_task, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
 };
 use crate::agent_client::{
-    BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallNormalizedMeta,
-    ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
+    BoxFuture, ClientSessionPolicy, InlineImageSource, PromptOutcome, PromptStopReason,
+    ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope,
 };
 use crate::host_events::{HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
@@ -89,13 +90,10 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
 }
 
 #[test]
-fn provider_normalizers_extract_inline_images_across_formats() {
+fn inline_image_block_extractor_handles_anthropic_and_data_urls() {
     use serde_json::json;
 
     use crate::agent_client::extract_inline_image_from_block;
-    use crate::claude::normalize::extract_claude_tool_output;
-    use crate::codex::normalize::normalize_codex_item_completed_event;
-    use crate::dsh::normalize::extract_dsh_tool_result_patch;
 
     let anthropic_block = json!({
         "type": "image",
@@ -118,56 +116,6 @@ fn provider_normalizers_extract_inline_images_across_formats() {
         Some(InlineImageSource::Base64 { media_type: Some(mime), base64_data })
             if mime == "image/webp" && base64_data == "UklGRh4AAABXRUJQ"
     ));
-
-    let claude_tool_content = json!([
-        { "type": "text", "text": "Read screenshot" },
-        anthropic_block
-    ]);
-    let claude_out = extract_claude_tool_output("Read", Some(&claude_tool_content), None);
-    assert_eq!(claude_out.output_text.as_deref(), Some("Read screenshot"));
-    assert_eq!(claude_out.images.len(), 1);
-
-    let codex_mcp = json!({
-        "id": "mcp-1",
-        "type": "mcpToolCall",
-        "server": "browser",
-        "tool": "screenshot",
-        "status": "completed",
-        "result": {
-            "content": [{ "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }]
-        }
-    });
-
-    assert!(matches!(
-        normalize_codex_item_completed_event(codex_mcp.as_object().unwrap(), None),
-        Some(TranscriptEvent::ToolCallUpdated(update)) if update.images.len() == 1
-    ));
-
-    let codex_view = json!({ "id": "view-1", "type": "imageView", "path": "shot.png" });
-
-    assert!(matches!(
-        normalize_codex_item_completed_event(codex_view.as_object().unwrap(), None),
-        Some(TranscriptEvent::ToolCallUpdated(update))
-            if matches!(update.images.as_slice(), [InlineImageSource::LocalFile { path }] if path == "shot.png")
-    ));
-
-    let dsh_result = json!({
-        "message": {
-            "content": [{
-                "type": "tool-result",
-                "toolCallId": "dsh-tc-1",
-                "content": [
-                    { "type": "text", "text": "ok" },
-                    { "type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo=" }
-                ]
-            }]
-        }
-    });
-    let dsh_patch =
-        extract_dsh_tool_result_patch(&dsh_result, Some("read_image")).expect("dsh patch");
-
-    assert_eq!(dsh_patch.output_text.as_deref(), Some("ok"));
-    assert_eq!(dsh_patch.images.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1311,6 +1259,11 @@ async fn cancel_during_background_wait_restores_handoff_and_notifies_prompt_inje
     });
 
     let opened = ActiveChatHarness::new("chat-bg-handoff", "ws-bg-h", ProviderType::Antigravity)
+        .with_session_policy(ClientSessionPolicy {
+            supports_reactive_background_activity: true,
+            awaits_background_work_after_turn: true,
+            ..ClientSessionPolicy::default()
+        })
         .without_seed()
         .with_client(Arc::new(scripted), events_rx)
         .with_prompt_injector(prompt_injector)

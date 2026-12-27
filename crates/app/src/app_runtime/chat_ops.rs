@@ -11,8 +11,8 @@ use gpui_tokio::Tokio;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
+use nmd_chat::background_task_output_preview_snapshot;
 use nmd_chat::error::ChatError;
-use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{
     ChatRuntime, ChatTabOp, CommitMode, RewindChatRequest, new_local_chat_record,
@@ -1209,26 +1209,23 @@ impl AppRuntime {
         cx: &mut App,
         on_loaded: impl FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static,
     ) {
-        let db = self.inner.db.clone();
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+        let fallback_chat_id = chat_id.clone();
+        let fallback_task = task.clone();
 
-        cx.spawn(async move |cx| {
-            let chat_id_read = chat_id.clone();
-
-            let external_chat_id = db
-                .read(move |db| db.get_chat(&chat_id_read))
-                .await
-                .ok()
-                .flatten()
-                .map(|chat| chat.external_chat_id.as_str().to_string());
-
-            let snapshot = cx
-                .background_spawn(async move {
-                    load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
-                })
-                .await;
-            on_loaded(snapshot, cx);
-        })
-        .detach();
+        bridge_tokio(
+            cx,
+            async move {
+                runtime
+                    .load_background_task_output_for_task(&chat_id, task)
+                    .await
+            },
+            move |res| match res {
+                Ok(Ok(snapshot)) => snapshot,
+                _ => background_task_output_preview_snapshot(fallback_chat_id, fallback_task),
+            },
+            on_loaded,
+        );
     }
 
     pub fn respond_question(

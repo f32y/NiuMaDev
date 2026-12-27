@@ -1,15 +1,15 @@
+pub use nmd_agent_core::harness::{DiscoveredExternalMcp, ExternalMcpOrigin};
 pub use nmd_agent_core::utils::extract_http_host_port;
 pub use nmd_storage::mcp::{McpImportConflictStrategy, normalize_mcp_key_value_entries};
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{env, fs};
 
-use nmd_agent_core::drivers::driver_for_kind;
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::provider_env::get_env_value;
+use nmd_agent_core::harness::HarnessRegistry;
+use nmd_agent_core::provider_env::{remove_env_key, set_env_key};
 use nmd_base::id::{McpServerId, WorkspaceId};
-use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
     normalize_mcp_server, normalize_mcp_server_key,
@@ -17,33 +17,17 @@ use nmd_storage::mcp::{
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{DbWrite, StorageError};
-use serde_json::{Map, Value, json};
-use toml_edit::{DocumentMut, Item};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::trust::resolve_claude_global_config_file;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ExternalMcpSource {
-    ClaudeGlobal,
-    WorkspaceMcpJson,
-    CursorGlobal,
-    CursorWorkspace,
-    CodexGlobal,
-    CodexWorkspace,
-    CustomJson,
-}
+pub const WORKSPACE_MCP_JSON_ORIGIN: ExternalMcpOrigin = ExternalMcpOrigin {
+    key: "workspace-mcp-json",
+    display_name: "Workspace (.mcp.json)",
+    scope: McpServerScope::Workspace,
+};
 
 #[derive(Clone, Debug)]
 pub struct ParsedMcpImport {
-    pub servers: Vec<McpServerConfig>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct DiscoveredExternalMcp {
-    pub source: ExternalMcpSource,
-    pub path: PathBuf,
     pub servers: Vec<McpServerConfig>,
     pub warnings: Vec<String>,
 }
@@ -64,7 +48,6 @@ pub fn validate_mcp_http_url(raw_url: &str) -> Result<String, ChatError> {
     })
 }
 
-/// Extracts `host:port` suitable for TCP dialing from a validated `http://` or `https://` URL.
 pub fn sort_mcp_servers(servers: &[McpServerConfig]) -> Vec<McpServerConfig> {
     let mut out = servers.to_vec();
 
@@ -131,8 +114,8 @@ pub fn resolve_effective_mcp_servers(
         .collect()
 }
 
-/// Parses MCP server definitions from `.mcp.json`, Claude/Cursor `{ "mcpServers": { ... } }`,
-/// VS Code `{ "servers": { ... } }`, a direct name-to-config map, or a single server object.
+/// Parses MCP server definitions from `.mcp.json`, `{ "mcpServers": { ... } }`,
+/// `{ "servers": { ... } }`, a direct name-to-config map, or a single server object.
 pub fn parse_mcp_config_json(
     raw_json: &str,
     scope: McpServerScope,
@@ -218,367 +201,108 @@ pub fn parse_mcp_config_json(
     Ok(ParsedMcpImport { servers, warnings })
 }
 
-/// Parses `[mcp_servers.<name>]` tables (including `.env` and `.http_headers` subtables
-/// and inline tables) from Codex `config.toml` files using `toml_edit`.
-pub fn parse_codex_mcp_toml(
-    raw_toml: &str,
-    scope: McpServerScope,
-    workspace_id: Option<WorkspaceId>,
-    now_ms: u64,
-) -> ParsedMcpImport {
-    let cleaned = raw_toml.trim_start_matches('\u{feff}');
-    let mut servers = Vec::new();
-    let mut warnings = Vec::new();
-
-    let doc = match cleaned.parse::<DocumentMut>() {
-        Ok(doc) => doc,
-        Err(err) => {
-            warnings.push(format!("Failed to parse Codex config.toml: {err}"));
-            return ParsedMcpImport { servers, warnings };
-        }
-    };
-
-    let Some(mcp_table) = doc.get("mcp_servers").and_then(Item::as_table_like) else {
-        return ParsedMcpImport { servers, warnings };
-    };
-
-    let scoped_ws = if scope == McpServerScope::Workspace {
-        workspace_id
-    } else {
-        None
-    };
-
-    for (raw_name, server_item) in mcp_table.iter() {
-        let Some(entry) = server_item.as_table_like() else {
-            continue;
-        };
-
-        let name = raw_name.trim().to_string();
-
-        if name.is_empty() {
-            warnings.push("Skipped Codex MCP server entry with empty name.".to_string());
-            continue;
-        }
-
-        let enabled = entry.get("enabled").and_then(Item::as_bool).unwrap_or(true);
-
-        let command = entry
-            .get("command")
-            .and_then(Item::as_str)
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_string);
-
-        let args: Vec<String> = entry
-            .get("args")
-            .and_then(Item::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|val| val.as_str().map(str::trim).filter(|s| !s.is_empty()))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let url = entry.get("url").and_then(Item::as_str).map(str::to_string);
-        let env_map = extract_toml_string_table(entry.get("env"));
-        let mut headers_map = extract_toml_string_table(entry.get("http_headers"));
-
-        for (key, value) in extract_toml_string_table(entry.get("headers")) {
-            headers_map.insert(key, value);
-        }
-
-        if let Some(command) = command {
-            let env: Vec<McpKeyValueEntry> = env_map
-                .into_iter()
-                .map(|(k, v)| McpKeyValueEntry { name: k, value: v })
-                .collect();
-
-            servers.push(McpServerConfig {
-                id: McpServerId::from(format!("mcp-{}", Uuid::new_v4())),
-                name,
-                scope,
-                workspace_id: scoped_ws.clone(),
-                enabled,
-                transport: McpTransportConfig::Stdio {
-                    command,
-                    args,
-                    env: normalize_mcp_key_value_entries(&env),
-                    share_via_http: false,
-                },
-                updated_at_ms: now_ms,
-            });
-        } else if let Some(raw_url) = url {
-            match validate_mcp_http_url(&raw_url) {
-                Ok(valid_url) => {
-                    let headers: Vec<McpKeyValueEntry> = headers_map
-                        .into_iter()
-                        .map(|(k, v)| McpKeyValueEntry { name: k, value: v })
-                        .collect();
-
-                    servers.push(McpServerConfig {
-                        id: McpServerId::from(format!("mcp-{}", Uuid::new_v4())),
-                        name,
-                        scope,
-                        workspace_id: scoped_ws.clone(),
-                        enabled,
-                        transport: McpTransportConfig::Http {
-                            url: valid_url,
-                            headers: normalize_mcp_key_value_entries(&headers),
-                            launch: None,
-                        },
-                        updated_at_ms: now_ms,
-                    });
-                }
-                Err(error) => {
-                    warnings.push(format!("Skipped Codex MCP '{name}': {error}"));
-                }
-            }
-        } else {
-            warnings.push(format!(
-                "Skipped Codex MCP '{name}': missing 'command' or 'url'."
-            ));
-        }
-    }
-
-    ParsedMcpImport { servers, warnings }
-}
-
-fn extract_toml_string_table(item: Option<&Item>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-
-    if let Some(table) = item.and_then(Item::as_table_like) {
-        for (key, val) in table.iter() {
-            if let Some(text) = val.as_str() {
-                out.insert(key.to_string(), text.to_string());
-            }
-        }
-    }
-
-    out
-}
-
-#[derive(Clone, Copy)]
-enum ExternalMcpFileFormat {
-    ClaudeMcpServersKey,
-    StandardJson,
-    CodexToml,
-}
-
-type DiscoverySpec = (
-    ExternalMcpSource,
-    &'static [&'static str],
-    ExternalMcpFileFormat,
-);
-
-const WORKSPACE_MCP_SPECS: &[DiscoverySpec] = &[
-    (
-        ExternalMcpSource::WorkspaceMcpJson,
-        &[".mcp.json"],
-        ExternalMcpFileFormat::StandardJson,
-    ),
-    (
-        ExternalMcpSource::CursorWorkspace,
-        &[".cursor", "mcp.json"],
-        ExternalMcpFileFormat::StandardJson,
-    ),
-    (
-        ExternalMcpSource::CodexWorkspace,
-        &[".codex", "config.toml"],
-        ExternalMcpFileFormat::CodexToml,
-    ),
-];
-
-fn collect_external_mcp_from_file(
-    source: ExternalMcpSource,
-    path: PathBuf,
-    format: ExternalMcpFileFormat,
-    scope: McpServerScope,
-    workspace_id: Option<&WorkspaceId>,
-    now_ms: u64,
-    results: &mut Vec<DiscoveredExternalMcp>,
-) {
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return;
-    };
-
-    let imported = match format {
-        ExternalMcpFileFormat::ClaudeMcpServersKey => {
-            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-                return;
-            };
-            let Some(mcp_map) = parsed
-                .get("mcpServers")
-                .and_then(Value::as_object)
-                .filter(|map| !map.is_empty())
-            else {
-                return;
-            };
-
-            let wrapped =
-                serde_json::to_string(&json!({ "mcpServers": mcp_map })).unwrap_or_default();
-
-            let Ok(parsed_import) =
-                parse_mcp_config_json(&wrapped, scope, workspace_id.cloned(), now_ms)
-            else {
-                return;
-            };
-
-            parsed_import
-        }
-        ExternalMcpFileFormat::StandardJson => {
-            let Ok(parsed_import) =
-                parse_mcp_config_json(&raw, scope, workspace_id.cloned(), now_ms)
-            else {
-                return;
-            };
-
-            parsed_import
-        }
-        ExternalMcpFileFormat::CodexToml => {
-            let parsed_import = parse_codex_mcp_toml(&raw, scope, workspace_id.cloned(), now_ms);
-            if parsed_import.servers.is_empty() {
-                return;
-            }
-            parsed_import
-        }
-    };
-
-    results.push(DiscoveredExternalMcp {
-        source,
-        path,
-        servers: imported.servers,
-        warnings: imported.warnings,
-    });
-}
-
-fn collect_external_mcp_from_root(
-    root: &Path,
-    specs: &[DiscoverySpec],
-    scope: McpServerScope,
-    workspace_id: Option<&WorkspaceId>,
-    now_ms: u64,
-    results: &mut Vec<DiscoveredExternalMcp>,
-) {
-    for &(source, rel_parts, format) in specs {
-        let mut path = root.to_path_buf();
-
-        for part in rel_parts {
-            path.push(part);
-        }
-
-        collect_external_mcp_from_file(source, path, format, scope, workspace_id, now_ms, results);
-    }
-}
-
-fn collect_global_mcp_paths(
-    home_dir: Option<&Path>,
-    env_map: &BTreeMap<String, String>,
-) -> Vec<(ExternalMcpSource, PathBuf, ExternalMcpFileFormat)> {
-    let mut candidates = Vec::new();
-
-    if let Some(home) = home_dir {
-        candidates.push((
-            ExternalMcpSource::ClaudeGlobal,
-            resolve_claude_global_config_file(home, env_map),
-            ExternalMcpFileFormat::ClaudeMcpServersKey,
-        ));
-    } else if let Some(claude_dir) = get_env_value(env_map, "CLAUDE_CONFIG_DIR")
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        candidates.push((
-            ExternalMcpSource::ClaudeGlobal,
-            resolve_claude_global_config_file(Path::new(claude_dir), env_map),
-            ExternalMcpFileFormat::ClaudeMcpServersKey,
-        ));
-    }
-
-    if let Some(home) = home_dir {
-        candidates.push((
-            ExternalMcpSource::CursorGlobal,
-            home.join(".cursor").join("mcp.json"),
-            ExternalMcpFileFormat::StandardJson,
-        ));
-    }
-
-    if let Some(codex_home) =
-        driver_for_kind(ProviderType::Codex).resolve_home_dir_in_env(env_map, home_dir)
-    {
-        candidates.push((
-            ExternalMcpSource::CodexGlobal,
-            codex_home.join("config.toml"),
-            ExternalMcpFileFormat::CodexToml,
-        ));
-    }
-
-    candidates
-}
-
-fn discover_external_mcp_configs_with_env(
+/// Discovers external MCP server configs across all registered harnesses and generic
+/// workspace `.mcp.json` using the supplied environment map.
+pub fn discover_external_mcp_configs_with_env(
+    harnesses: &HarnessRegistry,
     home_dir: Option<&Path>,
     env_map: &BTreeMap<String, String>,
     workspace_root: Option<&Path>,
     workspace_id: Option<&WorkspaceId>,
     now_ms: u64,
 ) -> Vec<DiscoveredExternalMcp> {
+    let mut effective_env = env_map.clone();
+
+    if let Some(home) = home_dir {
+        let home_str = home.to_string_lossy().into_owned();
+        set_env_key(&mut effective_env, "HOME", &home_str);
+        set_env_key(&mut effective_env, "USERPROFILE", &home_str);
+        remove_env_key(&mut effective_env, "HOMEDRIVE");
+        remove_env_key(&mut effective_env, "HOMEPATH");
+    }
+
     let mut results = Vec::new();
 
-    for (source, path, format) in collect_global_mcp_paths(home_dir, env_map) {
-        collect_external_mcp_from_file(
-            source,
-            path,
-            format,
-            McpServerScope::Global,
-            None,
-            now_ms,
-            &mut results,
-        );
+    for harness in harnesses.all() {
+        let Some(ws_integration) = harness.workspace() else {
+            continue;
+        };
+
+        for mut entry in
+            ws_integration.discover_external_mcp_blocking(workspace_root, &effective_env)
+        {
+            let effective_scope = match entry.origin.scope {
+                McpServerScope::Global => McpServerScope::Global,
+                McpServerScope::Workspace => {
+                    if workspace_id.is_some() {
+                        McpServerScope::Workspace
+                    } else {
+                        McpServerScope::Global
+                    }
+                }
+            };
+
+            let scoped_ws = if effective_scope == McpServerScope::Workspace {
+                workspace_id.cloned()
+            } else {
+                None
+            };
+
+            for server in &mut entry.servers {
+                server.scope = effective_scope;
+                server.workspace_id = scoped_ws.clone();
+                server.updated_at_ms = now_ms;
+            }
+
+            results.push(entry);
+        }
     }
 
     if let Some(root) = workspace_root {
-        let ws_scope = if workspace_id.is_some() {
-            McpServerScope::Workspace
-        } else {
-            McpServerScope::Global
-        };
+        let path = root.join(".mcp.json");
 
-        collect_external_mcp_from_root(
-            root,
-            WORKSPACE_MCP_SPECS,
-            ws_scope,
-            workspace_id,
-            now_ms,
-            &mut results,
-        );
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let ws_scope = if workspace_id.is_some() {
+                McpServerScope::Workspace
+            } else {
+                McpServerScope::Global
+            };
+
+            if let Ok(imported) =
+                parse_mcp_config_json(&raw, ws_scope, workspace_id.cloned(), now_ms)
+            {
+                results.push(DiscoveredExternalMcp {
+                    origin: WORKSPACE_MCP_JSON_ORIGIN,
+                    path,
+                    servers: imported.servers,
+                    warnings: imported.warnings,
+                });
+            }
+        }
     }
 
     results
 }
 
-/// Discovers external MCP server configs across Claude, Cursor, and Codex global and
-/// workspace config files without failing on missing files.
+/// Discovers external MCP server configs across all registered harnesses and generic
+/// workspace `.mcp.json` files without failing on missing files.
 pub fn discover_external_mcp_configs(
+    harnesses: &HarnessRegistry,
     home_dir: Option<&Path>,
     workspace_root: Option<&Path>,
     workspace_id: Option<&WorkspaceId>,
     now_ms: u64,
 ) -> Vec<DiscoveredExternalMcp> {
-    let mut env_map = BTreeMap::new();
+    let env_map: BTreeMap<String, String> = env::vars().collect();
 
-    for key in [
-        "CLAUDE_CONFIG_DIR",
-        "CLAUDE_CODE_CUSTOM_OAUTH_URL",
-        "CODEX_HOME",
-    ] {
-        if let Ok(val) = env::var(key)
-            && !val.trim().is_empty()
-        {
-            env_map.insert(key.to_string(), val);
-        }
-    }
-
-    discover_external_mcp_configs_with_env(home_dir, &env_map, workspace_root, workspace_id, now_ms)
+    discover_external_mcp_configs_with_env(
+        harnesses,
+        home_dir,
+        &env_map,
+        workspace_root,
+        workspace_id,
+        now_ms,
+    )
 }
 
 /// Imports parsed MCP servers into SQLite with `Overwrite` or `Skip` conflict resolution.
@@ -862,108 +586,132 @@ fn parse_raw_key_value_map(raw: Option<&Value>) -> Vec<McpKeyValueEntry> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use nmd_agent_core::harness::{HarnessWorkspaceIntegration, MockHarness};
+    use nmd_protocol::provider::HarnessType;
     use nmd_storage::Database;
     use tempfile::tempdir;
 
     use super::*;
 
-    #[test]
-    fn parse_codex_mcp_toml_handles_multiline_arrays_and_subtables() {
-        let raw = "\u{feff}
-[mcp_servers.docs]
-command = \"npx\"
-args = [
-    \"-y\",
-    \"@example/docs-mcp\",
-]
-env = { MODE = \"strict\" }
+    struct MockMcpWorkspace;
 
-[mcp_servers.remote]
-url = \"https://mcp.example.com/rpc\"
-enabled = false
+    impl HarnessWorkspaceIntegration for MockMcpWorkspace {
+        fn discover_external_mcp_blocking(
+            &self,
+            workspace_dir: Option<&Path>,
+            env: &BTreeMap<String, String>,
+        ) -> Vec<DiscoveredExternalMcp> {
+            let mut found = Vec::new();
 
-[mcp_servers.remote.http_headers]
-Authorization = \"Bearer secret\"
-";
-        let parsed = parse_codex_mcp_toml(raw, McpServerScope::Global, None, 100);
-
-        assert!(parsed.warnings.is_empty());
-        assert_eq!(parsed.servers.len(), 2);
-
-        match &parsed.servers[0].transport {
-            McpTransportConfig::Stdio {
-                command, args, env, ..
-            } => {
-                assert_eq!(command, "npx");
-                assert_eq!(
-                    args,
-                    &vec!["-y".to_string(), "@example/docs-mcp".to_string()]
-                );
-                assert_eq!(env.len(), 1);
-                assert_eq!(env[0].name, "MODE");
-                assert_eq!(env[0].value, "strict");
+            if let Some(home) = env.get("HOME") {
+                found.push(DiscoveredExternalMcp {
+                    origin: ExternalMcpOrigin {
+                        key: "mock-global",
+                        display_name: "Mock Global",
+                        scope: McpServerScope::Global,
+                    },
+                    path: PathBuf::from(home).join("mock.json"),
+                    servers: vec![McpServerConfig {
+                        id: McpServerId::from("mcp-mock-global"),
+                        name: "mock_global".to_string(),
+                        scope: McpServerScope::Global,
+                        workspace_id: None,
+                        enabled: true,
+                        transport: McpTransportConfig::Stdio {
+                            command: "npx".to_string(),
+                            args: vec!["-y".to_string(), "@mcp/mock".to_string()],
+                            env: Vec::new(),
+                            share_via_http: false,
+                        },
+                        updated_at_ms: 1,
+                    }],
+                    warnings: Vec::new(),
+                });
             }
-            other => panic!("expected stdio transport, got {other:?}"),
-        }
 
-        assert!(!parsed.servers[1].enabled);
-
-        match &parsed.servers[1].transport {
-            McpTransportConfig::Http { url, headers, .. } => {
-                assert_eq!(url, "https://mcp.example.com/rpc");
-                assert_eq!(headers.len(), 1);
-                assert_eq!(headers[0].name, "Authorization");
+            if let Some(root) = workspace_dir {
+                found.push(DiscoveredExternalMcp {
+                    origin: ExternalMcpOrigin {
+                        key: "mock-workspace",
+                        display_name: "Mock Workspace",
+                        scope: McpServerScope::Workspace,
+                    },
+                    path: root.join(".mock/mcp.json"),
+                    servers: vec![McpServerConfig {
+                        id: McpServerId::from("mcp-mock-ws"),
+                        name: "mock_ws".to_string(),
+                        scope: McpServerScope::Workspace,
+                        workspace_id: None,
+                        enabled: true,
+                        transport: McpTransportConfig::Stdio {
+                            command: "node".to_string(),
+                            args: vec!["server.js".to_string()],
+                            env: Vec::new(),
+                            share_via_http: false,
+                        },
+                        updated_at_ms: 1,
+                    }],
+                    warnings: Vec::new(),
+                });
             }
-            other => panic!("expected http transport, got {other:?}"),
+
+            found
         }
     }
 
     #[test]
-    fn discover_external_mcp_honors_claude_config_dir_and_codex_home() {
+    fn discover_external_mcp_aggregates_harnesses_and_stamps_workspace_scope() {
         let temp = tempdir().expect("temp dir");
         let home = temp.path().join("home");
-        let custom_claude = temp.path().join("claude-cfg");
-        let custom_codex = temp.path().join("codex-home");
+        let ws = temp.path().join("repo");
         fs::create_dir_all(&home).expect("home");
-        fs::create_dir_all(&custom_claude).expect("claude dir");
-        fs::create_dir_all(&custom_codex).expect("codex dir");
+        fs::create_dir_all(&ws).expect("ws");
 
         fs::write(
-            custom_claude.join(".claude.json"),
-            r#"{"mcpServers":{"claude_custom":{"command":"npx","args":["-y","@mcp/c"]}}}"#,
+            ws.join(".mcp.json"),
+            r#"{"mcpServers":{"repo_srv":{"command":"npx","args":["-y","@mcp/repo"]}}}"#,
         )
-        .expect("write claude json");
+        .expect("write .mcp.json");
 
-        fs::write(
-            custom_codex.join("config.toml"),
-            "[mcp_servers.codex_custom]\ncommand = \"node\"\nargs = [\"server.js\"]\n",
-        )
-        .expect("write codex toml");
+        let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
+            MockHarness::new(HarnessType::Claude).with_workspace(Arc::new(MockMcpWorkspace)),
+        )]);
+        let ws_id = WorkspaceId::from("ws-1");
 
-        let mut env_map = BTreeMap::new();
-        env_map.insert(
-            "CLAUDE_CONFIG_DIR".to_string(),
-            custom_claude.to_string_lossy().into_owned(),
-        );
-        env_map.insert(
-            "CODEX_HOME".to_string(),
-            custom_codex.to_string_lossy().into_owned(),
+        let discovered = discover_external_mcp_configs_with_env(
+            &harnesses,
+            Some(&home),
+            &BTreeMap::new(),
+            Some(&ws),
+            Some(&ws_id),
+            42,
         );
 
-        let discovered =
-            discover_external_mcp_configs_with_env(Some(&home), &env_map, None, None, 100);
+        assert_eq!(discovered.len(), 3);
+        let global_entry = discovered
+            .iter()
+            .find(|entry| entry.origin.key == "mock-global")
+            .expect("global entry");
+        assert_eq!(global_entry.servers[0].scope, McpServerScope::Global);
+        assert_eq!(global_entry.servers[0].workspace_id, None);
+        assert_eq!(global_entry.servers[0].updated_at_ms, 42);
 
-        assert_eq!(discovered.len(), 2);
-        assert!(discovered.iter().any(|entry| {
-            entry.source == ExternalMcpSource::ClaudeGlobal
-                && entry.path == custom_claude.join(".claude.json")
-                && entry.servers.iter().any(|s| s.name == "claude_custom")
-        }));
-        assert!(discovered.iter().any(|entry| {
-            entry.source == ExternalMcpSource::CodexGlobal
-                && entry.path == custom_codex.join("config.toml")
-                && entry.servers.iter().any(|s| s.name == "codex_custom")
-        }));
+        let ws_entry = discovered
+            .iter()
+            .find(|entry| entry.origin.key == "mock-workspace")
+            .expect("workspace entry");
+        assert_eq!(ws_entry.servers[0].scope, McpServerScope::Workspace);
+        assert_eq!(ws_entry.servers[0].workspace_id, Some(ws_id.clone()));
+
+        let repo_entry = discovered
+            .iter()
+            .find(|entry| entry.origin.key == WORKSPACE_MCP_JSON_ORIGIN.key)
+            .expect(".mcp.json entry");
+        assert_eq!(repo_entry.servers[0].name, "repo_srv");
+        assert_eq!(repo_entry.servers[0].workspace_id, Some(ws_id));
     }
 
     #[test]

@@ -379,6 +379,7 @@ pub struct PromptSubmission {
     pub images: Vec<PromptImagePayload>,
     pub references: Vec<FileReference>,
     pub title_prompt: Option<String>,
+    pub async_question_replies: Option<Vec<AsyncQuestionAnswer>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
