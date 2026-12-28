@@ -11,9 +11,9 @@ use nmd_bot::CreateBotInput;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotRecordPatch;
 use nmd_ui::{
-    Button, Disableable, FormField, IconName, ModalDialog, ModalFooter, Select, SelectAlign,
-    SelectOption, StyledExt, TextAreaView, TextInputEvent, TextInputView, Theme,
-    dismiss_active_select, h_stack, v_stack,
+    Button, Disableable, FormField, IconName, ModalDialog, ModalFooter,
+    OVERLAY_PRIORITY_DIALOG_SELECT, Select, SelectAlign, SelectOption, StyledExt, TextAreaView,
+    TextInputEvent, TextInputView, Theme, dismiss_active_select, h_stack, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -56,8 +56,10 @@ impl BotFormDialog {
                 cx.subscribe_in(inp, window, |this, _input, event, window, cx| match event {
                     TextInputEvent::Submit(_) => this.submit(window, cx),
                     TextInputEvent::Escape => {
-                        this.overlays
-                            .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+                        if !dismiss_active_select(cx) {
+                            this.overlays
+                                .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+                        }
                     }
                     TextInputEvent::Changed(_) => {}
                 })
@@ -67,7 +69,7 @@ impl BotFormDialog {
             &specialty_input,
             window,
             |this, _input, event: &TextInputEvent, _window, cx| {
-                if matches!(event, TextInputEvent::Escape) {
+                if matches!(event, TextInputEvent::Escape) && !dismiss_active_select(cx) {
                     this.overlays
                         .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
                 }
@@ -411,6 +413,7 @@ impl Render for BotFormDialog {
                 Select::auto("bot-form-provider-select", select_options, selected_idx)
                     .align(SelectAlign::Left)
                     .min_width(px(260.0))
+                    .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
                     .on_select(move |&idx, _window, cx| {
                         if let Some(pid) = provider_ids.get(idx).cloned() {
                             this_select.update(cx, |this, cx| {

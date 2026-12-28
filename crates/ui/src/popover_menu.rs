@@ -279,6 +279,7 @@ impl RenderOnce for PopoverMenu {
                     self.offset,
                     builder(window, cx),
                 )
+                .priority(self.priority)
                 .open(is_open)
                 .transition_key(open_epoch)
                 .on_dismiss(move |_, cx| close_presence_overlay(&state_dismiss, cx));

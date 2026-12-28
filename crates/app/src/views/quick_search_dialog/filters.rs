@@ -9,9 +9,9 @@ use nmd_app_core::quick_search::QuickSearchWorkspaceFilter;
 use nmd_i18n::tr;
 use nmd_storage::records::GlobalSearchScope;
 use nmd_ui::{
-    ActiveTheme, Button, Checkbox, ContextMenuItem, Divider, Icon, IconName, PopoverMenu,
-    StyledExt, UiSize, center_box, h_between_gap, h_stack, text_el, tooltip_text, trunc_text,
-    v_stack,
+    ActiveTheme, Button, Checkbox, ContextMenuItem, Divider, Icon, IconName,
+    OVERLAY_PRIORITY_DIALOG_SELECT, PopoverMenu, StyledExt, UiSize, center_box, h_between_gap,
+    h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::views::quick_search_dialog::QuickSearchDialog;
@@ -41,6 +41,7 @@ impl QuickSearchDialog {
             .attach(Anchor::BottomLeft)
             .anchor(Anchor::TopLeft)
             .min_width(px(164.0))
+            .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
             .trigger_with_open(move |open, _window, _cx| {
                 h_stack(5.0)
                     .id("quick-search-scope-trigger")
@@ -110,6 +111,7 @@ impl QuickSearchDialog {
             .attach(Anchor::BottomRight)
             .anchor(Anchor::TopRight)
             .min_width(px(260.0))
+            .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
             .trigger_with_open(move |open, _window, _cx| {
                 center_box()
                     .id("quick-search-filter-trigger")

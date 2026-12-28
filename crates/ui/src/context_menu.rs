@@ -13,8 +13,8 @@ use crate::menu_chrome::{
     menu_option_row, menu_pill_badge, menu_popover_surface, menu_section_header,
 };
 use crate::overlay_host::{
-    OVERLAY_PRIORITY_CONTEXT_MENU, OverlayAction, OverlayPlacement, anchored_overlay,
-    transient_popover_surface,
+    OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_SUBMODAL_SELECT, OverlayAction,
+    OverlayPlacement, anchored_overlay, transient_popover_surface,
 };
 use crate::shortcut::primary_shortcut_label;
 use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el, v_stack};
@@ -88,6 +88,7 @@ pub(crate) fn build_text_edit_context_menu(
 
     ContextMenu::new(params.menu_id, params.position, items)
         .min_width(px(176.0))
+        .priority(OVERLAY_PRIORITY_SUBMODAL_SELECT)
         .transition_key(params.transition_key)
         .on_dismiss(move |window, cx| on_dismiss(window, cx))
 }

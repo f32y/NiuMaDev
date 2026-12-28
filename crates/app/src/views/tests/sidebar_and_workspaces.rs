@@ -2591,6 +2591,43 @@ async fn sidebar_bots_section_matches_workspaces_header_hover_collapse_and_conte
         overlays.read_with(h.visual_cx, |o, _| o.is_bot_form_open()),
         "clicking hovered sidebar-create-bot must open BotFormDialog"
     );
+
+    // Harness Select inside BotFormDialog must stack above the modal so items are clickable.
+    let provider_trigger = h
+        .bounds("bot-form-provider-select")
+        .expect("harness select trigger inside BotFormDialog");
+
+    h.visual_cx.simulate_mouse_down(
+        provider_trigger.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    h.park();
+
+    assert!(
+        h.visual_cx
+            .read(|cx| nmd_ui::is_select_open("bot-form-provider-select", cx)),
+        "clicking harness trigger must open provider dropdown"
+    );
+
+    let second_item = h
+        .bounds("select-item:bot-form-provider-select:1")
+        .expect("second harness option rendered in dropdown menu");
+    h.visual_cx
+        .simulate_mouse_down(second_item.center(), MouseButton::Left, Modifiers::none());
+    h.park();
+
+    assert!(
+        !h.visual_cx
+            .read(|cx| nmd_ui::is_select_open("bot-form-provider-select", cx)),
+        "clicking a dropdown option above the modal must select and close the dropdown"
+    );
+    assert!(
+        overlays.read_with(h.visual_cx, |o, _| o.is_bot_form_open()),
+        "selecting a harness option must keep BotFormDialog open"
+    );
+
     overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
     h.step_frame(
         (OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50)).as_millis() as u64,
