@@ -18,6 +18,7 @@ use nmd_ui::{
 
 use crate::app_state::AppState;
 use crate::views::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
+use crate::views::bot_panel::selectable_bot_providers;
 use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
 use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
 
@@ -191,24 +192,7 @@ impl BotFormDialog {
     }
 
     fn available_providers(&self, cx: &Context<Self>) -> Vec<(ProviderId, String)> {
-        let store = self.store.read(cx);
-
-        let mut list: Vec<(ProviderId, String)> = store
-            .providers()
-            .iter()
-            .filter(|provider| provider.enabled)
-            .map(|provider| (provider.id.clone(), provider.name.clone()))
-            .collect();
-
-        if list.is_empty() {
-            list = store
-                .providers()
-                .iter()
-                .map(|provider| (provider.id.clone(), provider.name.clone()))
-                .collect();
-        }
-
-        list
+        selectable_bot_providers(self.store.read(cx))
     }
 
     fn submit(&mut self, _window: &Window, cx: &mut Context<Self>) {

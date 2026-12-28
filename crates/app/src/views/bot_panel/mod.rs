@@ -14,7 +14,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, div, px,
 };
-use nmd_base::id::{BotId, ChatId};
+use nmd_base::id::{BotId, ChatId, ProviderId};
 use nmd_i18n::tr;
 use nmd_protocol::bot::BotSummary;
 use nmd_ui::{
@@ -143,6 +143,27 @@ pub(super) fn bot_new_toggle_button(
         .size(UiSize::Xs)
         .secondary()
         .icon(if is_open { IconName::X } else { IconName::Plus })
+}
+
+/// Returns enabled providers as `(id, display_name)` pairs for Bot provider selectors, falling
+/// back to all configured providers when none are currently marked enabled.
+pub(crate) fn selectable_bot_providers(store: &AppState) -> Vec<(ProviderId, String)> {
+    let mut list: Vec<(ProviderId, String)> = store
+        .providers()
+        .iter()
+        .filter(|provider| provider.enabled)
+        .map(|provider| (provider.id.clone(), provider.name.clone()))
+        .collect();
+
+    if list.is_empty() {
+        list = store
+            .providers()
+            .iter()
+            .map(|provider| (provider.id.clone(), provider.name.clone()))
+            .collect();
+    }
+
+    list
 }
 
 pub(super) fn bot_open_chat_button(
