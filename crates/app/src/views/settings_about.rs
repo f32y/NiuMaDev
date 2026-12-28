@@ -13,7 +13,9 @@ use nmd_ui::{
 };
 
 use crate::APP_ICON_ASSET_PATH;
-use crate::app_identity::{GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL};
+use crate::app_identity::{
+    GITHUB_RELEASES_URL, GITHUB_THIRD_PARTY_LICENSES_URL, format_display_version,
+};
 use crate::app_state::AppState;
 use crate::update::{AppUpdateStatus, UpdaterController};
 use crate::views::ShellOverlayState;
@@ -139,8 +141,11 @@ impl AboutSettingsPanel {
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        Badge::new(format!("v{}", update_state.current_version))
-                                            .tone(UiTone::Neutral),
+                                        Badge::new(format_display_version(
+                                            &update_state.current_version,
+                                            true,
+                                        ))
+                                        .tone(UiTone::Neutral),
                                     )
                                     .child(Badge::new(channel_label).tone(channel_tone)),
                             )
@@ -162,7 +167,8 @@ impl AboutSettingsPanel {
 
         let mut group = settings_group! { bind, cx, title: "updates.section_title";
             row(SettingRow::new(tr!(cx, "about.version")).control(
-                Badge::new(snapshot.state.current_version.clone()).tone(UiTone::Neutral),
+                Badge::new(format_display_version(&snapshot.state.current_version, false))
+                    .tone(UiTone::Neutral),
             ));
             toggle("settings-auto-check-updates", auto_check_updates, "updates.auto_check",
                 debug: "about-auto-check-toggle");

@@ -13,14 +13,13 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
-WORKSPACE_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
+from release_version_common import resolve_version_from_git_tag
 
 
 def die(message: str) -> None:
@@ -28,12 +27,12 @@ def die(message: str) -> None:
     raise SystemExit(1)
 
 
-def read_workspace_version(cargo_toml: Path) -> str:
-    text = cargo_toml.read_text(encoding="utf-8")
-    match = WORKSPACE_VERSION_RE.search(text)
-    if not match:
-        die(f"could not read workspace version from {cargo_toml}")
-    return match.group(1)
+def resolve_default_version(repo_root: Path) -> str:
+    try:
+        return resolve_version_from_git_tag(repo_root)
+    except RuntimeError as exc:
+        die(str(exc))
+        raise AssertionError("unreachable")
 
 
 def run_cargo(args: list[str], cwd: Path, env: dict[str, str]) -> None:
@@ -54,7 +53,11 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="", help="SemVer version to stamp (default: Cargo.toml)")
+    parser.add_argument(
+        "--version",
+        default="",
+        help="SemVer version to stamp (default: latest reachable git vx.y.z tag)",
+    )
     parser.add_argument("--tag", default="", help="release tag used in archive names (default: v<version>)")
     parser.add_argument("--profile", default="release", help="Cargo build profile (default: release)")
     parser.add_argument("--arch", default="x86_64", help="target architecture label (default: x86_64)")
@@ -66,9 +69,7 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
-    crate_version = read_workspace_version(repo_root / "Cargo.toml")
-
-    raw_version = args.version.strip() or crate_version
+    raw_version = args.version.strip() or resolve_default_version(repo_root)
     clean_version = raw_version.lstrip("v")
     tag = args.tag.strip() or f"v{clean_version}"
 

@@ -1182,6 +1182,7 @@
     "channel_nightly": "Nightly",
     "status_row": "Update status",
     "sparkle_managed_desc": "Updates on macOS are checked, verified, and installed with Sparkle.",
+    "dev_build_disabled_desc": "Update checks are disabled in Dev Build.",
     "status_disabled": "Unavailable",
     "status_idle": "Ready",
     "status_checking": "Checking...",

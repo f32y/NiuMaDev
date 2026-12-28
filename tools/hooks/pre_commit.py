@@ -480,6 +480,7 @@ def check_readability() -> int:
 def run_clippy(target_dir: str, extra_args: Sequence[str]) -> int:
     env = dict(os.environ)
     env["CARGO_TARGET_DIR"] = target_dir
+    env["CARGO_INCREMENTAL"] = "0"
     proc = run_cmd(
         [
             "cargo",

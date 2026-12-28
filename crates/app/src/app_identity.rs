@@ -13,6 +13,22 @@ use nmd_updater::WindowsPackageLayout;
 
 pub const APP_NAME: &str = "NiuMaDev";
 pub const APP_VERSION: &str = env!("NMD_APP_VERSION");
+pub const DEV_BUILD_VERSION: &str = "0.1.0";
+pub const DEV_BUILD_LABEL: &str = "Dev Build";
+
+pub fn is_dev_build_version(version: &str) -> bool {
+    version.trim().trim_start_matches('v') == DEV_BUILD_VERSION
+}
+
+pub fn format_display_version(version: &str, with_v_prefix: bool) -> String {
+    if is_dev_build_version(version) {
+        DEV_BUILD_LABEL.to_string()
+    } else if with_v_prefix {
+        format!("v{version}")
+    } else {
+        version.to_string()
+    }
+}
 
 #[cfg(windows)]
 pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
@@ -90,7 +106,10 @@ pub const APP_WINDOWS_PACKAGE_LAYOUT: WindowsPackageLayout = WindowsPackageLayou
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_SINGLE_INSTANCE_SPEC, APP_TESTING_SINGLE_INSTANCE_SPEC, single_instance_spec};
+    use super::{
+        APP_SINGLE_INSTANCE_SPEC, APP_TESTING_SINGLE_INSTANCE_SPEC, DEV_BUILD_LABEL,
+        format_display_version, is_dev_build_version, single_instance_spec,
+    };
 
     #[test]
     fn testing_mode_uses_isolated_single_instance_spec() {
@@ -104,5 +123,19 @@ mod tests {
             APP_SINGLE_INSTANCE_SPEC.pipe_name,
             APP_TESTING_SINGLE_INSTANCE_SPEC.pipe_name
         );
+    }
+
+    #[test]
+    fn dev_build_version_displays_label_without_v_prefix() {
+        assert!(is_dev_build_version("0.1.0"));
+        assert!(is_dev_build_version("v0.1.0"));
+        assert!(is_dev_build_version(" 0.1.0 "));
+        assert!(!is_dev_build_version("3.8.410"));
+        assert!(!is_dev_build_version("0.1.0-nightly.1"));
+
+        assert_eq!(format_display_version("0.1.0", true), DEV_BUILD_LABEL);
+        assert_eq!(format_display_version("0.1.0", false), DEV_BUILD_LABEL);
+        assert_eq!(format_display_version("3.8.410", true), "v3.8.410");
+        assert_eq!(format_display_version("3.8.410", false), "3.8.410");
     }
 }

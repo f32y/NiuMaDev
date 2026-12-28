@@ -1,5 +1,7 @@
 [workspace.package]
-version = "3.8.410"
+# Keep all workspace crates pinned to 0.1.0 so Cargo unit hashes stay stable;
+# release builds derive the real version from git tags and inject NIUMADEV_VERSION.
+version = "0.1.0"
 edition = "2024"
 license-file = "LICENSE"
 publish = false
@@ -256,6 +258,8 @@ debug = 0
 "*" = { opt-level = 3, debug = 0 }
 # Proc-macros use build-override unless overridden by package name.
 gpui-macros = { opt-level = 3, debug = 0 }
+# Defer codegen for unused Win32 bindings across all `windows` crate versions (0.62 / 0.101).
+windows = { opt-level = 3, debug = 0, hint-mostly-unused = true }
 
 [profile.dev-debug]
 inherits = "dev"
@@ -289,6 +293,7 @@ merman-render-graph = { opt-level = "s" }
 merman-render-sequence = { opt-level = "s" }
 merman-render-structured = { opt-level = "s" }
 merman-unicode-linebreak = { opt-level = "s" }
+windows = { hint-mostly-unused = true }
 
 [profile.wasm-release]
 inherits = "release"

@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
-"""Bump workspace patch version by commit count since the last vx.y.z tag,
-update Cargo.lock with `cargo check`, verify lockfile diffs, commit, tag,
-and push to the remote.
+"""Compute the next `vx.y.z` release tag from commit count since the previous
+`vx.y.z` tag, verify all workspace crates stay pinned to `0.1.0`, tag HEAD,
+and push `main` and the new tag atomically to the remote.
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
 import dataclasses
 import json
 import re
 import subprocess
 import sys
-from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
-SEMVER_XYZ_RE = re.compile(
-    r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$"
-)
-TAG_VERSION_RE = re.compile(
-    r"^v(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$"
-)
+from release_version_common import find_latest_release_tag, parse_tag_version
+
+PINNED_CRATE_VERSION = "0.1.0"
 SECTION_HEADER_RE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
 ARRAY_TABLE_HEADER_RE = re.compile(r"^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$")
 VERSION_LINE_RE = re.compile(
@@ -33,10 +27,6 @@ KEY_VALUE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*(.+?)\s*$")
 QUOTED_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 WORKSPACE_VERSION_TRUE_RE = re.compile(
     r"^\s*(?:version\.workspace\s*=\s*true|version\s*=\s*\{[^}]*\bworkspace\s*=\s*true\b[^}]*\})\s*(?:#.*)?$"
-)
-DECORATION_TAG_PREFIX = "tag: refs/tags/"
-ALLOWED_WORKSPACE_VERSION_PACKAGES: frozenset[str] = frozenset(
-    {"nmd_app", "nmd_shell_extension"}
 )
 
 
@@ -87,26 +77,6 @@ def current_branch(repo_root: Path) -> str:
     return proc.stdout.strip()
 
 
-def parse_porcelain_z(raw: str) -> list[tuple[str, str]]:
-    """Parse `git status --porcelain=v1 -z` output into `(xy, path)` pairs."""
-    if not raw:
-        return []
-    tokens = raw.split("\0")
-    entries: list[tuple[str, str]] = []
-    idx = 0
-    while idx < len(tokens):
-        entry = tokens[idx]
-        idx += 1
-        if not entry:
-            continue
-        status = entry[:2]
-        path = entry[3:]
-        entries.append((status, path))
-        if "R" in status or "C" in status:
-            idx += 1
-    return entries
-
-
 def ensure_clean_main_branch(repo_root: Path) -> None:
     branch = current_branch(repo_root)
     if branch != "main":
@@ -119,86 +89,6 @@ def ensure_clean_main_branch(repo_root: Path) -> None:
     if status_z:
         pretty = run_git("status", "--short", "--untracked-files=all", cwd=repo_root).stdout.rstrip()
         raise PublishError(f"working tree is not clean:\n{pretty}")
-
-
-def parse_semver_xyz(value: str) -> tuple[int, int, int]:
-    match = SEMVER_XYZ_RE.match(value.strip())
-    if not match:
-        raise PublishError(f"version must be strict x.y.z SemVer, got {value!r}")
-    return (
-        int(match.group("major")),
-        int(match.group("minor")),
-        int(match.group("patch")),
-    )
-
-
-def parse_tag_version(tag: str) -> tuple[int, int, int] | None:
-    match = TAG_VERSION_RE.match(tag)
-    if not match:
-        return None
-    return (
-        int(match.group("major")),
-        int(match.group("minor")),
-        int(match.group("patch")),
-    )
-
-
-def find_previous_release_tag(repo_root: Path) -> tuple[str, int]:
-    """Find the nearest reachable `vx.y.z` tag on HEAD and its commit distance."""
-    merged_tags = [
-        line.strip()
-        for line in run_git("tag", "--merged", "HEAD", cwd=repo_root).stdout.splitlines()
-        if line.strip()
-    ]
-    valid_tags = {tag: parsed for tag in merged_tags if (parsed := parse_tag_version(tag)) is not None}
-    if not valid_tags:
-        raise PublishError("no reachable vx.y.z tag found on HEAD")
-
-    if len(valid_tags) <= 32:
-        candidates = list(valid_tags.keys())
-    else:
-        candidates = []
-        seen: set[str] = set()
-        log_out = run_git(
-            "log",
-            "--simplify-by-decoration",
-            "--topo-order",
-            "--decorate=full",
-            "--format=%D",
-            "HEAD",
-            cwd=repo_root,
-        ).stdout
-        for line in log_out.splitlines():
-            for part in line.split(", "):
-                part = part.strip()
-                if not part.startswith(DECORATION_TAG_PREFIX):
-                    continue
-                tag = part[len(DECORATION_TAG_PREFIX) :]
-                if tag in valid_tags and tag not in seen:
-                    seen.add(tag)
-                    candidates.append(tag)
-            if len(candidates) >= 32:
-                break
-        if not candidates:
-            candidates = list(valid_tags.keys())
-
-    best_tag: str | None = None
-    best_key: tuple[int, int, int, int] | None = None
-    best_count = 0
-
-    for tag in candidates:
-        count = int(
-            run_git("rev-list", "--count", f"refs/tags/{tag}..HEAD", cwd=repo_root).stdout.strip()
-        )
-        major, minor, patch = valid_tags[tag]
-        rank_key = (count, -major, -minor, -patch)
-        if best_key is None or rank_key < best_key:
-            best_key = rank_key
-            best_tag = tag
-            best_count = count
-
-    assert best_tag is not None
-    return best_tag, best_count
 
 
 def _strip_toml_comment(line: str) -> str:
@@ -227,19 +117,6 @@ def _parse_toml_string(token: str) -> str:
     if not isinstance(value, str):
         raise PublishError(f"expected TOML string literal, got {token!r}")
     return value
-
-
-def _parse_toml_scalar(token: str) -> Any:
-    raw = _strip_toml_comment(token).strip()
-    if raw.startswith('"') and raw.endswith('"'):
-        return _parse_toml_string(raw)
-    if raw == "true":
-        return True
-    if raw == "false":
-        return False
-    if re.fullmatch(r"-?\d+", raw):
-        return int(raw)
-    return raw
 
 
 def _parse_toml_string_array(text: str, section_name: str, key_name: str) -> list[str]:
@@ -286,61 +163,7 @@ def _parse_toml_string_array(text: str, section_name: str, key_name: str) -> lis
     return [_parse_toml_string(m.group(0)) for m in QUOTED_STRING_RE.finditer(body)]
 
 
-def parse_cargo_lock(text: str) -> dict[str, Any]:
-    """Parse Cargo.lock without requiring Python 3.11+ `tomllib`."""
-    data: dict[str, Any] = {}
-    current_table: dict[str, Any] = data
-    lines = text.splitlines()
-    idx = 0
-
-    while idx < len(lines):
-        raw_line = _strip_toml_comment(lines[idx]).strip()
-        idx += 1
-        if not raw_line:
-            continue
-
-        arr_match = ARRAY_TABLE_HEADER_RE.match(raw_line)
-        if arr_match:
-            table_name = arr_match.group(1).strip()
-            entry: dict[str, Any] = {}
-            data.setdefault(table_name, []).append(entry)
-            current_table = entry
-            continue
-
-        sec_match = SECTION_HEADER_RE.match(raw_line)
-        if sec_match:
-            section_name = sec_match.group(1).strip()
-            section: dict[str, Any] = {}
-            data[section_name] = section
-            current_table = section
-            continue
-
-        kv = KEY_VALUE_RE.match(raw_line)
-        if not kv:
-            raise PublishError(f"unsupported Cargo.lock line: {raw_line!r}")
-
-        key = kv.group(1)
-        rhs = kv.group(2).strip()
-        if rhs.startswith("["):
-            parts = [rhs]
-            while "]" not in parts[-1]:
-                if idx >= len(lines):
-                    raise PublishError(f"unterminated array for Cargo.lock key {key!r}")
-                parts.append(_strip_toml_comment(lines[idx]).strip())
-                idx += 1
-            combined = " ".join(parts)
-            end = combined.find("]")
-            body = combined[1:end]
-            current_table[key] = [
-                _parse_toml_string(m.group(0)) for m in QUOTED_STRING_RE.finditer(body)
-            ]
-        else:
-            current_table[key] = _parse_toml_scalar(rhs)
-
-    return data
-
-
-def read_workspace_package_version(cargo_toml_text: str) -> str:
+def read_workspace_package_version(cargo_toml_text: str) -> str | None:
     current_section: str | None = None
     found: list[str] = []
 
@@ -357,67 +180,18 @@ def read_workspace_package_version(cargo_toml_text: str) -> str:
             if ver_match:
                 found.append(ver_match.group(2))
 
-    if len(found) != 1:
+    if len(found) > 1:
         raise PublishError(
-            f"expected 1 [workspace.package].version line in Cargo.toml, found {len(found)}"
+            f"expected at most 1 [workspace.package].version line in Cargo.toml, found {len(found)}"
         )
-    return found[0]
+    return found[0] if found else None
 
 
-def replace_workspace_package_version(
-    cargo_toml_text: str,
-    expected_old: str,
-    new_version: str,
-) -> str:
-    """Replace `version = "..."` only within `[workspace.package]`, preserving layout."""
-    lines = cargo_toml_text.splitlines(keepends=True)
-    current_section: str | None = None
-    replaced = 0
-    out_lines: list[str] = []
-
-    for line in lines:
-        if ARRAY_TABLE_HEADER_RE.match(line):
-            current_section = None
-            out_lines.append(line)
-            continue
-        header_match = SECTION_HEADER_RE.match(line)
-        if header_match:
-            current_section = header_match.group(1).strip()
-            out_lines.append(line)
-            continue
-
-        if current_section == "workspace.package":
-            ver_match = VERSION_LINE_RE.match(line)
-            if ver_match:
-                found_old = ver_match.group(2)
-                if found_old != expected_old:
-                    raise PublishError(
-                        f"expected [workspace.package].version {expected_old!r}, found {found_old!r}"
-                    )
-                out_lines.append(f"{ver_match.group(1)}{new_version}{ver_match.group(3)}")
-                replaced += 1
-                continue
-
-        out_lines.append(line)
-
-    if replaced != 1:
-        raise PublishError(
-            f"expected 1 version line in [workspace.package], found {replaced}"
-        )
-
-    updated_text = "".join(out_lines)
-    verified = read_workspace_package_version(updated_text)
-    if verified != new_version:
-        raise PublishError(
-            f"Cargo.toml verification failed: expected {new_version!r}, parsed {verified!r}"
-        )
-    return updated_text
-
-
-def _read_workspace_version_package_name(cargo_toml_text: str) -> str | None:
-    """Return `[package].name` if the manifest inherits `version.workspace = true`."""
+def _read_package_version_info(cargo_toml_text: str) -> tuple[str | None, str | None, bool]:
+    """Return `(pkg_name, explicit_version, inherits_workspace_version)` from `[package]`."""
     current_section: str | None = None
     pkg_name: str | None = None
+    explicit_version: str | None = None
     inherits_workspace_version = False
 
     for line in cargo_toml_text.splitlines():
@@ -435,24 +209,35 @@ def _read_workspace_version_package_name(cargo_toml_text: str) -> str | None:
             pkg_name = _parse_toml_string(_strip_toml_comment(kv.group(2)).strip())
         elif WORKSPACE_VERSION_TRUE_RE.match(line):
             inherits_workspace_version = True
+        else:
+            ver_match = VERSION_LINE_RE.match(line)
+            if ver_match:
+                explicit_version = ver_match.group(2)
 
-    return pkg_name if inherits_workspace_version else None
+    return pkg_name, explicit_version, inherits_workspace_version
 
 
-def load_workspace_version_packages(repo_root: Path) -> set[str]:
-    """Return all workspace package names whose version comes from `[workspace.package]`."""
+def validate_pinned_workspace_versions(repo_root: Path) -> None:
+    """Verify `[workspace.package].version` and all workspace crates stay pinned to `0.1.0`.
+
+    Keeping every workspace crate pinned to `0.1.0` keeps Cargo unit hashes and
+    local incremental caches stable across releases; release builds derive the
+    real version from git tags and inject it via `NIUMADEV_VERSION`.
+    """
     root_text = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
-    packages: set[str] = set()
-
-    root_pkg_name = _read_workspace_version_package_name(root_text)
-    if root_pkg_name:
-        packages.add(root_pkg_name)
+    ws_version = read_workspace_package_version(root_text)
+    if ws_version is not None and ws_version != PINNED_CRATE_VERSION:
+        raise PublishError(
+            f"[workspace.package].version must stay pinned to {PINNED_CRATE_VERSION!r} "
+            f"(found {ws_version!r}; release versions are derived from git tags)"
+        )
 
     excluded: set[Path] = set()
     for pattern in _parse_toml_string_array(root_text, "workspace", "exclude"):
         for matched in repo_root.glob(pattern):
             excluded.add(matched.resolve())
 
+    bad_crates: list[str] = []
     for pattern in _parse_toml_string_array(root_text, "workspace", "members"):
         for member_dir in sorted(repo_root.glob(pattern)):
             if member_dir.resolve() in excluded:
@@ -460,165 +245,21 @@ def load_workspace_version_packages(repo_root: Path) -> set[str]:
             member_toml_path = member_dir / "Cargo.toml"
             if not member_toml_path.is_file():
                 continue
-            member_name = _read_workspace_version_package_name(
+            name, explicit_ver, inherits_ws = _read_package_version_info(
                 member_toml_path.read_text(encoding="utf-8")
             )
-            if member_name:
-                packages.add(member_name)
+            label = name or str(member_dir.relative_to(repo_root))
+            if inherits_ws:
+                if ws_version != PINNED_CRATE_VERSION:
+                    bad_crates.append(f"{label} (inherits missing/non-{PINNED_CRATE_VERSION} workspace version)")
+            elif explicit_ver != PINNED_CRATE_VERSION:
+                bad_crates.append(f"{label} ({explicit_ver!r})")
 
-    return packages
-
-
-def validate_workspace_version_packages(workspace_packages: set[str]) -> None:
-    """Reject internal library crates inheriting `[workspace.package].version`.
-
-    Pinning internal crates to `0.1.0` keeps sccache and local incremental builds warm
-    across release bumps while only stamping top-level deliverables.
-    """
-    unexpected = sorted(workspace_packages - ALLOWED_WORKSPACE_VERSION_PACKAGES)
-    if unexpected:
+    if bad_crates:
         raise PublishError(
-            "internal crate(s) must pin `version = \"0.1.0\"` instead of "
-            "`version.workspace = true` (only "
-            f"{', '.join(sorted(ALLOWED_WORKSPACE_VERSION_PACKAGES))} may inherit the "
-            f"release version): {', '.join(unexpected)}"
+            f"all workspace crates must resolve to {PINNED_CRATE_VERSION!r} "
+            "(via `version.workspace = true`): " + ", ".join(bad_crates)
         )
-
-
-def _rewrite_dependency_entry(
-    dep: str,
-    workspace_packages: set[str],
-    old_version: str,
-    new_version: str,
-) -> str:
-    parts = dep.split(" ")
-    if len(parts) == 2 and parts[0] in workspace_packages and parts[1] == old_version:
-        return f"{parts[0]} {new_version}"
-    return dep
-
-
-def _pkg_sort_key(pkg: dict[str, Any]) -> tuple[str, str, str]:
-    return (
-        str(pkg.get("name", "")),
-        str(pkg.get("version", "")),
-        str(pkg.get("source", "")),
-    )
-
-
-def validate_cargo_lock_diff(
-    old_lock_text: str,
-    new_lock_text: str,
-    workspace_packages: set[str],
-    old_version: str,
-    new_version: str,
-) -> list[str]:
-    """Return a list of unexpected Cargo.lock changes outside the workspace version bump."""
-    violations: list[str] = []
-
-    old_lock = parse_cargo_lock(old_lock_text)
-    new_lock = parse_cargo_lock(new_lock_text)
-
-    old_meta = {k: v for k, v in old_lock.items() if k != "package"}
-    new_meta = {k: v for k, v in new_lock.items() if k != "package"}
-    if old_meta != new_meta:
-        violations.append(
-            f"Cargo.lock top-level metadata changed: {old_meta!r} -> {new_meta!r}"
-        )
-
-    old_pkgs = old_lock.get("package", [])
-    new_pkgs = new_lock.get("package", [])
-    if not isinstance(old_pkgs, list) or not isinstance(new_pkgs, list):
-        return ["Cargo.lock `package` entry is not a list"]
-
-    expected_pkgs: list[dict[str, Any]] = []
-    found_workspace_pkgs: set[str] = set()
-
-    for pkg in old_pkgs:
-        expected = copy.deepcopy(pkg)
-        name = expected.get("name")
-        is_local = "source" not in expected
-        if name in workspace_packages and is_local:
-            found_workspace_pkgs.add(name)
-            if expected.get("version") != old_version:
-                violations.append(
-                    f"workspace package {name!r} in old Cargo.lock had version "
-                    f"{expected.get('version')!r}, expected {old_version!r}"
-                )
-            expected["version"] = new_version
-
-        deps = expected.get("dependencies")
-        if isinstance(deps, list):
-            expected["dependencies"] = [
-                _rewrite_dependency_entry(dep, workspace_packages, old_version, new_version)
-                if isinstance(dep, str)
-                else dep
-                for dep in deps
-            ]
-        expected_pkgs.append(expected)
-
-    missing_workspace = sorted(workspace_packages - found_workspace_pkgs)
-    if missing_workspace:
-        violations.append(
-            f"workspace packages missing from Cargo.lock: {', '.join(missing_workspace)}"
-        )
-
-    expected_by_key: dict[tuple[str, str | None], list[dict[str, Any]]] = defaultdict(list)
-    new_by_key: dict[tuple[str, str | None], list[dict[str, Any]]] = defaultdict(list)
-
-    for pkg in expected_pkgs:
-        expected_by_key[(pkg.get("name", ""), pkg.get("source"))].append(pkg)
-    for pkg in new_pkgs:
-        new_by_key[(pkg.get("name", ""), pkg.get("source"))].append(pkg)
-
-    all_keys = sorted(
-        set(expected_by_key) | set(new_by_key),
-        key=lambda item: (item[0], item[1] or ""),
-    )
-
-    for key in all_keys:
-        pkg_name, source = key
-        exp_list = sorted(expected_by_key.get(key, []), key=_pkg_sort_key)
-        got_list = sorted(new_by_key.get(key, []), key=_pkg_sort_key)
-        if exp_list == got_list:
-            continue
-
-        source_label = f" ({source})" if source else " (local)"
-        if not exp_list:
-            versions = ", ".join(str(p.get("version")) for p in got_list)
-            violations.append(f"added package {pkg_name}{source_label}: version {versions}")
-            continue
-        if not got_list:
-            versions = ", ".join(str(p.get("version")) for p in exp_list)
-            violations.append(f"removed package {pkg_name}{source_label}: version {versions}")
-            continue
-
-        if len(exp_list) != len(got_list):
-            exp_vers = [str(p.get("version")) for p in exp_list]
-            got_vers = [str(p.get("version")) for p in got_list]
-            violations.append(
-                f"package count changed for {pkg_name}{source_label}: "
-                f"expected versions {exp_vers}, got {got_vers}"
-            )
-            continue
-
-        for exp_pkg, got_pkg in zip(exp_list, got_list):
-            if exp_pkg == got_pkg:
-                continue
-            changed_fields = sorted(
-                field
-                for field in set(exp_pkg) | set(got_pkg)
-                if exp_pkg.get(field) != got_pkg.get(field)
-            )
-            details = "; ".join(
-                f"{field}: {exp_pkg.get(field)!r} -> {got_pkg.get(field)!r}"
-                for field in changed_fields
-            )
-            violations.append(f"unexpected change in {pkg_name}{source_label}: {details}")
-
-    if workspace_packages and old_lock_text == new_lock_text:
-        violations.append("Cargo.lock was not modified after cargo check")
-
-    return violations
 
 
 def resolve_push_remote(repo_root: Path, remote_override: str | None) -> str:
@@ -635,57 +276,37 @@ def ensure_tag_absent(repo_root: Path, tag: str) -> None:
         raise PublishError(f"tag {tag!r} already exists locally")
 
 
-def restore_files(
-    repo_root: Path,
-    original_cargo_toml: bytes,
-    original_cargo_lock: bytes,
-    unstage: bool = False,
-) -> None:
-    if unstage:
-        run_git("reset", "-q", "HEAD", "--", "Cargo.toml", "Cargo.lock", cwd=repo_root, check=False)
-    (repo_root / "Cargo.toml").write_bytes(original_cargo_toml)
-    (repo_root / "Cargo.lock").write_bytes(original_cargo_lock)
-
-
 def publish(
     repo_root: Path,
     *,
     remote: str | None = None,
     dry_run: bool = False,
     bump_minor: bool = False,
-    cargo_check_cmd: Sequence[str] = ("cargo", "check"),
 ) -> PublishResult:
     ensure_clean_main_branch(repo_root)
 
-    prev_tag, commit_count = find_previous_release_tag(repo_root)
+    try:
+        prev_tag, commit_count = find_latest_release_tag(repo_root)
+    except RuntimeError as exc:
+        raise PublishError(str(exc)) from exc
+
     if commit_count <= 0:
         raise PublishError(
             f"no new commits since last tag {prev_tag}; refusing to publish"
         )
 
-    cargo_toml_path = repo_root / "Cargo.toml"
-    cargo_lock_path = repo_root / "Cargo.lock"
-    if not cargo_toml_path.is_file():
-        raise PublishError(f"missing {cargo_toml_path}")
-    if not cargo_lock_path.is_file():
-        raise PublishError(f"missing {cargo_lock_path}")
-
-    original_cargo_toml = cargo_toml_path.read_bytes()
-    original_cargo_lock = cargo_lock_path.read_bytes()
-    old_toml_text = original_cargo_toml.decode("utf-8")
-    old_lock_text = original_cargo_lock.decode("utf-8")
-
-    old_version = read_workspace_package_version(old_toml_text)
-    major, minor, patch = parse_semver_xyz(old_version)
+    parsed = parse_tag_version(prev_tag)
+    if parsed is None:
+        raise PublishError(f"unexpected tag format: {prev_tag!r}")
+    major, minor, patch = parsed
+    old_version = f"{major}.{minor}.{patch}"
     new_minor = minor + 1 if bump_minor else minor
     new_version = f"{major}.{new_minor}.{patch + commit_count}"
     new_tag = f"v{new_version}"
     push_remote = resolve_push_remote(repo_root, remote)
 
     ensure_tag_absent(repo_root, new_tag)
-    updated_toml_text = replace_workspace_package_version(old_toml_text, old_version, new_version)
-    workspace_packages = load_workspace_version_packages(repo_root)
-    validate_workspace_version_packages(workspace_packages)
+    validate_pinned_workspace_versions(repo_root)
 
     if dry_run:
         return PublishResult(
@@ -698,58 +319,6 @@ def publish(
             commit_sha=None,
             dry_run=True,
         )
-
-    staged = False
-    try:
-        # Preserve original line endings verbatim; `write_text` without `newline=""` doubles `\r`
-        # into `\r\r\n` on Windows whenever `Cargo.toml` uses CRLF on disk.
-        cargo_toml_path.write_bytes(updated_toml_text.encode("utf-8"))
-
-        print(f"Running {' '.join(cargo_check_cmd)} to update Cargo.lock ...")
-        check_proc = subprocess.run(list(cargo_check_cmd), cwd=repo_root, check=False)
-        if check_proc.returncode != 0:
-            raise PublishError(
-                f"{' '.join(cargo_check_cmd)} failed with exit code {check_proc.returncode}"
-            )
-
-        status_z = run_git(
-            "status", "--porcelain=v1", "-z", "--untracked-files=all", cwd=repo_root
-        ).stdout
-        changed_entries = parse_porcelain_z(status_z)
-        unexpected_files = [
-            f"{xy} {path}"
-            for xy, path in changed_entries
-            if path not in {"Cargo.toml", "Cargo.lock"} or xy == "??" or "D" in xy
-        ]
-        if unexpected_files:
-            raise PublishError(
-                "unexpected file changes after cargo check:\n" + "\n".join(unexpected_files)
-            )
-
-        new_lock_text = cargo_lock_path.read_text(encoding="utf-8")
-        violations = validate_cargo_lock_diff(
-            old_lock_text,
-            new_lock_text,
-            workspace_packages,
-            old_version,
-            new_version,
-        )
-        if violations:
-            bullet_list = "\n".join(f"  - {item}" for item in violations)
-            raise PublishError(
-                f"Cargo.lock contains changes outside the {old_version} -> {new_version} "
-                f"version bump:\n{bullet_list}"
-            )
-
-        run_git("add", "Cargo.toml", "Cargo.lock", cwd=repo_root)
-        staged = True
-
-        commit_title = f"chore: bump version {new_tag}"
-        run_git("commit", "-m", commit_title, cwd=repo_root)
-    except Exception:
-        restore_files(repo_root, original_cargo_toml, original_cargo_lock, unstage=staged)
-        sys.stderr.write("Restored Cargo.toml and Cargo.lock after failure.\n")
-        raise
 
     commit_sha = run_git("rev-parse", "--short", "HEAD", cwd=repo_root).stdout.strip()
     run_git("tag", "-a", new_tag, "-m", f"Release {new_tag}", cwd=repo_root)
@@ -766,7 +335,7 @@ def publish(
     if push_proc.returncode != 0:
         detail = (push_proc.stderr or push_proc.stdout).strip()
         raise PublishError(
-            f"commit {commit_sha} and tag {new_tag} were created locally, "
+            f"tag {new_tag} was created locally on {commit_sha}, "
             f"but pushing to {push_remote!r} failed:\n{detail}"
         )
 
@@ -792,7 +361,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="validate preconditions and print the planned bump without changing files",
+        help="validate preconditions and print the planned tag without creating or pushing it",
     )
     parser.add_argument(
         "--bump-minor",
@@ -817,7 +386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{action}: {result.old_version} -> {result.new_version} (tag {result.new_tag})")
     print(f"  Previous tag: {result.previous_tag} ({result.commit_count} commits ahead)")
     if result.commit_sha:
-        print(f"  Commit:       {result.commit_sha} (chore: bump version {result.new_tag})")
+        print(f"  Tagged HEAD:  {result.commit_sha}")
         print(f"  Pushed to:    {result.remote} (main + {result.new_tag})")
     return 0
 

@@ -32,7 +32,9 @@ use tracing::{info, warn};
 
 #[cfg(windows)]
 use crate::app_identity::APP_WINDOWS_PACKAGE_LAYOUT;
-use crate::app_identity::{APP_UPDATE_POLICY, APP_VERSION, GITHUB_RELEASES_URL};
+use crate::app_identity::{
+    APP_UPDATE_POLICY, APP_VERSION, GITHUB_RELEASES_URL, is_dev_build_version,
+};
 use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 
@@ -121,6 +123,7 @@ impl UpdaterRuntimeConfig {
         let updates_dir = data_dir
             .map(|dir| dir.join("updates"))
             .unwrap_or_else(|| env::temp_dir().join("niumadev-updates"));
+        let is_dev_build = is_dev_build_version(APP_VERSION);
 
         Self {
             feed_base_url: resolve_feed_base_url(&APP_UPDATE_POLICY),
@@ -128,8 +131,8 @@ impl UpdaterRuntimeConfig {
             target_key: current_target_key().to_string(),
             updates_dir,
             install_dir: current_install_dir(),
-            use_sparkle: cfg!(target_os = "macos") && !cfg!(test),
-            auto_schedule: !cfg!(test),
+            use_sparkle: cfg!(target_os = "macos") && !cfg!(test) && !is_dev_build,
+            auto_schedule: !cfg!(test) && !is_dev_build,
             quit_on_install: !cfg!(test),
             install_hook: None,
         }
@@ -171,8 +174,12 @@ impl UpdaterController {
             (prefs.auto_check_updates, prefs.update_channel)
         };
 
+        let is_dev_build = is_dev_build_version(&config.current_version);
+
         #[cfg(target_os = "macos")]
-        let (sparkle, enabled, disabled_reason) = if config.use_sparkle {
+        let (sparkle, enabled, disabled_reason) = if is_dev_build {
+            (None, false, None)
+        } else if config.use_sparkle {
             match SparkleUpdater::start(auto_check, channel, cfg!(test)) {
                 Ok(handle) => (handle, true, None),
                 Err(err) => {
@@ -185,7 +192,7 @@ impl UpdaterController {
         };
 
         #[cfg(not(target_os = "macos"))]
-        let (enabled, disabled_reason) = (true, None);
+        let (enabled, disabled_reason) = (!is_dev_build, None);
 
         let status = if enabled {
             AppUpdateStatus::Idle
@@ -1902,5 +1909,46 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert!(rig.server_state.lock().download_requests.is_empty());
+    }
+
+    #[gpui::test]
+    async fn dev_build_version_disables_manual_and_background_update_checks(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = UpdaterTestRig::new("3.0.1", vec![("3.0.1", b"exe-3-0-1")], cx);
+        let mut dev_config = rig.config.clone();
+        dev_config.current_version = "0.1.0".to_string();
+        dev_config.auto_schedule = true;
+
+        let store = rig.store.clone();
+        rig.updater.update(cx, |controller, cx| {
+            *controller = UpdaterController::new_with_config(store, dev_config, cx);
+        });
+
+        let (status, enabled, can_trigger, can_background) =
+            rig.updater.read_with(cx, |controller, _| {
+                (
+                    controller.state().status,
+                    controller.state().enabled,
+                    controller.can_trigger_check(),
+                    controller.can_run_background_check_for_test(),
+                )
+            });
+
+        assert_eq!(status, AppUpdateStatus::Disabled);
+        assert!(!enabled);
+        assert!(!can_trigger);
+        assert!(!can_background);
+
+        rig.updater.update(cx, |controller, cx| {
+            controller.check_for_updates(true, cx);
+            controller.trigger_background_check_for_test(cx);
+        });
+
+        assert_eq!(
+            rig.updater.read_with(cx, |c, _| c.state().status),
+            AppUpdateStatus::Disabled
+        );
+        assert_eq!(rig.server_state.lock().manifest_requests, 0);
     }
 }

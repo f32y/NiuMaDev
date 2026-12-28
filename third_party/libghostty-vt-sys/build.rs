@@ -1,6 +1,10 @@
-use std::env;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+use std::{env, thread};
 
 /// Pinned ghostty commit (libghostty-vt v1.1.0 tag). Update this to pull a newer version.
 const GHOSTTY_REPO: &str = "https://github.com/ghostty-org/ghostty.git";
@@ -148,8 +152,8 @@ fn build_vendored(link_mode: LinkMode) {
     let target = env::var("TARGET").expect("TARGET must be set");
     let host = env::var("HOST").expect("HOST must be set");
 
-    // Locate ghostty source: env override > fetch into OUT_DIR.
-    let (ghostty_dir, is_fetched_clone) = match env::var("GHOSTTY_SOURCE_DIR") {
+    // Locate ghostty source: env override > shared target/.ghostty-src cache.
+    let (ghostty_dir, fetched_clone_lock) = match env::var("GHOSTTY_SOURCE_DIR") {
         Ok(dir) => {
             let p = PathBuf::from(dir);
             assert!(
@@ -157,10 +161,14 @@ fn build_vendored(link_mode: LinkMode) {
                 "GHOSTTY_SOURCE_DIR does not contain build.zig: {}",
                 p.display()
             );
-            (p, false)
+            (p, None)
         }
-        Err(_) => (fetch_ghostty(&out_dir), true),
+        Err(_) => {
+            let (dir, lock) = fetch_ghostty(&out_dir);
+            (dir, Some(lock))
+        }
     };
+    let is_fetched_clone = fetched_clone_lock.is_some();
 
     // Build libghostty-vt via zig.
     let install_prefix = out_dir.join("ghostty-install");
@@ -189,6 +197,13 @@ fn build_vendored(link_mode: LinkMode) {
         .arg("--cache-dir")
         .arg(&zig_cache_dir)
         .current_dir(&ghostty_dir);
+
+    // Fetched clones strip `.git` to save space; stop git discovery at the cache
+    // parent so Ghostty's `GitVersion.detect` cannot climb into the enclosing
+    // workspace `.git` (whose release tags would trigger a version mismatch panic).
+    if is_fetched_clone && let Some(ceiling) = git_ceiling_for_fetched_source(&ghostty_dir) {
+        build.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
 
     // Package managers can provide Ghostty's Zig package cache ahead of time
     // and ask Zig to resolve packages from that immutable store path instead
@@ -221,6 +236,8 @@ fn build_vendored(link_mode: LinkMode) {
     if cfg!(windows) && is_fetched_clone {
         remove_trailing_dot_package_entries(&ghostty_dir);
     }
+
+    drop(fetched_clone_lock);
 
     let lib_dir = install_prefix.join("lib");
     let include_dir = install_prefix.join("include");
@@ -556,10 +573,99 @@ fn zig_optimize_mode() -> &'static str {
     }
 }
 
-/// Clone ghostty at the pinned commit into OUT_DIR/ghostty-src.
-/// Reuses an existing clone if the commit matches.
-fn fetch_ghostty(out_dir: &Path) -> PathBuf {
-    let src_dir = out_dir.join("ghostty-src");
+/// Resolve the shared source cache root (`<target>/.ghostty-src`) from `OUT_DIR`.
+///
+/// Cargo writes `CACHEDIR.TAG` at the root of every target directory. Climbing
+/// across consecutive `CACHEDIR.TAG` ancestors ensures nested sub-target dirs
+/// (`target/pre-commit-check`, `target/ra`, `target/macos-check`, etc.) all
+/// share the outer workspace `target/.ghostty-src` while standalone
+/// `CARGO_TARGET_DIR` paths stay self-contained.
+fn shared_ghostty_cache_root(out_dir: &Path) -> PathBuf {
+    let mut target_root: Option<&Path> = None;
+    for ancestor in out_dir.ancestors() {
+        if ancestor.join("CACHEDIR.TAG").is_file() {
+            target_root = Some(ancestor);
+        } else if target_root.is_some() {
+            break;
+        }
+    }
+
+    if let Some(root) = target_root {
+        return root.join(".ghostty-src");
+    }
+
+    if let Some(build_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().and_then(|name| name.to_str()) == Some("build"))
+        && let Some(profile_dir) = build_dir.parent()
+        && let Some(root) = profile_dir.parent()
+    {
+        return root.join(".ghostty-src");
+    }
+
+    out_dir.to_path_buf()
+}
+
+/// Compact Windows-MAX_PATH-safe directory key combining the pinned commit
+/// prefix and a 64-bit hash of the commit + patch version.
+fn ghostty_cache_key() -> String {
+    let commit_prefix = &GHOSTTY_COMMIT[..GHOSTTY_COMMIT.len().min(12)];
+    let digest = fnv1a_64(format!("{GHOSTTY_COMMIT}:{GHOSTTY_PATCH_VERSION}").as_bytes());
+    format!("{commit_prefix}-{digest:016x}")
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
+}
+
+fn git_ceiling_for_fetched_source(ghostty_dir: &Path) -> Option<OsString> {
+    let parent = ghostty_dir.parent()?;
+    let ceiling = if parent.is_absolute() {
+        parent.to_path_buf()
+    } else {
+        env::current_dir().ok()?.join(parent)
+    };
+    let mut paths = vec![ceiling];
+    if let Some(existing) = env::var_os("GIT_CEILING_DIRECTORIES") {
+        paths.extend(env::split_paths(&existing).filter(|p| !p.as_os_str().is_empty()));
+    }
+    env::join_paths(paths).ok()
+}
+
+/// Clone ghostty at the pinned commit into a shared directory under the target
+/// root (`<target>/.ghostty-src/<commit>-<patch-hash>`), apply local patches,
+/// and remove `.git`. Reuses an existing clone across Cargo unit hashes and
+/// nested target directories.
+///
+/// Returns `(src_dir, lock_file)` with an exclusive OS lock held on the cache
+/// key so concurrent builds cannot race on cloning, patching, or Zig's
+/// `zig-pkg/` extraction inside `src_dir`.
+fn fetch_ghostty(out_dir: &Path) -> (PathBuf, File) {
+    let patches = collect_patch_files();
+
+    let cache_root = shared_ghostty_cache_root(out_dir);
+    std::fs::create_dir_all(&cache_root)
+        .unwrap_or_else(|e| panic!("failed to create {}: {e}", cache_root.display()));
+
+    let cache_key = ghostty_cache_key();
+    let lock_path = cache_root.join(format!("{cache_key}.lock"));
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap_or_else(|e| panic!("failed to open {}: {e}", lock_path.display()));
+    lock_file
+        .lock()
+        .unwrap_or_else(|e| panic!("failed to lock {}: {e}", lock_path.display()));
+
+    let src_dir = cache_root.join(&cache_key);
     let stamp = src_dir.join(".ghostty-commit");
     // The stamp couples the upstream commit with the local patch revision so that
     // bumping either re-fetches and re-patches a clean tree.
@@ -567,28 +673,32 @@ fn fetch_ghostty(out_dir: &Path) -> PathBuf {
 
     // Skip fetch if we already have the right commit + patch revision.
     if stamp.exists()
+        && src_dir.join("build.zig").exists()
         && let Ok(existing) = std::fs::read_to_string(&stamp)
         && existing.trim() == stamp_id
     {
-        return src_dir;
+        return (src_dir, lock_file);
     }
 
-    // Clean and clone fresh. Clear zig-cache alongside ghostty-src so cached
-    // build artifacts do not reference deleted entries under ghostty-src/zig-pkg.
-    if src_dir.exists() {
-        if cfg!(windows) {
-            remove_trailing_dot_package_entries(&src_dir);
-        }
-        std::fs::remove_dir_all(&src_dir)
-            .unwrap_or_else(|e| panic!("failed to remove {}: {e}", src_dir.display()));
-    }
+    // Clear per-OUT_DIR zig-cache alongside a fresh clone so cached build
+    // artifacts do not reference deleted entries under ghostty-src/zig-pkg.
     let zig_cache_dir = out_dir.join("zig-cache");
     if zig_cache_dir.exists() {
-        std::fs::remove_dir_all(&zig_cache_dir)
-            .unwrap_or_else(|e| panic!("failed to remove {}: {e}", zig_cache_dir.display()));
+        remove_dir_all_force(&zig_cache_dir);
     }
 
-    eprintln!("Fetching ghostty {GHOSTTY_COMMIT} ...");
+    let staging_dir = cache_root.join(format!("{cache_key}.staging-{}", std::process::id()));
+    if staging_dir.exists() {
+        if cfg!(windows) {
+            remove_trailing_dot_package_entries(&staging_dir);
+        }
+        remove_dir_all_force(&staging_dir);
+    }
+
+    eprintln!(
+        "Fetching ghostty {GHOSTTY_COMMIT} into {} ...",
+        src_dir.display()
+    );
 
     let mut clone = Command::new("git");
     clone
@@ -596,30 +706,39 @@ fn fetch_ghostty(out_dir: &Path) -> PathBuf {
         .arg("--filter=blob:none")
         .arg("--no-checkout")
         .arg(GHOSTTY_REPO)
-        .arg(&src_dir);
+        .arg(&staging_dir);
     run(clone, "git clone ghostty");
 
     let mut checkout = Command::new("git");
     checkout
         .arg("checkout")
         .arg(GHOSTTY_COMMIT)
-        .current_dir(&src_dir);
+        .current_dir(&staging_dir);
     run(checkout, "git checkout ghostty commit");
 
-    patch_ghostty_source(&src_dir);
+    patch_ghostty_source(&staging_dir, &patches);
+    preserve_lib_version_from_git(&staging_dir);
 
-    std::fs::write(&stamp, &stamp_id).unwrap_or_else(|e| panic!("failed to write stamp: {e}"));
+    let dot_git = staging_dir.join(".git");
+    if dot_git.exists() {
+        remove_dir_all_force(&dot_git);
+    }
 
-    src_dir
+    std::fs::write(staging_dir.join(".ghostty-commit"), &stamp_id)
+        .unwrap_or_else(|e| panic!("failed to write stamp: {e}"));
+
+    if src_dir.exists() {
+        if cfg!(windows) {
+            remove_trailing_dot_package_entries(&src_dir);
+        }
+        remove_dir_all_force(&src_dir);
+    }
+    rename_dir_with_retry(&staging_dir, &src_dir);
+
+    (src_dir, lock_file)
 }
 
-/// Apply the sorted local patches to a fresh Ghostty checkout via `git apply`.
-/// Platform-specific changes are conditioned in Zig so one patch series can build on
-/// every supported target.
-///
-/// A patch that no longer applies (after a `GHOSTTY_COMMIT` bump) fails the build with
-/// a clear message; regenerate it and bump `GHOSTTY_PATCH_VERSION`.
-fn patch_ghostty_source(src_dir: &Path) {
+fn collect_patch_files() -> Vec<PathBuf> {
     let patch_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("patches");
     println!("cargo:rerun-if-changed={}", patch_dir.display());
 
@@ -632,6 +751,19 @@ fn patch_ghostty_source(src_dir: &Path) {
 
     for patch in &patches {
         println!("cargo:rerun-if-changed={}", patch.display());
+    }
+
+    patches
+}
+
+/// Apply the sorted local patches to a fresh Ghostty checkout via `git apply`.
+/// Platform-specific changes are conditioned in Zig so one patch series can build on
+/// every supported target.
+///
+/// A patch that no longer applies (after a `GHOSTTY_COMMIT` bump) fails the build with
+/// a clear message; regenerate it and bump `GHOSTTY_PATCH_VERSION`.
+fn patch_ghostty_source(src_dir: &Path, patches: &[PathBuf]) {
+    for patch in patches {
         let mut apply = Command::new("git");
         apply
             .arg("apply")
@@ -639,6 +771,95 @@ fn patch_ghostty_source(src_dir: &Path) {
             .arg(patch)
             .current_dir(src_dir);
         run(apply, &format!("git apply {}", patch.display()));
+    }
+}
+
+/// Preserve Ghostty's `vt-X.Y.Z` release tag in `LIB_VERSION` before removing
+/// `.git`, matching Ghostty's source-tarball layout so `build.zig` reads the
+/// exact release version without calling git.
+fn preserve_lib_version_from_git(src_dir: &Path) {
+    let lib_version_path = src_dir.join("LIB_VERSION");
+    if lib_version_path.exists() {
+        return;
+    }
+
+    let Ok(output) = Command::new("git")
+        .arg("tag")
+        .arg("--points-at")
+        .arg("HEAD")
+        .current_dir(src_dir)
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(version) = stdout
+        .lines()
+        .map(str::trim)
+        .find_map(|tag| tag.strip_prefix("vt-"))
+        .filter(|version| !version.is_empty())
+    {
+        std::fs::write(&lib_version_path, format!("{version}\n"))
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", lib_version_path.display()));
+    }
+}
+
+fn remove_dir_all_force(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    #[cfg(windows)]
+    clear_readonly_recursive(path);
+    std::fs::remove_dir_all(path)
+        .unwrap_or_else(|e| panic!("failed to remove {}: {e}", path.display()));
+}
+
+#[cfg(windows)]
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if file_type.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+fn rename_dir_with_retry(from: &Path, to: &Path) {
+    const MAX_ATTEMPTS: usize = 10;
+    for attempt in 0..MAX_ATTEMPTS {
+        match std::fs::rename(from, to) {
+            Ok(()) => return,
+            Err(err)
+                if cfg!(windows)
+                    && err.kind() == ErrorKind::PermissionDenied
+                    && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => panic!(
+                "failed to publish {} to {}: {err}",
+                from.display(),
+                to.display()
+            ),
+        }
     }
 }
 

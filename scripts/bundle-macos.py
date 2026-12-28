@@ -16,7 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-WORKSPACE_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
+from release_version_common import resolve_version_from_git_tag
+
 ICONSET_SPECS = (
     (16, "16x16"),
     (32, "16x16@2x"),
@@ -58,12 +59,12 @@ def run_checked(
     return proc
 
 
-def read_workspace_version(cargo_toml: Path) -> str:
-    text = cargo_toml.read_text(encoding="utf-8")
-    match = WORKSPACE_VERSION_RE.search(text)
-    if not match:
-        die(f"could not read workspace version from {cargo_toml}")
-    return match.group(1)
+def resolve_default_version(repo_root: Path) -> str:
+    try:
+        return resolve_version_from_git_tag(repo_root)
+    except RuntimeError as exc:
+        die(str(exc))
+        raise AssertionError("unreachable")
 
 
 def main() -> int:
@@ -104,13 +105,17 @@ def main() -> int:
     if "arm64" not in archs_raw.split():
         die(f"{binary} is {archs_raw}; an arm64 slice is required")
 
-    crate_version = read_workspace_version(root / "Cargo.toml")
     # CFBundleShortVersionString must start with numeric dotted components;
     # strip prerelease/build suffixes while keeping the full label in NMDVersionLabel.
-    env_version = os.environ.get("NIUMADEV_VERSION", "")
-    raw_version = args.version or env_version or crate_version
+    env_version = os.environ.get("NIUMADEV_VERSION", "").strip()
+    release_version = (
+        ""
+        if (args.version and (args.label or env_version))
+        else resolve_default_version(root)
+    )
+    raw_version = args.version or env_version or release_version
     short_version = re.sub(r"[-+].*$", "", raw_version.removeprefix("v"))
-    version_label = args.label or env_version or f"v{crate_version}"
+    version_label = args.label or env_version or f"v{release_version}"
 
     out_dir = Path(args.out)
     if not out_dir.is_absolute():

@@ -12,6 +12,7 @@ use nmd_ui::{
 };
 use nmd_updater::UpdateDownloadProgress;
 
+use crate::app_identity::is_dev_build_version;
 use crate::app_state::AppState;
 use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
 use crate::views::app_actions::open_target;
@@ -80,13 +81,17 @@ impl UpdateSnapshotView {
 
     pub(super) fn status_description(&self, cx: &App) -> SharedString {
         if !self.state.enabled {
-            return self
-                .state
-                .disabled_reason
-                .clone()
-                .map(SharedString::from)
-                .unwrap_or_else(|| tr!(cx, "updates.status_disabled"));
+            if let Some(reason) = &self.state.disabled_reason {
+                return SharedString::from(reason.clone());
+            }
+
+            if is_dev_build_version(&self.state.current_version) {
+                return tr!(cx, "updates.dev_build_disabled_desc");
+            }
+
+            return tr!(cx, "updates.status_disabled");
         }
+
         if self.is_sparkle {
             return tr!(cx, "updates.sparkle_managed_desc");
         }
@@ -722,6 +727,20 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec!["about-check-updates-btn"]
             );
+
+            // Dev Build (0.1.0) shows localized disabled copy and disables CheckNow.
+            let mut dev_build = snapshot(AppUpdateStatus::Disabled);
+            dev_build.state.current_version = "0.1.0".to_string();
+            dev_build.can_check = false;
+
+            assert_eq!(
+                dev_build.status_description(cx).as_ref(),
+                "Update checks are disabled in Dev Build."
+            );
+            let dev_actions = dev_build.action_specs(UpdateSurface::AboutPanel, cx);
+            assert_eq!(dev_actions.len(), 2);
+            assert_eq!(dev_actions[1].id, "about-check-updates-btn");
+            assert!(dev_actions[1].disabled);
         });
     }
 }

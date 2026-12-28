@@ -1182,6 +1182,7 @@
     "channel_nightly": "测试版",
     "status_row": "更新状态",
     "sparkle_managed_desc": "macOS 更新由 Sparkle 原生弹窗负责检查、校验与安装。",
+    "dev_build_disabled_desc": "开发构建已禁用检查更新。",
     "status_disabled": "不可用",
     "status_idle": "就绪",
     "status_checking": "正在检查...",
