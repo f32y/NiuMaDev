@@ -11,7 +11,9 @@ use nmd_platform::process::KillOnCloseJob;
 use nmd_platform::process::configure_no_window;
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
-use nmd_protocol::bot::{BotAutomationPrecheck, BotAutomationPrecheckResult};
+use nmd_protocol::bot::{
+    BotAutomationPrecheck, BotAutomationPrecheckResult, MAX_BOT_PRECHECK_TIMEOUT_SECS,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
@@ -20,7 +22,7 @@ use tokio::time::timeout;
 pub const MAX_PRECHECK_OUTPUT_BYTES: usize = 8 * 1024;
 
 pub const MIN_PRECHECK_TIMEOUT_SECS: u32 = 1;
-pub const MAX_PRECHECK_TIMEOUT_SECS: u32 = 300;
+pub const MAX_PRECHECK_TIMEOUT_SECS: u32 = MAX_BOT_PRECHECK_TIMEOUT_SECS;
 
 /// Returns true only when the precheck exited with status 0 without timing out or spawning errors.
 pub fn precheck_passed(result: &BotAutomationPrecheckResult) -> bool {

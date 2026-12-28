@@ -20,7 +20,8 @@ use nmd_chat_ui::format_exact_timestamp;
 use nmd_i18n::tr;
 use nmd_protocol::bot::{
     BotAutomationPrecheck, BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus,
-    BotAutomationSchedule, BotAutomationTargetMode, DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
+    BotAutomationSchedule, BotAutomationTargetMode, BotScriptMode,
+    DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, Disableable, Icon,
@@ -693,6 +694,8 @@ impl BotAutomationsTab {
         let precheck = (!precheck_raw.is_empty()).then_some(BotAutomationPrecheck {
             command: precheck_raw,
             timeout_secs: DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         });
 
         let target_mode = if self.new_auto_use_home_chat {
@@ -709,6 +712,7 @@ impl BotAutomationsTab {
             timezone: None,
             target_mode,
             precheck,
+            pipeline: None,
             enabled: true,
             missed_run_grace_ms: None,
         };
@@ -756,6 +760,7 @@ impl BotAutomationsTab {
             timezone: FieldPatch::Unchanged,
             target_mode: None,
             precheck: FieldPatch::Unchanged,
+            pipeline: FieldPatch::Unchanged,
             enabled: Some(enabled),
             missed_run_grace_ms: None,
         };
@@ -866,6 +871,9 @@ fn run_status_label(status: BotAutomationRunStatus, cx: &App) -> SharedString {
         }
         BotAutomationRunStatus::Running => tr!(cx, "bot.automation_status_running"),
         BotAutomationRunStatus::Succeeded => tr!(cx, "bot.automation_status_succeeded"),
+        BotAutomationRunStatus::PartialSucceeded => {
+            tr!(cx, "bot.automation_status_partial_succeeded")
+        }
         BotAutomationRunStatus::Failed => tr!(cx, "bot.automation_status_failed"),
         BotAutomationRunStatus::Cancelled => tr!(cx, "bot.automation_status_cancelled"),
         BotAutomationRunStatus::SkippedUnavailable => {
@@ -880,7 +888,8 @@ fn run_status_tone(status: BotAutomationRunStatus) -> UiTone {
         BotAutomationRunStatus::Running => UiTone::Accent,
         BotAutomationRunStatus::Succeeded => UiTone::Ok,
         BotAutomationRunStatus::Failed => UiTone::Danger,
-        BotAutomationRunStatus::SkippedPrecheck
+        BotAutomationRunStatus::PartialSucceeded
+        | BotAutomationRunStatus::SkippedPrecheck
         | BotAutomationRunStatus::Cancelled
         | BotAutomationRunStatus::SkippedUnavailable => UiTone::Warn,
     }

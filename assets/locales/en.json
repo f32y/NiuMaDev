@@ -1946,6 +1946,7 @@
     "automation_status_skipped_precheck": "Skipped",
     "automation_status_running": "Running",
     "automation_status_succeeded": "Succeeded",
+    "automation_status_partial_succeeded": "Partial",
     "automation_status_failed": "Failed",
     "automation_status_cancelled": "Cancelled",
     "automation_status_skipped_unavailable": "Paused",

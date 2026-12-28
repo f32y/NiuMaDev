@@ -184,6 +184,7 @@ impl DbWrite<'_> {
             apply_opt(&mut record.target_mode, patch.target_mode);
 
             patch.precheck.apply_to(&mut record.precheck);
+            patch.pipeline.apply_to(&mut record.pipeline);
             apply_opt(&mut record.enabled, patch.enabled);
             apply_opt(&mut record.once, patch.once);
             apply_opt(&mut record.missed_run_grace_ms, patch.missed_run_grace_ms);
@@ -269,6 +270,8 @@ impl DbWrite<'_> {
             patch.finished_at_ms.apply_to(&mut run.finished_at_ms);
             patch.chat_id.apply_to(&mut run.chat_id);
             patch.precheck.apply_to(&mut run.precheck);
+            apply_opt(&mut run.item_runs, patch.item_runs);
+            apply_opt(&mut run.script_errors, patch.script_errors);
             patch.summary_text.apply_to(&mut run.summary_text);
             patch.error_text.apply_to(&mut run.error_text);
 

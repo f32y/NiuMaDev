@@ -50,6 +50,7 @@ const MAX_RENDERS_PER_SESSION: usize = 100;
 pub struct BotMcpContext {
     pub bot_id: BotId,
     pub mode: BotSessionMode,
+    pub is_worker_session: bool,
 }
 
 impl From<&BotSessionMeta> for BotMcpContext {
@@ -57,6 +58,7 @@ impl From<&BotSessionMeta> for BotMcpContext {
         Self {
             bot_id: meta.bot_id.clone(),
             mode: meta.mode,
+            is_worker_session: meta.is_worker_session,
         }
     }
 }

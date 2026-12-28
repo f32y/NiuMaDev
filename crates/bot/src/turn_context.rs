@@ -10,7 +10,7 @@ use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_chat::ChatRuntime;
 use nmd_chat::active_chat::PromptInjector;
 use nmd_chat::agent_client::BoxFuture;
-use nmd_protocol::bot::{BotCatalogSnapshot, BotRecord, BotSessionMode};
+use nmd_protocol::bot::{BotCatalogSnapshot, BotRecord, BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::TurnOutcome;
 use nmd_storage::utils::sha256_hex;
 use parking_lot::Mutex;
@@ -124,12 +124,11 @@ impl BotTurnContext {
             .map(|summary| summary.bot.clone())
     }
 
-    fn resolve_session_mode(&self, chat_id: &ChatId) -> BotSessionMode {
+    fn resolve_session_meta(&self, chat_id: &ChatId) -> Option<BotSessionMeta> {
         self.chat_runtime
             .upgrade()
             .and_then(|rt| rt.get_active_chat(chat_id))
-            .and_then(|active| active.bot_session().map(|meta| meta.mode))
-            .unwrap_or(BotSessionMode::Normal)
+            .and_then(|active| active.bot_session().cloned())
     }
 }
 
@@ -143,6 +142,17 @@ impl PromptInjector for BotTurnContext {
         Box::pin(async move {
             // Slash commands must remain at position 0 so drivers recognize them cleanly.
             if user_text.trim_start().starts_with('/') {
+                return None;
+            }
+
+            let session_meta = self.resolve_session_meta(chat_id);
+
+            // Delegated worker sessions execute directly against a target directory's AGENTS.md
+            // without Bot Home SOUL.md / MEMORY.md preamble injection.
+            if session_meta
+                .as_ref()
+                .is_some_and(|meta| meta.is_worker_session)
+            {
                 return None;
             }
 
@@ -164,7 +174,9 @@ impl PromptInjector for BotTurnContext {
                 topics_hash: sha256_hex(files.memory_topics.join("\n").as_bytes()),
             };
 
-            let mode = self.resolve_session_mode(chat_id);
+            let mode = session_meta
+                .map(|meta| meta.mode)
+                .unwrap_or(BotSessionMode::Normal);
             let mut inner = self.inner.lock();
             let restored_lines = inner
                 .pending_restored_memory

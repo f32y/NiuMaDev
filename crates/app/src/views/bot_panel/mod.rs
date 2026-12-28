@@ -751,6 +751,7 @@ mod tests {
                         timezone: None,
                         target_mode: BotAutomationTargetMode::NewChat,
                         precheck: None,
+                        pipeline: None,
                         enabled: true,
                         once: false,
                         missed_run_grace_ms: 60_000,

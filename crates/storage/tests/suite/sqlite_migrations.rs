@@ -7,7 +7,7 @@ use nmd_base::id::{
 use nmd_protocol::bot::{
     BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRunStatus,
     BotAutomationSchedule, BotAutomationTargetMode, BotAutomationTriggerType, BotItemStatus,
-    BotRecordPatch,
+    BotRecordPatch, BotScriptMode,
 };
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
@@ -1347,6 +1347,8 @@ fn v15_to_v16_migration_roundtrips_all_eight_tables_and_preserves_fks() {
                     Some(BotAutomationPrecheck {
                         command: "git status -s".to_string(),
                         timeout_secs: 45,
+                        cwd: None,
+                        mode: BotScriptMode::ExitCode,
                     })
                 );
                 assert_eq!(auto_1.next_run_at_ms, Some(20_000));

@@ -26,10 +26,11 @@ use nmd_chat::test_support::{
 };
 use nmd_chat::{ChatError, ChatRuntime};
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
-    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
-    BotAutomationTriggerType, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion,
-    BotItemStatus, BotRecord, BotRecordPatch, BotSessionMode, BotSummary,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult,
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
+    BotAutomationTargetMode, BotAutomationTriggerType, BotItemEventType, BotItemLink,
+    BotItemLinkType, BotItemQuestion, BotItemStatus, BotPipelineSummaryConfig, BotPipelineTarget,
+    BotRecord, BotRecordPatch, BotScriptMode, BotSessionMode, BotSummary, BotSummaryMode,
 };
 use nmd_protocol::chat::{ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -66,7 +67,9 @@ use crate::preamble::{
     BotContextUpdateInput, MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START,
     build_bot_context_update, build_bot_preamble, build_fenced_memory_block,
 };
-use crate::precheck::{MAX_PRECHECK_OUTPUT_BYTES, precheck_passed, run_precheck};
+use crate::precheck::{
+    MAX_PRECHECK_OUTPUT_BYTES, MAX_PRECHECK_TIMEOUT_SECS, precheck_passed, run_precheck,
+};
 use crate::schedule::{
     MAX_JITTER_SECS, compute_deterministic_jitter_ms, compute_next_run_at_ms, describe_schedule,
     parse_schedule_timezone, validate_schedule,
@@ -77,7 +80,7 @@ use crate::scheduler::{
 };
 use crate::service::{
     BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
-    CreateBotInput,
+    CreateBotInput, UpdateBotAutomationRequest,
 };
 
 fn sample_bot_record(first_run: bool) -> BotRecord {
@@ -315,6 +318,7 @@ fn sample_automation(
         timezone: Some("UTC".to_string()),
         target_mode: BotAutomationTargetMode::NewChat,
         precheck,
+        pipeline: None,
         enabled: true,
         missed_run_grace_ms,
         next_run_at_ms: Some(next_run_at_ms),
@@ -634,6 +638,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         Some(BotMcpContext {
             bot_id: created.bot.id.clone(),
             mode: BotSessionMode::Normal,
+            is_worker_session: false,
         }),
     );
 
@@ -643,6 +648,7 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
         Some(BotMcpContext {
             bot_id: created.bot.id.clone(),
             mode: BotSessionMode::ReadOnly,
+            is_worker_session: false,
         }),
     );
 
@@ -866,6 +872,7 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         Some(BotMcpContext {
             bot_id: bot_id.clone(),
             mode: BotSessionMode::Normal,
+            is_worker_session: false,
         }),
     );
 
@@ -875,6 +882,7 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
         Some(BotMcpContext {
             bot_id: bot_id.clone(),
             mode: BotSessionMode::ReadOnly,
+            is_worker_session: false,
         }),
     );
 
@@ -1222,6 +1230,8 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         &BotAutomationPrecheck {
             command: "echo precheck-ready".to_string(),
             timeout_secs: 10,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         },
         dir.path(),
     )
@@ -1233,6 +1243,8 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         &BotAutomationPrecheck {
             command: "exit 3".to_string(),
             timeout_secs: 10,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         },
         dir.path(),
     )
@@ -1254,10 +1266,13 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         &BotAutomationPrecheck {
             command: big_cmd.to_string(),
             timeout_secs: 15,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         },
         dir.path(),
     )
     .await;
+
     assert!(precheck_passed(&trunc_res));
     assert!(trunc_res.truncated);
     assert!(trunc_res.stdout.len() <= MAX_PRECHECK_OUTPUT_BYTES);
@@ -1274,6 +1289,8 @@ async fn precheck_runner_handles_pass_fail_tail_truncation_and_timeout_kill() {
         &BotAutomationPrecheck {
             command: sleep_cmd.to_string(),
             timeout_secs: 1,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         },
         dir.path(),
     )
@@ -1410,6 +1427,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         Some(BotAutomationPrecheck {
             command: "git status".to_string(),
             timeout_secs: 30,
+            cwd: None,
+            mode: BotScriptMode::ExitCode,
         }),
         30 * 60 * 1000,
         base_now - 5 * 60 * 1000,
@@ -1453,6 +1472,8 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         finished_at_ms: None,
         chat_id: None,
         precheck: None,
+        item_runs: Vec::new(),
+        script_errors: Vec::new(),
         summary_text: None,
         error_text: None,
         created_at_ms: base_now - 90_000,
@@ -1665,6 +1686,7 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         Some(BotMcpContext {
             bot_id: bot_id.clone(),
             mode: BotSessionMode::Normal,
+            is_worker_session: false,
         }),
     );
 
@@ -1913,6 +1935,8 @@ async fn dormant_bot_chat_answer_wakes_once_without_double_delivery_and_applies_
             title: Some("OverrideBot".to_string()),
             set_as_home_chat: true,
             mode: BotSessionMode::Normal,
+            is_worker_session: false,
+            cwd_override: None,
             automation_id: None,
             automation_run_id: None,
         })
@@ -2067,6 +2091,7 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
             timezone: Some("UTC".to_string()),
             target_mode: BotAutomationTargetMode::NewChat,
             precheck: None,
+            pipeline: None,
             enabled: true,
             missed_run_grace_ms: None,
         })
@@ -2216,6 +2241,8 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
             title: Some("HomeCronBot".to_string()),
             set_as_home_chat: true,
             mode: BotSessionMode::Normal,
+            is_worker_session: false,
+            cwd_override: None,
             automation_id: None,
             automation_run_id: None,
         })
@@ -2250,6 +2277,7 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
             timezone: Some("UTC".to_string()),
             target_mode: BotAutomationTargetMode::HomeChat,
             precheck: None,
+            pipeline: None,
             enabled: true,
             missed_run_grace_ms: None,
         })
@@ -2341,5 +2369,282 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
     );
 
     scheduler.shutdown().await;
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn worker_session_skips_bot_preamble_mcp_tools_and_memory_reconcile() {
+    let stack = TestBotStack::start().await;
+    let created = stack
+        .create_bot("DumpBot", Some("Coordinates dump analysis."), None)
+        .await;
+
+    let home_dir = stack.service.bot_home_dir(&created.bot.slug).expect("home");
+    let worker_dir = TempDir::new().expect("worker dir");
+
+    // Seed an entry into Bot Home MEMORY.md so we can verify worker turns don't reconcile it.
+    stack
+        .service
+        .save_owner_memory(created.bot.id.clone(), "- Keep this entry\n".to_string())
+        .await
+        .expect("seed memory");
+
+    let provider = stack
+        .db
+        .read(|db| db.list_providers())
+        .await
+        .expect("providers")
+        .into_iter()
+        .find(|p| p.id == stack.provider_id)
+        .expect("provider");
+
+    let worker_chat = stack
+        .service
+        .create_bot_chat(CreateBotChatRequest {
+            bot: created.bot.clone(),
+            provider,
+            title: Some("Neon Dump Worker".to_string()),
+            set_as_home_chat: false,
+            mode: BotSessionMode::Normal,
+            is_worker_session: true,
+            cwd_override: Some(worker_dir.path().to_string_lossy().into_owned()),
+            automation_id: None,
+            automation_run_id: None,
+        })
+        .await
+        .expect("create worker chat");
+
+    assert_eq!(
+        worker_chat.cwd,
+        worker_dir.path().to_string_lossy().as_ref()
+    );
+    assert!(
+        worker_chat
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .is_some_and(|meta| meta.is_worker_session)
+    );
+
+    // 1. PromptInjector must return None for worker sessions (no Bot Home SOUL/MEMORY injection).
+    let prefix = stack
+        .service
+        .turn_context()
+        .prepare_prompt_prefix(
+            &worker_chat.chat_id,
+            &created.bot.workspace_id,
+            "Analyze win/1322465",
+        )
+        .await;
+
+    assert!(
+        prefix.is_none(),
+        "worker session must skip Bot Home preamble injection, got: {prefix:?}"
+    );
+
+    // 2. Built-in Bot MCP tools must be hidden and refused for worker grants.
+    let worker_ep = stack.issue_grant(
+        &worker_chat.chat_id,
+        worker_dir.path(),
+        Some(BotMcpContext {
+            bot_id: created.bot.id.clone(),
+            mode: BotSessionMode::Normal,
+            is_worker_session: true,
+        }),
+    );
+
+    let list_resp = post_mcp_loopback_request(
+        &worker_ep.url,
+        &worker_ep.token,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await
+    .expect("tools/list");
+
+    let listed_names: Vec<&str> = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+
+    assert!(
+        !listed_names.iter().any(|name| name.starts_with("bot_")),
+        "worker sessions must not expose bot_* MCP tools: {listed_names:?}"
+    );
+
+    let call_resp = call_mcp_tool(&worker_ep, 2, BOT_ITEM_LIST_TOOL_NAME, json!({})).await;
+    assert!(
+        call_resp.get("error").is_some() || call_resp["result"]["isError"] == json!(true),
+        "worker session call to bot_item_list must be rejected: {call_resp}"
+    );
+
+    // 3. Turn settlement on a worker session must not run MEMORY.md anti-deletion restoration.
+    fs::write(home_dir.join(MEMORY_FILE_NAME), "").expect("clear memory directly");
+
+    stack
+        .chat_runtime
+        .host_events()
+        .emit(HostEvent::TurnSettled {
+            chat_id: worker_chat.chat_id.clone(),
+            workspace_id: created.bot.workspace_id.clone(),
+            outcome: TurnOutcome::Completed,
+            assistant_text: "Done analyzing dump".to_string(),
+            correlation_id: None,
+        });
+
+    sleep(Duration::from_millis(80)).await;
+
+    let disk_after = fs::read_to_string(home_dir.join(MEMORY_FILE_NAME)).expect("read memory");
+    assert_eq!(
+        disk_after, "",
+        "worker session TurnSettled must not trigger Bot Home MEMORY.md reconciliation"
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_automation_validates_and_sanitizes_pipeline_definitions() {
+    let stack = TestBotStack::start().await;
+    let created = stack.create_bot("PipelineBot", None, None).await;
+
+    let valid_pipeline = BotAutomationPipeline {
+        workspace_id: None,
+        cwd: Some("  F:/Temp/DumpAnalysis  ".to_string()),
+        max_concurrent_items: 99,
+        task_timeout_secs: 5,
+        targets: vec![
+            BotPipelineTarget {
+                id: "neon".to_string(),
+                name: "Neon".to_string(),
+                provider_id: ProviderId::from("antigravity"),
+                model_override: Some("  gemini-4-neon  ".to_string()),
+                thought_level_override: Some("xhigh".to_string()),
+                permission_mode: Some("auto".to_string()),
+                prompt_template: "Analyze {{item.rel_dir}}".to_string(),
+                report_path_template: Some("{{item.dir}}/neon.md".to_string()),
+            },
+            BotPipelineTarget {
+                id: "astra".to_string(),
+                name: "Astra".to_string(),
+                provider_id: ProviderId::from("codex"),
+                model_override: Some("gpt-6.3-astra".to_string()),
+                thought_level_override: Some("xhigh".to_string()),
+                permission_mode: Some("full-access".to_string()),
+                prompt_template: "Analyze {{item.rel_dir}}".to_string(),
+                report_path_template: Some("{{item.dir}}/astra.md".to_string()),
+            },
+        ],
+        summary: BotPipelineSummaryConfig {
+            mode: BotSummaryMode::LlmToHomeChat,
+            prompt_template: "  Summarize {{item.rel_dir}}  ".to_string(),
+            alert_on_script_error: true,
+        },
+    };
+
+    // Empty top-level prompt is allowed when pipeline is configured, and numeric bounds clamp.
+    let saved = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: created.bot.id.clone(),
+            name: "Dump Analysis".to_string(),
+            prompt: "   ".to_string(),
+            schedule: BotAutomationSchedule::Cron {
+                expression: "*/5 * * * *".to_string(),
+            },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: Some(BotAutomationPrecheck {
+                command: "python download_dumps.py --json --exit-on-noop".to_string(),
+                timeout_secs: 9_999,
+                cwd: Some("  F:/Temp/DumpAnalysis  ".to_string()),
+                mode: BotScriptMode::JsonFanOut,
+            }),
+            pipeline: Some(valid_pipeline.clone()),
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect("create pipeline automation");
+
+    let pre = saved.precheck.as_ref().expect("precheck");
+    assert_eq!(pre.timeout_secs, MAX_PRECHECK_TIMEOUT_SECS);
+    assert_eq!(pre.cwd.as_deref(), Some("F:/Temp/DumpAnalysis"));
+    assert_eq!(pre.mode, BotScriptMode::JsonFanOut);
+
+    let pipe = saved.pipeline.as_ref().expect("pipeline");
+    assert_eq!(pipe.cwd.as_deref(), Some("F:/Temp/DumpAnalysis"));
+    assert_eq!(pipe.max_concurrent_items, 8);
+    assert_eq!(pipe.task_timeout_secs, 30);
+    assert_eq!(
+        pipe.targets[0].model_override.as_deref(),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(pipe.summary.prompt_template, "Summarize {{item.rel_dir}}");
+
+    // Clearing pipeline while prompt is still empty must fail.
+    let clear_err = stack
+        .service
+        .update_automation(UpdateBotAutomationRequest {
+            automation_id: saved.id.clone(),
+            name: None,
+            prompt: None,
+            schedule: None,
+            timezone: FieldPatch::Unchanged,
+            target_mode: None,
+            precheck: FieldPatch::Unchanged,
+            pipeline: FieldPatch::Clear,
+            enabled: None,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect_err("clearing pipeline with empty prompt must fail");
+    assert!(matches!(clear_err, BotError::InvalidInput(_)));
+
+    // Duplicate target IDs (case-insensitive) must be rejected.
+    let mut dup_pipeline = valid_pipeline.clone();
+    dup_pipeline.targets[1].id = "NEON".to_string();
+
+    let dup_err = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: created.bot.id.clone(),
+            name: "Bad Dup".to_string(),
+            prompt: String::new(),
+            schedule: BotAutomationSchedule::Hourly { minute: 0 },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            pipeline: Some(dup_pipeline),
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect_err("duplicate target id must fail");
+    assert!(matches!(dup_err, BotError::InvalidInput(_)));
+
+    // Invalid target ID characters (path separator) must be rejected.
+    let mut bad_id_pipeline = valid_pipeline;
+    bad_id_pipeline.targets[0].id = "../escape".to_string();
+
+    let bad_id_err = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: created.bot.id.clone(),
+            name: "Bad Id".to_string(),
+            prompt: String::new(),
+            schedule: BotAutomationSchedule::Hourly { minute: 0 },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            pipeline: Some(bad_id_pipeline),
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect_err("invalid target id must fail");
+    assert!(matches!(bad_id_err, BotError::InvalidInput(_)));
+
     stack.shutdown().await;
 }

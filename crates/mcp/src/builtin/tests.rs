@@ -277,6 +277,7 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
             bot_context: Some(BotMcpContext {
                 bot_id: BotId::from("bot-1"),
                 mode: BotSessionMode::Normal,
+                is_worker_session: false,
             }),
         })
         .expect("normal bot grant");
@@ -289,6 +290,7 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
             bot_context: Some(BotMcpContext {
                 bot_id: BotId::from("bot-1"),
                 mode: BotSessionMode::ReadOnly,
+                is_worker_session: false,
             }),
         })
         .expect("readonly bot grant");
@@ -301,6 +303,7 @@ async fn builtin_tool_provider_respects_bot_session_modes_and_dispatches_calls()
             bot_context: Some(BotMcpContext {
                 bot_id: BotId::from("bot-1"),
                 mode: BotSessionMode::ReplyOnly,
+                is_worker_session: false,
             }),
         })
         .expect("reply-only bot grant");

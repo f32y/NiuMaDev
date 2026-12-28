@@ -1946,6 +1946,7 @@
     "automation_status_skipped_precheck": "已跳过",
     "automation_status_running": "运行中",
     "automation_status_succeeded": "成功",
+    "automation_status_partial_succeeded": "部分成功",
     "automation_status_failed": "失败",
     "automation_status_cancelled": "已取消",
     "automation_status_skipped_unavailable": "已暂停",

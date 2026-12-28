@@ -280,6 +280,7 @@ impl ChatSummary {
                     bot_id,
                     mode: BotSessionMode::Normal,
                     is_home_chat: false,
+                    is_worker_session: false,
                     automation_id: None,
                     automation_run_id: None,
                 }),

@@ -9,9 +9,9 @@ use nmd_base::id::{BotAutomationId, ChatId};
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::mcp::{BotMcpContext, BuiltinMcpGrant, BuiltinToolProvider};
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPrecheck, BotAutomationSchedule, BotAutomationTargetMode,
-    BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
-    DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationSchedule,
+    BotAutomationTargetMode, BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
+    BotScriptMode, DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use schemars::{JsonSchema, schema_for};
@@ -184,9 +184,9 @@ struct AutomationCreateArgs {
     /// Short automation label.
     #[schemars(length(min = 1))]
     name: String,
-    /// Instructions executed when the schedule triggers.
-    #[schemars(length(min = 1))]
-    prompt: String,
+    /// Instructions executed when the schedule triggers (optional when `pipeline` is configured).
+    #[serde(default)]
+    prompt: Option<String>,
     /// Schedule object tagged by `type`: `hourly`, `daily`, `weekdays`, `weekly`, `cron`, or `once`.
     schedule: BotAutomationSchedule,
     /// Optional timezone (`local`, `UTC`, or `±HH:MM`). Defaults to host local timezone.
@@ -195,9 +195,12 @@ struct AutomationCreateArgs {
     /// Where runs execute: `new_chat`, `home_chat`, or `{ type: "specificChat", chatId: "..." }`.
     #[serde(default)]
     target_mode: Option<Value>,
-    /// Optional shell command checked before scheduled runs ({ command, timeout_secs? }). Exit 0 runs the prompt; non-zero skips.
+    /// Optional shell command checked before scheduled runs ({ command, timeout_secs?, cwd?, mode? }).
     #[serde(default)]
     precheck: Option<Value>,
+    /// Optional declarative Fan-out / Fan-in multi-harness pipeline configuration.
+    #[serde(default)]
+    pipeline: Option<BotAutomationPipeline>,
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
@@ -225,9 +228,12 @@ struct AutomationUpdateArgs {
     timezone: Option<Option<String>>,
     #[serde(default)]
     target_mode: Option<Value>,
-    /// Optional shell command checked before scheduled runs ({ command, timeout_secs? }) or null to clear.
+    /// Optional shell command checked before scheduled runs ({ command, timeout_secs?, cwd?, mode? }) or null to clear.
     #[serde(default, deserialize_with = "deserialize_present")]
     precheck: Option<Value>,
+    /// Optional Fan-out / Fan-in pipeline configuration or null to clear.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pipeline: Option<Option<BotAutomationPipeline>>,
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
@@ -369,9 +375,33 @@ fn parse_precheck_value(raw: &Value) -> ToolResult<Option<BotAutomationPrecheck>
         .map(|secs| secs.min(u64::from(u32::MAX)) as u32)
         .unwrap_or(DEFAULT_BOT_PRECHECK_TIMEOUT_SECS);
 
+    let cwd = obj
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let mode = match obj.get("mode") {
+        None | Some(Value::Null) => BotScriptMode::ExitCode,
+        Some(Value::String(raw)) => match raw.trim() {
+            "exit_code" | "exitCode" => BotScriptMode::ExitCode,
+            "json_fan_out" | "jsonFanOut" => BotScriptMode::JsonFanOut,
+            other => {
+                return Err(format!(
+                    "Invalid `precheck.mode` `{other}`; expected `exit_code` or `json_fan_out`."
+                )
+                .into());
+            }
+        },
+        Some(_) => return Err("`precheck.mode` must be a string.".into()),
+    };
+
     Ok(Some(BotAutomationPrecheck {
         command: command.to_string(),
         timeout_secs,
+        cwd,
+        mode,
     }))
 }
 
@@ -542,7 +572,15 @@ impl BotMcpToolProvider {
         ctx: &BotMcpContext,
     ) -> ToolResult {
         let name = require_non_empty(&parsed.name, "`name` must be a non-empty string.")?;
-        let prompt = require_non_empty(&parsed.prompt, "`prompt` must be a non-empty string.")?;
+
+        let prompt = match parsed.prompt {
+            Some(raw) => raw.trim().to_string(),
+            None => String::new(),
+        };
+
+        if prompt.is_empty() && parsed.pipeline.is_none() {
+            return Err("`prompt` must be a non-empty string when `pipeline` is omitted.".into());
+        }
 
         let target_mode = parsed
             .target_mode
@@ -568,6 +606,7 @@ impl BotMcpToolProvider {
                 timezone: parsed.timezone,
                 target_mode,
                 precheck,
+                pipeline: parsed.pipeline,
                 enabled: parsed.enabled.unwrap_or(true),
                 missed_run_grace_ms: parsed.missed_run_grace_ms,
             })
@@ -650,6 +689,10 @@ impl BotMcpToolProvider {
             Some(raw) => FieldPatch::from_option(parse_precheck_value(&raw)?),
         };
 
+        let pipeline = parsed
+            .pipeline
+            .map_or(FieldPatch::Unchanged, FieldPatch::from_option);
+
         let automation = self
             .service
             .update_automation(UpdateBotAutomationRequest {
@@ -660,6 +703,7 @@ impl BotMcpToolProvider {
                 timezone,
                 target_mode,
                 precheck,
+                pipeline,
                 enabled: parsed.enabled,
                 missed_run_grace_ms: parsed.missed_run_grace_ms,
             })
@@ -680,7 +724,7 @@ impl BuiltinToolProvider for BotMcpToolProvider {
             return Vec::new();
         };
 
-        if !ctx.mode.allows_any_tools() {
+        if ctx.is_worker_session || !ctx.mode.allows_any_tools() {
             return Vec::new();
         }
 
@@ -760,7 +804,7 @@ impl BuiltinToolProvider for BotMcpToolProvider {
         Box::pin(async move {
             let ctx = grant.bot_context.as_ref()?;
 
-            if !ctx.mode.allows_any_tools() {
+            if ctx.is_worker_session || !ctx.mode.allows_any_tools() {
                 return None;
             }
 

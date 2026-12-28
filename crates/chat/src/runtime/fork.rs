@@ -27,6 +27,7 @@ fn forked_bot_session_meta(source: Option<&BotSessionMeta>) -> Option<BotSession
         bot_id: meta.bot_id.clone(),
         mode: meta.mode,
         is_home_chat: false,
+        is_worker_session: meta.is_worker_session,
         automation_id: None,
         automation_run_id: None,
     })

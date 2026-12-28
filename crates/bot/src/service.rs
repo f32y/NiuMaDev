@@ -1,7 +1,7 @@
 //! Single-owner Tokio actor (`BotRuntimeService`) managing Bot lifecycle, Home directory sync,
 //! `MEMORY.md` turn-end reconciliation, and lock-free `tokio::sync::watch` snapshots.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,11 +18,13 @@ use nmd_chat::harness::HarnessRegistry;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::{ResumeChatRequest, new_local_chat_record};
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationRecord,
-    BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode, BotAutomationsSnapshot,
-    BotCatalogSnapshot, BotItemCreateInput, BotItemRecord, BotItemStatus, BotItemUpdateInput,
-    BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch, BotSessionMeta,
-    BotSessionMode, BotSummary, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
+    BotActorType, BotAutomationPatch, BotAutomationPipeline, BotAutomationPrecheck,
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode,
+    BotAutomationsSnapshot, BotCatalogSnapshot, BotItemCreateInput, BotItemRecord, BotItemStatus,
+    BotItemUpdateInput, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch,
+    BotSessionMeta, BotSessionMode, BotSummary, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
+    MAX_BOT_PIPELINE_CONCURRENT_ITEMS, MAX_BOT_PIPELINE_TARGETS,
+    MAX_BOT_PIPELINE_TASK_TIMEOUT_SECS, MIN_BOT_PIPELINE_TASK_TIMEOUT_SECS,
 };
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
@@ -81,6 +83,8 @@ pub struct CreateBotChatRequest {
     pub title: Option<String>,
     pub set_as_home_chat: bool,
     pub mode: BotSessionMode,
+    pub is_worker_session: bool,
+    pub cwd_override: Option<String>,
     pub automation_id: Option<BotAutomationId>,
     pub automation_run_id: Option<BotAutomationRunId>,
 }
@@ -102,6 +106,7 @@ pub struct CreateBotAutomationRequest {
     pub timezone: Option<String>,
     pub target_mode: BotAutomationTargetMode,
     pub precheck: Option<BotAutomationPrecheck>,
+    pub pipeline: Option<BotAutomationPipeline>,
     pub enabled: bool,
     pub missed_run_grace_ms: Option<u64>,
 }
@@ -116,6 +121,7 @@ pub struct UpdateBotAutomationRequest {
     pub timezone: FieldPatch<String>,
     pub target_mode: Option<BotAutomationTargetMode>,
     pub precheck: FieldPatch<BotAutomationPrecheck>,
+    pub pipeline: FieldPatch<BotAutomationPipeline>,
     pub enabled: Option<bool>,
     pub missed_run_grace_ms: Option<u64>,
 }
@@ -310,12 +316,17 @@ impl BotRuntimeService {
     /// `BotSessionMeta` and Bot model, thought-level, and permission-mode overrides applied,
     /// registering a dormant `ActiveChat` and updating `bot.home_chat_id` when requested.
     pub async fn create_bot_chat(&self, request: CreateBotChatRequest) -> BotResult<ChatRecord> {
-        let home_dir = resolve_bot_home_dir(&self.bots_root, &request.bot.slug)?;
+        let cwd = match trim_non_empty(request.cwd_override) {
+            Some(override_cwd) => override_cwd,
+            None => resolve_bot_home_dir(&self.bots_root, &request.bot.slug)?
+                .to_string_lossy()
+                .into_owned(),
+        };
 
         let mut record = new_local_chat_record(
             &request.bot.workspace_id,
             &request.provider,
-            home_dir.to_string_lossy().into_owned(),
+            cwd,
             request.title.as_deref(),
         );
         record.last_model_id = request.bot.model_override.clone();
@@ -326,6 +337,7 @@ impl BotRuntimeService {
             bot_id: request.bot.id.clone(),
             mode: request.mode,
             is_home_chat: request.set_as_home_chat,
+            is_worker_session: request.is_worker_session,
             automation_id: request.automation_id,
             automation_run_id: request.automation_run_id,
         });
@@ -1169,7 +1181,14 @@ impl BotActor {
     ) -> BotResult<BotAutomationRecord> {
         let _ = require_bot(&self.db, &request.bot_id).await?;
         let name = require_non_empty(&request.name, "Automation name cannot be empty")?;
-        let prompt = require_non_empty(&request.prompt, "Automation prompt cannot be empty")?;
+        let pipeline = sanitize_pipeline(request.pipeline)?;
+
+        let prompt = if pipeline.is_some() {
+            request.prompt.trim().to_string()
+        } else {
+            require_non_empty(&request.prompt, "Automation prompt cannot be empty")?
+        };
+
         let timezone = trim_non_empty(request.timezone);
         validate_schedule(&request.schedule, timezone.as_deref())?;
         let precheck = sanitize_precheck(request.precheck)?;
@@ -1192,6 +1211,7 @@ impl BotActor {
             timezone,
             target_mode: request.target_mode,
             precheck,
+            pipeline,
             enabled: request.enabled,
             once,
             missed_run_grace_ms: request
@@ -1224,11 +1244,31 @@ impl BotActor {
             .map(|raw| require_non_empty(raw, "Automation name cannot be empty"))
             .transpose()?;
 
-        let next_prompt = request
-            .prompt
-            .as_deref()
-            .map(|raw| require_non_empty(raw, "Automation prompt cannot be empty"))
-            .transpose()?;
+        let pipeline_patch = match request.pipeline {
+            FieldPatch::Unchanged => FieldPatch::Unchanged,
+            FieldPatch::Clear => FieldPatch::Clear,
+            FieldPatch::Set(pipe) => FieldPatch::from_option(sanitize_pipeline(Some(pipe))?),
+        };
+
+        let has_effective_pipeline = match &pipeline_patch {
+            FieldPatch::Unchanged => existing.pipeline.is_some(),
+            FieldPatch::Clear => false,
+            FieldPatch::Set(_) => true,
+        };
+
+        let next_prompt = match request.prompt.as_deref() {
+            Some(raw) if has_effective_pipeline => Some(raw.trim().to_string()),
+            Some(raw) => Some(require_non_empty(raw, "Automation prompt cannot be empty")?),
+            None => {
+                if !has_effective_pipeline && existing.prompt.trim().is_empty() {
+                    return Err(BotError::InvalidInput(
+                        "Automation prompt cannot be empty when pipeline is cleared".to_string(),
+                    ));
+                }
+
+                None
+            }
+        };
 
         let tz_patch = match request.timezone {
             FieldPatch::Unchanged => FieldPatch::Unchanged,
@@ -1279,6 +1319,7 @@ impl BotActor {
             timezone: tz_patch,
             target_mode: request.target_mode,
             precheck: precheck_patch,
+            pipeline: pipeline_patch,
             enabled: request.enabled,
             once: once_patch,
             missed_run_grace_ms: request.missed_run_grace_ms,
@@ -1315,12 +1356,34 @@ impl BotActor {
         Ok(deleted)
     }
 
+    async fn is_worker_session(&self, chat_id: &ChatId) -> bool {
+        if let Some(active) = self.chat_runtime.get_active_chat(chat_id) {
+            return active
+                .bot_session()
+                .is_some_and(|meta| meta.is_worker_session);
+        }
+
+        let lookup = chat_id.clone();
+
+        self.db
+            .read(move |db| db.get_chat(&lookup))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|record| record.backend_meta.bot_session)
+            .is_some_and(|meta| meta.is_worker_session)
+    }
+
     async fn handle_turn_settled(
         &mut self,
         chat_id: ChatId,
         workspace_id: WorkspaceId,
         outcome: TurnOutcome,
     ) {
+        if self.is_worker_session(&chat_id).await {
+            return;
+        }
+
         let Ok(Some(bot)) = self
             .db
             .read(move |db| db.get_bot_by_workspace_id(&workspace_id))
@@ -1779,8 +1842,86 @@ fn sanitize_precheck(
     precheck.timeout_secs = precheck
         .timeout_secs
         .clamp(MIN_PRECHECK_TIMEOUT_SECS, MAX_PRECHECK_TIMEOUT_SECS);
+    precheck.cwd = trim_non_empty(precheck.cwd);
 
     Ok(Some(precheck))
+}
+
+fn is_valid_pipeline_target_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn sanitize_pipeline(
+    raw: Option<BotAutomationPipeline>,
+) -> BotResult<Option<BotAutomationPipeline>> {
+    let Some(mut pipeline) = raw else {
+        return Ok(None);
+    };
+
+    if pipeline.targets.is_empty() {
+        return Err(BotError::InvalidInput(
+            "Pipeline must define at least one harness target".to_string(),
+        ));
+    }
+
+    if pipeline.targets.len() > MAX_BOT_PIPELINE_TARGETS {
+        return Err(BotError::InvalidInput(format!(
+            "Pipeline supports at most {MAX_BOT_PIPELINE_TARGETS} harness targets"
+        )));
+    }
+
+    pipeline.cwd = trim_non_empty(pipeline.cwd);
+    pipeline.max_concurrent_items = pipeline
+        .max_concurrent_items
+        .clamp(1, MAX_BOT_PIPELINE_CONCURRENT_ITEMS);
+    pipeline.task_timeout_secs = pipeline.task_timeout_secs.clamp(
+        MIN_BOT_PIPELINE_TASK_TIMEOUT_SECS,
+        MAX_BOT_PIPELINE_TASK_TIMEOUT_SECS,
+    );
+    pipeline.summary.prompt_template = pipeline.summary.prompt_template.trim().to_string();
+
+    let mut seen_ids = HashSet::new();
+
+    for target in &mut pipeline.targets {
+        target.id = target.id.trim().to_string();
+
+        if !is_valid_pipeline_target_id(&target.id) {
+            return Err(BotError::InvalidInput(format!(
+                "Invalid pipeline target id `{}`; use 1..=48 ASCII letters, digits, `-`, or `_`",
+                target.id
+            )));
+        }
+
+        if !seen_ids.insert(target.id.to_ascii_lowercase()) {
+            return Err(BotError::InvalidInput(format!(
+                "Duplicate pipeline target id `{}`",
+                target.id
+            )));
+        }
+
+        target.name = require_non_empty(&target.name, "Pipeline target name cannot be empty")?;
+        target.prompt_template = require_non_empty(
+            &target.prompt_template,
+            "Pipeline target prompt template cannot be empty",
+        )?;
+
+        if target.provider_id.as_str().trim().is_empty() {
+            return Err(BotError::InvalidInput(
+                "Pipeline target provider_id cannot be empty".to_string(),
+            ));
+        }
+
+        target.model_override = trim_non_empty(target.model_override.take());
+        target.thought_level_override = trim_non_empty(target.thought_level_override.take());
+        target.permission_mode = trim_non_empty(target.permission_mode.take());
+        target.report_path_template = trim_non_empty(target.report_path_template.take());
+    }
+
+    Ok(Some(pipeline))
 }
 
 fn map_storage_error(err: StorageError) -> BotError {

@@ -3,11 +3,13 @@ use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPatch, BotAutomationPrecheck, BotAutomationPrecheckResult,
-    BotAutomationRecord, BotAutomationRunPatch, BotAutomationRunRecord, BotAutomationRunStatus,
-    BotAutomationSchedule, BotAutomationTargetMode, BotAutomationTriggerType, BotItemCreateInput,
-    BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion, BotItemStatus,
-    BotItemUpdateInput, BotRecord, BotRecordPatch, BotSessionMeta, BotSessionMode,
+    BotActorType, BotAutomationPatch, BotAutomationPipeline, BotAutomationPrecheck,
+    BotAutomationPrecheckResult, BotAutomationRecord, BotAutomationRunPatch,
+    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
+    BotAutomationTriggerType, BotItemCreateInput, BotItemEventType, BotItemLink, BotItemLinkType,
+    BotItemQuestion, BotItemStatus, BotItemUpdateInput, BotPipelineItemRun, BotPipelineItemStatus,
+    BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskRun, BotPipelineTaskStatus,
+    BotRecord, BotRecordPatch, BotScriptMode, BotSessionMeta, BotSessionMode, BotSummaryMode,
     DEFAULT_BOT_MISSED_RUN_GRACE_MS,
 };
 use nmd_protocol::chat::ChatBackendMeta;
@@ -79,6 +81,7 @@ fn make_bot_chat(
                 bot_id: BotId::from(id),
                 mode: BotSessionMode::Normal,
                 is_home_chat: true,
+                is_worker_session: false,
                 automation_id: None,
                 automation_run_id: None,
             }),
@@ -405,7 +408,10 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
             precheck: Some(BotAutomationPrecheck {
                 command: "echo ok".to_string(),
                 timeout_secs: 30,
+                cwd: None,
+                mode: BotScriptMode::ExitCode,
             }),
+            pipeline: None,
             enabled: true,
             once: false,
             missed_run_grace_ms: DEFAULT_BOT_MISSED_RUN_GRACE_MS,
@@ -454,6 +460,8 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                 finished_at_ms: (!running).then_some(idx * 1_000 + 50),
                 chat_id: None,
                 precheck: None,
+                item_runs: Vec::new(),
+                script_errors: Vec::new(),
                 summary_text: None,
                 error_text: None,
                 created_at_ms: idx * 1_000,
@@ -498,6 +506,27 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         let updated_auto = tx.update_bot_automation(
             &due_auto.id,
             BotAutomationPatch {
+                pipeline: FieldPatch::Set(BotAutomationPipeline {
+                    workspace_id: None,
+                    cwd: Some("F:/Temp/DumpAnalysis".to_string()),
+                    max_concurrent_items: 1,
+                    task_timeout_secs: 1800,
+                    targets: vec![BotPipelineTarget {
+                        id: "neon".to_string(),
+                        name: "Neon".to_string(),
+                        provider_id: ProviderId::from("antigravity"),
+                        model_override: Some("gemini-4-neon".to_string()),
+                        thought_level_override: Some("xhigh".to_string()),
+                        permission_mode: Some("auto".to_string()),
+                        prompt_template: "Analyze {{item.rel_dir}}".to_string(),
+                        report_path_template: Some("{{item.dir}}/neon.md".to_string()),
+                    }],
+                    summary: BotPipelineSummaryConfig {
+                        mode: BotSummaryMode::LlmToHomeChat,
+                        prompt_template: "Summarize".to_string(),
+                        alert_on_script_error: true,
+                    },
+                }),
                 next_run_at_ms: FieldPatch::Set(9_000),
                 last_run_at_ms: FieldPatch::Set(5_100),
                 ..BotAutomationPatch::default()
@@ -505,6 +534,50 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
             5_100,
         )?;
         assert_eq!(updated_auto.next_run_at_ms, Some(9_000));
+        assert_eq!(
+            updated_auto
+                .pipeline
+                .as_ref()
+                .map(|p| p.targets[0].id.as_str()),
+            Some("neon")
+        );
+
+        let patched_run = tx.update_bot_automation_run(
+            &BotAutomationRunId::from("run-5"),
+            BotAutomationRunPatch {
+                status: Some(BotAutomationRunStatus::PartialSucceeded),
+                item_runs: Some(vec![BotPipelineItemRun {
+                    item_key: "win/1322465".to_string(),
+                    label: Some("D3D12 crash".to_string()),
+                    status: BotPipelineItemStatus::PartialSucceeded,
+                    tasks: vec![BotPipelineTaskRun {
+                        target_id: "neon".to_string(),
+                        target_name: "Neon".to_string(),
+                        provider_id: ProviderId::from("antigravity"),
+                        model_override: Some("gemini-4-neon".to_string()),
+                        thought_level_override: Some("xhigh".to_string()),
+                        chat_id: None,
+                        report_path: Some("F:/Temp/DumpAnalysis/win/1322465/neon.md".to_string()),
+                        status: BotPipelineTaskStatus::Succeeded,
+                        summary_text: Some("Root cause found".to_string()),
+                        error_text: None,
+                        started_at_ms: Some(5_010),
+                        finished_at_ms: Some(5_090),
+                    }],
+                    summary_chat_id: None,
+                    summary_text: Some("Neon found root cause".to_string()),
+                    error_text: None,
+                    started_at_ms: Some(5_005),
+                    finished_at_ms: Some(5_100),
+                }]),
+                script_errors: Some(vec!["#9999 download failed".to_string()]),
+                ..BotAutomationRunPatch::default()
+            },
+        )?;
+
+        assert_eq!(patched_run.status, BotAutomationRunStatus::PartialSucceeded);
+        assert_eq!(patched_run.item_runs.len(), 1);
+        assert_eq!(patched_run.script_errors, vec!["#9999 download failed"]);
 
         // Append 4 memory history rows with retention_limit = 2.
         for idx in 1..=4u64 {

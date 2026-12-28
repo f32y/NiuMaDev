@@ -145,6 +145,8 @@ impl ChatRuntimeAutomationDispatcher {
                         title: Some(automation.name.clone()),
                         set_as_home_chat: false,
                         mode: BotSessionMode::Normal,
+                        is_worker_session: false,
+                        cwd_override: None,
                         automation_id: Some(automation.id.clone()),
                         automation_run_id: Some(run.id.clone()),
                     })
@@ -165,6 +167,8 @@ impl ChatRuntimeAutomationDispatcher {
                             title: Some(bot.name.clone()),
                             set_as_home_chat: true,
                             mode: BotSessionMode::Normal,
+                            is_worker_session: false,
+                            cwd_override: None,
                             automation_id: Some(automation.id.clone()),
                             automation_run_id: Some(run.id.clone()),
                         })
@@ -840,6 +844,8 @@ fn new_run_record(
         finished_at_ms: None,
         chat_id: None,
         precheck: None,
+        item_runs: Vec::new(),
+        script_errors: Vec::new(),
         summary_text: None,
         error_text: None,
         created_at_ms: now,

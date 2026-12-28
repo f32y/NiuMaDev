@@ -1652,6 +1652,7 @@ impl ChatRuntime {
             workspace_bot_id.map(|bot_id| BotMcpContext {
                 bot_id,
                 mode: BotSessionMode::Normal,
+                is_worker_session: false,
             })
         });
 
@@ -2295,6 +2296,7 @@ mod tests {
                 Some(BotMcpContext {
                     bot_id,
                     mode: BotSessionMode::Normal,
+                    is_worker_session: false,
                 }),
                 Vec::new(),
             )

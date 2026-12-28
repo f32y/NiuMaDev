@@ -115,6 +115,8 @@ impl AppRuntime {
                     title,
                     set_as_home_chat,
                     mode: BotSessionMode::Normal,
+                    is_worker_session: false,
+                    cwd_override: None,
                     automation_id: None,
                     automation_run_id: None,
                 })
