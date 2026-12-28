@@ -246,6 +246,7 @@ impl RenderOnce for MasterDetailLayout {
 #[derive(IntoElement)]
 pub struct RailItem {
     id: ElementId,
+    group: Option<SharedString>,
     debug_selector: Option<DebugSelectorFn>,
     label: SharedString,
     selected: bool,
@@ -263,6 +264,7 @@ impl RailItem {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            group: None,
             debug_selector: None,
             label: label.into(),
             selected: false,
@@ -275,6 +277,11 @@ impl RailItem {
             trailing: None,
             on_click: None,
         }
+    }
+
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
     }
 
     pub fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
@@ -429,6 +436,9 @@ impl RenderOnce for RailItem {
             .hover(move |style| style.bg(hover_bg))
             .child(main);
 
+        if let Some(group) = self.group {
+            row = row.group(group);
+        }
         if let Some(selector) = self.debug_selector {
             row = row.debug_selector(selector);
         }

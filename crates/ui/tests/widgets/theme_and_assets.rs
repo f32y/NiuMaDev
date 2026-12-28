@@ -9,7 +9,7 @@ use nmd_ui::{
 #[test]
 fn all_embedded_svg_assets_load_and_contain_svg_markup() {
     let assets = UiAssets;
-    assert_eq!(IconName::ALL.len(), 90);
+    assert_eq!(IconName::ALL.len(), 88);
 
     for icon in IconName::ALL {
         let loaded = assets

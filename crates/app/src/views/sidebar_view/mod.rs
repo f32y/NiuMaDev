@@ -49,6 +49,7 @@ use crate::app_state::{
 };
 use crate::utils::schedule_relative_time_refresh;
 use crate::views::app_actions::InlineRenameController;
+use crate::views::workspace_icon::WorkspaceIcon;
 use crate::views::{ShellOverlayState, WorkspaceView};
 use crate::window::TITLEBAR_HEIGHT;
 
@@ -62,7 +63,10 @@ pub(super) struct DraggedWorkspace {
 
 #[derive(Clone, Debug)]
 pub(super) enum DraggedPillIcon {
-    Folder,
+    Folder {
+        temporary: bool,
+        pinned: bool,
+    },
     Chat {
         provider_logo: Option<ProviderLogo>,
         provider_accent: Option<String>,
@@ -92,10 +96,13 @@ impl Render for DraggedSidebarPillPreview {
         let theme = cx.theme();
 
         let leading_icon = match &self.icon {
-            DraggedPillIcon::Folder => Icon::new(IconName::Folder)
-                .size(px(14.0))
-                .color(theme.fg_muted)
-                .into_any_element(),
+            DraggedPillIcon::Folder { temporary, pinned } => {
+                WorkspaceIcon::new(*temporary, *pinned)
+                    .size(px(14.0))
+                    .color(theme.fg_muted)
+                    .cutout_bg(theme.bg_popover)
+                    .into_any_element()
+            }
             DraggedPillIcon::Chat {
                 provider_logo,
                 provider_accent,

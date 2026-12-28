@@ -4,14 +4,13 @@
 use gpui::{
     AnyElement, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, point, px, svg,
+    StatefulInteractiveElement, Styled, div, point, px,
 };
 use nmd_app_core::ToastMessage;
 use nmd_i18n::tr;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, CollapsibleReveal, IconName, MenuTrigger, StyledExt, UiTone, tooltip_text,
-    v_flex, v_stack,
+    ActiveTheme, CollapsibleReveal, IconName, MenuTrigger, StyledExt, tooltip_text, v_flex, v_stack,
 };
 
 use crate::app_state::ResolvedTabSlot;
@@ -24,6 +23,7 @@ use crate::views::sidebar_view::{
     SidebarInlineEdit, SidebarMenuAnchor, SidebarView, WORKSPACE_TAB_BODY_INDENT,
     workspace_disclosure_key,
 };
+use crate::views::workspace_icon::WorkspaceIcon;
 
 impl SidebarView {
     pub(super) fn render_inline_rename_row(
@@ -31,7 +31,7 @@ impl SidebarView {
         id: SharedString,
         dbg: String,
         pl_px: f32,
-        leading_icon: Option<(IconName, Hsla)>,
+        leading: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -57,20 +57,12 @@ impl SidebarView {
                 }
             }));
 
-        if let Some((icon, color)) = leading_icon {
-            row = row
-                .child(
-                    svg()
-                        .path(icon.path())
-                        .size(px(16.0))
-                        .flex_shrink_0()
-                        .text_color(color),
-                )
-                .child(
-                    div()
-                        .flex_min_w_0()
-                        .child(self.inline_rename.input().clone()),
-                );
+        if let Some(leading) = leading {
+            row = row.child(leading).child(
+                div()
+                    .flex_min_w_0()
+                    .child(self.inline_rename.input().clone()),
+            );
         } else {
             row = row.child(self.inline_rename.input().clone());
         }
@@ -113,20 +105,21 @@ impl SidebarView {
         let hover_fg = theme.fg_secondary;
 
         let is_temporary = workspace.temporary;
-
-        let folder_icon = match (is_temporary, collapsed) {
-            (true, true) => IconName::FolderClock,
-            (true, false) => IconName::FolderOpenClock,
-            (false, true) => IconName::Folder,
-            (false, false) => IconName::FolderOpen,
-        };
+        let ws_pinned = workspace.pinned;
 
         let ws_header = if is_editing_ws {
             self.render_inline_rename_row(
                 SharedString::from(format!("ws-header-edit-{}", workspace.id.as_str())),
                 format!("ws-header-edit:{}", workspace.id.as_str()),
                 7.0,
-                Some((folder_icon, hover_fg)),
+                Some(
+                    WorkspaceIcon::from_workspace(workspace)
+                        .open(!collapsed)
+                        .size(px(16.0))
+                        .color(hover_fg)
+                        .cutout_bg(theme.sidebar_selected)
+                        .into_any_element(),
+                ),
                 cx,
             )
         } else {
@@ -194,8 +187,6 @@ impl SidebarView {
                 });
             });
 
-            let ws_pinned = workspace.pinned;
-
             let drag_payload = DraggedWorkspace {
                 workspace_id: workspace.id.clone(),
                 name: workspace.name.clone(),
@@ -209,7 +200,29 @@ impl SidebarView {
 
             let temp_tooltip = tr!(cx, "workspace.temporary_tooltip");
 
-            let mut ws_label_row = div()
+            let mut ws_icon = WorkspaceIcon::from_workspace(workspace)
+                .open(!collapsed)
+                .size(px(16.0))
+                .color(if is_ws_menu_open { hover_fg } else { base_fg })
+                .group_hover_color(ws_group.clone(), hover_fg)
+                .cutout_bg(if is_ws_menu_open {
+                    hover_surface
+                } else {
+                    theme.bg_frame
+                })
+                .cutout_group_hover_bg(ws_group.clone(), hover_surface);
+
+            if is_temporary {
+                let ws_id = workspace.id.clone();
+                ws_icon = ws_icon
+                    .badge_debug_selector(move || format!("ws-temp-badge:{}", ws_id.as_str()));
+            } else if ws_pinned {
+                let ws_id = workspace.id.clone();
+                ws_icon = ws_icon
+                    .badge_debug_selector(move || format!("ws-pin-badge:{}", ws_id.as_str()));
+            }
+
+            let ws_label_row = div()
                 .debug_selector({
                     let ws_id = workspace.id.clone();
                     move || format!("ws-toggle:{}", ws_id.as_str())
@@ -221,14 +234,7 @@ impl SidebarView {
                 .h_full()
                 .pl(px(8.0))
                 .pr(px(8.0))
-                .child(
-                    svg()
-                        .path(folder_icon.path())
-                        .size(px(16.0))
-                        .flex_shrink_0()
-                        .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                        .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg)),
-                )
+                .child(ws_icon)
                 .child(
                     div()
                         .debug_selector({
@@ -244,45 +250,6 @@ impl SidebarView {
                         .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg))
                         .child(workspace.name.clone()),
                 );
-
-            if ws_pinned {
-                ws_label_row = ws_label_row.child(
-                    div()
-                        .debug_selector({
-                            let ws_id = workspace.id.clone();
-                            move || format!("ws-pin-badge:{}", ws_id.as_str())
-                        })
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .child(
-                            svg()
-                                .path(IconName::Pin.path())
-                                .size(px(12.0))
-                                .flex_shrink_0()
-                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                                .group_hover(ws_group.clone(), move |style| {
-                                    style.text_color(hover_fg)
-                                }),
-                        ),
-                );
-            }
-
-            if is_temporary {
-                ws_label_row = ws_label_row.child(
-                    div()
-                        .debug_selector({
-                            let ws_id = workspace.id.clone();
-                            move || format!("ws-temp-badge:{}", ws_id.as_str())
-                        })
-                        .flex_shrink_0()
-                        .child(
-                            Badge::new(tr!(cx, "workspace.temporary_badge"))
-                                .tone(UiTone::Neutral)
-                                .compact(),
-                        ),
-                );
-            }
 
             let mut header_row = div()
                 .id(SharedString::from(format!(
@@ -329,10 +296,13 @@ impl SidebarView {
                         );
                     }),
                 )
-                .on_drag(drag_payload, |dragged, offset, _window, cx| {
+                .on_drag(drag_payload, move |dragged, offset, _window, cx| {
                     cx.new(|_| DraggedSidebarPillPreview {
                         title: dragged.name.clone(),
-                        icon: DraggedPillIcon::Folder,
+                        icon: DraggedPillIcon::Folder {
+                            temporary: is_temporary,
+                            pinned: dragged.pinned,
+                        },
                         max_width: None,
                         cursor_offset: offset,
                     })

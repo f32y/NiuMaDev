@@ -27,6 +27,7 @@ use crate::views::settings_helpers::{
 };
 use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::view_helpers::{default_workspace_id, pick_single_path};
+use crate::views::workspace_icon::WorkspaceIcon;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceRailSelection {
@@ -327,26 +328,45 @@ impl WorkspacesSettingsPanel {
                 let is_active = active_workspace_id.as_ref() == Some(&ws.id);
                 let ws_id_select = ws.id.clone();
 
+                let mut icon =
+                    WorkspaceIcon::from_workspace(ws)
+                        .size(px(15.0))
+                        .color(if selected {
+                            theme.fg_primary
+                        } else {
+                            theme.fg_muted
+                        });
+
+                let row_group = if ws.temporary || ws.pinned {
+                    let group = SharedString::from(format!("ws-rail-row-{index}"));
+
+                    icon = icon
+                        .cutout_bg(if selected {
+                            theme.bg_control
+                        } else {
+                            theme.bg_canvas
+                        })
+                        .cutout_group_hover_bg(group.clone(), theme.bg_control_hover);
+
+                    Some(group)
+                } else {
+                    None
+                };
+
                 let mut row = RailItem::new(("workspace-rail-row", index), ws.name.clone())
                     .debug_selector({
                         let id = ws.id.clone();
                         move || format!("workspace-rail-row:{}", id.as_str())
                     })
                     .selected(selected)
-                    .leading_icon(if ws.temporary {
-                        IconName::FolderClock
-                    } else {
-                        IconName::Folder
-                    })
+                    .leading(icon)
                     .subtitle(trunc_text(11.0, theme.fg_muted, ws.root_path.clone()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.select_workspace(ws_id_select.clone(), cx);
                     }));
 
-                if ws.temporary {
-                    row = row.title_badge(
-                        Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral),
-                    );
+                if let Some(group) = row_group {
+                    row = row.group(group);
                 }
 
                 if is_active {
@@ -418,9 +438,10 @@ impl WorkspacesSettingsPanel {
                 .w_full()
                 .min_w_0()
                 .child(
-                    Icon::new(IconName::Folder)
+                    WorkspaceIcon::from_workspace(&ws)
                         .size(px(19.0))
-                        .color(theme.fg_primary),
+                        .color(theme.fg_primary)
+                        .cutout_bg(theme.bg_panel),
                 )
                 .child(
                     trunc_text(16.0, theme.fg_primary, ws.name.clone())

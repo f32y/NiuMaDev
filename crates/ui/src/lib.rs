@@ -52,7 +52,7 @@ pub use crate::hover_popover::{
     wrap_hover_popover,
 };
 pub use crate::hover_tracker::window_hover_tracker;
-pub use crate::icon::{Icon, Spinner};
+pub use crate::icon::{BadgedIcon, CornerBadge, Icon, IconCorner, Spinner};
 pub use crate::inline_drawer::{InlineDrawerFooter, InlineImportDrawer};
 pub use crate::key_value_editor::{KeyValueEditor, KeyValueRow};
 pub use crate::labels::UiLabels;

@@ -540,16 +540,33 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     let perm_badge_sel = format!("ws-temp-badge:{}", perm_ws.id.as_str());
     let keep_header_sel = format!("ws-header:{}", temp_keep_ws.id.as_str());
 
+    let keep_badge_bounds = h
+        .bounds(&keep_badge_sel)
+        .expect("temporary workspace should render sidebar corner badge");
+    let keep_name_bounds = h
+        .bounds(&format!("ws-name:{}", temp_keep_ws.id.as_str()))
+        .expect("temporary workspace name bounds");
+
     assert!(
-        h.bounds(&keep_badge_sel).is_some(),
-        "temporary workspace should render sidebar badge"
+        keep_badge_bounds.center().x < keep_name_bounds.origin.x,
+        "temporary workspace corner badge should sit on the leading folder icon"
     );
     assert!(
         h.bounds(&perm_badge_sel).is_none(),
         "permanent workspace should not render temporary badge"
     );
 
-    // Right-click the temporary workspace header and choose Activate.
+    // Temporary workspaces cannot be pinned.
+    store.update(h.visual_cx, |store, cx| {
+        assert!(
+            !store
+                .set_workspace_pinned(&temp_keep_ws.id, true, cx)
+                .expect("reject pinning temporary workspace"),
+            "temporary workspace must reject pinning"
+        );
+    });
+
+    // Right-click the temporary workspace header: Pin is hidden and Activate converts it to permanent.
     let header_bounds = h
         .bounds(&keep_header_sel)
         .expect("temp workspace header bounds");
@@ -561,6 +578,10 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     );
 
     h.park();
+    assert!(
+        h.bounds("sidebar-ws-menu-pin").is_none(),
+        "temporary workspace context menu must omit Pin"
+    );
     h.click("sidebar-ws-menu-activate");
 
     let keep_is_temp = store.read_with(h.visual_cx, |s, _| {
@@ -574,6 +595,23 @@ async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
     assert!(
         h.bounds(&keep_badge_sel).is_none(),
         "temporary badge should disappear after Activate"
+    );
+
+    // Once activated as permanent, pinning succeeds and displays the pin corner badge.
+    store.update(h.visual_cx, |store, cx| {
+        assert!(
+            store
+                .set_workspace_pinned(&temp_keep_ws.id, true, cx)
+                .expect("pin activated workspace")
+        );
+    });
+
+    h.park();
+
+    assert!(
+        h.bounds(&format!("ws-pin-badge:{}", temp_keep_ws.id.as_str()))
+            .is_some(),
+        "activated workspace should render pin corner badge once pinned"
     );
 
     // Purging on exit or next startup removes remaining temporary workspaces and their tabs.

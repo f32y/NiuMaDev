@@ -41,7 +41,6 @@
     "activate_failed": "Failed to activate workspace",
     "remove_failed": "Remove failed",
     "reorder_failed": "Reorder failed",
-    "temporary_badge": "Temp",
     "temporary_tooltip": "Temporary workspace (not saved on exit). Right-click and choose Activate to keep it."
   },
   "chat": {

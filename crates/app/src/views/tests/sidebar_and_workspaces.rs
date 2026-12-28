@@ -1752,10 +1752,15 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
     h.right_click(&format!("ws-header:{}", ws_3.id.as_str()));
     h.click("sidebar-ws-menu-pin");
 
+    let pin_bounds = h
+        .bounds(&format!("ws-pin-badge:{}", ws_3.id.as_str()))
+        .expect("pinned workspace should display a pin corner badge");
+    let ws_name_bounds = h
+        .bounds(&format!("ws-name:{}", ws_3.id.as_str()))
+        .expect("pinned workspace name bounds");
     assert!(
-        h.bounds(&format!("ws-pin-badge:{}", ws_3.id.as_str()))
-            .is_some(),
-        "pinned workspace should display a pin icon"
+        pin_bounds.center().x < ws_name_bounds.origin.x,
+        "workspace pin badge should sit in the leading icon corner before the workspace name"
     );
 
     // Pin ws_2 as well, then verify intra-partition reorder works while cross-partition is ignored.

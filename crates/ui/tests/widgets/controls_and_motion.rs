@@ -7,19 +7,20 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnalyticsTableCard, AnimatedDisclosureSet, Badge, Banner, Button, CardShell,
-    ChartLegendItem, Checkbox, ChevronPlacement, ChoiceCard, CollapsibleReveal,
+    ActiveTheme, AnalyticsTableCard, AnimatedDisclosureSet, Badge, BadgedIcon, Banner, Button,
+    CardShell, ChartLegendItem, Checkbox, ChevronPlacement, ChoiceCard, CollapsibleReveal,
     CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenu,
-    ContextMenuItem, CopyButton, Disableable, DisclosureCard, DragPreviewPill, EmptyState,
-    ExpandFooterBar, FileIcon, FileIconId, FloatingActionBar, FloatingActionItem, HoverActionBar,
-    HoverActionItem, Icon, IconBadge, IconButton, IconChoiceChip, IconName, InlineDrawerFooter,
-    KeyValueEditor, KeyValueRow, LoadingCard, OverlayHost, PaneHeaderBar, PickerList, Radio,
-    RailItem, RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption, SegmentedControl,
-    Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, SplitButton,
-    StackedBarChartCard, StackedBarColumn, StepperSpec, StructuredTooltipData, TabPill,
-    TabStripState, TableColumn, TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize,
-    UiTone, ValueStepper, clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack,
-    has_active_select, is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
+    ContextMenuItem, CopyButton, CornerBadge, Disableable, DisclosureCard, DragPreviewPill,
+    EmptyState, ExpandFooterBar, FileIcon, FileIconId, FloatingActionBar, FloatingActionItem,
+    HoverActionBar, HoverActionItem, Icon, IconBadge, IconButton, IconChoiceChip, IconCorner,
+    IconName, InlineDrawerFooter, KeyValueEditor, KeyValueRow, LoadingCard, OverlayHost,
+    PaneHeaderBar, PickerList, Radio, RailItem, RailSection, ScrollableTabStrip,
+    SectionHeaderEvent, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    Selectable, SettingGroup, SettingRow, SplitButton, StackedBarChartCard, StackedBarColumn,
+    StepperSpec, StructuredTooltipData, TabPill, TabStripState, TableColumn, TextAreaView,
+    TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache,
+    dismiss_active_select, equal_width_row, h_stack, has_active_select, is_select_open,
+    render_rotating_chevron, v_flex, weighted_split_row,
 };
 
 use super::common::{
@@ -1856,4 +1857,60 @@ fn phase5_key_value_drawer_footer_and_analytics_extensions_work(cx: &mut TestApp
             .expect("active_sort"),
         "bytes"
     );
+}
+
+#[gpui::test]
+fn badged_icon_renders_corner_badges_in_expected_quadrants(cx: &mut TestAppContext) {
+    struct BadgedIconHarness;
+
+    impl Render for BadgedIconHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+
+            h_stack(16.0)
+                .size_full()
+                .p(px(20.0))
+                .child(
+                    div().group("badged-row").child(
+                        BadgedIcon::new(
+                            Icon::new(IconName::Folder)
+                                .size(px(16.0))
+                                .color(theme.fg_muted)
+                                .group_hover_color("badged-row", theme.fg_primary),
+                        )
+                        .debug_selector(|| "test-badged-folder".to_string())
+                        .cutout_bg(theme.bg_frame)
+                        .cutout_group_hover_bg("badged-row", theme.bg_control_hover)
+                        .badge(
+                            CornerBadge::icon(IconCorner::BottomRight, IconName::Pin)
+                                .debug_selector(|| "test-badged-pin".to_string()),
+                        ),
+                    ),
+                )
+                .child(
+                    BadgedIcon::with_content(
+                        px(20.0),
+                        div().size(px(20.0)).rounded_full().bg(theme.bg_control),
+                    )
+                    .debug_selector(|| "test-badged-avatar".to_string())
+                    .cutout_bg(theme.bg_frame)
+                    .badge(
+                        CornerBadge::dot(IconCorner::TopRight, theme.accent)
+                            .debug_selector(|| "test-badged-dot".to_string()),
+                    ),
+                )
+        }
+    }
+
+    let (_window, mut visual_cx) = init_light_window(cx, 240.0, 100.0, |_, _| BadgedIconHarness);
+
+    let folder_bounds = require_bounds(&mut visual_cx, "test-badged-folder");
+    let pin_bounds = require_bounds(&mut visual_cx, "test-badged-pin");
+    assert!(pin_bounds.center().x >= folder_bounds.center().x);
+    assert!(pin_bounds.center().y >= folder_bounds.center().y);
+
+    let avatar_bounds = require_bounds(&mut visual_cx, "test-badged-avatar");
+    let dot_bounds = require_bounds(&mut visual_cx, "test-badged-dot");
+    assert!(dot_bounds.center().x >= avatar_bounds.center().x);
+    assert!(dot_bounds.center().y <= avatar_bounds.center().y);
 }

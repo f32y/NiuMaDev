@@ -573,7 +573,10 @@ impl SidebarView {
                 },
                 cx,
             ),
-            self.menu_item(
+        ]);
+
+        if !is_temporary || is_pinned {
+            items.push(self.menu_item(
                 pin_label,
                 pin_icon,
                 "sidebar-ws-menu-pin",
@@ -592,7 +595,10 @@ impl SidebarView {
                     }
                 },
                 cx,
-            ),
+            ));
+        }
+
+        items.extend([
             self.menu_item(
                 tr!(cx, "workspace.rename"),
                 IconName::Pencil,

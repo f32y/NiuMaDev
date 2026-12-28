@@ -11,13 +11,14 @@ use nmd_protocol::terminal::TerminalProfile;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Card, ContextMenuItem, Icon, IconName, SplitButton,
+    ActiveTheme, Badge, Button, Card, ContextMenuItem, IconName, SplitButton,
     StatusPlaceholderCard, UiSize, UiTone, h_between_gap, h_stack, text_el, trunc_text, v_flex,
     v_stack,
 };
 
 use crate::app_state::{ChatSummary, display_chat_title};
 use crate::views::app_actions::AppActions;
+use crate::views::workspace_icon::WorkspaceIcon;
 use crate::views::workspace_view::WorkspaceView;
 
 pub(super) struct HibernatedCardSpec<'a> {
@@ -146,36 +147,27 @@ impl WorkspaceView {
         cx: &Context<Self>,
     ) -> Card {
         let theme = cx.theme();
-
-        let ws_icon = if ws.temporary {
-            IconName::FolderClock
-        } else {
-            IconName::Folder
-        };
-
         let mut trailing = h_stack(6.0).flex_shrink_0();
 
         if ws.temporary {
             let (ws_id, store, overlays) =
                 (ws.id.clone(), self.store.clone(), self.overlays.clone());
 
-            trailing = trailing
-                .child(Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral))
-                .child(
-                    Button::new("welcome-activate-workspace", tr!(cx, "workspace.activate"))
-                        .secondary()
-                        .size(UiSize::Sm)
-                        .icon(IconName::Check)
-                        .on_click(move |_, _, cx| {
-                            AppActions::new(&store, &overlays).request_lifecycle(
-                                LifecycleRequest::ActivateTempWorkspace {
-                                    workspace_id: ws_id.clone(),
-                                },
-                                None,
-                                cx,
-                            );
-                        }),
-                );
+            trailing = trailing.child(
+                Button::new("welcome-activate-workspace", tr!(cx, "workspace.activate"))
+                    .secondary()
+                    .size(UiSize::Sm)
+                    .icon(IconName::Check)
+                    .on_click(move |_, _, cx| {
+                        AppActions::new(&store, &overlays).request_lifecycle(
+                            LifecycleRequest::ActivateTempWorkspace {
+                                workspace_id: ws_id.clone(),
+                            },
+                            None,
+                            cx,
+                        );
+                    }),
+            );
         } else {
             trailing = trailing.child(
                 Badge::new(tr!(cx, "workspace.count", count = workspace_count))
@@ -188,7 +180,12 @@ impl WorkspaceView {
                 .child(
                     h_stack(8.0)
                         .min_w_0()
-                        .child(Icon::new(ws_icon).size(px(15.0)).color(theme.fg_muted))
+                        .child(
+                            WorkspaceIcon::from_workspace(ws)
+                                .size(px(15.0))
+                                .color(theme.fg_muted)
+                                .cutout_bg(theme.bg_panel),
+                        )
                         .child(trunc_text(
                             13.0,
                             theme.fg_secondary,

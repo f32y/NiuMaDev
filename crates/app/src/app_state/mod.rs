@@ -1629,7 +1629,9 @@ impl AppState {
             return Ok(false);
         };
 
-        if self.workspaces[src_idx].pinned == pinned {
+        if self.workspaces[src_idx].pinned == pinned
+            || (pinned && self.workspaces[src_idx].temporary)
+        {
             return Ok(false);
         }
 

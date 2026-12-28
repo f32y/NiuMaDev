@@ -50,6 +50,7 @@ mod update_card;
 mod update_presenter;
 mod view_helpers;
 mod workspace_history_dialog;
+mod workspace_icon;
 mod workspace_view;
 
 #[cfg(test)]

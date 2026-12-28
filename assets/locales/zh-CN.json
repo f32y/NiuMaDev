@@ -41,7 +41,6 @@
     "activate_failed": "转为正式工作区失败",
     "remove_failed": "移除工作区失败",
     "reorder_failed": "排序失败",
-    "temporary_badge": "临时",
     "temporary_tooltip": "临时工作区：关闭程序后不保存，右键点击“转为正式工作区”可永久保留。"
   },
   "chat": {
