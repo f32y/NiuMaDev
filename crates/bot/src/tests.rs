@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -30,7 +31,8 @@ use nmd_protocol::bot::{
     BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
     BotAutomationTargetMode, BotAutomationTriggerType, BotItemEventType, BotItemLink,
     BotItemLinkType, BotItemQuestion, BotItemStatus, BotPipelineSummaryConfig, BotPipelineTarget,
-    BotRecord, BotRecordPatch, BotScriptMode, BotSessionMode, BotSummary, BotSummaryMode,
+    BotRecord, BotRecordPatch, BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotSessionMode,
+    BotSummary, BotSummaryMode,
 };
 use nmd_protocol::chat::{ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -41,7 +43,7 @@ use nmd_storage::records::ChatRecord;
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
 use parking_lot::Mutex;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
@@ -68,7 +70,9 @@ use crate::preamble::{
     build_bot_context_update, build_bot_preamble, build_fenced_memory_block,
 };
 use crate::precheck::{
-    MAX_PRECHECK_OUTPUT_BYTES, MAX_PRECHECK_TIMEOUT_SECS, precheck_passed, run_precheck,
+    MAX_JSON_SCRIPT_STDOUT_BYTES, MAX_PRECHECK_OUTPUT_BYTES, MAX_PRECHECK_TIMEOUT_SECS,
+    SCRIPT_EXIT_NOOP, ScriptEvaluation, evaluate_script_outcome, format_script_error_entry,
+    precheck_passed, resolve_script_cwd, run_precheck,
 };
 use crate::schedule::{
     MAX_JITTER_SECS, compute_deterministic_jitter_ms, compute_next_run_at_ms, describe_schedule,
@@ -81,6 +85,10 @@ use crate::scheduler::{
 use crate::service::{
     BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
     CreateBotInput, UpdateBotAutomationRequest,
+};
+use crate::template::{
+    SummaryTargetValues, TemplateContext, default_scratch_dir_for_cwd, render_template,
+    render_template_strict, resolve_report_path,
 };
 
 fn sample_bot_record(first_run: bool) -> BotRecord {
@@ -2647,4 +2655,427 @@ async fn bot_automation_validates_and_sanitizes_pipeline_definitions() {
     assert!(matches!(bad_id_err, BotError::InvalidInput(_)));
 
     stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn json_fan_out_precheck_uses_override_cwd_and_enforces_stdout_head_cap() {
+    let dir = TempDir::new().expect("temp dir");
+    let sub_dir = dir.path().join("dump_root");
+    fs::create_dir_all(&sub_dir).expect("create sub dir");
+
+    let payload = json!({
+        "schemaVersion": 1,
+        "action": "dispatch",
+        "root": "F:/Temp/DumpAnalysis",
+        "items": [{
+            "key": "win/1322465",
+            "id": 1322465,
+            "platform": "win",
+            "rel_dir": "win/1322465",
+            "dir": "F:/Temp/DumpAnalysis/win/1322465",
+            "subject": "D3D12 crash"
+        }],
+        "errors": [{
+            "id": 9999,
+            "stage": "download",
+            "message": "temporary timeout"
+        }]
+    });
+
+    fs::write(
+        sub_dir.join("payload.json"),
+        serde_json::to_string(&payload).expect("serialize payload"),
+    )
+    .expect("write payload");
+
+    let resolved = resolve_script_cwd(
+        &BotAutomationPrecheck {
+            command: "echo ok".to_string(),
+            timeout_secs: 10,
+            cwd: Some("dump_root".to_string()),
+            mode: BotScriptMode::JsonFanOut,
+        },
+        dir.path(),
+    );
+    assert_eq!(resolved, sub_dir);
+
+    let read_cmd = if cfg!(windows) {
+        "type payload.json"
+    } else {
+        "cat payload.json"
+    };
+
+    let res = run_precheck(
+        &BotAutomationPrecheck {
+            command: read_cmd.to_string(),
+            timeout_secs: 15,
+            cwd: Some("dump_root".to_string()),
+            mode: BotScriptMode::JsonFanOut,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert_eq!(res.exit_code, Some(0));
+    assert!(res.error.is_none());
+
+    match evaluate_script_outcome(BotScriptMode::JsonFanOut, &res) {
+        ScriptEvaluation::Dispatch {
+            root,
+            items,
+            script_errors,
+        } => {
+            assert_eq!(root.as_deref(), Some("F:/Temp/DumpAnalysis"));
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].key, "win/1322465");
+            assert_eq!(script_errors, vec!["[download] #9999: temporary timeout"]);
+        }
+        other => panic!("expected Dispatch, got {other:?}"),
+    }
+
+    // Overflowing the 128 KiB stdout cap must fail cleanly without stalling the child process.
+    let huge_json = format!(
+        "{{\"schemaVersion\":1,\"action\":\"dispatch\",\"items\":[{{\"key\":\"k\",\"pad\":\"{}\"}}]}}",
+        "X".repeat(MAX_JSON_SCRIPT_STDOUT_BYTES + 16_384)
+    );
+    fs::write(sub_dir.join("huge.json"), huge_json).expect("write huge json");
+
+    let huge_cmd = if cfg!(windows) {
+        "type huge.json"
+    } else {
+        "cat huge.json"
+    };
+
+    let huge_res = run_precheck(
+        &BotAutomationPrecheck {
+            command: huge_cmd.to_string(),
+            timeout_secs: 15,
+            cwd: Some("dump_root".to_string()),
+            mode: BotScriptMode::JsonFanOut,
+        },
+        dir.path(),
+    )
+    .await;
+
+    assert!(huge_res.truncated);
+    assert!(huge_res.stdout.len() <= MAX_JSON_SCRIPT_STDOUT_BYTES);
+    assert!(huge_res.error.is_some());
+    assert!(matches!(
+        evaluate_script_outcome(BotScriptMode::JsonFanOut, &huge_res),
+        ScriptEvaluation::Error { .. }
+    ));
+}
+
+#[test]
+fn evaluate_script_outcome_covers_exit_code_and_json_fan_out_cases() {
+    let make_res = |exit_code: Option<i32>,
+                    timed_out: bool,
+                    stdout: &str,
+                    stderr: &str,
+                    error: Option<&str>| {
+        BotAutomationPrecheckResult {
+            command: "script".to_string(),
+            exit_code,
+            timed_out,
+            duration_ms: 12,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            truncated: false,
+            error: error.map(str::to_string),
+        }
+    };
+
+    // ExitCode mode.
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::ExitCode,
+            &make_res(Some(0), false, "", "", None)
+        ),
+        ScriptEvaluation::Dispatch { items, .. } if items.is_empty()
+    ));
+
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::ExitCode,
+            &make_res(Some(1), false, "", "", None)
+        ),
+        ScriptEvaluation::Noop { .. }
+    ));
+
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::ExitCode,
+            &make_res(None, true, "", "", Some("timed out"))
+        ),
+        ScriptEvaluation::Error { .. }
+    ));
+
+    // JsonFanOut: noisy banner + duplicate keys deduplicated.
+    let noisy_dispatch = concat!(
+        "warning: using cached credentials\n",
+        r#"{"schemaVersion":1,"action":"dispatch","root":"F:/Temp/DumpAnalysis","items":[{"key":"win/1","rel_dir":"win/1"},{"key":"win/1","rel_dir":"dup"},{"key":"ps5/2","rel_dir":"ps5/2"}],"errors":[]}"#
+    );
+
+    match evaluate_script_outcome(
+        BotScriptMode::JsonFanOut,
+        &make_res(Some(0), false, noisy_dispatch, "", None),
+    ) {
+        ScriptEvaluation::Dispatch { items, .. } => {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].key, "win/1");
+            assert_eq!(items[0].fields.get("rel_dir"), Some(&json!("win/1")));
+            assert_eq!(items[1].key, "ps5/2");
+        }
+        other => panic!("expected deduplicated Dispatch, got {other:?}"),
+    }
+
+    // JsonFanOut: noop JSON with exit code 2, and bare exit code 2 with empty stdout.
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(
+                Some(SCRIPT_EXIT_NOOP),
+                false,
+                r#"{"schemaVersion":1,"action":"noop","items":[]}"#,
+                "",
+                None,
+            )
+        ),
+        ScriptEvaluation::Noop { .. }
+    ));
+
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(Some(SCRIPT_EXIT_NOOP), false, "", "", None)
+        ),
+        ScriptEvaluation::Noop { .. }
+    ));
+
+    // JsonFanOut: dispatch with zero items degrades to Noop.
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(
+                Some(0),
+                false,
+                r#"{"schemaVersion":1,"action":"dispatch","items":[]}"#,
+                "",
+                None,
+            )
+        ),
+        ScriptEvaluation::Noop { .. }
+    ));
+
+    // JsonFanOut: action=error returns formatted script_errors.
+    let error_json = r#"{"schemaVersion":1,"action":"error","items":[],"errors":[{"stage":"appdump","message":"login expired"}]}"#;
+
+    match evaluate_script_outcome(
+        BotScriptMode::JsonFanOut,
+        &make_res(Some(1), false, error_json, "", None),
+    ) {
+        ScriptEvaluation::Error {
+            message,
+            script_errors,
+        } => {
+            assert_eq!(message, "[appdump] login expired");
+            assert_eq!(script_errors, vec!["[appdump] login expired"]);
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+
+    // JsonFanOut: unsupported schemaVersion, empty key, non-zero dispatch, and stderr crash.
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(
+                Some(0),
+                false,
+                r#"{"schemaVersion":99,"action":"noop"}"#,
+                "",
+                None,
+            )
+        ),
+        ScriptEvaluation::Error { .. }
+    ));
+
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(
+                Some(0),
+                false,
+                r#"{"schemaVersion":1,"action":"dispatch","items":[{"key":"   "}]}"#,
+                "",
+                None,
+            )
+        ),
+        ScriptEvaluation::Error { .. }
+    ));
+
+    assert!(matches!(
+        evaluate_script_outcome(
+            BotScriptMode::JsonFanOut,
+            &make_res(
+                Some(1),
+                false,
+                r#"{"schemaVersion":1,"action":"dispatch","items":[{"key":"win/1"}]}"#,
+                "",
+                None,
+            )
+        ),
+        ScriptEvaluation::Error { .. }
+    ));
+
+    match evaluate_script_outcome(
+        BotScriptMode::JsonFanOut,
+        &make_res(
+            Some(1),
+            false,
+            "",
+            "Traceback:\nRuntimeError: auth failed\n",
+            None,
+        ),
+    ) {
+        ScriptEvaluation::Error { message, .. } => {
+            assert!(message.contains("exit code 1"));
+            assert!(message.contains("RuntimeError: auth failed"));
+        }
+        other => panic!("expected Error with stderr tail, got {other:?}"),
+    }
+
+    assert_eq!(
+        format_script_error_entry(&BotScriptErrorEntry {
+            id: Some(json!("win/42")),
+            stage: None,
+            message: "corrupt archive".to_string(),
+        }),
+        "win/42: corrupt archive"
+    );
+}
+
+#[test]
+fn template_renderer_interpolates_item_target_summary_and_blocks_reinterpolation() {
+    let mut fields = Map::new();
+    fields.insert("rel_dir".to_string(), json!("win/1322465"));
+    fields.insert("dir".to_string(), json!("F:/Temp/DumpAnalysis/win/1322465"));
+
+    fields.insert("platform".to_string(), json!("win"));
+    fields.insert(
+        "subject".to_string(),
+        json!("Crash with literal {{target.id}} and {{cwd}}"),
+    );
+    fields.insert(
+        "urls".to_string(),
+        json!(["https://a.example/1", "https://a.example/2"]),
+    );
+    fields.insert("meta".to_string(), json!({"build": 4201}));
+
+    let item = BotScriptItem {
+        key: "win/1322465".to_string(),
+        fields,
+    };
+
+    let target = BotPipelineTarget {
+        id: "neon".to_string(),
+        name: "Neon".to_string(),
+        provider_id: ProviderId::from("antigravity"),
+        model_override: Some("gemini-4-neon".to_string()),
+        thought_level_override: Some("xhigh".to_string()),
+        permission_mode: None,
+        prompt_template: String::new(),
+        report_path_template: None,
+    };
+
+    let scratch = default_scratch_dir_for_cwd("F:/Temp/DumpAnalysis");
+    assert_eq!(scratch, "F:/Temp/DumpAnalysis/.scratch");
+
+    let ctx = TemplateContext {
+        item: Some(&item),
+        target: Some(&target),
+        root: Some("F:/Temp/DumpAnalysis"),
+        cwd: Some("F:/Temp/DumpAnalysis"),
+        scratch_dir: Some(&scratch),
+        automation_id: Some("auto-1"),
+        automation_name: Some("Dump Pipeline"),
+        run_id: Some("run-7"),
+        results_markdown: None,
+        script_errors: None,
+        summary_targets: HashMap::new(),
+    };
+
+    let prompt = render_template_strict(
+        "分析 {{item.rel_dir}} 目录下的 dump（{{ item.platform }} / build {{item.meta.build}}），写入 {{item.rel_dir}}/{{target.id}}.md，临时目录 {{scratch_dir}}。标题：{{item.subject}}，链接：{{item.urls}}",
+        &ctx,
+    )
+    .expect("strict render should succeed");
+
+    assert_eq!(
+        prompt,
+        "分析 win/1322465 目录下的 dump（win / build 4201），写入 win/1322465/neon.md，临时目录 F:/Temp/DumpAnalysis/.scratch。标题：Crash with literal {{target.id}} and {{cwd}}，链接：https://a.example/1, https://a.example/2"
+    );
+
+    let report_rel =
+        render_template_strict("{{item.dir}}/{{target.id}}.md", &ctx).expect("report path");
+    assert_eq!(report_rel, "F:/Temp/DumpAnalysis/win/1322465/neon.md");
+    assert_eq!(
+        resolve_report_path("win/1322465/neon.md", Path::new("F:/Temp/DumpAnalysis")),
+        Path::new("F:/Temp/DumpAnalysis").join("win/1322465/neon.md")
+    );
+
+    // Unknown placeholders remain verbatim in non-strict mode and fail strict mode.
+    let partial = render_template(
+        "key={{{item.key}}} missing={{item.typo}} code={{ a + b }} open={{unclosed",
+        &ctx,
+    );
+    assert_eq!(
+        partial.text,
+        "key={win/1322465} missing={{item.typo}} code={{ a + b }} open={{unclosed"
+    );
+    assert_eq!(partial.unresolved, vec!["item.typo"]);
+    assert!(render_template_strict("{{item.typo}}", &ctx).is_err());
+
+    // Fan-in summary rendering supports per-target lookup (case-insensitive) and overview blocks.
+    let mut summary_targets = HashMap::new();
+
+    summary_targets.insert(
+        "neon".to_string(),
+        SummaryTargetValues {
+            target_id: "neon",
+            target_name: "Neon",
+            status: "succeeded",
+            report_path: Some("F:/Temp/DumpAnalysis/win/1322465/neon.md"),
+            report: "Intel 14900K hardware fault",
+        },
+    );
+
+    summary_targets.insert(
+        "astra".to_string(),
+        SummaryTargetValues {
+            target_id: "astra",
+            target_name: "Astra",
+            status: "succeeded",
+            report_path: Some("F:/Temp/DumpAnalysis/win/1322465/astra.md"),
+            report: "D3D12 null deref",
+        },
+    );
+
+    let summary_ctx = TemplateContext {
+        item: Some(&item),
+        results_markdown: Some("## Neon\n...\n## Astra\n..."),
+        script_errors: Some("[download] #9999: timeout"),
+        summary_targets,
+        ..TemplateContext::default()
+    };
+
+    let summary_prompt = render_template_strict(
+        "已处理 {{item.key}} | Neon({{target.neon.status}}): {{target.neon.report}} | Astra: {{target.ASTRA.report}} | errs: {{script_errors}}",
+        &summary_ctx,
+    )
+    .expect("summary render");
+
+    assert_eq!(
+        summary_prompt,
+        "已处理 win/1322465 | Neon(succeeded): Intel 14900K hardware fault | Astra: D3D12 null deref | errs: [download] #9999: timeout"
+    );
 }

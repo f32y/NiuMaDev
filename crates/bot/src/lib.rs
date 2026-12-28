@@ -33,7 +33,11 @@ pub use self::preamble::{
     MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START, build_bot_context_update,
     build_bot_preamble, build_fenced_memory_block,
 };
-pub use self::precheck::{MAX_PRECHECK_OUTPUT_BYTES, precheck_passed, run_precheck};
+pub use self::precheck::{
+    MAX_JSON_SCRIPT_STDOUT_BYTES, MAX_PRECHECK_OUTPUT_BYTES, SCRIPT_EXIT_NOOP, ScriptEvaluation,
+    evaluate_script_outcome, format_script_error_entry, precheck_passed, resolve_script_cwd,
+    run_precheck,
+};
 pub use self::schedule::{
     MAX_JITTER_SECS, MIN_JITTER_INTERVAL_MS, ScheduleTimezone, compute_deterministic_jitter_ms,
     compute_next_run_at_ms, describe_schedule, parse_schedule_timezone, parse_strict_5field_cron,
@@ -49,6 +53,10 @@ pub use self::service::{
     BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
     CreateBotInput, MemoryForgetResult, UpdateBotAutomationRequest,
 };
+pub use self::template::{
+    SummaryTargetValues, TemplateContext, TemplateRenderOutput, default_scratch_dir_for_cwd,
+    render_template, render_template_strict, resolve_report_path,
+};
 pub use self::turn_context::BotTurnContext;
 
 pub mod error;
@@ -62,6 +70,7 @@ pub mod precheck;
 pub mod schedule;
 pub mod scheduler;
 pub mod service;
+pub mod template;
 pub mod turn_context;
 
 #[cfg(test)]

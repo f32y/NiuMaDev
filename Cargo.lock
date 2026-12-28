@@ -4895,6 +4895,7 @@ dependencies = [
  "chrono",
  "croner",
  "libc",
+ "nmd_agent_core",
  "nmd_base",
  "nmd_chat",
  "nmd_platform",
