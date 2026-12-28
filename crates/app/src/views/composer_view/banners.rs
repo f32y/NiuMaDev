@@ -1,4 +1,4 @@
-//! Prompt cache expiry watcher/banner, queued-message edit banner, and provider/mode toolbar selectors.
+//! Prompt cache expiry watcher/banner and queued-message edit banner.
 
 use std::time::Duration;
 
@@ -7,23 +7,17 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
 };
-use nmd_base::id::ProviderId;
 use nmd_i18n::tr;
-use nmd_protocol::chat::{ChatConfigOption, ChatPhase};
+use nmd_protocol::chat::ChatPhase;
 use nmd_storage::provider::{PromptCacheTtl, ProviderConfig};
-use nmd_ui::{
-    ActiveTheme, Banner, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, ProviderIcon,
-    ProviderLogo, Select, SelectAlign, SelectOption, UiTone, h_stack, tooltip_text,
-};
+use nmd_ui::{ActiveTheme, Banner, Icon, IconName, UiTone, h_stack};
 
 use crate::app_runtime::now_ms;
-use crate::utils::resolve_provider_config_logo;
 use crate::views::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
-use crate::views::composer_view::layout::dropdown_state;
-use crate::views::composer_view::{ActiveDropdown, ComposerEvent, ComposerView};
+use crate::views::composer_view::ComposerView;
 
 fn editing_banner_pill(
     id: &'static str,
@@ -249,164 +243,5 @@ impl ComposerView {
             .action(save_btn)
             .into_any_element(),
         )
-    }
-
-    fn toolbar_select(
-        &self,
-        id: &'static str,
-        target: ActiveDropdown,
-        options: Vec<SelectOption>,
-        current_idx: usize,
-        disabled: bool,
-        cx: &Context<Self>,
-    ) -> Select {
-        let (mounted, open) = if disabled {
-            (false, false)
-        } else {
-            dropdown_state(&self.dropdown, target)
-        };
-
-        let this_open = cx.entity();
-
-        Select::new(id, options, current_idx, open)
-            .mounted(mounted)
-            .disabled(disabled)
-            .compact(true)
-            .open_upward(true)
-            .align(SelectAlign::Left)
-            .priority(OVERLAY_PRIORITY_SELECT)
-            .on_open_change(move |next_open, window, cx| {
-                this_open.update(cx, |this, cx| {
-                    this.set_dropdown_open(target, *next_open, Some(window), cx);
-                });
-            })
-    }
-
-    pub(super) fn render_provider_selector(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let enabled: Vec<&ProviderConfig> = self.providers.iter().filter(|p| p.enabled).collect();
-
-        if enabled.is_empty() {
-            return None;
-        }
-
-        let current_idx = self
-            .session
-            .provider_id
-            .as_ref()
-            .and_then(|id| enabled.iter().position(|p| &p.id == id))
-            .unwrap_or(0);
-        let current = enabled[current_idx];
-
-        if self.session.is_live {
-            return Some(
-                h_stack(6.0)
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded_full()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(cx.theme().fg_secondary)
-                    .child(ProviderIcon::new(resolve_provider_config_logo(current)).size(px(14.0)))
-                    .child(current.name.clone())
-                    .into_any_element(),
-            );
-        }
-
-        let options = enabled
-            .iter()
-            .map(|p| {
-                SelectOption::new(p.name.clone()).leading_svg_path(
-                    ProviderLogo::asset_path_or_fallback(resolve_provider_config_logo(p)),
-                )
-            })
-            .collect();
-
-        let ids: Vec<ProviderId> = enabled.iter().map(|p| p.id.clone()).collect();
-        let this_select = cx.entity();
-
-        Some(
-            self.toolbar_select(
-                "composer-provider-select",
-                ActiveDropdown::Provider,
-                options,
-                current_idx,
-                false,
-                cx,
-            )
-            .on_select(move |idx, _, cx| {
-                if let Some(id) = ids.get(*idx) {
-                    this_select.update(cx, |this, cx| {
-                        if this.session.provider_id.as_ref() != Some(id) {
-                            cx.emit(ComposerEvent::SelectProvider(id.clone()));
-                        }
-                    });
-                }
-            })
-            .into_any_element(),
-        )
-    }
-
-    pub(super) fn render_mode_select(
-        &self,
-        option: &ChatConfigOption,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if option.options.is_empty() {
-            return None;
-        }
-
-        let current_idx = option
-            .options
-            .iter()
-            .position(|e| e.value == option.current_value)
-            .unwrap_or(0);
-
-        let select_options = option
-            .options
-            .iter()
-            .map(|e| {
-                let opt = match &e.description {
-                    Some(desc) => SelectOption::with_description(e.name.clone(), desc.clone()),
-                    None => SelectOption::new(e.name.clone()),
-                };
-
-                opt.warn_highlight(e.is_elevated_permission)
-            })
-            .collect();
-
-        let values: Vec<String> = option.options.iter().map(|e| e.value.clone()).collect();
-        let locked = self.is_mode_locked();
-        let this_select = cx.entity();
-        let is_full_access = option
-            .options
-            .get(current_idx)
-            .is_some_and(|e| e.is_elevated_permission);
-
-        let mut select = self
-            .toolbar_select(
-                "composer-cfg-mode",
-                ActiveDropdown::Mode,
-                select_options,
-                current_idx,
-                locked,
-                cx,
-            )
-            .leading_icon(IconName::Shield)
-            .warn_highlight(is_full_access)
-            .on_select(move |idx, _, cx| {
-                if let Some(value) = values.get(*idx).cloned() {
-                    this_select.update(cx, |this, cx| {
-                        if !this.is_mode_locked() {
-                            cx.emit(ComposerEvent::SetMode(value));
-                        }
-                    });
-                }
-            });
-
-        if locked {
-            select = select.tooltip(tooltip_text(tr!(cx, "composer.mode_locked_working")));
-        }
-
-        Some(select.into_any_element())
     }
 }

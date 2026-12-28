@@ -14,6 +14,7 @@ use crate::theme::ActiveTheme;
 pub struct DragPreviewPill {
     leading: Option<AnyElement>,
     label: SharedString,
+    trailing: Option<AnyElement>,
     max_width: Option<Pixels>,
     accent_border: bool,
     cursor_offset: Option<Point<Pixels>>,
@@ -24,6 +25,7 @@ impl DragPreviewPill {
         Self {
             leading: None,
             label: label.into(),
+            trailing: None,
             max_width: None,
             accent_border: false,
             cursor_offset: None,
@@ -32,6 +34,11 @@ impl DragPreviewPill {
 
     pub fn leading(mut self, element: impl IntoElement) -> Self {
         self.leading = Some(element.into_any_element());
+        self
+    }
+
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
         self
     }
 
@@ -74,6 +81,10 @@ impl RenderOnce for DragPreviewPill {
         pill = pill.child(
             trunc_text(12.5, theme.fg_primary, self.label).font_weight(gpui::FontWeight::MEDIUM),
         );
+
+        if let Some(trailing) = self.trailing {
+            pill = pill.child(trailing);
+        }
 
         if let Some(max_w) = self.max_width {
             pill = pill.max_w(max_w);

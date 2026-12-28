@@ -13,8 +13,9 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    OVERLAY_PRIORITY_SUBMODAL_SELECT, SegmentedControl, SelectAlign, SelectOption, StyledExt,
-    TextInputEvent, TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
+    OVERLAY_PRIORITY_SUBMODAL_SELECT, ScrollArea, SegmentedControl, SelectAlign, SelectOption,
+    StyledExt, TextInputEvent, TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex,
+    v_stack,
 };
 
 use crate::views::settings_helpers::value_select;
@@ -646,12 +647,10 @@ impl ProvidersSettingsPanel {
             }
         }
 
-        let mut body = v_stack(12.0)
-            .id("edit-model-modal-body")
-            .w_full()
+        let mut body = ScrollArea::keyed("edit-model-modal-body")
+            .handle(dialog.scroll_handle.clone())
+            .gap(px(12.0))
             .max_h(px(480.0))
-            .overflow_y_scroll()
-            .track_scroll(&dialog.scroll_handle)
             .child(FormField::new(
                 tr!(cx, "providers_page.model_name_label"),
                 dialog.name_input.clone(),

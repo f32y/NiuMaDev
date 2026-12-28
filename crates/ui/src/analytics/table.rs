@@ -1,8 +1,9 @@
 //! Reusable expandable analytics table card and tabular cell helpers.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
 };
 
 use crate::analytics::{analytics_card_header, table_expand_toggle};
@@ -13,11 +14,14 @@ use crate::theme::{ActiveTheme, Theme};
 
 type ExpandHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
+type SortClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// Column header specification for [`AnalyticsTableCard`].
 pub struct TableColumn {
     pub label: SharedString,
     pub width: Option<Pixels>,
     pub align_right: bool,
+    sort: Option<(ElementId, bool, SortClickHandler)>,
 }
 
 impl TableColumn {
@@ -26,6 +30,7 @@ impl TableColumn {
             label: label.into(),
             width: None,
             align_right: false,
+            sort: None,
         }
     }
 
@@ -34,6 +39,7 @@ impl TableColumn {
             label: label.into(),
             width: Some(width),
             align_right: false,
+            sort: None,
         }
     }
 
@@ -42,7 +48,19 @@ impl TableColumn {
             label: label.into(),
             width: Some(width),
             align_right: true,
+            sort: None,
         }
+    }
+
+    /// Makes this column header clickable to select it as the active sort key.
+    pub fn sortable(
+        mut self,
+        id: impl Into<ElementId>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.sort = Some((id.into(), active, Box::new(on_click)));
+        self
     }
 }
 
@@ -71,12 +89,14 @@ pub struct AnalyticsTableCard {
     title: SharedString,
     subtitle: SharedString,
     trailing: Option<AnyElement>,
+    toolbar: Option<AnyElement>,
     columns: Vec<TableColumn>,
     rows: Vec<AnyElement>,
     loading_label: Option<SharedString>,
     empty_label: SharedString,
     expand: Option<(SharedString, usize, usize, bool, ExpandHandler)>,
     header_margin: Pixels,
+    header_bg: Option<Hsla>,
 }
 
 impl AnalyticsTableCard {
@@ -91,17 +111,24 @@ impl AnalyticsTableCard {
             title: title.into(),
             subtitle: subtitle.into(),
             trailing: None,
+            toolbar: None,
             columns,
             rows,
             loading_label: None,
             empty_label: empty_label.into(),
             expand: None,
             header_margin: px(10.0),
+            header_bg: None,
         }
     }
 
     pub fn trailing(mut self, trailing: Option<AnyElement>) -> Self {
         self.trailing = trailing;
+        self
+    }
+
+    pub fn toolbar(mut self, toolbar: impl IntoElement) -> Self {
+        self.toolbar = Some(toolbar.into_any_element());
         self
     }
 
@@ -112,6 +139,11 @@ impl AnalyticsTableCard {
 
     pub fn header_margin(mut self, margin: Pixels) -> Self {
         self.header_margin = margin;
+        self
+    }
+
+    pub fn header_bg(mut self, bg: Hsla) -> Self {
+        self.header_bg = Some(bg);
         self
     }
 
@@ -173,6 +205,12 @@ impl RenderOnce for AnalyticsTableCard {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_muted);
 
+            if let Some(bg) = self.header_bg {
+                col_header = col_header.bg(bg);
+            }
+
+            let hover_fg = theme.fg_primary;
+
             for col in self.columns {
                 let mut cell = div();
 
@@ -185,7 +223,27 @@ impl RenderOnce for AnalyticsTableCard {
                     cell = cell.flex().justify_end();
                 }
 
-                col_header = col_header.child(cell.child(col.label));
+                if let Some((id, active, on_click)) = col.sort {
+                    let fg = if active { theme.accent } else { theme.fg_muted };
+                    let debug_id = id.clone();
+
+                    col_header = col_header.child(
+                        cell.id(id)
+                            .debug_selector(move || debug_id.to_string())
+                            .cursor_pointer()
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(fg)
+                            .hover(move |style| style.text_color(hover_fg))
+                            .on_click(move |ev, window, cx| on_click(ev, window, cx))
+                            .child(col.label),
+                    );
+                } else {
+                    col_header = col_header.child(cell.child(col.label));
+                }
             }
 
             let mut table = v_flex().w_full().child(col_header);
@@ -208,9 +266,15 @@ impl RenderOnce for AnalyticsTableCard {
             table.into_any_element()
         };
 
+        let mut content = v_flex().child(header);
+
+        if let Some(toolbar) = self.toolbar {
+            content = content.child(div().mb(px(8.0)).child(toolbar));
+        }
+
         Card::new()
             .hairline()
             .padding(14.0)
-            .child(v_flex().child(header).child(body))
+            .child(content.child(body))
     }
 }

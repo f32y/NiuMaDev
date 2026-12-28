@@ -13,7 +13,7 @@ use crate::app_identity::is_dev_build_version;
 use crate::app_state::AppState;
 use crate::update::{AppUpdateState, AppUpdateStatus, UpdaterController};
 use crate::views::app_actions::open_target;
-use crate::views::settings_helpers::format_compact_byte_size;
+use crate::views::view_helpers::format_compact_byte_size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UpdateSurface {

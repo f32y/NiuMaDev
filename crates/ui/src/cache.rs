@@ -496,6 +496,10 @@ impl<K, V> Memoized<K, V> {
         self.slot.as_ref().map(|(_, value)| value)
     }
 
+    pub fn clear(&mut self) {
+        self.slot = None;
+    }
+
     pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V
     where
         K: PartialEq,
@@ -620,5 +624,13 @@ mod tests {
         });
 
         assert_eq!((first, second, third, builds), (42, 42, 7, 2));
+
+        cache.clear();
+        let fourth = *cache.get_or_insert_with((2u64, "a"), || {
+            builds += 1;
+            13
+        });
+
+        assert_eq!((fourth, builds), (13, 3));
     }
 }

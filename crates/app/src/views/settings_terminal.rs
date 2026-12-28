@@ -22,10 +22,11 @@ use nmd_terminal::{
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconChoiceChip, IconName,
-    MasterDetailLayout, PathInputField, RailItem, SelectOption, Selectable, StyledExt,
-    TextInputView, Theme, ToggleSwitch, UiSize, UiTone, center_box, dismiss_active_select,
-    h_between_gap, h_stack, h_wrap, parse_css_color, text_el, v_stack,
+    ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconChoiceChip, IconName,
+    KeyValueEditor, KeyValueRow, MasterDetailLayout, Memoized, PathInputField, RailItem,
+    SelectOption, Selectable, StyledExt, TextInputView, Theme, ToggleSwitch, UiSize, UiTone,
+    center_box, dismiss_active_select, h_between_gap, h_stack, h_wrap, parse_css_color, text_el,
+    v_stack,
 };
 use uuid::Uuid;
 
@@ -33,9 +34,10 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, observe_settings_section, patch_terminal_prefs,
-    pick_path_into_input, settings_group, value_select,
+    PrefsBinder, observe_settings_section, patch_terminal_prefs, settings_group, value_select,
 };
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::pick_path_into_input;
 
 const ALL_PROFILE_ICONS: &[TerminalProfileIcon] = &[
     TerminalProfileIcon::Terminal,
@@ -173,20 +175,18 @@ impl ProfileDraft {
 }
 
 struct ProfileSchemeSelectCache {
-    settings_revision: u64,
-    locale: ResolvedLocale,
-    bg_canvas: Hsla,
-    fg_primary: Hsla,
     values: Vec<Option<String>>,
     options: Vec<SelectOption>,
 }
+
+type ProfileSchemeCacheKey = (u64, ResolvedLocale, Hsla, Hsla);
 
 pub(crate) struct TerminalSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
     selected_profile_id: Option<TerminalProfileId>,
     draft: Option<ProfileDraft>,
-    scheme_cache: Option<ProfileSchemeSelectCache>,
+    scheme_cache: Memoized<ProfileSchemeCacheKey, ProfileSchemeSelectCache>,
     scanning: bool,
     rail_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
@@ -224,7 +224,7 @@ impl TerminalSettingsPanel {
             overlays,
             selected_profile_id,
             draft,
-            scheme_cache: None,
+            scheme_cache: Memoized::new(),
             scanning: false,
             rail_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
@@ -559,47 +559,36 @@ impl TerminalSettingsPanel {
         let theme = cx.theme();
         let bg_canvas = theme.bg_canvas;
         let fg_primary = theme.fg_primary;
+        let key = (settings_revision, locale, bg_canvas, fg_primary);
+        let store = self.store.clone();
 
-        if let Some(cache) = &self.scheme_cache
-            && cache.settings_revision == settings_revision
-            && cache.locale == locale
-            && cache.bg_canvas == bg_canvas
-            && cache.fg_primary == fg_primary
-        {
-            return;
-        }
+        self.scheme_cache.get_or_insert_with(key, || {
+            let store_ref = store.read(cx);
+            let schemes = collect_unique_terminal_color_schemes(
+                &store_ref.preferences().terminal.color_schemes,
+            );
+            let mut values: Vec<Option<String>> = Vec::with_capacity(schemes.len() + 2);
+            values.push(None);
+            values.push(Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()));
 
-        let store_ref = self.store.read(cx);
-        let schemes =
-            collect_unique_terminal_color_schemes(&store_ref.preferences().terminal.color_schemes);
-        let mut values: Vec<Option<String>> = Vec::with_capacity(schemes.len() + 2);
-        values.push(None);
-        values.push(Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string()));
+            let mut options = Vec::with_capacity(schemes.len() + 2);
+            options.push(SelectOption::new(tr!(
+                cx,
+                "terminal_settings.profile_scheme_inherit"
+            )));
+            options.push(SelectOption::new(tr!(
+                cx,
+                "terminal_appearance.follow_app_theme"
+            )));
 
-        let mut options = Vec::with_capacity(schemes.len() + 2);
-        options.push(SelectOption::new(tr!(
-            cx,
-            "terminal_settings.profile_scheme_inherit"
-        )));
-        options.push(SelectOption::new(tr!(
-            cx,
-            "terminal_appearance.follow_app_theme"
-        )));
+            for scheme in schemes {
+                let bg = parse_css_color(&scheme.background).unwrap_or(bg_canvas);
+                let fg = parse_css_color(&scheme.foreground).unwrap_or(fg_primary);
+                values.push(Some(scheme.id.clone()));
+                options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
+            }
 
-        for scheme in schemes {
-            let bg = parse_css_color(&scheme.background).unwrap_or(bg_canvas);
-            let fg = parse_css_color(&scheme.foreground).unwrap_or(fg_primary);
-            values.push(Some(scheme.id.clone()));
-            options.push(SelectOption::new(scheme.name.clone()).leading_split_color(bg, fg));
-        }
-
-        self.scheme_cache = Some(ProfileSchemeSelectCache {
-            settings_revision,
-            locale,
-            bg_canvas,
-            fg_primary,
-            values,
-            options,
+            ProfileSchemeSelectCache { values, options }
         });
     }
 
@@ -819,7 +808,7 @@ impl TerminalSettingsPanel {
 
             let (scheme_values, scheme_options) = self
                 .scheme_cache
-                .as_ref()
+                .value()
                 .map(|cache| (cache.values.clone(), cache.options.clone()))
                 .unwrap_or_default();
 
@@ -839,42 +828,35 @@ impl TerminalSettingsPanel {
                 }),
             );
 
-            let mut env_list = v_stack(6.0);
+            let env_rows: Vec<KeyValueRow> = draft
+                .env_rows
+                .iter()
+                .map(|row| {
+                    let row_id = row.id;
 
-            for row in &draft.env_rows {
-                let row_id = row.id;
+                    KeyValueRow::new(row.key_input.clone(), row.value_input.clone())
+                        .key_width(px(150.0))
+                        .remove_button(
+                            ("terminal-env-remove", row_id as usize),
+                            cx.listener(move |this, _ev, _window, cx| {
+                                if let Some(d) = this.draft.as_mut() {
+                                    d.env_rows.retain(|r| r.id != row_id);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                })
+                .collect();
 
-                env_list = env_list.child(
-                    h_stack(6.0)
-                        .child(div().w(px(150.0)).child(row.key_input.clone()))
-                        .child(div().flex_min_w_0().child(row.value_input.clone()))
-                        .child(
-                            IconButton::new(("terminal-env-remove", row_id as usize), IconName::X)
-                                .size(UiSize::Sm)
-                                .ghost()
-                                .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    if let Some(d) = this.draft.as_mut() {
-                                        d.env_rows.retain(|r| r.id != row_id);
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                );
-            }
-
-            env_list = env_list.child(
-                div().pt(px(2.0)).child(
-                    Button::new("terminal-env-add", tr!(cx, "terminal_settings.add_env"))
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .icon(IconName::Plus)
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            if let Some(d) = this.draft.as_mut() {
-                                d.push_env_row(String::new(), String::new(), cx);
-                                cx.notify();
-                            }
-                        })),
-                ),
+            let env_list = KeyValueEditor::new(env_rows).add_button(
+                "terminal-env-add",
+                tr!(cx, "terminal_settings.add_env"),
+                cx.listener(|this, _ev, _window, cx| {
+                    if let Some(d) = this.draft.as_mut() {
+                        d.push_env_row(String::new(), String::new(), cx);
+                        cx.notify();
+                    }
+                }),
             );
 
             let mut form = v_stack(12.0)

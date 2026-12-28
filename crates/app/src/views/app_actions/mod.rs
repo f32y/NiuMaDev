@@ -1,6 +1,7 @@
 //! Unified GPUI business action executor facade bridging pure `nmd_app_core::actions` plans
 //! to `AppState`, `ShellOverlayState`, and `WorkspaceView`.
 
+pub(crate) use self::chat_export::{copy_chat_markdown, export_chat_markdown};
 pub(crate) use self::confirm_bridge::{confirm_kind_copy, map_confirm_tone};
 pub(crate) use self::inline_rename::{
     InlineRenameController, apply_chat_rename, apply_terminal_rename, apply_workspace_rename,
@@ -21,6 +22,7 @@ pub(crate) use self::toast_bridge::{
     runtime_err_toast_handler,
 };
 
+mod chat_export;
 mod confirm_bridge;
 mod inline_rename;
 mod interactions;

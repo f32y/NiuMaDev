@@ -48,6 +48,7 @@ mod token_stats_helpers;
 mod topbar_view;
 mod update_card;
 mod update_presenter;
+mod view_helpers;
 mod workspace_history_dialog;
 mod workspace_view;
 

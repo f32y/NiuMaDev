@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 use gpui::point;
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, Kbd, ModalDialog, OVERLAY_PRIORITY_DIALOG, ScrollArea,
-    StyledExt, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_between, h_between_gap,
-    h_stack, text_el, trunc_text, v_flex, v_stack,
+    ActiveTheme, Icon, IconButton, IconName, Kbd, ModalDialog, OVERLAY_PRIORITY_DIALOG, RailItem,
+    ScrollArea, StyledExt, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_between,
+    h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -27,7 +27,6 @@ use crate::views::settings_about::AboutSettingsPanel;
 use crate::views::settings_appearance::AppearanceSettingsPanel;
 use crate::views::settings_chat_recap::ChatRecapSettingsPanel;
 use crate::views::settings_general::GeneralSettingsPanel;
-use crate::views::settings_helpers::observe_active_theme_locale;
 use crate::views::settings_mcp::McpSettingsPanel;
 use crate::views::settings_memory_panel::MemoryDiagnosticsPanel;
 use crate::views::settings_notifications::NotificationsSettingsPanel;
@@ -40,6 +39,7 @@ use crate::views::settings_token_stats::TokenStatsSettingsPanel;
 use crate::views::settings_usage::UsageSettingsPanel;
 use crate::views::settings_workspaces::WorkspacesSettingsPanel;
 use crate::views::shell_overlays::SettingsTarget;
+use crate::views::view_helpers::observe_active_theme_locale;
 use crate::views::workspace_view::WorkspaceView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,7 +548,6 @@ impl Render for SettingsDialog {
         };
 
         let theme = cx.theme();
-        let hover_bg = theme.bg_control_hover;
         let overlays_dismiss = self.overlays.clone();
         let overlays_close = self.overlays.clone();
         let self_entity = cx.entity().clone();
@@ -559,45 +558,21 @@ impl Render for SettingsDialog {
         let build_nav_item = |section: SettingsSection, compact: bool, cx: &Context<Self>| {
             let active = self.section == section;
 
-            let fg = if active {
-                theme.fg_primary
-            } else {
-                theme.fg_muted
-            };
+            let mut item = RailItem::new(
+                (ElementId::from("settings-nav-item"), section.spec().key),
+                section.label(cx),
+            )
+            .debug_selector(move || format!("settings-nav-item:{section:?}"))
+            .leading_icon(section.icon())
+            .selected(active)
+            .muted(!active)
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.select_section(section, cx);
+                window.focus(&this.focus_handle, cx);
+            }));
 
-            let mut item = div()
-                .id((ElementId::from("settings-nav-item"), section.spec().key))
-                .debug_selector(move || format!("settings-nav-item:{section:?}"))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .w_full()
-                .h(px(if compact { 29.0 } else { 32.0 }))
-                .px(px(10.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.select_section(section, cx);
-
-                    window.focus(&this.focus_handle, cx);
-                }))
-                .child(
-                    Icon::new(section.icon())
-                        .size(px(if compact { 14.0 } else { 15.0 }))
-                        .color(fg),
-                )
-                .child(
-                    trunc_text(if compact { 12.5 } else { 13.0 }, fg, section.label(cx))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        }),
-                );
-
-            if active {
-                item = item.bg(theme.bg_control);
+            if compact {
+                item = item.compact();
             }
 
             item

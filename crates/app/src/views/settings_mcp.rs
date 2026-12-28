@@ -25,9 +25,10 @@ use nmd_storage::mcp::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, EmptyState, FilterChipBar, FilterChipItem, Icon,
-    IconButton, IconName, IndexedFilterCache, SegmentedControl, SelectOption, SeqGuard,
-    SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView, TextInputEvent, TextInputView,
-    ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, tooltip_text, v_stack,
+    IconButton, IconName, IndexedFilterCache, InlineDrawerFooter, SegmentedControl, SelectOption,
+    SeqGuard, SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView, TextInputEvent,
+    TextInputView, ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el,
+    tooltip_text, v_stack,
 };
 
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
@@ -35,9 +36,10 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, RowOpts, inline_drawer_footer, observe_settings_section,
-    settings_group, spawn_section_watch, toggle_setting_row, value_select,
+    PrefsBinder, RowOpts, observe_settings_section, settings_group, spawn_section_watch,
+    toggle_setting_row, value_select,
 };
+use crate::views::shell_overlays::OverlayToastExt;
 
 type McpFilterKey = (u64, McpScopeFilter);
 
@@ -699,7 +701,6 @@ impl McpSettingsPanel {
     }
 
     fn render_editor_card(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let workspaces = self.store.read(cx).workspaces().to_vec();
         let entity_scope = cx.entity().downgrade();
         let entity_transport = cx.entity().downgrade();
@@ -879,21 +880,25 @@ impl McpSettingsPanel {
             }
         }
 
-        let footer = div().pad_xy(16.0, 10.0).child(inline_drawer_footer(
-            self.editor_error.as_deref(),
-            "mcp-editor-cancel",
-            tr!(cx, "common.cancel"),
-            cx.listener(|this, _event, _window, cx| {
-                this.editor_open = false;
-                this.editor_error = None;
-                cx.notify();
-            }),
-            "mcp-editor-save",
-            tr!(cx, "common.save"),
-            false,
-            cx.listener(|this, _event, _window, cx| this.save_editor(cx)),
-            theme,
-        ));
+        let footer = div().pad_xy(16.0, 10.0).child(
+            InlineDrawerFooter::new()
+                .error(self.editor_error.clone())
+                .cancel_button(
+                    "mcp-editor-cancel",
+                    tr!(cx, "common.cancel"),
+                    cx.listener(|this, _event, _window, cx| {
+                        this.editor_open = false;
+                        this.editor_error = None;
+                        cx.notify();
+                    }),
+                )
+                .submit_button(
+                    "mcp-editor-save",
+                    tr!(cx, "common.save"),
+                    false,
+                    cx.listener(|this, _event, _window, cx| this.save_editor(cx)),
+                ),
+        );
 
         group.row(footer).into_any_element()
     }
@@ -959,21 +964,25 @@ impl McpSettingsPanel {
             }
         }
 
-        let json_footer = div().pt(px(6.0)).child(inline_drawer_footer(
-            self.import_error.as_deref(),
-            "mcp-import-close",
-            tr!(cx, "common.cancel"),
-            cx.listener(|this, _event, _window, cx| {
-                this.import_open = false;
-                this.import_error = None;
-                cx.notify();
-            }),
-            "mcp-import-json-submit",
-            tr!(cx, "mcp.import_json_action"),
-            false,
-            cx.listener(|this, _event, _window, cx| this.import_pasted_json(cx)),
-            theme,
-        ));
+        let json_footer = div().pt(px(6.0)).child(
+            InlineDrawerFooter::new()
+                .error(self.import_error.clone())
+                .cancel_button(
+                    "mcp-import-close",
+                    tr!(cx, "common.cancel"),
+                    cx.listener(|this, _event, _window, cx| {
+                        this.import_open = false;
+                        this.import_error = None;
+                        cx.notify();
+                    }),
+                )
+                .submit_button(
+                    "mcp-import-json-submit",
+                    tr!(cx, "mcp.import_json_action"),
+                    false,
+                    cx.listener(|this, _event, _window, cx| this.import_pasted_json(cx)),
+                ),
+        );
 
         SettingGroup::new()
             .title(tr!(cx, "mcp.import_title"))

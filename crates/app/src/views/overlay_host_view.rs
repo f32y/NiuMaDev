@@ -24,9 +24,11 @@ use crate::views::bot_create_dialog::BotFormDialog;
 use crate::views::onboarding_dialog::OnboardingDialog;
 use crate::views::quick_search_dialog::QuickSearchDialog;
 use crate::views::settings_dialog::SettingsDialog;
-use crate::views::settings_helpers::{OverlayToastExt, observe_theme_locale};
-use crate::views::shell_overlays::{ActiveDialog, ActiveDialogType, ShellOverlayState};
+use crate::views::shell_overlays::{
+    ActiveDialog, ActiveDialogType, OverlayToastExt, ShellOverlayState,
+};
 use crate::views::update_card::render_update_notification_card;
+use crate::views::view_helpers::observe_theme_locale;
 use crate::views::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
 use crate::views::workspace_view::WorkspaceView;
 use crate::window::TITLEBAR_HEIGHT;

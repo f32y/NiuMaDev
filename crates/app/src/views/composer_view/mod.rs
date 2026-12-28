@@ -11,12 +11,13 @@ mod attachments;
 mod banners;
 mod completion;
 mod context_usage_popover;
+mod draft_manager;
 mod history;
 mod layout;
+mod submit_pipeline;
+mod toolbar_selectors;
 
-use std::collections::{HashMap, HashSet};
-#[cfg(test)]
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -29,40 +30,35 @@ use gpui::{
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId};
 use nmd_chat_core::ComposerDraftState;
 use nmd_chat_ui::{
-    AuthRequiredCardHandlers, ClientSlashCommand, ComposerActionButton, ComposerCardShell,
-    ImageLightboxRequest, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
-    PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
-    parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
+    AuthRequiredCardHandlers, ClientSlashCommand, ComposerCardShell, ImageLightboxRequest,
+    ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent,
+    PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent, parse_client_command,
+    render_auth_required_card, render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPhase, ChatSessionStats, ContextComposition, ContextUsage,
     FileReference, PermissionDecision, PermissionPrompt, PlanStep, QuestionDecision,
-    QuestionPrompt, QueuePauseReason, QueuedPromptItem, RewoundPromptDraft, SlashCommand,
-    StoredComposerDraft, UrlDecision, UrlPrompt, ViewSlots,
+    QuestionPrompt, QueuePauseReason, QueuedPromptItem, SlashCommand, UrlDecision, UrlPrompt,
+    ViewSlots,
 };
 use nmd_protocol::provider::ProviderType;
-#[cfg(test)]
-use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, normalize_image_media_type};
-use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Disableable, Icon, IconName,
-    OverlayMotion, RenderCounter, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView,
-    TextInputEvent, Theme, TransientOverlayKind, UiSize, h_between_gap, h_flex, h_stack,
-    register_entity_overlay, tooltip_text, unregister_transient_overlay, v_flex,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
+    RenderCounter, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView, TextInputEvent,
+    Theme, TransientOverlayKind, h_between_gap, h_flex, h_stack, register_entity_overlay,
+    tooltip_text, unregister_transient_overlay, v_flex,
 };
 
 use self::completion::CompletionState;
 use self::context_usage_popover::is_context_usage_visible;
-use self::layout::{
-    build_auth_required_card_model, composer_placeholder, partition_config_options,
-};
+use self::layout::{build_auth_required_card_model, composer_placeholder};
 use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::{AppState, ComposerPrefsSlice};
 use crate::shortcuts::is_escape_bound_to_stop_generation;
-use crate::views::chat_draft::{ChatDraftController, insert_quote_into_input};
+use crate::views::chat_draft::ChatDraftController;
 use crate::views::chat_stream::spawn_prompt_cards_panel;
 use crate::views::clipboard_media::clipboard_has_attachable_media;
 
@@ -661,424 +657,6 @@ impl ComposerView {
         });
     }
 
-    pub fn load_rewound_draft(
-        &mut self,
-        draft: &RewoundPromptDraft,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(item_id) = self.editing_queued_id.take() {
-            self.stashed_draft = None;
-            self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, false, cx);
-        }
-
-        self.load_draft_content(
-            &draft.text,
-            &draft.attachments,
-            &draft.references,
-            Some(window),
-            cx,
-        );
-
-        self.reload_active_chat_history(cx);
-        self.persist_active_draft_now(cx);
-    }
-
-    fn load_draft_content(
-        &mut self,
-        text: &str,
-        attachments: &[BlobRef],
-        references: &[FileReference],
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) {
-        self.bump_draft_generation();
-        self.draft.set_input_silently(&self.input, text, window, cx);
-        self.draft.state.clear();
-        self.attachment_previews.clear();
-        self.draft.state.references = references.to_vec();
-
-        for blob_ref in attachments {
-            self.draft.state.attachments.push(blob_ref.clone());
-            self.attachment_previews
-                .insert(blob_ref.blob_id.clone(), AttachmentPreview::placeholder());
-        }
-
-        self.load_missing_attachment_previews(cx);
-        self.sync_input_flags(cx);
-        self.refresh_completion_trigger(cx);
-        self.report_height_if_changed(cx);
-        cx.notify();
-    }
-
-    fn capture_draft(&self, cx: &App) -> SavedComposerDraft {
-        SavedComposerDraft {
-            input: self.input.read(cx).snapshot(),
-            state: self.draft.state.clone(),
-            previews: self.attachment_previews.clone(),
-        }
-    }
-
-    fn sync_input_flags(&mut self, cx: &App) {
-        let text = self.input.read(cx).text();
-        self.last_input_has_text = !text.trim().is_empty();
-        self.last_input_is_client_command =
-            parse_client_command(text, self.client_command_capabilities()).is_some();
-    }
-
-    fn schedule_draft_persist(&mut self, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_none()
-            && let Some(chat_id) = self.session.chat_id.clone()
-        {
-            self.draft.schedule_persist(
-                &chat_id,
-                &self.input,
-                &self.store,
-                |this| &mut this.draft,
-                cx,
-            );
-        }
-    }
-
-    pub(super) fn persist_active_draft_now(&mut self, cx: &mut Context<Self>) {
-        if self.editing_queued_id.is_none() {
-            let chat_id = self.session.chat_id.clone();
-            self.draft
-                .persist_now(chat_id.as_ref(), &self.input, &self.store, cx);
-        }
-    }
-
-    /// Immediately persists any pending debounced edits for the active chat to `AppState` and SQLite.
-    pub(crate) fn flush_pending_draft(&mut self, cx: &mut App) {
-        if self.editing_queued_id.is_some() {
-            self.draft.cancel_pending_save();
-            return;
-        }
-
-        let chat_id = self.session.chat_id.clone();
-        self.draft
-            .flush_now(chat_id.as_ref(), &self.input, &self.store, cx);
-    }
-
-    fn restore_persisted_draft(&mut self, draft: &StoredComposerDraft, cx: &mut Context<Self>) {
-        let prev = self.draft.set_suppress_persist(true);
-        self.draft.clear_dirty();
-        self.load_draft_content(&draft.text, &draft.attachments, &draft.references, None, cx);
-        self.draft.set_suppress_persist(prev);
-    }
-
-    fn apply_draft(
-        &mut self,
-        draft: SavedComposerDraft,
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) {
-        self.bump_draft_generation();
-        self.completion.suppress_next_refresh = false;
-        self.input
-            .update(cx, |i, cx| i.restore_snapshot(draft.input, window, cx));
-        self.draft.state = draft.state;
-        self.attachment_previews = draft.previews;
-        self.load_missing_attachment_previews(cx);
-        self.sync_input_flags(cx);
-    }
-
-    fn restore_stashed_draft(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        let draft = self.stashed_draft.take().unwrap_or_default();
-        self.apply_draft(draft, window, cx);
-        self.dismiss_completion(cx);
-        self.refresh_completion_trigger(cx);
-        self.report_height_if_changed(cx);
-        cx.notify();
-    }
-
-    fn begin_edit_queued_prompt(
-        &mut self,
-        item_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(item) = self
-            .session
-            .queued_prompts
-            .iter()
-            .find(|e| e.id == item_id)
-            .cloned()
-        else {
-            return;
-        };
-        if self.editing_queued_id.as_deref() == Some(item_id.as_str()) {
-            self.focus_input(window, cx);
-            return;
-        }
-
-        if self.editing_queued_id.is_none() {
-            self.restore_history_stashed_draft(Some(window), cx);
-            self.flush_pending_draft(cx);
-            self.stashed_draft = Some(self.capture_draft(cx));
-        }
-
-        let prev_id = self.editing_queued_id.replace(item_id.clone());
-        self.sync_history_navigation_capture(cx);
-        self.sync_queued_panel(cx);
-        self.sync_input_flags(cx);
-        self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, true, cx);
-
-        if let Some(prev_id) = prev_id {
-            self.emit_queued_prompt_editing(self.session.chat_id.clone(), prev_id, false, cx);
-        }
-
-        let refs = item.references.unwrap_or_default();
-        self.load_draft_content(&item.text, &item.attachments, &refs, Some(window), cx);
-        self.focus_input(window, cx);
-    }
-
-    fn finish_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        self.editing_queued_id = None;
-        self.sync_history_navigation_capture(cx);
-        self.sync_queued_panel(cx);
-        self.sync_input_flags(cx);
-        self.restore_stashed_draft(window, cx);
-    }
-
-    fn cancel_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        if let Some(item_id) = self.editing_queued_id.take() {
-            self.finish_edit_queued_prompt(window, cx);
-            self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, false, cx);
-        }
-    }
-
-    fn save_edit_queued_prompt(
-        &mut self,
-        raw: &str,
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(item_id) = self.editing_queued_id.clone() else {
-            return false;
-        };
-
-        let trimmed = raw.trim();
-
-        if !self.draft.state.has_payload(trimmed) {
-            return false;
-        }
-
-        let (attachments, references) = (
-            self.draft.state.attachments.clone(),
-            self.draft.state.references.clone(),
-        );
-        self.finish_edit_queued_prompt(window, cx);
-
-        cx.emit(ComposerEvent::UpdateQueuedPrompt {
-            item_id,
-            text: trimmed.to_string(),
-            attachments,
-            references,
-        });
-
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_draft_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
-        self.completion.suppress_next_refresh = false;
-
-        if self.draft.history.on_user_edit() {
-            self.sync_history_navigation_capture(cx);
-        }
-
-        self.input.update(cx, |i, cx| i.set_text(text, window, cx));
-        self.sync_input_flags(cx);
-        self.refresh_completion_trigger(cx);
-        self.report_height_if_changed(cx);
-        self.schedule_draft_persist(cx);
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn draft_text(&self, cx: &App) -> String {
-        self.input.read(cx).text().to_string()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attachments_len(&self) -> usize {
-        self.draft.state.attachments.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn references(&self) -> &[FileReference] {
-        &self.draft.state.references
-    }
-
-    #[cfg(test)]
-    pub(crate) fn completion_item_count(&self) -> usize {
-        self.completion.popup.as_ref().map_or(0, |c| c.items.len())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prompt_history_len_for_test(&self) -> usize {
-        self.draft.history.entries().len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attach_image_for_test(
-        &mut self,
-        bytes: Vec<u8>,
-        media_type: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.images_supported() {
-            self.emit_images_unsupported(cx);
-            return;
-        }
-        if self.draft.state.attachments.len() + self.pending_image_slots
-            >= MAX_ATTACHMENTS_PER_MESSAGE
-        {
-            self.emit_attachment_limit(cx);
-            return;
-        }
-
-        match self
-            .bridge
-            .store_image_blob(&bytes, &normalize_image_media_type(media_type))
-        {
-            Ok(blob) => {
-                self.push_stored_image_attachment(blob, bytes, "test-image.png".to_string(), cx);
-            }
-            Err(err) => self.emit_attachment_error(err.to_string(), cx),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attach_paths_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.attach_paths(paths, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn confirm_completion_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_active_completion(true, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn complete_completion_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_active_completion(false, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn move_completion_for_test(&mut self, delta: isize, cx: &mut Context<Self>) {
-        self.move_completion_selection(delta, cx);
-    }
-
-    pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.bump_draft_generation();
-        self.draft.discard_pending_save();
-        self.completion.suppress_next_refresh = false;
-        self.draft.history.on_user_edit();
-        self.draft.clear_input_silently(&self.input, window, cx);
-        self.sync_history_navigation_capture(cx);
-
-        self.draft.state.clear();
-        self.attachment_previews.clear();
-        self.last_input_has_text = false;
-        self.last_input_is_client_command = false;
-
-        if self.editing_queued_id.is_none() {
-            let chat_id = self.session.chat_id.clone();
-            self.draft
-                .clear_persisted(chat_id.as_ref(), &self.store, cx);
-        }
-
-        self.dismiss_completion(cx);
-        self.report_height_if_changed(cx);
-        cx.notify();
-    }
-
-    /// Inserts a formatted Markdown blockquote into the draft input and focuses the composer.
-    pub fn insert_quote(
-        &mut self,
-        raw_text: &str,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !insert_quote_into_input(&self.input, raw_text, window, cx) {
-            return false;
-        }
-        self.report_height_if_changed(cx);
-        cx.notify();
-        true
-    }
-
-    /// Appends raw Markdown context (such as terminal command output from "Ask Agent")
-    /// to the active composer draft without extra quote wrapping.
-    pub fn append_markdown(
-        &mut self,
-        markdown: &str,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let trimmed = markdown.trim();
-
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        let current = self.input.read(cx).text().to_string();
-
-        let next = if current.trim().is_empty() {
-            trimmed.to_string()
-        } else {
-            let sep = if current.ends_with("\n\n") {
-                ""
-            } else if current.ends_with('\n') {
-                "\n"
-            } else {
-                "\n\n"
-            };
-
-            format!("{current}{sep}{trimmed}")
-        };
-
-        self.input
-            .update(cx, |i, cx| i.set_text_and_emit(next, window.as_deref(), cx));
-
-        if let Some(window) = window {
-            self.focus_input(window, cx);
-        }
-
-        self.report_height_if_changed(cx);
-        cx.notify();
-
-        true
-    }
-
-    /// Adds a workspace `@` file reference chip, returning `false` if already present.
-    pub fn add_file_reference(
-        &mut self,
-        file_ref: FileReference,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let added = self.draft.state.add_reference(file_ref);
-
-        if let Some(window) = window {
-            self.focus_input(window, cx);
-        }
-        if added {
-            self.finish_media_mutation(false, cx);
-        }
-
-        added
-    }
-
     #[cfg(test)]
     pub(crate) fn is_mode_dropdown_open_for_test(&self) -> bool {
         matches!(self.dropdown.current(), Some((ActiveDropdown::Mode, true)))
@@ -1102,21 +680,6 @@ impl ComposerView {
     #[cfg(test)]
     pub(crate) fn is_cache_expired_banner_visible_for_test(&self) -> bool {
         self.is_cache_expired_banner_visible()
-    }
-
-    pub fn saved_draft_count(&self) -> usize {
-        self.drafts_by_chat.len()
-    }
-
-    pub fn cached_history_count(&self) -> usize {
-        self.history_by_chat.len()
-    }
-
-    pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
-        self.drafts_by_chat
-            .retain(|id, _| open_chat_ids.contains(id));
-        self.history_by_chat
-            .retain(|id, _| open_chat_ids.contains(id));
     }
 
     pub fn session_config_options(&self) -> &[ChatConfigOption] {
@@ -1153,61 +716,6 @@ impl ComposerView {
     fn reset_plan_disclosure(&mut self) {
         self.plan_disclosure.clear();
         self.plan_steps_height_px = 0.0;
-    }
-
-    fn handle_chat_switch(
-        &mut self,
-        previous_chat_id: Option<&ChatId>,
-        next_chat_id: Option<&ChatId>,
-        cx: &mut Context<Self>,
-    ) {
-        self.draft.cancel_pending_save();
-        self.queued_panel
-            .update(cx, |p, cx| p.reset_for_chat_switch(cx));
-
-        if let Some(item_id) = self.editing_queued_id.take() {
-            let restored = self.stashed_draft.take().unwrap_or_default();
-            self.apply_draft(restored, None, cx);
-            self.emit_queued_prompt_editing(previous_chat_id.cloned(), item_id, false, cx);
-        } else {
-            self.restore_history_stashed_draft(None, cx);
-        }
-
-        if let Some(prev_id) = previous_chat_id {
-            if self.store.read(cx).has_open_chat(prev_id) {
-                let outgoing = self.capture_draft(cx);
-                let stored = self.draft.capture_stored(&self.input, cx);
-
-                if outgoing.is_empty() {
-                    self.drafts_by_chat.remove(prev_id);
-                } else {
-                    self.drafts_by_chat.insert(prev_id.clone(), outgoing);
-                }
-
-                if self.draft.is_dirty() {
-                    self.store
-                        .update(cx, |s, _| s.save_chat_draft(prev_id, stored));
-                }
-            } else {
-                self.drafts_by_chat.remove(prev_id);
-            }
-        }
-
-        self.draft.clear_dirty();
-
-        if let Some(incoming) = next_chat_id.and_then(|id| self.drafts_by_chat.remove(id)) {
-            self.apply_draft(incoming, None, cx);
-        } else if let Some(persisted) =
-            next_chat_id.and_then(|id| self.store.read(cx).draft_for_chat(id).cloned())
-        {
-            self.restore_persisted_draft(&persisted, cx);
-        } else {
-            self.apply_draft(SavedComposerDraft::default(), None, cx);
-        }
-
-        self.switch_chat_history(previous_chat_id, next_chat_id, cx);
-        self.dismiss_completion(cx);
-        self.close_dropdown(None, cx);
     }
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
@@ -1363,185 +871,6 @@ impl ComposerView {
         }
     }
 
-    pub fn submit_current(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).text().to_string();
-
-        if self.handle_submit_text_with_steer(&text, Some(window), None, cx) {
-            self.clear_draft(window, cx);
-        }
-    }
-
-    fn try_handle_edit_or_client_command(
-        &mut self,
-        raw: &str,
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editing_queued_id.is_some() {
-            self.save_edit_queued_prompt(raw, window, cx);
-            return true;
-        }
-
-        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
-            self.dismiss_completion(cx);
-            if let Some(window) = window {
-                self.clear_draft(window, cx);
-            }
-            cx.emit(ComposerEvent::ExecuteClientCommand(command));
-            return true;
-        }
-
-        false
-    }
-
-    fn handle_submit_text_with_steer(
-        &mut self,
-        raw: &str,
-        window: Option<&Window>,
-        steer_override: Option<bool>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.try_handle_edit_or_client_command(raw, window, cx) {
-            return false;
-        }
-
-        let trimmed = raw.trim();
-
-        if !self.draft.state.has_payload(trimmed) {
-            return false;
-        }
-
-        let steer = steer_override.unwrap_or_else(|| {
-            self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer
-        });
-        let (attachments, references) = (
-            self.draft.state.attachments.clone(),
-            self.draft.state.references.clone(),
-        );
-        self.dismiss_completion(cx);
-
-        let check_now = now_ms();
-
-        if !self.session.phase.is_working()
-            && let Some(live_check) = self.evaluate_cache_expiry_at(check_now)
-            && live_check.expired
-        {
-            self.cache_clock_ms = check_now;
-            self.report_height_if_changed(cx);
-            self.sync_cache_expiry_timer(cx);
-
-            cx.emit(ComposerEvent::ConfirmCacheExpiredSubmit {
-                text: trimmed.to_string(),
-                attachments,
-                references,
-                steer,
-                elapsed_ms: live_check.elapsed_ms,
-                ttl_minutes: live_check.ttl_minutes,
-            });
-
-            cx.notify();
-
-            return false;
-        }
-
-        self.record_submitted_prompt(None, trimmed, cx);
-
-        cx.emit(ComposerEvent::SubmitPrompt {
-            text: trimmed.to_string(),
-            attachments,
-            references,
-            steer,
-        });
-
-        true
-    }
-
-    fn handle_alternate_submit(&mut self, raw: &str, window: &Window, cx: &mut Context<Self>) {
-        if self.try_handle_edit_or_client_command(raw, Some(window), cx) {
-            return;
-        }
-
-        let has_content = self.draft.state.has_payload(raw);
-
-        if self.is_running() {
-            if has_content {
-                let opposite = self.prefs.busy_submit_behavior != BusySubmitBehavior::Steer;
-                self.handle_submit_text_with_steer(raw, Some(window), Some(opposite), cx);
-            } else if self.session.phase != ChatPhase::Cancelling
-                && let Some(first) = self
-                    .session
-                    .queued_prompts
-                    .first()
-                    .filter(|item| item.editing != Some(true))
-            {
-                cx.emit(ComposerEvent::SteerQueuedPrompt(first.id.clone()));
-            }
-        } else if has_content {
-            self.handle_submit_text_with_steer(raw, Some(window), None, cx);
-        }
-    }
-
-    fn edit_last_queued_prompt_if_empty(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editing_queued_id.is_some()
-            || self.draft.history.is_browsing()
-            || !self.draft.state.is_empty()
-            || !self.input.read(cx).text().is_empty()
-        {
-            return false;
-        }
-        let Some(last_id) = self
-            .session
-            .queued_prompts
-            .iter()
-            .rev()
-            .find(|item| item.editing != Some(true))
-            .map(|item| item.id.clone())
-        else {
-            return false;
-        };
-
-        self.begin_edit_queued_prompt(last_id, window, cx);
-
-        true
-    }
-
-    fn sync_queued_panel(&self, cx: &mut Context<Self>) {
-        let (items, paused_reason, editing_id, running, cancelling) = (
-            self.session.queued_prompts.clone(),
-            self.session.queue_paused_reason,
-            self.editing_queued_id.clone(),
-            self.is_running(),
-            self.session.phase == ChatPhase::Cancelling,
-        );
-
-        self.queued_panel.update(cx, |p, cx| {
-            p.sync(items, paused_reason, editing_id, running, cancelling, cx);
-        });
-    }
-
-    fn sync_model_picker(&mut self, cx: &mut Context<Self>) {
-        let p = partition_config_options(&self.session.config_options);
-
-        self.mode_option_index = p.mode.and_then(|m| {
-            self.session
-                .config_options
-                .iter()
-                .position(|opt| opt.id == m.id)
-        });
-
-        let (model, extras, refreshing) = (
-            p.model.cloned(),
-            p.extras.into_iter().cloned().collect(),
-            self.session.models_refreshing,
-        );
-        self.model_picker
-            .update(cx, |picker, cx| picker.sync(model, extras, refreshing, cx));
-    }
-
     pub fn is_running(&self) -> bool {
         self.session.phase.can_cancel()
     }
@@ -1637,57 +966,6 @@ impl ComposerView {
     fn close_dropdown(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.close_dropdown_presence(cx);
         self.model_picker.update(cx, |p, cx| p.close(window, cx));
-    }
-
-    fn render_action_button(
-        &mut self,
-        running: bool,
-        has_content: bool,
-        is_editing_queued: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let cancelling = self.session.phase == ChatPhase::Cancelling;
-
-        if (running || cancelling) && !has_content && !is_editing_queued {
-            let tip = if cancelling {
-                tr!(cx, "chat.stopping")
-            } else {
-                tr!(cx, "composer.stop")
-            };
-
-            return ComposerActionButton::stop("composer-stop-btn")
-                .size(UiSize::Md)
-                .disabled(cancelling)
-                .tooltip(tip)
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.emit(ComposerEvent::CancelTurn);
-                }))
-                .into_any_element();
-        }
-
-        let is_client_command = self.last_input_is_client_command;
-
-        let (tip, action_icon) = if is_editing_queued {
-            (tr!(cx, "composer.editing_queued_save"), IconName::Check)
-        } else if is_client_command {
-            (tr!(cx, "composer.run_command"), IconName::ArrowUp)
-        } else if running && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
-            (tr!(cx, "composer.steer_send"), IconName::ArrowUp)
-        } else if running || cancelling {
-            (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
-        } else {
-            (tr!(cx, "composer.send"), IconName::ArrowUp)
-        };
-
-        ComposerActionButton::send("composer-send-btn")
-            .size(UiSize::Md)
-            .icon(action_icon)
-            .disabled(!has_content)
-            .tooltip(tip)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.submit_current(window, cx);
-            }))
-            .into_any_element()
     }
 
     fn render_plan_section(&self, running: bool, cx: &Context<Self>) -> Option<AnyElement> {

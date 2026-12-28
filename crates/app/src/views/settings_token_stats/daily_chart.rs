@@ -1,14 +1,11 @@
 //! 10-day stacked daily token bar chart with interactive series legend toggles.
 
-use gpui::{
-    AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-};
+use gpui::{AnyElement, App, Hsla, IntoElement, SharedString, Window, px};
 use nmd_i18n::tr;
 use nmd_protocol::token_usage::format_compact_token_count;
 use nmd_ui::{
-    ActiveTheme, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
-    StructuredTooltipFooterRow, StructuredTooltipRow, StyledExt, Theme, h_stack, h_wrap,
+    ActiveTheme, ChartLegendItem, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
+    StructuredTooltipFooterRow, StructuredTooltipRow, Theme,
 };
 
 use crate::views::token_stats_helpers::{
@@ -178,51 +175,22 @@ pub(super) fn render_daily_chart(
         })
         .collect();
 
-    let mut legend = h_wrap(6.0).mt(px(12.0));
+    let legend_items: Vec<ChartLegendItem> = all_series
+        .into_iter()
+        .enumerate()
+        .map(|(idx, series)| {
+            let is_hidden = hidden_keys.contains(series);
+            let is_last_visible = !is_hidden && visible_series.len() == 1;
+            let toggle = on_toggle_series.clone();
 
-    for (idx, series) in all_series.into_iter().enumerate() {
-        let is_hidden = hidden_keys.contains(series);
-        let is_last_visible = !is_hidden && visible_series.len() == 1;
-
-        let dot_color = if is_hidden {
-            series.color(theme).opacity(0.30)
-        } else {
-            series.color(theme)
-        };
-
-        let border_hover = theme.border_strong;
-        let toggle = on_toggle_series.clone();
-
-        let mut chip = h_stack(6.0)
-            .id(("token-chart-legend", idx))
-            .pad_xy(8.0, 3.0)
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(div().size(px(7.0)).rounded_full().bg(dot_color))
-            .child(series.label(cx));
-
-        if is_hidden {
-            chip = chip.text_color(theme.fg_muted).opacity(0.60);
-        } else {
-            chip = chip.bg(theme.bg_panel).text_color(theme.fg_primary);
-        }
-
-        if is_last_visible {
-            chip = chip.cursor_default();
-        } else {
-            chip = chip
-                .cursor_pointer()
-                .hover(move |style| style.border_color(border_hover))
-                .on_click(move |_event, window, cx| {
+            ChartLegendItem::new(series.color(theme), series.label(cx))
+                .hidden(is_hidden)
+                .disabled(is_last_visible)
+                .on_click(("token-chart-legend", idx), move |_event, window, cx| {
                     toggle(series, window, cx);
-                });
-        }
-
-        legend = legend.child(chip);
-    }
+                })
+        })
+        .collect();
 
     let (chart_title, chart_desc) = if days.len() <= 1 {
         (
@@ -245,6 +213,6 @@ pub(super) fn render_daily_chart(
     )
     .plot_height(136.0)
     .max_bar_width(px(40.0))
-    .legend(legend)
+    .legend_items(legend_items)
     .into_any_element()
 }

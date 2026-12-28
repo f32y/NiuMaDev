@@ -18,8 +18,7 @@ use nmd_ui::{
 
 use crate::app_state::AppState;
 use crate::views::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
-use crate::views::settings_helpers::OverlayToastExt;
-use crate::views::shell_overlays::ShellOverlayState;
+use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
 use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
 
 pub(crate) struct BotFormDialog {

@@ -14,21 +14,22 @@ use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatusSnapshot};
 use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
-    Scrollbar, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
+    ScrollArea, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
     h_between, h_stack, text_el, tokenize_search_query, tokens_match_any, v_flex, v_stack,
 };
 use uuid::Uuid;
 
 use crate::utils::resolve_provider_logo;
-use crate::views::settings_helpers::{
-    OverlayToastExt, eq_trimmed_ascii_lower, pick_path_into_input, probe_provider_and_warm_models,
-};
 use crate::views::settings_providers::helpers::{
     ProviderRuntimeFieldsSpec, ProviderRuntimeInputs, RuntimeFieldsMode,
     build_provider_runtime_fields, custom_api_endpoint_placeholder, render_verify_banner,
     verify_action_button,
 };
 use crate::views::settings_providers::{ProvidersSettingsPanel, ProvidersSubmodal, RailSelection};
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::{
+    eq_trimmed_ascii_lower, pick_path_into_input, probe_provider_and_warm_models,
+};
 
 struct IndexedWizardTemplate {
     template: HarnessTemplate,
@@ -463,31 +464,19 @@ impl ProvidersSettingsPanel {
                     .w_full()
                     .child(wizard.search_input.clone())
                     .child(
-                        div()
-                            .relative()
+                        ScrollArea::new("wizard-template-scroll", wizard.scroll_handle.clone())
                             .h(px(320.0))
-                            .child(
-                                div()
-                                    .id("wizard-template-scroll")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&wizard.scroll_handle)
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(14.0))
-                                    .pr(px(6.0))
-                                    .child(template_group(
-                                        tr!(cx, "providers_page.wizard_native_group"),
-                                        native_grid,
-                                        theme,
-                                    ))
-                                    .child(template_group(
-                                        tr!(cx, "providers_page.wizard_acp_group"),
-                                        acp_grid,
-                                        theme,
-                                    )),
-                            )
-                            .child(Scrollbar::vertical(wizard.scroll_handle.clone())),
+                            .gap(px(14.0))
+                            .child(div().pr(px(6.0)).child(template_group(
+                                tr!(cx, "providers_page.wizard_native_group"),
+                                native_grid,
+                                theme,
+                            )))
+                            .child(div().pr(px(6.0)).child(template_group(
+                                tr!(cx, "providers_page.wizard_acp_group"),
+                                acp_grid,
+                                theme,
+                            ))),
                     );
 
                 self.submodal_dialog(

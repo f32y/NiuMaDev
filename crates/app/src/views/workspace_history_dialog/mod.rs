@@ -1,137 +1,41 @@
 //! Unified workspace history and `/resume` picker modal backed by `WorkspaceHistoryLoader`
 //! with cached row indexing, lifecycle filtering, and keyboard selection.
 
+mod index;
+mod rows;
+
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled, Subscription,
+    Window, div, px,
 };
 use nmd_base::id::{ChatId, WorkspaceId};
-use nmd_chat_ui::{
-    ProviderIcon, ProviderLogo, chat_lifecycle_badge_label, chat_lifecycle_badge_tone,
-    chat_lifecycle_sort_rank,
-};
-use nmd_i18n::{ResolvedLocale, UiLocale, tr};
+use nmd_chat_ui::chat_lifecycle_sort_rank;
+#[cfg(test)]
+use nmd_i18n::UiLocale;
+use nmd_i18n::tr;
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
 #[cfg(test)]
 use nmd_ui::tokenize_search_query;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, IndexedFilterCache,
-    SearchablePickerBody, SegmentedControl, StyledExt, TextInputEvent, TextInputView, Theme,
-    UiSize, UiTone, h_between, h_between_gap, h_stack, shrink0_text, step_selectable_index,
-    tokens_match_any, tooltip_text, trunc_text, v_flex, v_stack,
+    ActiveTheme, Button, IconName, IndexedFilterCache, SearchablePickerBody, SegmentedControl,
+    TextInputEvent, TextInputView, Theme, UiSize, h_between_gap, step_selectable_index, v_stack,
 };
 
+use self::index::{HistoryFilter, HistoryFilterKey, IndexedHistoryCache, filter_history_rows};
 use crate::app_runtime::now_ms;
-use crate::app_state::{AppState, display_chat_title, format_relative_time};
+use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::picker_helpers::{
     WorkspaceHistoryLoader, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
-    provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
-    resolve_workspace_name,
+    reset_and_focus_search_input, resolve_workspace_name,
 };
-use crate::views::settings_helpers::reopen_chat_and_dismiss;
+use crate::views::view_helpers::reopen_chat_and_dismiss;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryDialogMode {
     ProjectHistory,
     ResumeSession,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum HistoryFilter {
-    #[default]
-    All,
-    Open,
-    Closed,
-    Archived,
-}
-
-impl HistoryFilter {
-    fn matches(self, lifecycle: ChatLifecycle) -> bool {
-        match self {
-            Self::All => true,
-            Self::Open => lifecycle == ChatLifecycle::Open,
-            Self::Closed => lifecycle == ChatLifecycle::Closed,
-            Self::Archived => lifecycle == ChatLifecycle::Archived,
-        }
-    }
-}
-
-struct IndexedHistoryRow {
-    lifecycle: ChatLifecycle,
-    is_active: bool,
-    display_title: SharedString,
-    title_lower: String,
-    provider_name: SharedString,
-    provider_name_lower: String,
-    provider_logo: Option<ProviderLogo>,
-    provider_accent: Option<String>,
-}
-
-type HistoryFilterKey = (u64, u64, ResolvedLocale, HistoryFilter);
-
-struct IndexedHistoryCache {
-    records_rev: u64,
-    providers_rev: u64,
-    locale: ResolvedLocale,
-    rows: Vec<IndexedHistoryRow>,
-}
-
-fn filter_history_rows(
-    mode: HistoryDialogMode,
-    filter: HistoryFilter,
-    indexed_rows: &[IndexedHistoryRow],
-    tokens: &[String],
-    cx: &App,
-) -> Vec<usize> {
-    match mode {
-        HistoryDialogMode::ProjectHistory => indexed_rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| filter.matches(row.lifecycle))
-            .filter(|(_, row)| {
-                tokens.is_empty()
-                    || tokens_match_any(&[&row.title_lower, &row.provider_name_lower], tokens)
-            })
-            .map(|(idx, _)| idx)
-            .collect(),
-        HistoryDialogMode::ResumeSession => {
-            if tokens.is_empty() {
-                return (0..indexed_rows.len()).collect();
-            }
-
-            // Precompute the 4 lifecycle status badge strings once per query change.
-            let active_lower =
-                chat_lifecycle_badge_label(ChatLifecycle::Open, true, cx).to_ascii_lowercase();
-            let open_lower =
-                chat_lifecycle_badge_label(ChatLifecycle::Open, false, cx).to_ascii_lowercase();
-            let closed_lower =
-                chat_lifecycle_badge_label(ChatLifecycle::Closed, false, cx).to_ascii_lowercase();
-            let archived_lower =
-                chat_lifecycle_badge_label(ChatLifecycle::Archived, false, cx).to_ascii_lowercase();
-
-            indexed_rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| {
-                    let status = match (row.lifecycle, row.is_active) {
-                        (_, true) => active_lower.as_str(),
-                        (ChatLifecycle::Open, false) => open_lower.as_str(),
-                        (ChatLifecycle::Closed, false) => closed_lower.as_str(),
-                        (ChatLifecycle::Archived, false) => archived_lower.as_str(),
-                    };
-
-                    tokens_match_any(
-                        &[&row.title_lower, &row.provider_name_lower, status],
-                        tokens,
-                    )
-                })
-                .map(|(idx, _)| idx)
-                .collect()
-        }
-    }
 }
 
 pub(crate) struct WorkspaceHistoryDialog {
@@ -311,7 +215,7 @@ impl WorkspaceHistoryDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn visible_record_count(&self, cx: &App) -> usize {
+    pub(crate) fn visible_record_count(&self, cx: &gpui::App) -> usize {
         let providers_rev = self.store.read(cx).providers_revision();
         let locale = cx.global::<UiLocale>().0;
         let tokens = tokenize_search_query(&self.query);
@@ -391,88 +295,6 @@ impl WorkspaceHistoryDialog {
         );
     }
 
-    fn build_indexed_rows(&self, cx: &App) -> Vec<IndexedHistoryRow> {
-        let store_ref = self.store.read(cx);
-        let active_chat_id = store_ref.active_chat_id();
-
-        self.records
-            .iter()
-            .map(|record| {
-                let display_title = display_chat_title(record.effective_title(), cx);
-                let title_lower = display_title.to_ascii_lowercase();
-
-                let (provider_name, provider_logo, provider_accent) = resolve_chat_provider_meta(
-                    store_ref,
-                    record.provider_id.as_ref(),
-                    record.provider_type,
-                );
-                let provider_name_lower = provider_name.to_ascii_lowercase();
-
-                IndexedHistoryRow {
-                    lifecycle: record.lifecycle,
-                    is_active: active_chat_id == Some(&record.chat_id),
-                    display_title,
-                    title_lower,
-                    provider_name: SharedString::from(provider_name),
-                    provider_name_lower,
-                    provider_logo,
-                    provider_accent,
-                }
-            })
-            .collect()
-    }
-
-    fn ensure_indexed_rows(&mut self, cx: &App) -> HistoryFilterKey {
-        let providers_rev = self.store.read(cx).providers_revision();
-        let locale = cx.global::<UiLocale>().0;
-        let key = (self.records_rev, providers_rev, locale, self.filter);
-
-        let valid = self.indexed_cache.as_ref().is_some_and(|cache| {
-            cache.records_rev == self.records_rev
-                && cache.providers_rev == providers_rev
-                && cache.locale == locale
-        });
-
-        if valid {
-            return key;
-        }
-
-        let rows = self.build_indexed_rows(cx);
-
-        self.indexed_cache = Some(IndexedHistoryCache {
-            records_rev: self.records_rev,
-            providers_rev,
-            locale,
-            rows,
-        });
-
-        self.filtered_cache.invalidate();
-
-        key
-    }
-
-    fn ensure_filtered_indices(&mut self, cx: &App) -> &[usize] {
-        let key = self.ensure_indexed_rows(cx);
-
-        let indexed_rows = &self
-            .indexed_cache
-            .as_ref()
-            .expect("indexed cache populated above")
-            .rows;
-
-        let mode = self.mode;
-        let filter = self.filter;
-
-        self.filtered_cache
-            .get_or_compute(key, &self.query, |tokens| {
-                (
-                    filter_history_rows(mode, filter, indexed_rows, tokens, cx),
-                    (),
-                )
-            })
-            .0
-    }
-
     pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {
         let target_pos = match self.mode {
             HistoryDialogMode::ProjectHistory => 0,
@@ -491,7 +313,12 @@ impl WorkspaceHistoryDialog {
         }
     }
 
-    fn activate_chat(&self, chat_id: &ChatId, lifecycle: ChatLifecycle, cx: &mut Context<Self>) {
+    pub(super) fn activate_chat(
+        &self,
+        chat_id: &ChatId,
+        lifecycle: ChatLifecycle,
+        cx: &mut Context<Self>,
+    ) {
         match self.mode {
             HistoryDialogMode::ProjectHistory => {
                 if lifecycle == ChatLifecycle::Open {
@@ -538,213 +365,6 @@ impl WorkspaceHistoryDialog {
             self.selected_index = next;
             cx.notify();
         }
-    }
-
-    fn render_project_history_row(
-        overlays: &Entity<ShellOverlayState>,
-        record: &ChatRecord,
-        indexed: &IndexedHistoryRow,
-        current_ms: u64,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let row_hover_bg = theme.bg_control;
-        let display_title = indexed.display_title.clone();
-        let title_for_delete = display_title.to_string();
-        let relative = format_relative_time(record.updated_at_ms, current_ms);
-        let lifecycle = indexed.lifecycle;
-
-        let (status_label, status_tone, action_label) = match lifecycle {
-            ChatLifecycle::Open => (
-                tr!(cx, "history.status_open"),
-                UiTone::Ok,
-                tr!(cx, "history.open_tab"),
-            ),
-            ChatLifecycle::Closed => (
-                tr!(cx, "history.status_closed"),
-                UiTone::Neutral,
-                tr!(cx, "history.reopen"),
-            ),
-            ChatLifecycle::Archived => (
-                tr!(cx, "history.status_archived"),
-                UiTone::Warn,
-                tr!(cx, "history.unarchive"),
-            ),
-        };
-
-        let chat_id_row = record.chat_id.clone();
-        let chat_id_btn = record.chat_id.clone();
-        let chat_id_del = record.chat_id.clone();
-        let overlays_del = overlays.clone();
-        let mut title_row = h_stack(6.0).min_w_0();
-
-        if record.parent_chat_id.is_some() {
-            title_row = title_row.child(
-                Icon::new(IconName::GitFork)
-                    .size(px(11.5))
-                    .color(theme.fg_muted),
-            );
-        }
-
-        title_row = title_row.child(
-            trunc_text(13.0, theme.fg_primary, display_title).font_weight(FontWeight::MEDIUM),
-        );
-
-        h_between()
-            .id(SharedString::from(format!(
-                "project-history-row-{}",
-                record.chat_id.as_str()
-            )))
-            .debug_selector({
-                let id = record.chat_id.clone();
-                move || format!("project-history-row:{}", id.as_str())
-            })
-            .gap(px(10.0))
-            .w_full()
-            .pad_xy(10.0, 8.0)
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .cursor_pointer()
-            .hover(move |style| style.bg(row_hover_bg))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.activate_chat(&chat_id_row, lifecycle, cx);
-            }))
-            .child(
-                h_stack(9.0)
-                    .flex_min_w_0()
-                    .child(
-                        ProviderIcon::new(indexed.provider_logo)
-                            .size(px(15.0))
-                            .color(theme.fg_secondary)
-                            .accent_css(indexed.provider_accent.as_deref()),
-                    )
-                    .child(
-                        v_stack(2.0).flex_min_w_0().child(title_row).child(
-                            h_stack(6.0)
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(indexed.provider_name.clone())
-                                .child("·")
-                                .child(relative),
-                        ),
-                    ),
-            )
-            .child(
-                h_stack(6.0)
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Badge::new(status_label).tone(status_tone))
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("history-open-{}", record.chat_id.as_str())),
-                            action_label,
-                        )
-                        .debug_selector({
-                            let id = record.chat_id.clone();
-                            move || format!("project-history-open:{}", id.as_str())
-                        })
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .on_click(cx.listener(
-                            move |this, _event, _window, cx| {
-                                this.activate_chat(&chat_id_btn, lifecycle, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        IconButton::new(
-                            SharedString::from(format!(
-                                "history-delete-{}",
-                                record.chat_id.as_str()
-                            )),
-                            IconName::Trash,
-                        )
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .tooltip(tooltip_text(tr!(cx, "chat.delete")))
-                        .on_click(move |_event, _window, cx| {
-                            overlays_del.update(cx, |overlays, cx| {
-                                overlays.confirm_delete_chat(
-                                    chat_id_del.clone(),
-                                    title_for_delete.clone(),
-                                    cx,
-                                );
-                            });
-                        }),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_resume_session_row(
-        index: usize,
-        is_selected: bool,
-        record: &ChatRecord,
-        indexed: &IndexedHistoryRow,
-        current_ms: u64,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let hover_bg = theme.bg_control_hover;
-        let chat_id = record.chat_id.clone();
-        let lifecycle = indexed.lifecycle;
-        let status_label = chat_lifecycle_badge_label(lifecycle, indexed.is_active, cx);
-        let status_tone = chat_lifecycle_badge_tone(lifecycle, indexed.is_active);
-        let relative = format_relative_time(record.updated_at_ms, current_ms);
-        let leading = provider_leading_icon(indexed.provider_logo, theme.fg_muted, None);
-
-        let row_bg = if is_selected {
-            theme.bg_control
-        } else {
-            theme.bg_panel
-        };
-
-        h_between()
-            .id(("resume-session-row", index))
-            .debug_selector(move || format!("resume-session-row:{index}"))
-            .gap(px(10.0))
-            .w_full()
-            .pad_xy(10.0, 8.0)
-            .rounded(px(8.0))
-            .bg(row_bg)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg))
-            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                if *hovered && this.selected_index != index {
-                    this.selected_index = index;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.activate_chat(&chat_id, lifecycle, cx);
-            }))
-            .child(
-                h_stack(10.0).flex_min_w_0().child(leading).child(
-                    v_flex()
-                        .flex_min_w_0()
-                        .child(
-                            h_stack(6.0)
-                                .min_w_0()
-                                .child(
-                                    trunc_text(
-                                        13.0,
-                                        theme.fg_primary,
-                                        indexed.display_title.clone(),
-                                    )
-                                    .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(Badge::new(status_label).tone(status_tone)),
-                        )
-                        .child(trunc_text(
-                            11.5,
-                            theme.fg_muted,
-                            indexed.provider_name.clone(),
-                        )),
-                ),
-            )
-            .child(shrink0_text(11.0, theme.fg_muted, relative))
-            .into_any_element()
     }
 }
 

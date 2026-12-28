@@ -12,7 +12,7 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use gpui::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
@@ -42,9 +42,9 @@ use self::helpers::{
 };
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
-use crate::views::settings_helpers::{
+use crate::views::settings_helpers::{SectionGuard, value_select};
+use crate::views::view_helpers::{
     copy_to_clipboard_toast, observe_active_theme_locale_with, open_or_reopen_chat_and_dismiss,
-    value_select,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ struct CachedRecapDerived {
 pub(crate) struct ChatRecapSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
-    active: bool,
+    section: SectionGuard,
     granularity: RecapGranularity,
     anchor_date: NaiveDate,
     harness_filter: Option<String>,
@@ -80,7 +80,6 @@ pub(crate) struct ChatRecapSettingsPanel {
     loading: bool,
     error: Option<String>,
     request_seq: SeqGuard,
-    backfill_poll_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,12 +90,12 @@ impl ChatRecapSettingsPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let [theme_sub, locale_sub] =
-            observe_active_theme_locale_with(cx, |this| this.active, Self::reload);
+            observe_active_theme_locale_with(cx, |this| this.section.is_active(), Self::reload);
 
         Self {
             store,
             overlays,
-            active: false,
+            section: SectionGuard::new(),
             granularity: RecapGranularity::Week,
             anchor_date: Local::now().date_naive(),
             harness_filter: None,
@@ -110,13 +109,12 @@ impl ChatRecapSettingsPanel {
             loading: false,
             error: None,
             request_seq: SeqGuard::default(),
-            backfill_poll_task: None,
             _subscriptions: vec![theme_sub, locale_sub],
         }
     }
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.active = true;
+        self.section.activate();
         let today = Local::now().date_naive();
 
         if self.anchor_date > today {
@@ -130,8 +128,7 @@ impl ChatRecapSettingsPanel {
     }
 
     pub(crate) fn on_deactivated(&mut self) {
-        self.active = false;
-        self.backfill_poll_task = None;
+        self.section.deactivate();
         self.request_seq.advance();
     }
 
@@ -175,7 +172,7 @@ impl ChatRecapSettingsPanel {
 
         let seq = self.request_seq.advance();
         let db = self.store.read(cx).runtime().db().clone();
-        self.backfill_poll_task = None;
+        self.section.stop_poll();
 
         // Avoid speculative pre-query redraws when refreshing existing data or polling backfill;
         // only paint an immediate loading state on initial cold load before any snapshot exists.
@@ -191,7 +188,7 @@ impl ChatRecapSettingsPanel {
             let result = db.query_chat_recap(query).await;
 
             let _ = this.update(cx, |this, cx| {
-                if !this.active || !this.request_seq.is_current(seq) {
+                if !this.section.is_active() || !this.request_seq.is_current(seq) {
                     return;
                 }
 
@@ -237,17 +234,18 @@ impl ChatRecapSettingsPanel {
     fn schedule_backfill_refresh(&mut self, cx: &mut Context<Self>) {
         let seq = self.request_seq.current();
 
-        self.backfill_poll_task = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(900))
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.active && this.request_seq.is_current(seq) {
+                if this.section.is_active() && this.request_seq.is_current(seq) {
                     this.reload_inner(true, cx);
                 }
             });
-        }));
+        });
+        self.section.set_poll_task(Some(task));
     }
 
     fn ensure_derived_cache(&mut self, locale: ResolvedLocale) -> &CachedRecapDerived {

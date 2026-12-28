@@ -36,7 +36,7 @@ use crate::views::bot_panel::{
     bot_card, bot_card_section, bot_empty_state, bot_labeled_field, bot_new_toggle_button,
     bot_open_chat_button, observe_active_bot_store, spawn_bot_mutation,
 };
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AutomationPresetChoice {

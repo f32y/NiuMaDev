@@ -16,9 +16,9 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::open_target;
 use crate::views::settings_dialog::SettingsSection;
-use crate::views::settings_helpers::{
-    OverlayToastExt, copy_to_clipboard_toast, observe_settings_section, pick_single_path,
-};
+use crate::views::settings_helpers::observe_settings_section;
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::{copy_to_clipboard_toast, pick_single_path};
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
   "version": 1,

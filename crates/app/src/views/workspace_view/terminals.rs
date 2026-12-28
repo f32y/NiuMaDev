@@ -30,7 +30,7 @@ use nmd_ui::{ActiveTheme, Button, IconName, PaneSlot, StatusPlaceholderCard, UiT
 use crate::app_state::{AppState, TerminalRuntimeState, TerminalSummary, terminal_display_title};
 use crate::views::TerminalControlCommand;
 use crate::views::app_actions::{AppActions, emit_err_toast, open_target};
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::terminal_panes::{
     ASK_AGENT_BLOCK_ACTION_ID, TerminalDrawerAction, build_terminal_action_labels,
     build_terminal_config, build_terminal_drawer_labels, build_terminal_header_state,

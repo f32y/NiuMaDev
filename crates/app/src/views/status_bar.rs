@@ -23,7 +23,7 @@ use nmd_ui::{
 };
 
 use crate::app_state::{AppState, StatusBarPrefsSlice};
-use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::view_helpers::observe_theme_locale;
 
 const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
 

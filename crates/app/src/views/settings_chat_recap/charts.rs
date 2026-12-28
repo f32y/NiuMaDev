@@ -1,16 +1,14 @@
 //! Activity bar charts (24h / 7d / monthly), calendar intensity heatmap, and text mix bar.
 
-use gpui::{
-    AnyElement, App, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
-};
+use gpui::{AnyElement, App, Hsla, IntoElement, SharedString, Window, px};
 use nmd_base::format::{format_compact_tokens, format_integer_grouped};
 use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::chat_recap::{RecapBucketPoint, RecapCoreSummary, RecapGranularity};
 use nmd_ui::{
-    ActiveTheme, HeatmapCell, IntensityHeatmapCard, ProportionBarCard, ProportionLegendLayout,
-    ProportionSegment, SegmentedControl, StackedBarChartCard, StackedBarColumn,
-    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow,
-    compute_heatmap_intensity, h_stack, h_wrap,
+    ActiveTheme, ChartLegendItem, HeatmapCell, IntensityHeatmapCard, ProportionBarCard,
+    ProportionLegendLayout, ProportionSegment, SegmentedControl, StackedBarChartCard,
+    StackedBarColumn, StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow,
+    compute_heatmap_intensity,
 };
 
 use crate::views::settings_chat_recap::helpers::format_peak_bucket_label;
@@ -205,33 +203,24 @@ pub(super) fn render_activity_chart(
         ),
     };
 
-    let legend_items: Vec<(Hsla, SharedString)> = match mode {
-        RecapChartMode::Activity => vec![(theme.accent, prompts_label), (theme.ok, tools_label)],
+    let legend_items = match mode {
+        RecapChartMode::Activity => vec![
+            ChartLegendItem::new(theme.accent, prompts_label),
+            ChartLegendItem::new(theme.ok, tools_label),
+        ],
         RecapChartMode::Characters => vec![
-            (theme.accent, input_label),
-            (theme.ok, output_label),
-            (theme.fg_muted.opacity(0.45), thought_label),
+            ChartLegendItem::new(theme.accent, input_label),
+            ChartLegendItem::new(theme.ok, output_label),
+            ChartLegendItem::new(theme.fg_muted.opacity(0.45), thought_label),
         ],
     };
-
-    let mut legend = h_wrap(12.0).mt(px(10.0));
-
-    for (color, label) in legend_items {
-        legend = legend.child(
-            h_stack(5.0)
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(div().size(px(7.0)).rounded_full().bg(color))
-                .child(label),
-        );
-    }
 
     StackedBarChartCard::new("recap-chart-bar", title, subtitle, columns, max_val)
         .plot_height(132.0)
         .compact_bars(compact_bars)
         .max_bar_width(px(44.0))
         .header_trailing(mode_control)
-        .legend(legend)
+        .legend_items(legend_items)
         .into_any_element()
 }
 

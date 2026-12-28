@@ -29,7 +29,8 @@ use self::memory_tab::BotMemoryTab;
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::{AppActions, open_bot_home_dir};
-use crate::views::settings_helpers::{OverlayToastExt, observe_active_theme_locale};
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::observe_active_theme_locale;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BotPanelSubTab {

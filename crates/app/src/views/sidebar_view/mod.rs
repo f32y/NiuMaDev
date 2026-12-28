@@ -9,9 +9,11 @@ mod bots_section;
 mod context_menus;
 mod quota_button;
 mod row_chrome;
-mod rows;
+mod row_status;
 mod scrollbar;
+mod tab_row;
 mod token_usage_button;
+mod workspace_row;
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -18,7 +18,7 @@ use nmd_ui::{AnimatedPresence, OverlayMotion};
 
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::PromptPayload;
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 
 /// Pending workspace script trust confirmation paired with the deferred prompt submission.
 #[derive(Clone)]

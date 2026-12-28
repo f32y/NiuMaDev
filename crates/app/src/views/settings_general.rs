@@ -29,7 +29,9 @@ use crate::views::settings_helpers::{
     send_shortcut_row, settings_group,
 };
 #[cfg(windows)]
-use crate::views::settings_helpers::{OverlayToastExt, RowOpts, toggle_setting_row};
+use crate::views::settings_helpers::{RowOpts, toggle_setting_row};
+#[cfg(windows)]
+use crate::views::shell_overlays::OverlayToastExt;
 
 pub(crate) struct GeneralSettingsPanel {
     store: Entity<AppState>,

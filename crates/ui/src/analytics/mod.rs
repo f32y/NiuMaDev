@@ -1,7 +1,7 @@
 //! Reusable analytics dashboard primitives: KPI metric cards, structured tooltips,
 //! stacked bar charts, intensity heatmaps, and proportional mix bars.
 
-pub use self::bar_chart::{StackedBarChartCard, StackedBarColumn};
+pub use self::bar_chart::{ChartLegendItem, StackedBarChartCard, StackedBarColumn};
 pub use self::breakdown::{ProviderShareCard, RankedBarRow, RankedBreakdownCard};
 pub use self::heatmap::{
     HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, compute_heatmap_intensity,

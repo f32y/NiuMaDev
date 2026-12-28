@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::ProviderId;
 use nmd_chat::quota::is_subscription_quota_provider_in_registry;
@@ -30,13 +30,12 @@ use crate::app_state::AppState;
 use crate::utils::{resolve_provider_config_logo, schedule_relative_time_refresh};
 use crate::views::ShellOverlayState;
 use crate::views::quota_helpers::{
-    build_quota_progress_bar, format_credits_balance, format_currency_amount, format_plan_label,
+    build_quota_progress_bar, format_extra_usage_detail, format_plan_label,
     format_quota_reset_duration, format_quota_window_label, group_quota_windows,
 };
 use crate::views::settings_dialog::SettingsSection;
-use crate::views::settings_helpers::{
-    PrefsBinder, observe_section_revisions, open_provider_settings_or_first,
-};
+use crate::views::settings_helpers::{PrefsBinder, SectionGuard, observe_section_revisions};
+use crate::views::view_helpers::open_provider_settings_or_first;
 
 const COUNTDOWN_TICK_MS: u64 = 60_000;
 
@@ -92,9 +91,8 @@ struct UsageViewCache {
 pub(crate) struct UsageSettingsPanel {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
-    active: bool,
+    section: SectionGuard,
     view_cache: Memoized<(u64, u64, ResolvedLocale), Rc<UsageViewCache>>,
-    countdown_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,15 +116,14 @@ impl UsageSettingsPanel {
         Self {
             store,
             overlays,
-            active: false,
+            section: SectionGuard::new(),
             view_cache: Memoized::new(),
-            countdown_task: None,
             _subscriptions: subscriptions,
         }
     }
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.active = true;
+        self.section.activate();
         self.schedule_countdown_tick(cx);
         self.store.update(cx, |store, cx| {
             store.refresh_provider_quotas(None, false, cx);
@@ -135,28 +132,24 @@ impl UsageSettingsPanel {
     }
 
     pub(crate) fn on_deactivated(&mut self) {
-        self.active = false;
-        self.countdown_task = None;
+        self.section.deactivate();
     }
 
     fn schedule_countdown_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.active {
-            self.countdown_task = None;
+        if !self.section.is_active() {
+            self.section.stop_poll();
             return;
         }
 
-        self.countdown_task = Some(schedule_relative_time_refresh(
-            COUNTDOWN_TICK_MS,
-            cx,
-            |this, cx| {
-                if this.active {
-                    this.schedule_countdown_tick(cx);
-                    cx.notify();
-                } else {
-                    this.countdown_task = None;
-                }
-            },
-        ));
+        let task = schedule_relative_time_refresh(COUNTDOWN_TICK_MS, cx, |this, cx| {
+            if this.section.is_active() {
+                this.schedule_countdown_tick(cx);
+                cx.notify();
+            } else {
+                this.section.stop_poll();
+            }
+        });
+        self.section.set_poll_task(Some(task));
     }
 
     fn open_providers_section(&self, provider_id: Option<ProviderId>, cx: &mut Context<Self>) {
@@ -265,60 +258,7 @@ impl UsageSettingsPanel {
                     .and_then(|snap| snap.extra_usage.as_ref())
                     .map(|extra| {
                         let enabled = extra.is_enabled();
-
-                        let detail_text = if enabled {
-                            match extra {
-                                QuotaExtraUsage::Credits {
-                                    balance, unlimited, ..
-                                } => {
-                                    if *unlimited {
-                                        Some(tr!(cx, "quota.extra_credits_unlimited"))
-                                    } else {
-                                        balance.map(|val| {
-                                            let formatted = format_credits_balance(val);
-                                            tr!(
-                                                cx,
-                                                "quota.extra_credits_balance",
-                                                amount = formatted.as_str()
-                                            )
-                                        })
-                                    }
-                                }
-                                QuotaExtraUsage::Currency {
-                                    currency_code,
-                                    spent,
-                                    limit,
-                                    spent_percent,
-                                    ..
-                                } => match (spent, limit) {
-                                    (Some(s), Some(l)) => {
-                                        let s_str = format_currency_amount(*s, currency_code);
-                                        let l_str = format_currency_amount(*l, currency_code);
-
-                                        Some(tr!(
-                                            cx,
-                                            "quota.extra_usage_spend",
-                                            spent = s_str.as_str(),
-                                            limit = l_str.as_str()
-                                        ))
-                                    }
-                                    (Some(s), None) => {
-                                        let s_str = format_currency_amount(*s, currency_code);
-                                        Some(tr!(
-                                            cx,
-                                            "quota.extra_usage_spent_only",
-                                            spent = s_str.as_str()
-                                        ))
-                                    }
-                                    (None, _) => spent_percent.map(|pct| {
-                                        let rounded = pct.round().clamp(0.0, 100.0) as u8;
-                                        tr!(cx, "quota.used_percent", pct = rounded)
-                                    }),
-                                },
-                            }
-                        } else {
-                            None
-                        };
+                        let detail_text = format_extra_usage_detail(extra, cx);
 
                         let spent_percent = match extra {
                             QuotaExtraUsage::Currency {

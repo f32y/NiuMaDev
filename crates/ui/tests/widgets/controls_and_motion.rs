@@ -7,18 +7,19 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Badge, Banner, Button, CardShell, Checkbox,
-    ChevronPlacement, ChoiceCard, CollapsibleReveal, CollapsibleSectionHeader,
-    CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenu, ContextMenuItem, CopyButton,
-    Disableable, DisclosureCard, EmptyState, ExpandFooterBar, FileIcon, FileIconId,
-    FloatingActionBar, FloatingActionItem, HoverActionBar, HoverActionItem, Icon, IconBadge,
-    IconButton, IconChoiceChip, IconName, LoadingCard, OverlayHost, PaneHeaderBar, PickerList,
-    Radio, RailItem, RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow,
-    SplitButton, StepperSpec, TabPill, TabStripState, TextAreaView, TextInputView, ToastTone,
-    ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache, dismiss_active_select,
-    equal_width_row, h_stack, has_active_select, is_select_open, render_rotating_chevron, v_flex,
-    weighted_split_row,
+    ActiveTheme, AnalyticsTableCard, AnimatedDisclosureSet, Badge, Banner, Button, CardShell,
+    ChartLegendItem, Checkbox, ChevronPlacement, ChoiceCard, CollapsibleReveal,
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenu,
+    ContextMenuItem, CopyButton, Disableable, DisclosureCard, DragPreviewPill, EmptyState,
+    ExpandFooterBar, FileIcon, FileIconId, FloatingActionBar, FloatingActionItem, HoverActionBar,
+    HoverActionItem, Icon, IconBadge, IconButton, IconChoiceChip, IconName, InlineDrawerFooter,
+    KeyValueEditor, KeyValueRow, LoadingCard, OverlayHost, PaneHeaderBar, PickerList, Radio,
+    RailItem, RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption, SegmentedControl,
+    Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, SplitButton,
+    StackedBarChartCard, StackedBarColumn, StepperSpec, StructuredTooltipData, TabPill,
+    TabStripState, TableColumn, TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize,
+    UiTone, ValueStepper, clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack,
+    has_active_select, is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
 };
 
 use super::common::{
@@ -1627,5 +1628,232 @@ fn phase4_cards_floating_bar_copy_button_badges_and_pickers_work(cx: &mut TestAp
         window
             .read_with(&visual_cx, |v, _| v.choice_selected)
             .expect("choice_selected")
+    );
+}
+
+#[gpui::test]
+fn phase5_key_value_drawer_footer_and_analytics_extensions_work(cx: &mut TestAppContext) {
+    struct Phase5Harness {
+        rows: Vec<(String, String, bool)>,
+        footer_cancelled: usize,
+        footer_submitted: usize,
+        series_hidden: bool,
+        active_sort: &'static str,
+    }
+
+    impl Render for Phase5Harness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+
+            let kv_rows = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(idx, (k, v, revealed))| {
+                    KeyValueRow::new(div().child(k.clone()), div().child(v.clone()))
+                        .debug_selector(move || format!("test-kv-row:{idx}"))
+                        .mask_toggle(
+                            SharedString::from(format!("test-kv-mask-{idx}")),
+                            *revealed,
+                            "Show",
+                            "Hide",
+                            cx.listener(move |this, _ev, _window, cx| {
+                                if let Some(row) = this.rows.get_mut(idx) {
+                                    row.2 = !row.2;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .remove_button(
+                            SharedString::from(format!("test-kv-remove-{idx}")),
+                            cx.listener(move |this, _ev, _window, cx| {
+                                if idx < this.rows.len() {
+                                    this.rows.remove(idx);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                })
+                .collect();
+
+            let kv_editor = KeyValueEditor::new(kv_rows)
+                .debug_selector(|| "test-kv-editor".to_string())
+                .empty_label("No variables")
+                .add_button(
+                    "test-kv-add",
+                    "Add variable",
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.rows.push(("NEW_KEY".into(), "val".into(), false));
+                        cx.notify();
+                    }),
+                );
+
+            let footer = InlineDrawerFooter::new()
+                .error(Some(SharedString::from("Invalid format")))
+                .cancel_button(
+                    "test-drawer-cancel",
+                    "Cancel",
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.footer_cancelled += 1;
+                        cx.notify();
+                    }),
+                )
+                .submit_button(
+                    "test-drawer-submit",
+                    "Import",
+                    false,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.footer_submitted += 1;
+                        cx.notify();
+                    }),
+                );
+
+            let drag_pill = DragPreviewPill::new("Model A").trailing(
+                div()
+                    .debug_selector(|| "test-drag-trailing".to_string())
+                    .child("128k"),
+            );
+
+            let chart = StackedBarChartCard::new(
+                "test-stacked-chart",
+                "Daily Usage",
+                "Last 2 days",
+                vec![StackedBarColumn {
+                    top_label: Some(SharedString::from("10")),
+                    x_label: SharedString::from("Mon"),
+                    segments: vec![(theme.accent, 10)],
+                    tooltip: StructuredTooltipData::new("Mon"),
+                }],
+                10,
+            )
+            .plot_height(48.0)
+            .legend_items([ChartLegendItem::new(theme.accent, "Series A")
+                .hidden(self.series_hidden)
+                .on_click(
+                    "test-legend-series-a",
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.series_hidden = !this.series_hidden;
+                        cx.notify();
+                    }),
+                )]);
+
+            let table = AnalyticsTableCard::new(
+                "Active Tabs",
+                "Memory usage",
+                vec![
+                    TableColumn::flex("Tab"),
+                    TableColumn::numeric("Bytes", px(80.0)).sortable(
+                        "test-sort-bytes",
+                        self.active_sort == "bytes",
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.active_sort = "bytes";
+                            cx.notify();
+                        }),
+                    ),
+                ],
+                vec![
+                    div()
+                        .debug_selector(|| "test-table-row-0".to_string())
+                        .child("Main Chat")
+                        .into_any_element(),
+                ],
+                "Empty",
+            )
+            .toolbar(
+                div()
+                    .debug_selector(|| "test-table-toolbar".to_string())
+                    .child("Filter toolbar"),
+            )
+            .header_bg(theme.bg_panel);
+
+            v_flex()
+                .size_full()
+                .p(px(12.0))
+                .gap(px(8.0))
+                .child(kv_editor)
+                .child(footer)
+                .child(drag_pill)
+                .child(chart)
+                .child(table)
+        }
+    }
+
+    let (window, mut visual_cx) = init_light_window(cx, 720.0, 680.0, |_, _| Phase5Harness {
+        rows: vec![("API_KEY".into(), "secret".into(), false)],
+        footer_cancelled: 0,
+        footer_submitted: 0,
+        series_hidden: false,
+        active_sort: "name",
+    });
+
+    assert!(visual_cx.debug_bounds("test-kv-editor").is_some());
+    assert!(visual_cx.debug_bounds("test-kv-row:0").is_some());
+    assert!(visual_cx.debug_bounds("test-drag-trailing").is_some());
+    assert!(visual_cx.debug_bounds("test-table-toolbar").is_some());
+    assert!(visual_cx.debug_bounds("test-table-row-0").is_some());
+
+    // Toggle secret visibility on row 0.
+    let mask_btn = require_bounds(&mut visual_cx, "test-kv-mask-0");
+    click_bounds(&mut visual_cx, mask_btn);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.rows[0].2)
+            .expect("mask state")
+    );
+
+    // Add a new row, then remove row 0.
+    let add_btn = require_bounds(&mut visual_cx, "test-kv-add");
+    click_bounds(&mut visual_cx, add_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.rows.len())
+            .expect("row count after add"),
+        2
+    );
+
+    let remove_btn = require_bounds(&mut visual_cx, "test-kv-remove-0");
+    click_bounds(&mut visual_cx, remove_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.rows.len())
+            .expect("row count after remove"),
+        1
+    );
+
+    // Click InlineDrawerFooter cancel and submit buttons.
+    let cancel_btn = require_bounds(&mut visual_cx, "test-drawer-cancel");
+    click_bounds(&mut visual_cx, cancel_btn);
+    let submit_btn = require_bounds(&mut visual_cx, "test-drawer-submit");
+    click_bounds(&mut visual_cx, submit_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.footer_cancelled, v.footer_submitted))
+            .expect("footer clicks"),
+        (1, 1)
+    );
+
+    // Toggle interactive StackedBarChartCard legend chip.
+    let legend_chip = require_bounds(&mut visual_cx, "test-legend-series-a");
+    click_bounds(&mut visual_cx, legend_chip);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.series_hidden)
+            .expect("series_hidden")
+    );
+
+    // Click sortable AnalyticsTableCard column header.
+    let sort_col = require_bounds(&mut visual_cx, "test-sort-bytes");
+    click_bounds(&mut visual_cx, sort_col);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.active_sort)
+            .expect("active_sort"),
+        "bytes"
     );
 }

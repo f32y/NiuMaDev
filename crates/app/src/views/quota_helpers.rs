@@ -236,6 +236,18 @@ pub(crate) fn format_extra_usage_compact(
     extra: &QuotaExtraUsage,
     cx: &App,
 ) -> Option<SharedString> {
+    format_extra_usage_inner(extra, true, cx)
+}
+
+pub(crate) fn format_extra_usage_detail(extra: &QuotaExtraUsage, cx: &App) -> Option<SharedString> {
+    format_extra_usage_inner(extra, false, cx)
+}
+
+fn format_extra_usage_inner(
+    extra: &QuotaExtraUsage,
+    compact: bool,
+    cx: &App,
+) -> Option<SharedString> {
     if !extra.is_enabled() {
         return None;
     }
@@ -263,12 +275,31 @@ pub(crate) fn format_extra_usage_compact(
             (Some(s), Some(l)) => {
                 let s_str = format_currency_amount(*s, currency_code);
                 let l_str = format_currency_amount(*l, currency_code);
-                Some(SharedString::from(format!("{s_str} / {l_str}")))
+
+                if compact {
+                    Some(SharedString::from(format!("{s_str} / {l_str}")))
+                } else {
+                    Some(tr!(
+                        cx,
+                        "quota.extra_usage_spend",
+                        spent = s_str.as_str(),
+                        limit = l_str.as_str()
+                    ))
+                }
             }
-            (Some(s), None) => Some(SharedString::from(format_currency_amount(
-                *s,
-                currency_code,
-            ))),
+            (Some(s), None) => {
+                let s_str = format_currency_amount(*s, currency_code);
+
+                if compact {
+                    Some(SharedString::from(s_str))
+                } else {
+                    Some(tr!(
+                        cx,
+                        "quota.extra_usage_spent_only",
+                        spent = s_str.as_str()
+                    ))
+                }
+            }
             (None, _) => spent_percent.map(|pct| {
                 let rounded = pct.round().clamp(0.0, 100.0) as u8;
                 tr!(cx, "quota.used_percent", pct = rounded)

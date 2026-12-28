@@ -15,7 +15,7 @@ use crate::views::ShellOverlayState;
 use crate::views::app_actions::toast_bridge::{
     emit_err_toast_async, emit_toast, runtime_err_toast_handler,
 };
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::workspace_view::chat_session_host::{
     PromptResponsePayload, reopen_async_question_in_runtime,
 };

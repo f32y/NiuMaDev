@@ -32,9 +32,13 @@ use crate::utils::resolve_provider_logo;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts, default_workspace_id,
-    format_compact_byte_size, observe_section_revisions_with_locale,
-    open_or_reopen_chat_and_dismiss, open_provider_settings_or_first, value_select,
+    MONITOR_EXTERNAL_SESSIONS_PREF, PrefsBinder, RowOpts, observe_section_revisions_with_locale,
+    value_select,
+};
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::{
+    default_workspace_id, format_compact_byte_size, open_or_reopen_chat_and_dismiss,
+    open_provider_settings_or_first,
 };
 
 const MAX_PREVIEW_CACHE: usize = 30;

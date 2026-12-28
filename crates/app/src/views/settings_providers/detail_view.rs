@@ -18,9 +18,7 @@ use nmd_ui::{
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_config_logo;
-use crate::views::settings_helpers::{
-    RowOpts, copy_to_clipboard_toast, toggle_setting_row, value_select,
-};
+use crate::views::settings_helpers::{RowOpts, toggle_setting_row, value_select};
 use crate::views::settings_providers::env_editor::EnvEditorTarget;
 use crate::views::settings_providers::helpers::{
     ProviderRuntimeFieldsSpec, RuntimeFieldsMode, build_provider_runtime_fields,
@@ -29,6 +27,7 @@ use crate::views::settings_providers::helpers::{
 use crate::views::settings_providers::{
     ProviderDraft, ProvidersSettingsPanel, ProvidersSubmodal, RailSelection,
 };
+use crate::views::view_helpers::copy_to_clipboard_toast;
 
 impl ProvidersSettingsPanel {
     pub(super) fn render_toolbar_sides(&self, cx: &Context<Self>) -> (AnyElement, AnyElement) {

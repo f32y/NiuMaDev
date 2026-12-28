@@ -1,6 +1,8 @@
 //! Bottom sheet drawer for inspecting a subagent's live or persisted transcript,
 //! navigating nested subagent trees, and answering subagent-scoped approvals.
 
+mod stream;
+
 use std::rc::Rc;
 
 use gpui::{
@@ -11,39 +13,30 @@ use gpui::{
 use nmd_app_core::ToastMessage;
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
-use nmd_chat_core::TranscriptStreamKey;
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, ChatViewEvent, HtmlDocumentLoader, ImageByteLoader,
     PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle, SubagentHeaderHandlers,
     SubagentHeaderProps, SubagentMetadataBar, SubagentSwitcherHandlers, SubagentSwitcherProps,
-    SubagentTreeGroupSet, display_subagent_label, render_cross_agent_needs_you_banner,
-    render_subagent_sheet_header, render_subagent_tree_switcher,
+    SubagentTreeGroupSet, render_cross_agent_needs_you_banner, render_subagent_sheet_header,
+    render_subagent_tree_switcher,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
-    PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, SubagentStatus,
-    SubagentStreamEvent, SubagentSummary, UrlDecision, UrlPrompt, iter_attention_targets,
-    subagent_needs_attention,
+    PermissionDecision, PermissionPrompt, QuestionDecision, QuestionPrompt, SubagentSummary,
+    UrlDecision, UrlPrompt,
 };
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{ActiveTheme, BottomSheet, DotPulseSpinner, center_box, h_stack};
-use tokio::sync::broadcast;
 
-use crate::app_runtime::{
-    AppRuntime, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent,
-};
+use self::stream::{NeedsYouAlert, NeedsYouTarget, placeholder_summary};
+use crate::app_runtime::AppRuntime;
 use crate::app_state::WindowRuntimeState;
 use crate::shortcuts::FindInChat;
-use crate::utils::{BroadcastBatch, recv_broadcast_batch};
 use crate::views::ShellOverlayState;
-use crate::views::app_actions::{copy_text_with_toast, handle_common_chat_view_event};
-use crate::views::chat_stream::{
-    prepend_history_page, spawn_bound_chat_view, spawn_prompt_cards_panel,
-};
-use crate::views::settings_helpers::observe_theme_locale;
-use crate::views::workspace_view::chat_session_host::{
-    WindowRuntimeMirror, load_background_task_output_for_view,
-};
+use crate::views::app_actions::copy_text_with_toast;
+use crate::views::chat_stream::{spawn_bound_chat_view, spawn_prompt_cards_panel};
+use crate::views::view_helpers::observe_theme_locale;
+use crate::views::workspace_view::chat_session_host::WindowRuntimeMirror;
 
 #[derive(Clone, Debug)]
 pub(crate) enum SubagentSheetEvent {
@@ -96,42 +89,31 @@ pub(crate) struct SubagentSheetInit {
     pub pending_url_elicitations: Vec<UrlPrompt>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum NeedsYouTarget {
-    Main,
-    Subagent(SubagentId),
-}
-
-struct NeedsYouAlert {
-    target: NeedsYouTarget,
-    label: SharedString,
-}
-
 pub(crate) struct SubagentSheet {
-    bridge: AppRuntime,
-    overlays: Entity<ShellOverlayState>,
-    chat_id: ChatId,
-    chat_cwd: Option<String>,
-    workspace_root: Option<SharedString>,
-    active_subagent_id: SubagentId,
-    summary: SubagentSummary,
-    all_subagents: Vec<SubagentSummary>,
-    pending_permissions: Vec<PermissionPrompt>,
-    pending_questions: Vec<QuestionPrompt>,
-    pending_url_elicitations: Vec<UrlPrompt>,
-    prompt_cards: Entity<PromptCardsPanel>,
-    chat_view: Entity<ChatView>,
+    pub(super) bridge: AppRuntime,
+    pub(super) overlays: Entity<ShellOverlayState>,
+    pub(super) chat_id: ChatId,
+    pub(super) chat_cwd: Option<String>,
+    pub(super) workspace_root: Option<SharedString>,
+    pub(super) active_subagent_id: SubagentId,
+    pub(super) summary: SubagentSummary,
+    pub(super) all_subagents: Vec<SubagentSummary>,
+    pub(super) pending_permissions: Vec<PermissionPrompt>,
+    pub(super) pending_questions: Vec<QuestionPrompt>,
+    pub(super) pending_url_elicitations: Vec<UrlPrompt>,
+    pub(super) prompt_cards: Entity<PromptCardsPanel>,
+    pub(super) chat_view: Entity<ChatView>,
     chat_host: ChatTranscriptHost,
-    metadata_bar: Entity<SubagentMetadataBar>,
-    stream_handle: Option<SubagentStreamHandle>,
-    stream_task: Option<Task<()>>,
-    open_generation: u64,
+    pub(super) metadata_bar: Entity<SubagentMetadataBar>,
+    pub(super) stream_handle: Option<SubagentStreamHandle>,
+    pub(super) stream_task: Option<Task<()>>,
+    pub(super) open_generation: u64,
     open: bool,
-    loading: bool,
-    stopping: bool,
-    switcher_open: bool,
+    pub(super) loading: bool,
+    pub(super) stopping: bool,
+    pub(super) switcher_open: bool,
     expanded_tree_sections: SubagentTreeGroupSet,
-    window_runtime: WindowRuntimeMirror,
+    pub(super) window_runtime: WindowRuntimeMirror,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -400,369 +382,6 @@ impl SubagentSheet {
         }
     }
 
-    fn open_target(&mut self, subagent_id: SubagentId, emit_changed: bool, cx: &mut Context<Self>) {
-        self.open_generation = self.open_generation.wrapping_add(1);
-        let generation = self.open_generation;
-        self.active_subagent_id = subagent_id.clone();
-        self.switcher_open = false;
-        self.stopping = false;
-        self.loading = true;
-        self.stream_task = None;
-        self.stream_handle = None;
-        self.chat_view.update(cx, |view, cx| {
-            view.set_subagent_stream(subagent_id.clone(), cx);
-        });
-
-        if let Some(found) = self
-            .all_subagents
-            .iter()
-            .find(|item| item.subagent_id == subagent_id)
-        {
-            self.summary = found.clone();
-        } else {
-            self.summary = placeholder_summary(subagent_id.clone());
-        }
-
-        self.sync_prompt_cards(cx);
-        self.sync_metadata_bar(cx);
-
-        if emit_changed {
-            cx.emit(SubagentSheetEvent::SubagentChanged(subagent_id.clone()));
-        }
-
-        let weak = cx.weak_entity();
-        let chat_id = self.chat_id.clone();
-
-        self.bridge.open_subagent(
-            chat_id,
-            subagent_id,
-            Some(DEFAULT_HISTORY_TAIL_SIZE),
-            cx,
-            move |opened, async_cx| {
-                let _ = weak.update(async_cx, |this, cx| {
-                    this.finish_open_target(generation, opened, cx);
-                });
-            },
-        );
-
-        cx.notify();
-    }
-
-    fn finish_open_target(
-        &mut self,
-        generation: u64,
-        opened: Option<OpenedSubagent>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.open_generation != generation {
-            return;
-        }
-
-        self.loading = false;
-
-        let Some(mut opened) = opened else {
-            cx.notify();
-            return;
-        };
-
-        self.summary = opened.summary;
-        self.active_subagent_id = opened.subagent_id;
-
-        if !self.summary.status.is_active() {
-            self.stopping = false;
-        }
-
-        let prepared_view = opened.prepared_view;
-        let active_subagent = self.active_subagent_id.clone();
-        self.chat_view.update(cx, |view, cx| {
-            view.set_subagent_stream(active_subagent, cx);
-            view.apply_preparsed_snapshot(prepared_view, cx);
-        });
-        let receiver = opened.handle.take_receiver();
-        self.stream_handle = Some(opened.handle);
-        self.stream_task = receiver.map(|rx| self.spawn_stream_pump(generation, rx, cx));
-        self.sync_prompt_cards(cx);
-        self.sync_metadata_bar(cx);
-        cx.notify();
-    }
-
-    fn spawn_stream_pump(
-        &self,
-        generation: u64,
-        mut rx: broadcast::Receiver<SubagentStreamEvent>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            loop {
-                match recv_broadcast_batch(&mut rx, Some(64)).await {
-                    BroadcastBatch::Items { items, lagged } => {
-                        let keep_going = this
-                            .update(cx, |this, cx| {
-                                if this.open_generation != generation {
-                                    return false;
-                                }
-
-                                this.apply_stream_events(items, cx);
-
-                                if lagged {
-                                    let target = this.active_subagent_id.clone();
-                                    this.open_target(target, false, cx);
-                                    return false;
-                                }
-
-                                true
-                            })
-                            .unwrap_or(false);
-
-                        if !keep_going {
-                            break;
-                        }
-                    }
-                    BroadcastBatch::Lagged => {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.open_generation == generation {
-                                let target = this.active_subagent_id.clone();
-                                this.open_target(target, false, cx);
-                            }
-                        });
-
-                        break;
-                    }
-                    BroadcastBatch::Closed => break,
-                }
-            }
-        })
-    }
-
-    fn apply_stream_events(&mut self, events: Vec<SubagentStreamEvent>, cx: &mut Context<Self>) {
-        let mut patches = Vec::new();
-        let mut summary_changed = false;
-
-        for event in events {
-            match event {
-                SubagentStreamEvent::Rebound {
-                    from_subagent_id,
-                    to_subagent_id,
-                } => {
-                    if self.active_subagent_id == from_subagent_id {
-                        self.active_subagent_id = to_subagent_id.clone();
-                        self.summary.subagent_id = to_subagent_id.clone();
-
-                        if let Some(handle) = self.stream_handle.as_mut() {
-                            handle.update_subagent_id(to_subagent_id.clone());
-                        }
-
-                        self.chat_view.update(cx, |view, cx| {
-                            view.set_subagent_stream(to_subagent_id.clone(), cx);
-                        });
-
-                        summary_changed = true;
-                        cx.emit(SubagentSheetEvent::SubagentRebound {
-                            from_subagent_id,
-                            to_subagent_id,
-                        });
-                    }
-                }
-                SubagentStreamEvent::SummaryUpdated(summary) => {
-                    if summary.subagent_id == self.active_subagent_id {
-                        self.summary = *summary;
-                        if !self.summary.status.is_active() {
-                            self.stopping = false;
-                        }
-                        summary_changed = true;
-                    }
-                }
-                SubagentStreamEvent::Patch { subagent_id, patch } => {
-                    if subagent_id == self.active_subagent_id {
-                        patches.push(patch);
-                    }
-                }
-            }
-        }
-
-        if !patches.is_empty() {
-            let apply_summary = self
-                .chat_view
-                .update(cx, |view, cx| view.apply_patches_batch(&patches, cx));
-
-            if apply_summary.revision_gap {
-                let target = self.active_subagent_id.clone();
-                self.open_target(target, false, cx);
-                return;
-            }
-        }
-
-        if summary_changed {
-            self.sync_prompt_cards(cx);
-            self.sync_metadata_bar(cx);
-            cx.notify();
-        }
-    }
-
-    fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
-        if handle_common_chat_view_event(
-            &self.overlays,
-            event,
-            self.chat_cwd.as_deref(),
-            self.workspace_root.as_deref(),
-            cx,
-        ) {
-            return;
-        }
-
-        match event {
-            ChatViewEvent::QuoteSelection(_)
-            | ChatViewEvent::AskInSideChat(_)
-            | ChatViewEvent::SendToTerminal(_)
-            | ChatViewEvent::AddFileReference(_) => {
-                cx.emit(SubagentSheetEvent::ChatEvent(Box::new(event.clone())));
-            }
-            ChatViewEvent::OpenSubagent { subagent_id, .. } => {
-                self.switch_subagent(subagent_id.clone(), cx);
-            }
-            ChatViewEvent::StopSubagent { subagent_id, .. } => {
-                cx.emit(SubagentSheetEvent::StopSubagent(subagent_id.clone()));
-            }
-            ChatViewEvent::LoadOlderHistory {
-                before_index,
-                request_epoch,
-                ..
-            } => {
-                self.load_older_subagent_page(*before_index, *request_epoch, cx);
-            }
-            ChatViewEvent::OpenBackgroundTask { task_id, .. } => {
-                cx.emit(SubagentSheetEvent::OpenBackgroundTask(task_id.clone()));
-            }
-            ChatViewEvent::LoadBackgroundTaskOutput { task_id, .. } => {
-                load_background_task_output_for_view(
-                    &self.bridge,
-                    self.chat_id.clone(),
-                    &self.chat_view,
-                    task_id.clone(),
-                    cx,
-                );
-            }
-            ChatViewEvent::StopBackgroundTask { task_id, .. } => {
-                cx.emit(SubagentSheetEvent::StopBackgroundTask(task_id.clone()));
-            }
-            ChatViewEvent::FocusComposer => {
-                cx.emit(SubagentSheetEvent::FocusSheet);
-            }
-            ChatViewEvent::CopyText(_)
-            | ChatViewEvent::OpenUrl(_)
-            | ChatViewEvent::OpenFile(_)
-            | ChatViewEvent::RevealFile(_)
-            | ChatViewEvent::OpenArtifact { .. }
-            | ChatViewEvent::OpenImageLightbox(_)
-            | ChatViewEvent::OpenMermaidLightbox(_)
-            | ChatViewEvent::ImageActionNotice(_)
-            | ChatViewEvent::OpenParentChat(_)
-            | ChatViewEvent::ProceedArtifact { .. }
-            | ChatViewEvent::ReopenAsyncQuestion { .. }
-            | ChatViewEvent::ForkTurn { .. }
-            | ChatViewEvent::RewindTurn { .. }
-            | ChatViewEvent::SlotsChanged { .. }
-            | ChatViewEvent::MetricsChanged { .. }
-            | ChatViewEvent::PlanDockedChanged { .. }
-            | ChatViewEvent::SubagentsDockedChanged { .. }
-            | ChatViewEvent::MinimapChanged { .. }
-            | ChatViewEvent::FindQueryChanged { .. }
-            | ChatViewEvent::LoadEarlierFindMatch { .. } => {}
-        }
-    }
-
-    fn load_older_subagent_page(
-        &self,
-        before_index: usize,
-        request_epoch: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let chat_view_weak = self.chat_view.downgrade();
-        let chat_id = self.chat_id.clone();
-        let subagent_id = self.active_subagent_id.clone();
-        let stream = TranscriptStreamKey::Subagent {
-            chat_id: chat_id.clone(),
-            subagent_id: subagent_id.clone(),
-        };
-        let generation = self.open_generation;
-        let weak_self = cx.weak_entity();
-
-        self.bridge.load_subagent_page(
-            chat_id,
-            subagent_id,
-            before_index,
-            HISTORY_PAGE_SIZE,
-            cx,
-            move |page_snapshot, async_cx| {
-                let still_matching = weak_self
-                    .read_with(async_cx, |this, _| this.open_generation == generation)
-                    .unwrap_or(false);
-
-                if !still_matching {
-                    let _ = chat_view_weak.update(async_cx, |view, cx| {
-                        view.finish_older_history_load(request_epoch, cx);
-                    });
-                    return;
-                }
-
-                match page_snapshot {
-                    Some(prepared) => {
-                        let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            let _ = prepend_history_page(
-                                view,
-                                stream,
-                                request_epoch,
-                                before_index,
-                                prepared,
-                                cx,
-                            );
-                        });
-                    }
-                    None => {
-                        let _ = chat_view_weak.update(async_cx, |view, cx| {
-                            view.finish_older_history_load(request_epoch, cx);
-                        });
-                    }
-                }
-            },
-        );
-    }
-
-    fn sync_metadata_bar(&self, cx: &mut Context<Self>) {
-        let summary = self.summary.clone();
-        let visible = self.window_runtime.window_visible;
-        self.metadata_bar.update(cx, |bar, cx| {
-            bar.set_state(summary, visible, cx);
-        });
-    }
-
-    fn sync_prompt_cards(&self, cx: &mut Context<Self>) {
-        let permissions: Vec<PermissionPrompt> = self
-            .pending_permissions
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-            .cloned()
-            .collect();
-
-        let questions: Vec<QuestionPrompt> = self
-            .pending_questions
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-            .cloned()
-            .collect();
-
-        let urls: Vec<UrlPrompt> = self
-            .pending_url_elicitations
-            .iter()
-            .filter(|item| item.subagent_id.as_ref() == Some(&self.active_subagent_id))
-            .cloned()
-            .collect();
-
-        self.prompt_cards.update(cx, |panel, cx| {
-            panel.sync(permissions, questions, urls, cx);
-        });
-    }
-
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -783,47 +402,6 @@ impl SubagentSheet {
             } else {
                 cx.emit(SubagentSheetEvent::Close);
             }
-        }
-    }
-
-    fn cross_agent_needs_you(&self, cx: &App) -> Option<NeedsYouAlert> {
-        iter_attention_targets(
-            &self.pending_permissions,
-            &self.pending_questions,
-            &self.pending_url_elicitations,
-        )
-        .find(|(id, _)| *id != Some(&self.active_subagent_id))
-        .map(|(id, label)| self.build_needs_you_alert(id, label, cx))
-    }
-
-    fn build_needs_you_alert(
-        &self,
-        subagent_id: Option<&SubagentId>,
-        subagent_label: Option<&str>,
-        cx: &App,
-    ) -> NeedsYouAlert {
-        let Some(other_id) = subagent_id else {
-            return NeedsYouAlert {
-                target: NeedsYouTarget::Main,
-                label: tr!(cx, "subagent.main_agent"),
-            };
-        };
-
-        let resolved = subagent_label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| SharedString::from(s.to_string()))
-            .or_else(|| {
-                self.all_subagents
-                    .iter()
-                    .find(|item| &item.subagent_id == other_id)
-                    .map(|item| display_subagent_label(item, cx))
-            })
-            .unwrap_or_else(|| tr!(cx, "subagent.default_label"));
-
-        NeedsYouAlert {
-            target: NeedsYouTarget::Subagent(other_id.clone()),
-            label: resolved,
         }
     }
 
@@ -890,15 +468,6 @@ impl SubagentSheet {
                 });
             }),
             cx,
-        )
-    }
-
-    fn has_attention_for(&self, subagent_id: &SubagentId) -> bool {
-        subagent_needs_attention(
-            subagent_id,
-            &self.pending_permissions,
-            &self.pending_questions,
-            &self.pending_url_elicitations,
         )
     }
 
@@ -1049,33 +618,10 @@ impl Render for SubagentSheet {
     }
 }
 
-fn placeholder_summary(subagent_id: SubagentId) -> SubagentSummary {
-    SubagentSummary {
-        subagent_id,
-        parent_subagent_id: None,
-        turn: 0,
-        label: String::new(),
-        agent_type: None,
-        model: None,
-        effort: None,
-        status: SubagentStatus::Unknown,
-        started_at_ms: 0,
-        settled_at_ms: None,
-        tokens: None,
-        tool_count: None,
-        current_operation: None,
-        last_message: None,
-        error: None,
-        is_background: false,
-        can_stop: false,
-        has_transcript: true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
+    use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource, SubagentStatus};
     use nmd_protocol::fixtures::question_prompt;
     use nmd_protocol::state::FrameRateLimit;
 

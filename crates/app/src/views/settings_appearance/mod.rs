@@ -38,10 +38,11 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
-    observe_settings_section, settings_group,
+    PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, observe_settings_section,
+    settings_group,
 };
 use crate::views::settings_terminal_appearance::TerminalAppearanceSection;
+use crate::views::shell_overlays::OverlayToastExt;
 
 const ACCENT_PRESETS: &[(&str, &str)] = &[
     ("#2F75C3", "settings.accent_cobalt"),

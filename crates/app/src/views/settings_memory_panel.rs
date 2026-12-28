@@ -16,8 +16,9 @@ use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
 use nmd_platform::memory::MemorySnapshot;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, SeqGuard, SettingGroup, SettingRow, StyledExt,
-    UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+    ActiveTheme, AnalyticsTableCard, Badge, Button, Card, FilterChipBar, FilterChipItem, Icon,
+    IconName, LoadingCard, MetricCard, SeqGuard, SettingGroup, SettingRow, StyledExt, TableColumn,
+    UiSize, UiTone, equal_width_row, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
 use crate::app_runtime::StorageDiagnosticsSnapshot;
@@ -29,9 +30,9 @@ use crate::memory_diagnostics::{
 };
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
-use crate::views::settings_helpers::{
-    OverlayToastExt, observe_active_theme_locale, spawn_active_interval_poll,
-};
+use crate::views::settings_helpers::SectionGuard;
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::observe_active_theme_locale;
 use crate::views::workspace_view::WorkspaceView;
 
 const MEMORY_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -80,10 +81,9 @@ pub(crate) struct MemoryDiagnosticsPanel {
     filter: TabMemoryFilter,
     sort: TabMemorySort,
     expanded_keys: HashSet<String>,
-    active: bool,
+    section: SectionGuard,
     sample_gen: SeqGuard,
     sample_task: Option<Task<()>>,
-    poll_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -95,7 +95,8 @@ impl MemoryDiagnosticsPanel {
         cold_start_duration: Duration,
         cx: &mut Context<Self>,
     ) -> Self {
-        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this| this.active);
+        let [theme_sub, locale_sub] =
+            observe_active_theme_locale(cx, |this| this.section.is_active());
 
         Self {
             store,
@@ -108,23 +109,21 @@ impl MemoryDiagnosticsPanel {
             filter: TabMemoryFilter::All,
             sort: TabMemorySort::Total,
             expanded_keys: HashSet::new(),
-            active: false,
+            section: SectionGuard::new(),
             sample_gen: SeqGuard::default(),
             sample_task: None,
-            poll_task: None,
             _subscriptions: vec![theme_sub, locale_sub],
         }
     }
 
     pub(crate) fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.active = true;
+        self.section.activate();
         self.refresh_diagnostics(cx);
         self.ensure_poll_task(cx);
     }
 
     pub(crate) fn on_deactivated(&mut self) {
-        self.active = false;
-        self.poll_task = None;
+        self.section.deactivate();
         self.sample_task = None;
     }
 
@@ -141,9 +140,7 @@ impl MemoryDiagnosticsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.memory_snapshot = snapshot.as_ref().and_then(|s| s.memory);
                 this.storage_snapshot = snapshot;
-                if this.active {
-                    cx.notify();
-                }
+                this.section.notify_if_active(cx);
             });
         })
         .detach();
@@ -242,32 +239,26 @@ impl MemoryDiagnosticsPanel {
                 }
 
                 this.snapshot = Some(snapshot);
-
-                if this.active {
-                    cx.notify();
-                }
+                this.section.notify_if_active(cx);
             });
         }));
     }
 
     fn ensure_poll_task(&mut self, cx: &mut Context<Self>) {
-        if self.poll_task.is_some() {
+        if self.section.has_poll_task() {
             return;
         }
 
         // Only poll while Settings -> Diagnostics is visible; dropped immediately on deactivation.
-        self.poll_task = Some(spawn_active_interval_poll(
-            MEMORY_POLL_INTERVAL,
-            cx,
-            |this, cx| {
-                if !this.active {
-                    this.poll_task = None;
+        self.section
+            .start_poll(MEMORY_POLL_INTERVAL, cx, |this, cx| {
+                if !this.section.is_active() {
+                    this.section.stop_poll();
                     return false;
                 }
                 this.refresh(cx);
                 true
-            },
-        ));
+            });
     }
 
     fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
@@ -342,208 +333,155 @@ impl MemoryDiagnosticsPanel {
             .total_combined_bytes()
             .map_or_else(|| "N/A".to_string(), format_mib);
 
-        let stat_tile = |label: SharedString, value: String, accent: bool| {
-            v_stack(2.0)
-                .flex_1()
-                .min_w(px(120.0))
-                .pad_xy(12.0, 10.0)
-                .surface(8.0, theme.border_subtle, theme.bg_canvas)
-                .child(text_el(11.0, theme.fg_muted, label))
-                .child(
-                    text_el(
-                        14.0,
-                        if accent {
-                            theme.accent
-                        } else {
-                            theme.fg_primary
-                        },
-                        value,
-                    )
-                    .font_weight(FontWeight::SEMIBOLD),
-                )
+        let breakdown = {
+            let mut row = h_wrap(12.0)
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted)
+                .child(format!(
+                    "{}: {}",
+                    tr!(cx, "settings.memory_summary_tabs_in_app"),
+                    format_iec_bytes(snapshot.total_tab_in_app_bytes)
+                ))
+                .child(format!(
+                    "{}: {}",
+                    tr!(cx, "settings.memory_summary_shared_caches"),
+                    format_iec_bytes(snapshot.shared_ui_caches.total_bytes())
+                ));
+
+            if let Some(other_bytes) = snapshot.framework_and_other_bytes() {
+                row = row.child(format!(
+                    "{}: {}",
+                    tr!(cx, "settings.memory_summary_framework"),
+                    format_iec_bytes(other_bytes)
+                ));
+            }
+
+            row
         };
 
-        let mut breakdown = h_wrap(12.0)
-            .text_size(px(11.5))
-            .text_color(theme.fg_muted)
-            .child(format!(
-                "{}: {}",
-                tr!(cx, "settings.memory_summary_tabs_in_app"),
-                format_iec_bytes(snapshot.total_tab_in_app_bytes)
-            ))
-            .child(format!(
-                "{}: {}",
-                tr!(cx, "settings.memory_summary_shared_caches"),
-                format_iec_bytes(snapshot.shared_ui_caches.total_bytes())
-            ));
-
-        if let Some(other_bytes) = snapshot.framework_and_other_bytes() {
-            breakdown = breakdown.child(format!(
-                "{}: {}",
-                tr!(cx, "settings.memory_summary_framework"),
-                format_iec_bytes(other_bytes)
-            ));
-        }
-
         v_stack(8.0)
-            .pad_xy(14.0, 12.0)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(stat_tile(
-                        tr!(cx, "settings.memory_summary_main_rss"),
+            .child(equal_width_row(
+                8.0,
+                [
+                    MetricCard::new(
+                        IconName::Cpu,
                         main_rss_text,
-                        false,
-                    ))
-                    .child(stat_tile(
-                        tr!(cx, "settings.memory_summary_external"),
+                        tr!(cx, "settings.memory_summary_main_rss"),
+                    )
+                    .compact(true)
+                    .into_any_element(),
+                    MetricCard::new(
+                        IconName::Terminal,
                         external_text,
-                        false,
-                    ))
-                    .child(stat_tile(
-                        tr!(cx, "settings.memory_summary_total"),
+                        tr!(cx, "settings.memory_summary_external"),
+                    )
+                    .compact(true)
+                    .into_any_element(),
+                    MetricCard::new(
+                        IconName::Layers,
                         combined_text,
-                        true,
-                    )),
-            )
+                        tr!(cx, "settings.memory_summary_total"),
+                    )
+                    .compact(true)
+                    .into_any_element(),
+                ],
+            ))
             .child(breakdown)
             .into_any_element()
     }
 
     fn render_toolbar(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+        const FILTERS: [TabMemoryFilter; 4] = [
+            TabMemoryFilter::All,
+            TabMemoryFilter::Chat,
+            TabMemoryFilter::Terminal,
+            TabMemoryFilter::ActiveOnly,
+        ];
 
-        let filter_btn = |id: &'static str, filter: TabMemoryFilter, label: SharedString| {
-            let active = self.filter == filter;
+        let selected_idx = FILTERS
+            .iter()
+            .position(|&filter| filter == self.filter)
+            .unwrap_or(0);
 
-            let btn = Button::new(id, label).size(UiSize::Xs);
-
-            if active { btn.primary() } else { btn.ghost() }.on_click(cx.listener(
-                move |this, _event, _window, cx| {
-                    if this.filter != filter {
-                        this.filter = filter;
-                        cx.notify();
-                    }
-                },
-            ))
-        };
-
-        h_between_gap(8.0)
-            .flex_wrap()
-            .pad_xy(14.0, 8.0)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(
-                h_wrap(4.0)
-                    .child(filter_btn(
-                        "mem-filter-all",
-                        TabMemoryFilter::All,
-                        tr!(cx, "settings.memory_filter_all"),
-                    ))
-                    .child(filter_btn(
-                        "mem-filter-chat",
-                        TabMemoryFilter::Chat,
-                        tr!(cx, "settings.memory_filter_chat"),
-                    ))
-                    .child(filter_btn(
-                        "mem-filter-terminal",
-                        TabMemoryFilter::Terminal,
-                        tr!(cx, "settings.memory_filter_terminal"),
-                    ))
-                    .child(filter_btn(
-                        "mem-filter-active",
-                        TabMemoryFilter::ActiveOnly,
-                        tr!(cx, "settings.memory_filter_active"),
-                    )),
-            )
-            .into_any_element()
+        FilterChipBar::new(
+            vec![
+                FilterChipItem::new("mem-filter-all", tr!(cx, "settings.memory_filter_all")),
+                FilterChipItem::new("mem-filter-chat", tr!(cx, "settings.memory_filter_chat")),
+                FilterChipItem::new(
+                    "mem-filter-terminal",
+                    tr!(cx, "settings.memory_filter_terminal"),
+                ),
+                FilterChipItem::new(
+                    "mem-filter-active",
+                    tr!(cx, "settings.memory_filter_active"),
+                ),
+            ],
+            selected_idx,
+        )
+        .on_select(cx.listener(|this, &idx, _window, cx| {
+            if let Some(&next) = FILTERS.get(idx)
+                && this.filter != next
+            {
+                this.filter = next;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
-    fn render_table_header(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-
+    fn table_columns(&self, cx: &Context<Self>) -> Vec<TableColumn> {
         let sort_col = |id: &'static str, sort: TabMemorySort, label: SharedString, width: f32| {
-            let active = self.sort == sort;
-            let text_color = if active { theme.accent } else { theme.fg_muted };
-
-            div()
-                .id(id)
-                .w(px(width))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_end()
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(text_color)
-                .hover(|style| style.text_color(theme.fg_primary))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
+            TableColumn::numeric(label, px(width)).sortable(
+                id,
+                self.sort == sort,
+                cx.listener(move |this, _event, _window, cx| {
                     if this.sort != sort {
                         this.sort = sort;
                         cx.notify();
                     }
-                }))
-                .child(label)
+                }),
+            )
         };
 
-        h_stack(6.0)
-            .pad_xy(14.0, 7.0)
-            .bg(theme.bg_canvas)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(
-                text_el(11.0, theme.fg_muted, tr!(cx, "settings.memory_col_tab"))
-                    .flex_1()
-                    .min_w(px(130.0))
-                    .font_weight(FontWeight::MEDIUM),
-            )
-            .child(sort_col(
+        vec![
+            TableColumn::flex(tr!(cx, "settings.memory_col_tab")),
+            sort_col(
                 "mem-sort-internal",
                 TabMemorySort::Internal,
                 tr!(cx, "settings.memory_col_internal"),
                 66.0,
-            ))
-            .child(sort_col(
+            ),
+            sort_col(
                 "mem-sort-chat-ui",
                 TabMemorySort::ChatUi,
                 tr!(cx, "settings.memory_col_chat_ui"),
                 66.0,
-            ))
-            .child(sort_col(
+            ),
+            sort_col(
                 "mem-sort-term-hist",
                 TabMemorySort::TerminalHistory,
                 tr!(cx, "settings.memory_col_term_history"),
                 68.0,
-            ))
-            .child(sort_col(
+            ),
+            sort_col(
                 "mem-sort-term-blocks",
                 TabMemorySort::TerminalBlocks,
                 tr!(cx, "settings.memory_col_term_blocks"),
                 68.0,
-            ))
-            .child(sort_col(
+            ),
+            sort_col(
                 "mem-sort-ext",
                 TabMemorySort::ExternalProcesses,
                 tr!(cx, "settings.memory_col_external"),
                 74.0,
-            ))
-            .child(sort_col(
+            ),
+            sort_col(
                 "mem-sort-total",
                 TabMemorySort::Total,
                 tr!(cx, "settings.memory_col_total"),
                 72.0,
-            ))
-            .into_any_element()
+            ),
+        ]
     }
 
     fn render_tab_row(
@@ -659,9 +597,9 @@ impl MemoryDiagnosticsPanel {
         let ext_sub = (!row.external_processes.is_empty())
             .then(|| format!("{} proc", row.external_processes.len()));
 
-        let header = h_stack(6.0)
+        let header = h_stack(8.0)
             .id(("mem-tab-row", index))
-            .pad_xy(14.0, 8.0)
+            .py(px(8.0))
             .cursor_pointer()
             .hover(|style| style.bg(theme.bg_control_hover))
             .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1144,34 +1082,13 @@ impl MemoryDiagnosticsPanel {
     }
 
     fn render_memory_section(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-
-        let mut card = v_flex()
-            .w_full()
-            .min_w_0()
-            .surface(12.0, theme.border_subtle, theme.bg_panel)
-            .overflow_hidden();
-
         let Some(snapshot) = &self.snapshot else {
-            card = card.child(
-                div()
-                    .pad_xy(16.0, 18.0)
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.memory_sampling")),
-            );
-
             return SettingGroup::new()
                 .title(tr!(cx, "settings.memory_panel_title"))
                 .subtitle(tr!(cx, "settings.memory_panel_subtitle"))
-                .body(card)
+                .body(LoadingCard::new(tr!(cx, "settings.memory_sampling")))
                 .into_any_element();
         };
-
-        card = card
-            .child(self.render_summary_bar(snapshot, cx))
-            .child(self.render_toolbar(cx))
-            .child(self.render_table_header(cx));
 
         let mut visible_rows: Vec<&TabMemoryRow> = snapshot
             .tabs
@@ -1193,31 +1110,36 @@ impl MemoryDiagnosticsPanel {
                 .then_with(|| a.title.cmp(&b.title))
         });
 
-        if visible_rows.is_empty() {
-            card = card.child(
-                div()
-                    .pad_xy(16.0, 16.0)
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.memory_no_tabs")),
-            );
-        } else {
-            let row_count = visible_rows.len();
-            for (idx, row) in visible_rows.into_iter().enumerate() {
-                card = card.child(self.render_tab_row(row, idx, idx + 1 == row_count, cx));
-            }
-        }
+        let row_count = visible_rows.len();
+
+        let rows: Vec<AnyElement> = visible_rows
+            .into_iter()
+            .enumerate()
+            .map(|(idx, row)| self.render_tab_row(row, idx, idx + 1 == row_count, cx))
+            .collect();
+
+        let table = AnalyticsTableCard::new(
+            tr!(cx, "settings.memory_panel_title"),
+            tr!(cx, "settings.memory_panel_subtitle"),
+            self.table_columns(cx),
+            rows,
+            tr!(cx, "settings.memory_no_tabs"),
+        )
+        .toolbar(self.render_toolbar(cx));
+
+        let mut shared_card = v_flex().w_full();
 
         if !snapshot.shared_pools.is_empty() {
-            card = card.child(self.render_shared_pools(&snapshot.shared_pools, cx));
+            shared_card = shared_card.child(self.render_shared_pools(&snapshot.shared_pools, cx));
         }
 
-        card = card.child(self.render_shared_ui_caches(snapshot, cx));
+        shared_card = shared_card.child(self.render_shared_ui_caches(snapshot, cx));
 
-        SettingGroup::new()
-            .title(tr!(cx, "settings.memory_panel_title"))
-            .subtitle(tr!(cx, "settings.memory_panel_subtitle"))
-            .body(card)
+        v_stack(10.0)
+            .w_full()
+            .child(self.render_summary_bar(snapshot, cx))
+            .child(table)
+            .child(Card::new().hairline().padding(0.0).child(shared_card))
             .into_any_element()
     }
 }

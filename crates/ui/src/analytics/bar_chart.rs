@@ -1,13 +1,56 @@
 use gpui::{
-    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
 };
 
 use crate::analytics::tooltip::StructuredTooltipData;
 use crate::analytics::{analytics_card_header, compute_stacked_bar_heights};
 use crate::card::Card;
-use crate::styled_ext::{StyledExt, text_el, v_flex};
+use crate::styled_ext::{StyledExt, h_stack, h_wrap, text_el, v_flex};
 use crate::theme::ActiveTheme;
+
+type LegendClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Single legend item for [`StackedBarChartCard`], either static or an interactive toggle chip.
+pub struct ChartLegendItem {
+    color: Hsla,
+    label: SharedString,
+    hidden: bool,
+    disabled: bool,
+    click: Option<(ElementId, LegendClickHandler)>,
+}
+
+impl ChartLegendItem {
+    pub fn new(color: Hsla, label: impl Into<SharedString>) -> Self {
+        Self {
+            color,
+            label: label.into(),
+            hidden: false,
+            disabled: false,
+            click: None,
+        }
+    }
+
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        id: impl Into<ElementId>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.click = Some((id.into(), Box::new(handler)));
+        self
+    }
+}
 
 /// Single vertical bar column inside a `StackedBarChartCard`.
 #[derive(Clone, Debug)]
@@ -32,6 +75,7 @@ pub struct StackedBarChartCard {
     max_bar_width: Pixels,
     header_trailing: Option<AnyElement>,
     legend: Option<AnyElement>,
+    legend_items: Vec<ChartLegendItem>,
 }
 
 impl StackedBarChartCard {
@@ -53,6 +97,7 @@ impl StackedBarChartCard {
             max_bar_width: px(40.0),
             header_trailing: None,
             legend: None,
+            legend_items: Vec::new(),
         }
     }
 
@@ -78,6 +123,11 @@ impl StackedBarChartCard {
 
     pub fn legend(mut self, legend: impl IntoElement) -> Self {
         self.legend = Some(legend.into_any_element());
+        self
+    }
+
+    pub fn legend_items(mut self, items: impl IntoIterator<Item = ChartLegendItem>) -> Self {
+        self.legend_items = items.into_iter().collect();
         self
     }
 }
@@ -164,6 +214,63 @@ impl RenderOnce for StackedBarChartCard {
             .child(columns_el);
 
         if let Some(legend) = self.legend {
+            body = body.child(legend);
+        } else if !self.legend_items.is_empty() {
+            let interactive = self.legend_items.iter().any(|item| item.click.is_some());
+            let mut legend = h_wrap(if interactive { 6.0 } else { 12.0 }).mt(px(10.0));
+            let border_hover = theme.border_strong;
+
+            for item in self.legend_items {
+                if interactive {
+                    let dot_color = if item.hidden {
+                        theme.fg_muted.opacity(0.45)
+                    } else {
+                        item.color
+                    };
+
+                    let mut chip = h_stack(6.0)
+                        .pad_xy(8.0, 3.0)
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                        .child(item.label);
+
+                    chip = if item.hidden {
+                        chip.text_color(theme.fg_muted).opacity(0.60)
+                    } else {
+                        chip.bg(theme.bg_panel).text_color(theme.fg_primary)
+                    };
+
+                    if let Some((id, handler)) = item.click {
+                        let debug_id = id.clone();
+                        let mut btn = chip.id(id).debug_selector(move || debug_id.to_string());
+
+                        btn = if item.disabled {
+                            btn.cursor_default()
+                        } else {
+                            btn.cursor_pointer()
+                                .hover(move |style| style.border_color(border_hover))
+                                .on_click(move |ev, window, cx| handler(ev, window, cx))
+                        };
+
+                        legend = legend.child(btn);
+                    } else {
+                        legend = legend.child(chip);
+                    }
+                } else {
+                    legend = legend.child(
+                        h_stack(5.0)
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(div().size(px(7.0)).rounded_full().bg(item.color))
+                            .child(item.label),
+                    );
+                }
+            }
+
             body = body.child(legend);
         }
 

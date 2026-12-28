@@ -23,9 +23,10 @@ use crate::views::ShellOverlayState;
 use crate::views::app_actions::AppActions;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, default_workspace_id,
-    observe_settings_section, pick_single_path, value_select,
+    AUTO_PRE_TRUST_PREF, PrefsBinder, RowOpts, observe_settings_section, value_select,
 };
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::{default_workspace_id, pick_single_path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceRailSelection {

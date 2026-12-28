@@ -16,7 +16,7 @@ use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{OverlayMotion, ToastTone};
 
 use crate::views::app_actions::{dispatch_prompt_response, handle_invalid_url};
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
 use crate::views::workspace_view::WorkspaceView;
 use crate::views::workspace_view::chat_session_host::{

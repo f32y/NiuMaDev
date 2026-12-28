@@ -31,9 +31,10 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, copy_to_clipboard_toast, observe_settings_section,
-    settings_group, spawn_active_interval_poll,
+    PrefsBinder, SectionGuard, observe_settings_section, settings_group,
 };
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::copy_to_clipboard_toast;
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 
@@ -83,7 +84,7 @@ pub(crate) struct RemoteSettingsPanel {
     status_task: Option<Task<()>>,
     busy: bool,
     inputs_hydrated: bool,
-    poll_task: Option<Task<()>>,
+    section: SectionGuard,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,44 +145,40 @@ impl RemoteSettingsPanel {
             status_task: None,
             busy: false,
             inputs_hydrated: false,
-            poll_task: None,
+            section: SectionGuard::new(),
             _subscriptions: subscriptions,
         }
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.inputs_hydrated = false;
+        self.section.activate();
         self.start_status_poller(cx);
         self.refresh_status(cx);
     }
 
     pub fn on_deactivated(&mut self) {
-        self.poll_task = None;
+        self.section.deactivate();
         self.status_task = None;
         self.qr_cache.clear();
     }
 
     fn notify_if_active(&mut self, cx: &mut Context<Self>) {
-        if self.poll_task.is_some() {
-            cx.notify();
-        }
+        self.section.notify_if_active(cx);
     }
 
     fn start_status_poller(&mut self, cx: &mut Context<Self>) {
-        self.poll_task = Some(spawn_active_interval_poll(
-            Duration::from_secs(1),
-            cx,
-            |this, cx| {
+        self.section
+            .start_poll(Duration::from_secs(1), cx, |this, cx| {
                 if this.status_task.is_none() {
                     this.refresh_status(cx);
                 }
                 true
-            },
-        ));
+            });
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.poll_task.is_none() {
+        if self.busy || !self.section.is_active() {
             return;
         }
 
@@ -203,7 +200,7 @@ impl RemoteSettingsPanel {
     }
 
     fn apply_refreshed_status(&mut self, next: Option<RemoteHostStatus>, cx: &mut Context<Self>) {
-        if self.poll_task.is_some()
+        if self.section.is_active()
             && !self.inputs_hydrated
             && let Some(ref status) = next
         {
@@ -1013,7 +1010,7 @@ mod tests {
 
         overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
         panel.read_with(h.visual_cx, |panel, _| {
-            assert!(panel.poll_task.is_none() && panel.status_task.is_none());
+            assert!(!panel.section.has_poll_task() && panel.status_task.is_none());
         });
     }
 

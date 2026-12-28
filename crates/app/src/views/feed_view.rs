@@ -32,7 +32,7 @@ use crate::app_state::{
 };
 use crate::utils::{resolve_provider_logo, schedule_relative_time_refresh};
 use crate::views::app_actions::{cancel_turn, dispatch_prompt_response, open_target};
-use crate::views::settings_helpers::observe_theme_locale;
+use crate::views::view_helpers::observe_theme_locale;
 use crate::views::workspace_view::chat_session_host::PromptResponsePayload;
 use crate::views::{INSET_MARGIN, ShellOverlayState};
 

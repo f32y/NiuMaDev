@@ -18,7 +18,7 @@ use crate::views::app_actions::{
 };
 use crate::views::chat_stream::{prepend_history_page, spawn_load_older_history_page};
 use crate::views::composer_view::ComposerEvent;
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::workspace_view::WorkspaceView;
 use crate::views::workspace_view::chat_activity::{
     derive_chat_activity, first_pending_subagent_label,

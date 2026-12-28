@@ -3,10 +3,13 @@
 
 use std::cell::Cell;
 
-use gpui::{AppContext, Context, Entity, SharedString};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, SharedString, WeakEntity};
 use nmd_app_core::{ConfirmKind, ConfirmSpec, ConfirmToneSpec, LifecycleEffect, TabCloseEffect};
 use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
-use nmd_chat_ui::{ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest};
+use nmd_chat_ui::{
+    ImageActionNotice, ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest,
+};
+use nmd_i18n::tr;
 use nmd_protocol::chat::RewindScope;
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
@@ -570,6 +573,142 @@ impl ShellOverlayState {
     ) {
         self.toasts.update(cx, |queue, cx| {
             queue.push(tone, title, description, cx);
+        });
+    }
+}
+
+/// Ergonomic toast dispatch helpers on `Entity<ShellOverlayState>` and `WeakEntity<ShellOverlayState>`.
+pub(crate) trait OverlayToastExt {
+    fn toast(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    );
+
+    fn toast_ok(&self, title: impl Into<SharedString>, detail: Option<SharedString>, cx: &mut App) {
+        self.toast(ToastTone::Success, title, detail, cx);
+    }
+
+    fn toast_info(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        self.toast(ToastTone::Info, title, detail, cx);
+    }
+
+    fn toast_warn(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        self.toast(ToastTone::Warning, title, detail, cx);
+    }
+
+    fn toast_err(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        self.toast(ToastTone::Error, title, detail, cx);
+    }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    );
+
+    fn toast_err_async(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        self.toast_async(ToastTone::Error, title, detail, cx);
+    }
+
+    fn toast_image_action(&self, notice: &ImageActionNotice, cx: &mut App) {
+        match notice {
+            ImageActionNotice::Copied => {
+                let title = tr!(cx, "lightbox.image_copied");
+                self.toast_ok(title, None, cx);
+            }
+            ImageActionNotice::CopyFailed(err) => {
+                let title = tr!(cx, "lightbox.image_copy_failed");
+                self.toast_err(title, Some(err.clone()), cx);
+            }
+            ImageActionNotice::Saved(filename) => {
+                let title = tr!(cx, "lightbox.image_saved", filename = filename.as_ref());
+                self.toast_ok(title, None, cx);
+            }
+            ImageActionNotice::SaveFailed(err) => {
+                let title = tr!(cx, "lightbox.image_save_failed");
+                self.toast_err(title, Some(err.clone()), cx);
+            }
+        }
+    }
+}
+
+impl OverlayToastExt for Entity<ShellOverlayState> {
+    fn toast(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        let title = title.into();
+        self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        let title = title.into();
+        self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+}
+
+impl OverlayToastExt for WeakEntity<ShellOverlayState> {
+    fn toast(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut App,
+    ) {
+        let title = title.into();
+        let _ = self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
+        });
+    }
+
+    fn toast_async(
+        &self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cx: &mut AsyncApp,
+    ) {
+        let title = title.into();
+        let _ = self.update(cx, |overlays, cx| {
+            overlays.push_toast(tone, title, detail, cx);
         });
     }
 }

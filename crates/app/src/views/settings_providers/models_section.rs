@@ -12,17 +12,18 @@ use nmd_storage::provider::{
     ModelThoughtLevelsPolicy, ProviderModelSettings, ThoughtLevelOption, format_thought_level_label,
 };
 use nmd_ui::{
-    ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption,
-    SettingGroup, StyledExt, UiSize, UiTone, h_stack, text_el, tokenize_search_query,
+    ActiveTheme, Banner, Button, Disableable, DragPreviewPill, IconName, Select, SelectAlign,
+    SelectOption, SettingGroup, StyledExt, UiSize, UiTone, h_stack, text_el, tokenize_search_query,
     tokens_match_any, trunc_text, v_flex, v_stack,
 };
 
 use crate::app_state::ProviderModelNotice;
-use crate::views::settings_helpers::{SETTINGS_SELECT_PRIORITY, eq_trimmed_ascii_lower};
+use crate::views::settings_helpers::SETTINGS_SELECT_PRIORITY;
 use crate::views::settings_providers::helpers::{
     collect_provider_effort_choices, compact_row_icon_button, note_box, toggle_in_vec,
 };
 use crate::views::settings_providers::{ProviderDraft, ProvidersSettingsPanel};
+use crate::views::view_helpers::eq_trimmed_ascii_lower;
 
 pub(super) type ResolvedModelRow = CuratedProviderModel;
 
@@ -89,31 +90,16 @@ struct DraggedModelPreview {
 impl Render for DraggedModelPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-
-        let mut pill = div()
-            .flex()
-            .items_baseline()
-            .gap(px(6.0))
-            .pad_xy(10.0, 5.0)
-            .surface(8.0, theme.accent_border, theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(
-                text_el(12.0, theme.fg_primary, self.name.clone()).font_weight(FontWeight::MEDIUM),
-            );
+        let mut pill = DragPreviewPill::new(self.name.clone()).cursor_offset(self.cursor_offset);
 
         if !self.name.eq_ignore_ascii_case(&self.slug) {
-            pill = pill.child(
+            pill = pill.trailing(
                 text_el(10.5, theme.fg_muted, self.slug.clone())
                     .font_family(theme.mono_font_family.clone()),
             );
         }
 
-        // Offset by the grab point so the floating pill follows directly next to the pointer
-        // regardless of where horizontally along the row the drag began.
-        div()
-            .pl(self.cursor_offset.x + px(12.0))
-            .pt(self.cursor_offset.y + px(8.0))
-            .child(pill)
+        pill
     }
 }
 

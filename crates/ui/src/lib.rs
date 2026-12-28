@@ -1,9 +1,9 @@
 pub use crate::analytics::{
-    AnalyticsTableCard, HeatmapCell, HeatmapIntensity, IntensityHeatmapCard, MetricCard,
-    ProportionBarCard, ProportionLegendLayout, ProportionSegment, ProviderShareCard, RankedBarRow,
-    RankedBreakdownCard, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
-    StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView, TableColumn,
-    analytics_card_header, compute_heatmap_intensity, compute_stacked_bar_heights,
+    AnalyticsTableCard, ChartLegendItem, HeatmapCell, HeatmapIntensity, IntensityHeatmapCard,
+    MetricCard, ProportionBarCard, ProportionLegendLayout, ProportionSegment, ProviderShareCard,
+    RankedBarRow, RankedBreakdownCard, StackedBarChartCard, StackedBarColumn,
+    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow, StructuredTooltipView,
+    TableColumn, analytics_card_header, compute_heatmap_intensity, compute_stacked_bar_heights,
     heatmap_intensity_colors, mono_pill, mono_table_cell, proportion_track,
     stacked_proportion_track, table_expand_toggle,
 };
@@ -53,7 +53,8 @@ pub use crate::hover_popover::{
 };
 pub use crate::hover_tracker::window_hover_tracker;
 pub use crate::icon::{Icon, Spinner};
-pub use crate::inline_drawer::InlineImportDrawer;
+pub use crate::inline_drawer::{InlineDrawerFooter, InlineImportDrawer};
+pub use crate::key_value_editor::{KeyValueEditor, KeyValueRow};
 pub use crate::labels::UiLabels;
 pub use crate::master_detail::{MasterDetailLayout, RailItem, RailSection, RailSectionLabel};
 pub use crate::menu_chrome::{
@@ -181,6 +182,7 @@ mod hover_popover;
 mod hover_tracker;
 mod icon;
 mod inline_drawer;
+mod key_value_editor;
 mod labels;
 mod master_detail;
 mod menu_chrome;

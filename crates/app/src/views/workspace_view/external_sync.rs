@@ -7,7 +7,7 @@ use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 
 use crate::app_state::ChatSummary;
-use crate::views::settings_helpers::OverlayToastExt;
+use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::workspace_view::{EXTERNAL_SYNC_FOCUS_THROTTLE, WorkspaceView};
 
 impl WorkspaceView {

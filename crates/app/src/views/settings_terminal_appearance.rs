@@ -35,10 +35,11 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
-    copy_to_clipboard_toast, observe_section_revisions, patch_terminal_prefs, pick_single_path,
-    settings_group,
+    PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, observe_section_revisions,
+    patch_terminal_prefs, settings_group,
 };
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::{copy_to_clipboard_toast, pick_single_path};
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
     min: TERMINAL_FONT_SIZE_MIN,
