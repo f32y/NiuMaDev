@@ -30,11 +30,13 @@ use nmd_protocol::bot::{
     BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult,
     BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
     BotAutomationTargetMode, BotAutomationTriggerType, BotItemEventType, BotItemLink,
-    BotItemLinkType, BotItemQuestion, BotItemStatus, BotPipelineSummaryConfig, BotPipelineTarget,
-    BotRecord, BotRecordPatch, BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotSessionMode,
-    BotSummary, BotSummaryMode,
+    BotItemLinkType, BotItemQuestion, BotItemStatus, BotPipelineItemStatus,
+    BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskStatus, BotRecord, BotRecordPatch,
+    BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotSessionMode, BotSummary, BotSummaryMode,
 };
-use nmd_protocol::chat::{ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TurnOutcome};
+use nmd_protocol::chat::{
+    ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TranscriptItem, TurnOutcome,
+};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -45,7 +47,7 @@ use nmd_storage::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, Database};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
 
 use crate::error::{BotError, BotResult};
@@ -65,6 +67,9 @@ use crate::mcp_tools::{
     BOT_ITEM_SHOW_TOOL_NAME, BOT_ITEM_UPDATE_TOOL_NAME, BOT_MEMORY_FORGET_TOOL_NAME,
 };
 use crate::memory_guard::{BotMemoryGuard, normalize_memory_line_key};
+use crate::pipeline::{
+    AutomationPipelineExecutor, PipelineTargetExecutionRequest, PipelineTaskOutcome,
+};
 use crate::preamble::{
     BotContextUpdateInput, MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START,
     build_bot_context_update, build_bot_preamble, build_fenced_memory_block,
@@ -80,7 +85,8 @@ use crate::schedule::{
 };
 use crate::scheduler::{
     AutomationPrecheckRunner, AutomationRunDispatcher, AutomationSchedulerConfig,
-    AutomationSchedulerService, SchedulerClock, automation_run_correlation_id,
+    AutomationSchedulerService, SCRIPT_ERROR_ALERT_COOLDOWN_MS, SchedulerClock,
+    automation_run_correlation_id,
 };
 use crate::service::{
     BotRuntimeService, BotServiceConfig, CreateBotAutomationRequest, CreateBotChatRequest,
@@ -1514,6 +1520,7 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         clock: Some(Arc::clone(&clock) as Arc<dyn SchedulerClock>),
         precheck_runner: Some(Arc::clone(&precheck_runner) as Arc<dyn AutomationPrecheckRunner>),
         dispatcher: Some(Arc::clone(&dispatcher) as Arc<dyn AutomationRunDispatcher>),
+        pipeline_executor: None,
     })
     .await
     .expect("start scheduler");
@@ -1944,7 +1951,11 @@ async fn dormant_bot_chat_answer_wakes_once_without_double_delivery_and_applies_
             set_as_home_chat: true,
             mode: BotSessionMode::Normal,
             is_worker_session: false,
+            workspace_id_override: None,
             cwd_override: None,
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
             automation_id: None,
             automation_run_id: None,
         })
@@ -2117,6 +2128,7 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
             chat_runtime: Arc::clone(&stack_early.chat_runtime),
             target_chat_id: early_chat_id.clone(),
         })),
+        pipeline_executor: None,
     })
     .await
     .expect("start early scheduler");
@@ -2250,7 +2262,11 @@ async fn automation_scheduler_handles_early_turn_settled_and_ignores_unrelated_h
             set_as_home_chat: true,
             mode: BotSessionMode::Normal,
             is_worker_session: false,
+            workspace_id_override: None,
             cwd_override: None,
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
             automation_id: None,
             automation_run_id: None,
         })
@@ -2415,7 +2431,11 @@ async fn worker_session_skips_bot_preamble_mcp_tools_and_memory_reconcile() {
             set_as_home_chat: false,
             mode: BotSessionMode::Normal,
             is_worker_session: true,
+            workspace_id_override: None,
             cwd_override: Some(worker_dir.path().to_string_lossy().into_owned()),
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
             automation_id: None,
             automation_run_id: None,
         })
@@ -3078,4 +3098,851 @@ fn template_renderer_interpolates_item_target_summary_and_blocks_reinterpolation
         summary_prompt,
         "已处理 win/1322465 | Neon(succeeded): Intel 14900K hardware fault | Astra: D3D12 null deref | errs: [download] #9999: timeout"
     );
+}
+
+struct ScriptedPrecheckRunner {
+    responses: Mutex<Vec<BotAutomationPrecheckResult>>,
+    call_count: AtomicU64,
+}
+
+impl ScriptedPrecheckRunner {
+    fn new(responses: Vec<BotAutomationPrecheckResult>) -> Self {
+        Self {
+            responses: Mutex::new(responses),
+            call_count: AtomicU64::new(0),
+        }
+    }
+
+    fn calls(&self) -> u64 {
+        self.call_count.load(Ordering::Acquire)
+    }
+}
+
+impl AutomationPrecheckRunner for ScriptedPrecheckRunner {
+    fn run<'a>(
+        &'a self,
+        precheck: &'a BotAutomationPrecheck,
+        _cwd: &'a Path,
+    ) -> BoxFuture<'a, BotAutomationPrecheckResult> {
+        let idx = self.call_count.fetch_add(1, Ordering::AcqRel) as usize;
+        let guard = self.responses.lock();
+
+        let res = guard
+            .get(idx)
+            .or_else(|| guard.last())
+            .cloned()
+            .unwrap_or_else(|| BotAutomationPrecheckResult {
+                command: precheck.command.clone(),
+                exit_code: Some(0),
+                timed_out: false,
+                duration_ms: 5,
+                stdout: r#"{"schemaVersion":1,"action":"noop","items":[]}"#.to_string(),
+                stderr: String::new(),
+                truncated: false,
+                error: None,
+            });
+
+        drop(guard);
+
+        Box::pin(async move { res })
+    }
+}
+
+#[tokio::test]
+async fn pipeline_end_to_end_fan_out_report_files_and_llm_fan_in_summary() {
+    let dump_root = TempDir::new().expect("dump root");
+    let issue_dir = dump_root.path().join("win").join("1322465");
+    fs::create_dir_all(&issue_dir).expect("create issue dir");
+
+    let dump_root_str = dump_root.path().to_string_lossy().replace('\\', "/");
+    let issue_dir_str = issue_dir.to_string_lossy().replace('\\', "/");
+
+    let captured_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_for_factory = Arc::clone(&captured_prompts);
+    let issue_dir_for_factory = issue_dir.clone();
+
+    let (factory, _agent_handle) = ScriptedAgentClient::builder()
+        .default_turn(move |submission| {
+            let text = submission.text.clone();
+            captured_for_factory.lock().push(text.clone());
+
+            let reply = if text.contains("neon.md") {
+                fs::write(
+                    issue_dir_for_factory.join("neon.md"),
+                    "Intel 14900K hardware bug",
+                )
+                .expect("write neon report");
+                "Neon wrote neon.md".to_string()
+            } else if text.contains("astra.md") {
+                fs::write(
+                    issue_dir_for_factory.join("astra.md"),
+                    "D3D12 null pointer deref",
+                )
+                .expect("write astra report");
+                "Astra wrote astra.md".to_string()
+            } else {
+                "已处理dump win/1322465 Neon认为原因是Intel 14900K硬件问题，Astra认为原因是D3D12空指针"
+                    .to_string()
+            };
+
+            TurnScript::Reply(reply)
+        })
+        .build_factory();
+
+    let stack = TestBotStack::start_with_factory(factory).await;
+    let providers = stack.chat_runtime.harnesses().default_builtin_providers();
+    assert!(
+        providers.len() >= 2,
+        "expected at least two mock providers in default registry"
+    );
+    let provider_a = providers[0].id.clone();
+    let provider_b = providers[1].id.clone();
+
+    // Give the Bot its own Home model override so we can verify worker sessions stay isolated.
+    let created = stack
+        .service
+        .create_bot(CreateBotInput {
+            name: "DumpBot".to_string(),
+            description: Some("Automated crash analyzer".to_string()),
+            provider_id: provider_a.clone(),
+            model_override: Some("bot-home-model".to_string()),
+            thought_level_override: Some("low".to_string()),
+            permission_mode: Some("plan".to_string()),
+            avatar_emoji: None,
+            avatar_color: None,
+        })
+        .await
+        .expect("create dump bot");
+
+    let script_stdout = json!({
+        "schemaVersion": 1,
+        "action": "dispatch",
+        "root": dump_root_str,
+        "items": [{
+            "key": "win/1322465",
+            "id": 1322465,
+            "platform": "win",
+            "rel_dir": "win/1322465",
+            "dir": issue_dir_str,
+            "subject": "D3D12 crash"
+        }],
+        "errors": []
+    })
+    .to_string();
+
+    let precheck_runner = Arc::new(ScriptedPrecheckRunner::new(vec![
+        BotAutomationPrecheckResult {
+            command: "python download_dumps.py --json".to_string(),
+            exit_code: Some(0),
+            timed_out: false,
+            duration_ms: 15,
+            stdout: script_stdout,
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+    ]));
+
+    let automation = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: created.bot.id.clone(),
+            name: "Dump Analysis Pipeline".to_string(),
+            prompt: String::new(),
+            schedule: BotAutomationSchedule::Cron {
+                expression: "*/5 * * * *".to_string(),
+            },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: Some(BotAutomationPrecheck {
+                command: "python download_dumps.py --json".to_string(),
+                timeout_secs: 60,
+                cwd: Some(dump_root_str.clone()),
+                mode: BotScriptMode::JsonFanOut,
+            }),
+            pipeline: Some(BotAutomationPipeline {
+                workspace_id: None,
+                cwd: Some(dump_root_str.clone()),
+                max_concurrent_items: 1,
+                task_timeout_secs: 60,
+                targets: vec![
+                    BotPipelineTarget {
+                        id: "neon".to_string(),
+                        name: "Neon".to_string(),
+                        provider_id: provider_a.clone(),
+                        model_override: Some("gemini-4-neon".to_string()),
+                        thought_level_override: Some("xhigh".to_string()),
+                        permission_mode: None,
+                        prompt_template:
+                            "分析 {{item.rel_dir}} 目录下的 dump，将结论写入 {{item.rel_dir}}/neon.md"
+                                .to_string(),
+                        report_path_template: Some("{{item.dir}}/neon.md".to_string()),
+                    },
+                    BotPipelineTarget {
+                        id: "astra".to_string(),
+                        name: "Astra".to_string(),
+                        provider_id: provider_b.clone(),
+                        model_override: Some("gpt-6.3-astra".to_string()),
+                        thought_level_override: Some("xhigh".to_string()),
+                        permission_mode: Some("full-access".to_string()),
+                        prompt_template:
+                            "分析 {{item.rel_dir}} 目录下的 dump，将结论写入 {{item.rel_dir}}/astra.md"
+                                .to_string(),
+                        report_path_template: Some("{{item.dir}}/astra.md".to_string()),
+                    },
+                ],
+                summary: BotPipelineSummaryConfig {
+                    mode: BotSummaryMode::LlmToHomeChat,
+                    prompt_template: "已处理 {{item.key}}：Neon={{target.neon.report}}；Astra={{target.astra.report}}"
+                        .to_string(),
+                    alert_on_script_error: true,
+                },
+            }),
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect("create pipeline automation");
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig {
+        db: stack.db.clone(),
+        chat_runtime: Arc::clone(&stack.chat_runtime),
+        bot_service: stack.service.clone(),
+        tick_interval: Duration::from_secs(3600),
+        clock: None,
+        precheck_runner: Some(Arc::clone(&precheck_runner) as Arc<dyn AutomationPrecheckRunner>),
+        dispatcher: None,
+        pipeline_executor: None,
+    })
+    .await
+    .expect("start scheduler");
+
+    // 1. Dry-run previews rendered prompts and report paths without creating runs or chats.
+    let dry = scheduler
+        .dry_run_script(automation.id.clone())
+        .await
+        .expect("dry run script");
+
+    assert_eq!(dry.items.len(), 1);
+    assert_eq!(dry.items[0].item_key, "win/1322465");
+    assert_eq!(dry.items[0].targets.len(), 2);
+    assert!(
+        dry.items[0].targets[0]
+            .rendered_prompt
+            .contains("win/1322465/neon.md")
+    );
+    assert_eq!(
+        dry.items[0].targets[1].rendered_report_path.as_deref(),
+        Some(format!("{issue_dir_str}/astra.md").as_str())
+    );
+    assert!(
+        stack
+            .service
+            .list_automation_runs(automation.id.clone(), 10)
+            .await
+            .expect("list runs")
+            .is_empty(),
+        "dry_run_script must not persist any run record"
+    );
+
+    // 2. Run the pipeline end-to-end.
+    let run = scheduler
+        .run_now(automation.id.clone())
+        .await
+        .expect("run pipeline");
+
+    let settled = wait_until(80, 25, || {
+        let service = stack.service.clone();
+        let auto_id = automation.id.clone();
+        let run_id = run.id.clone();
+
+        async move {
+            service
+                .list_automation_runs(auto_id, 10)
+                .await
+                .expect("list runs")
+                .into_iter()
+                .find(|entry| entry.id == run_id)
+                .is_some_and(|entry| entry.status.is_terminal())
+        }
+    })
+    .await;
+    assert!(settled, "pipeline run should reach terminal status");
+
+    let final_run = stack
+        .service
+        .list_automation_runs(automation.id.clone(), 10)
+        .await
+        .expect("list runs")
+        .into_iter()
+        .find(|entry| entry.id == run.id)
+        .expect("final run");
+
+    assert_eq!(final_run.status, BotAutomationRunStatus::Succeeded);
+    assert_eq!(final_run.item_runs.len(), 1);
+
+    let item_run = &final_run.item_runs[0];
+
+    assert_eq!(item_run.status, BotPipelineItemStatus::Succeeded);
+    assert_eq!(item_run.tasks.len(), 2);
+    assert!(
+        item_run
+            .tasks
+            .iter()
+            .all(|t| t.status == BotPipelineTaskStatus::Succeeded && t.chat_id.is_some())
+    );
+    assert!(item_run.summary_chat_id.is_some());
+    assert!(
+        final_run
+            .summary_text
+            .as_deref()
+            .is_some_and(|s| s.contains("Intel 14900K") && s.contains("D3D12"))
+    );
+
+    // Verify worker chat isolation: distinct providers, target overrides (not Bot Home's), worker flag.
+    let neon_chat_id = item_run.tasks[0].chat_id.clone().expect("neon chat");
+    let astra_chat_id = item_run.tasks[1].chat_id.clone().expect("astra chat");
+
+    let (neon_chat, astra_chat) = stack
+        .db
+        .read(move |db| Ok((db.get_chat(&neon_chat_id)?, db.get_chat(&astra_chat_id)?)))
+        .await
+        .expect("load worker chats");
+
+    let neon_chat = neon_chat.expect("neon chat exists");
+    let astra_chat = astra_chat.expect("astra chat exists");
+
+    assert_eq!(neon_chat.provider_id.as_ref(), Some(&provider_a));
+    assert_eq!(neon_chat.last_model_id.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(neon_chat.last_thought_level.as_deref(), Some("xhigh"));
+    assert_eq!(
+        neon_chat.last_mode_id, None,
+        "worker must not inherit Bot Home permission_mode"
+    );
+    assert!(
+        neon_chat
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .is_some_and(|m| m.is_worker_session)
+    );
+    assert_eq!(neon_chat.cwd, dump_root_str);
+
+    assert_eq!(astra_chat.provider_id.as_ref(), Some(&provider_b));
+    assert_eq!(astra_chat.last_model_id.as_deref(), Some("gpt-6.3-astra"));
+    assert_eq!(astra_chat.last_mode_id.as_deref(), Some("full-access"));
+    assert!(
+        astra_chat
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .is_some_and(|m| m.is_worker_session)
+    );
+
+    // Verify Fan-in LLM summary prompt received both file-based report contents.
+    {
+        let prompts = captured_prompts.lock();
+
+        assert!(
+            prompts.iter().any(|text| {
+                text.contains("Intel 14900K hardware bug")
+                    && text.contains("D3D12 null pointer deref")
+            }),
+            "summary turn prompt must include both report file contents: {prompts:?}"
+        );
+    }
+
+    scheduler.shutdown().await;
+    stack.shutdown().await;
+}
+
+struct ControlledPipelineExecutor {
+    started_items: Mutex<Vec<(String, String)>>,
+    direct_messages: Mutex<Vec<String>>,
+    item_100_started: Arc<Notify>,
+    release_item_100: Arc<Notify>,
+    item_200_started: Arc<Notify>,
+}
+
+impl ControlledPipelineExecutor {
+    fn new() -> Self {
+        Self {
+            started_items: Mutex::new(Vec::new()),
+            direct_messages: Mutex::new(Vec::new()),
+            item_100_started: Arc::new(Notify::new()),
+            release_item_100: Arc::new(Notify::new()),
+            item_200_started: Arc::new(Notify::new()),
+        }
+    }
+}
+
+impl AutomationPipelineExecutor for ControlledPipelineExecutor {
+    fn execute_target<'a>(
+        &'a self,
+        request: PipelineTargetExecutionRequest,
+        mut cancel_rx: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, PipelineTaskOutcome> {
+        let item_100_started = Arc::clone(&self.item_100_started);
+        let release_item_100 = Arc::clone(&self.release_item_100);
+        let item_200_started = Arc::clone(&self.item_200_started);
+
+        self.started_items
+            .lock()
+            .push((request.item_key.clone(), request.target.id.clone()));
+
+        Box::pin(async move {
+            if request.item_key == "win/100" {
+                item_100_started.notify_waiters();
+                release_item_100.notified().await;
+
+                if request.target.id == "neon" {
+                    return PipelineTaskOutcome {
+                        chat_id: None,
+                        status: BotPipelineTaskStatus::Succeeded,
+                        assistant_text: "Neon root cause: memory stomp".to_string(),
+                        error_text: None,
+                    };
+                }
+
+                return PipelineTaskOutcome {
+                    chat_id: None,
+                    status: BotPipelineTaskStatus::TimedOut,
+                    assistant_text: String::new(),
+                    error_text: Some("Timed out after 60s".to_string()),
+                };
+            }
+
+            // `ps5/200` holds until cancelled so we can test `cancel_run`.
+            item_200_started.notify_waiters();
+
+            while !*cancel_rx.borrow() {
+                if cancel_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+
+            PipelineTaskOutcome {
+                chat_id: None,
+                status: BotPipelineTaskStatus::Cancelled,
+                assistant_text: String::new(),
+                error_text: Some("Cancelled".to_string()),
+            }
+        })
+    }
+
+    fn run_llm_summary<'a>(
+        &'a self,
+        _bot: &'a BotRecord,
+        _prompt: String,
+        _correlation_id: String,
+        _timeout_secs: u32,
+        _cancel_rx: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, BotResult<(ChatId, String)>> {
+        Box::pin(async move {
+            Err(BotError::InvalidInput(
+                "unexpected LLM summary in DirectToHomeChat test".to_string(),
+            ))
+        })
+    }
+
+    fn post_direct_summary<'a>(
+        &'a self,
+        _bot: &'a BotRecord,
+        text: String,
+    ) -> BoxFuture<'a, BotResult<ChatId>> {
+        self.direct_messages.lock().push(text);
+        Box::pin(async move { Ok(ChatId::from("direct-home-chat")) })
+    }
+}
+
+#[tokio::test]
+async fn pipeline_decoupled_polling_item_dedup_partial_success_cancel_and_error_alerts() {
+    let stack = TestBotStack::start().await;
+    let bot = stack.create_bot("OpsBot", None, None).await;
+    let base_now = 1_770_000_000_000u64;
+    let clock = Arc::new(ManualClock::new(base_now));
+
+    let precheck_runner = Arc::new(ScriptedPrecheckRunner::new(vec![
+        // Call 1: dispatches win/100
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(0),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"dispatch","items":[{"key":"win/100"}]}"#
+                .to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+        // Call 2 (while win/100 is STILL running): re-emits win/100 + new ps5/200
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(0),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"dispatch","items":[{"key":"win/100"},{"key":"ps5/200"}]}"#
+                .to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+        // Call 3: script error #1 (alerts)
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(1),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"error","items":[],"errors":[{"stage":"appdump","message":"login expired"}]}"#
+                .to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+        // Call 4: identical script error within cooldown (deduplicated, NO alert)
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(1),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"error","items":[],"errors":[{"stage":"appdump","message":"login expired"}]}"#
+                .to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+        // Call 5: clean noop (clears dedup state)
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(2),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"noop","items":[]}"#.to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+        // Call 6: same error after recovery (alerts again!)
+        BotAutomationPrecheckResult {
+            command: "poll".to_string(),
+            exit_code: Some(1),
+            timed_out: false,
+            duration_ms: 5,
+            stdout: r#"{"schemaVersion":1,"action":"error","items":[],"errors":[{"stage":"appdump","message":"login expired"}]}"#
+                .to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        },
+    ]));
+
+    let executor = Arc::new(ControlledPipelineExecutor::new());
+
+    let auto = stack
+        .service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: bot.bot.id.clone(),
+            name: "Dedup Pipeline".to_string(),
+            prompt: String::new(),
+            schedule: BotAutomationSchedule::Cron {
+                expression: "*/5 * * * *".to_string(),
+            },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: Some(BotAutomationPrecheck {
+                command: "poll".to_string(),
+                timeout_secs: 30,
+                cwd: None,
+                mode: BotScriptMode::JsonFanOut,
+            }),
+            pipeline: Some(BotAutomationPipeline {
+                workspace_id: None,
+                cwd: None,
+                max_concurrent_items: 1,
+                task_timeout_secs: 60,
+                targets: vec![
+                    BotPipelineTarget {
+                        id: "neon".to_string(),
+                        name: "Neon".to_string(),
+                        provider_id: stack.provider_id.clone(),
+                        model_override: None,
+                        thought_level_override: None,
+                        permission_mode: None,
+                        prompt_template: "check {{item.key}}".to_string(),
+                        report_path_template: None,
+                    },
+                    BotPipelineTarget {
+                        id: "astra".to_string(),
+                        name: "Astra".to_string(),
+                        provider_id: stack.provider_id.clone(),
+                        model_override: None,
+                        thought_level_override: None,
+                        permission_mode: None,
+                        prompt_template: "check {{item.key}}".to_string(),
+                        report_path_template: None,
+                    },
+                ],
+                summary: BotPipelineSummaryConfig {
+                    mode: BotSummaryMode::DirectToHomeChat,
+                    prompt_template: String::new(),
+                    alert_on_script_error: true,
+                },
+            }),
+            enabled: false,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .expect("create dedup pipeline");
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig {
+        db: stack.db.clone(),
+        chat_runtime: Arc::clone(&stack.chat_runtime),
+        bot_service: stack.service.clone(),
+        tick_interval: Duration::from_secs(3600),
+        clock: Some(Arc::clone(&clock) as Arc<dyn SchedulerClock>),
+        precheck_runner: Some(Arc::clone(&precheck_runner) as Arc<dyn AutomationPrecheckRunner>),
+        dispatcher: None,
+        pipeline_executor: Some(Arc::clone(&executor) as Arc<dyn AutomationPipelineExecutor>),
+    })
+    .await
+    .expect("start scheduler");
+
+    // Run 1 starts `win/100` and blocks on `release_item_100`.
+    let run1 = scheduler
+        .run_now(auto.id.clone())
+        .await
+        .expect("launch run1");
+    timeout(Duration::from_secs(2), executor.item_100_started.notified())
+        .await
+        .expect("win/100 should start");
+
+    // Run 2 executes its script WHILE Run 1 is still analyzing `win/100` (decoupled script lane!).
+    // `win/100` must be deduplicated, and `ps5/200` must wait behind semaphore(1).
+    let run2 = scheduler
+        .run_now(auto.id.clone())
+        .await
+        .expect("launch run2 while run1 running");
+
+    let run2_claimed_only_200 = wait_until(40, 20, || {
+        let service = stack.service.clone();
+        let auto_id = auto.id.clone();
+        let run2_id = run2.id.clone();
+
+        async move {
+            service
+                .list_automation_runs(auto_id, 10)
+                .await
+                .expect("list runs")
+                .into_iter()
+                .find(|entry| entry.id == run2_id)
+                .is_some_and(|entry| {
+                    entry.item_runs.len() == 1 && entry.item_runs[0].item_key == "ps5/200"
+                })
+        }
+    })
+    .await;
+
+    assert!(
+        run2_claimed_only_200,
+        "run2 must skip active win/100 and claim only ps5/200"
+    );
+
+    // Confirm semaphore(1) prevented ps5/200 from starting while win/100 is active.
+    assert!(
+        !executor
+            .started_items
+            .lock()
+            .iter()
+            .any(|(key, _)| key == "ps5/200"),
+        "ps5/200 must wait for concurrency semaphore"
+    );
+
+    // Release win/100 -> Neon succeeds, Astra times out -> PartialSucceeded + DirectToHomeChat.
+    executor.release_item_100.notify_waiters();
+
+    timeout(Duration::from_secs(2), executor.item_200_started.notified())
+        .await
+        .expect("ps5/200 should acquire semaphore after win/100 finishes");
+
+    let run1_settled = wait_until(40, 20, || {
+        let service = stack.service.clone();
+        let auto_id = auto.id.clone();
+        let run1_id = run1.id.clone();
+
+        async move {
+            service
+                .list_automation_runs(auto_id, 10)
+                .await
+                .expect("list runs")
+                .into_iter()
+                .find(|entry| entry.id == run1_id)
+                .is_some_and(|entry| entry.status == BotAutomationRunStatus::PartialSucceeded)
+        }
+    })
+    .await;
+    assert!(run1_settled, "run1 should finish as PartialSucceeded");
+
+    // Cancel run2 while ps5/200 is running.
+    let cancelled = scheduler
+        .cancel_run(run2.id.clone())
+        .await
+        .expect("cancel run2");
+    assert!(cancelled);
+
+    let run2_cancelled = wait_until(40, 20, || {
+        let service = stack.service.clone();
+        let auto_id = auto.id.clone();
+        let run2_id = run2.id.clone();
+
+        async move {
+            service
+                .list_automation_runs(auto_id, 10)
+                .await
+                .expect("list runs")
+                .into_iter()
+                .find(|entry| entry.id == run2_id)
+                .is_some_and(|entry| entry.status == BotAutomationRunStatus::Cancelled)
+        }
+    })
+    .await;
+    assert!(run2_cancelled, "run2 should settle as Cancelled");
+
+    // Verify DirectToHomeChat posted win/100's partial summary (1 message so far).
+    assert_eq!(executor.direct_messages.lock().len(), 1);
+    assert!(executor.direct_messages.lock()[0].contains("Neon root cause: memory stomp"));
+
+    // Script error alert deduplication: calls 3, 4 (deduped), 5 (noop clears), 6 (alerts again).
+    for expected_calls in 3..=6u64 {
+        let run = scheduler
+            .run_now(auto.id.clone())
+            .await
+            .expect("trigger script alert test run");
+
+        let done = wait_until(40, 20, || {
+            let service = stack.service.clone();
+            let auto_id = auto.id.clone();
+            let rid = run.id.clone();
+
+            async move {
+                service
+                    .list_automation_runs(auto_id, 20)
+                    .await
+                    .expect("list runs")
+                    .into_iter()
+                    .find(|entry| entry.id == rid)
+                    .is_some_and(|entry| entry.status.is_terminal())
+            }
+        })
+        .await;
+        assert!(done);
+        assert_eq!(precheck_runner.calls(), expected_calls);
+
+        clock.set(base_now + expected_calls * 60_000);
+    }
+
+    let alerts_settled = wait_until(40, 20, || {
+        let exec = Arc::clone(&executor);
+
+        async move {
+            exec.direct_messages
+                .lock()
+                .iter()
+                .filter(|msg| msg.contains("Automation Script Alert"))
+                .count()
+                == 2
+        }
+    })
+    .await;
+
+    assert!(
+        alerts_settled,
+        "expected exactly 2 deduplicated script alerts (call 3 + call 6 after noop recovery)"
+    );
+    assert_eq!(SCRIPT_ERROR_ALERT_COOLDOWN_MS, 3_600_000);
+
+    scheduler.shutdown().await;
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn direct_message_to_home_chat_updates_live_active_chat_and_persists_to_sqlite() {
+    let stack = TestBotStack::start().await;
+    let bot = stack.create_bot("DirectBot", None, None).await;
+
+    // First post creates Home Chat (registered as dormant ActiveChat) and appends via ActiveChat.
+    let home_chat_id = stack
+        .service
+        .post_direct_message_to_home_chat(
+            &bot.bot,
+            "已处理 dump win/1322465：Neon 与 Astra 结论汇总".to_string(),
+        )
+        .await
+        .expect("post direct message");
+
+    let active = stack
+        .chat_runtime
+        .get_active_chat(&home_chat_id)
+        .expect("home chat registered in runtime");
+    assert_eq!(active.transcript_item_count(), 1);
+
+    let chat_lookup = home_chat_id.clone();
+
+    let page = stack
+        .db
+        .read(move |db| db.get_transcript_tail(&chat_lookup, 10))
+        .await
+        .expect("read sqlite transcript");
+
+    assert_eq!(page.items.len(), 1);
+
+    match &page.items[0] {
+        TranscriptItem::AssistantMessage(msg) => {
+            assert!(msg.text.contains("win/1322465"));
+            assert!(!msg.streaming);
+        }
+        other => panic!("expected AssistantMessage, got {other:?}"),
+    }
+
+    // Close the chat from memory and verify cold SQLite fallback append also works.
+    stack
+        .chat_runtime
+        .close_chat_without_db(&home_chat_id, true)
+        .await;
+    assert!(stack.chat_runtime.get_active_chat(&home_chat_id).is_none());
+
+    let bot_id_lookup = bot.bot.id.clone();
+
+    let updated_bot = stack
+        .db
+        .read(move |db| db.get_bot(&bot_id_lookup))
+        .await
+        .expect("reload bot")
+        .expect("bot exists");
+    assert_eq!(updated_bot.home_chat_id.as_ref(), Some(&home_chat_id));
+
+    stack
+        .service
+        .post_direct_message_to_home_chat(&updated_bot, "第二条离线直发消息".to_string())
+        .await
+        .expect("post cold direct message");
+
+    let chat_lookup_2 = home_chat_id.clone();
+
+    let page2 = stack
+        .db
+        .read(move |db| db.get_transcript_tail(&chat_lookup_2, 10))
+        .await
+        .expect("read second sqlite transcript");
+
+    assert_eq!(page2.items.len(), 2);
+
+    match &page2.items[1] {
+        TranscriptItem::AssistantMessage(msg) => {
+            assert_eq!(msg.text, "第二条离线直发消息");
+            assert_eq!(msg.turn, 2);
+        }
+        other => panic!("expected second AssistantMessage, got {other:?}"),
+    }
+
+    stack.shutdown().await;
 }

@@ -20,11 +20,12 @@ use nmd_chat_core::{
     is_async_question_message_answered, record_answered_async_question_id,
 };
 use nmd_protocol::chat::{
-    ArtifactStatus, AsyncQuestionAnswer, BackgroundTask, BackgroundTaskStatus, BlobRef,
-    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
-    PlanStep, QueuePauseReason, QueuedPromptItem, RewindScope, SlashCommand, SubagentStatus,
-    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, TurnCheckpointRecord, TurnOutcome,
-    TurnStatusItem, ViewSlotPatch, derive_last_model_activity_at_ms, settle_turn_plan_steps,
+    ArtifactStatus, AssistantMessageItem, AsyncQuestionAnswer, BackgroundTask,
+    BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ConversationOutline, FileReference, PlanStep, QueuePauseReason, QueuedPromptItem, RewindScope,
+    SlashCommand, SubagentStatus, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
+    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, ViewSlotPatch,
+    derive_last_model_activity_at_ms, settle_turn_plan_steps,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
@@ -324,6 +325,10 @@ pub(super) enum SessionCmd {
     MarkPhaseError {
         phase: ChatPhase,
         message: String,
+    },
+    AppendLocalAssistantMessage {
+        text: String,
+        reply: oneshot::Sender<Result<(), ChatError>>,
     },
     SetPendingHandoff(Option<String>),
     SetPromptInjector(Option<Arc<dyn PromptInjector>>),
@@ -832,6 +837,9 @@ impl SessionSupervisor {
             }
             SessionCmd::MarkPhaseError { phase, message } => {
                 self.handle_mark_phase_error(phase, message);
+            }
+            SessionCmd::AppendLocalAssistantMessage { text, reply } => {
+                self.handle_append_local_assistant_message(text, reply);
             }
             SessionCmd::SetPendingHandoff(text) => {
                 self.turn.pending_handoff_text = text;
@@ -1474,6 +1482,54 @@ impl SessionSupervisor {
 
         self.publisher.flush();
         self.commit_state_change(true);
+    }
+
+    fn handle_append_local_assistant_message(
+        &mut self,
+        text: String,
+        reply: oneshot::Sender<Result<(), ChatError>>,
+    ) {
+        if self.conn.closed {
+            let _ = reply.send(Err(ChatError::not_ready("Chat is closed")));
+            return;
+        }
+
+        let trimmed = text.trim();
+
+        if trimmed.is_empty() {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+
+        let turn = self.publisher.next_turn();
+        let now = now_ms();
+
+        self.publisher
+            .push_item(TranscriptItem::AssistantMessage(Box::new(
+                AssistantMessageItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn,
+                    text: trimmed.to_string(),
+                    images: None,
+                    async_questions: None,
+                    streaming: false,
+                    created_at_ms: now,
+                },
+            )));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::LastModelActivityAtMs(Some(now)));
+        self.summary_dirty = true;
+        self.publisher.flush();
+        self.commit_state_change(true);
+
+        let (ckpt_tx, ckpt_rx) = oneshot::channel();
+        self.request_explicit_checkpoint(false, false, ckpt_tx);
+
+        tokio::spawn(async move {
+            let _ = ckpt_rx.await;
+            let _ = reply.send(Ok(()));
+        });
     }
 
     fn handle_sync_provider(

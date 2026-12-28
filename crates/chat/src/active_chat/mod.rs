@@ -1039,6 +1039,13 @@ impl ChatHandle {
         .await
     }
 
+    /// Appends a completed local assistant message (such as a direct pipeline summary or alert)
+    /// to this chat's live transcript and persists a checkpoint to SQLite without invoking an LLM.
+    pub async fn append_local_assistant_message(&self, text: String) -> Result<(), ChatError> {
+        self.request_result(|reply| SessionCmd::AppendLocalAssistantMessage { text, reply })
+            .await
+    }
+
     pub async fn cancel_turn(&self) -> Result<(), ChatError> {
         self.request_result(|reply| SessionCmd::CancelTurn { reply })
             .await

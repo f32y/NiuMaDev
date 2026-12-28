@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{
-    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
+    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, TranscriptItemId,
+    WorkspaceId,
 };
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
@@ -26,7 +27,7 @@ use nmd_protocol::bot::{
     MAX_BOT_PIPELINE_CONCURRENT_ITEMS, MAX_BOT_PIPELINE_TARGETS,
     MAX_BOT_PIPELINE_TASK_TIMEOUT_SECS, MIN_BOT_PIPELINE_TASK_TIMEOUT_SECS,
 };
-use nmd_protocol::chat::TurnOutcome;
+use nmd_protocol::chat::{AssistantMessageItem, TranscriptItem, TurnOutcome};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
@@ -84,7 +85,11 @@ pub struct CreateBotChatRequest {
     pub set_as_home_chat: bool,
     pub mode: BotSessionMode,
     pub is_worker_session: bool,
+    pub workspace_id_override: Option<WorkspaceId>,
     pub cwd_override: Option<String>,
+    pub model_override: Option<String>,
+    pub thought_level_override: Option<String>,
+    pub permission_mode: Option<String>,
     pub automation_id: Option<BotAutomationId>,
     pub automation_run_id: Option<BotAutomationRunId>,
 }
@@ -316,6 +321,10 @@ impl BotRuntimeService {
     /// `BotSessionMeta` and Bot model, thought-level, and permission-mode overrides applied,
     /// registering a dormant `ActiveChat` and updating `bot.home_chat_id` when requested.
     pub async fn create_bot_chat(&self, request: CreateBotChatRequest) -> BotResult<ChatRecord> {
+        let workspace_id = request
+            .workspace_id_override
+            .unwrap_or_else(|| request.bot.workspace_id.clone());
+
         let cwd = match trim_non_empty(request.cwd_override) {
             Some(override_cwd) => override_cwd,
             None => resolve_bot_home_dir(&self.bots_root, &request.bot.slug)?
@@ -324,14 +333,26 @@ impl BotRuntimeService {
         };
 
         let mut record = new_local_chat_record(
-            &request.bot.workspace_id,
+            &workspace_id,
             &request.provider,
             cwd,
             request.title.as_deref(),
         );
-        record.last_model_id = request.bot.model_override.clone();
-        record.last_thought_level = request.bot.thought_level_override.clone();
-        record.last_mode_id = request.bot.permission_mode.clone();
+
+        if request.is_worker_session {
+            // Worker sessions run on arbitrary target providers and must not inherit Bot Home
+            // provider-specific model, thought-level, or permission overrides.
+            record.last_model_id = trim_non_empty(request.model_override);
+            record.last_thought_level = trim_non_empty(request.thought_level_override);
+            record.last_mode_id = trim_non_empty(request.permission_mode);
+        } else {
+            record.last_model_id = trim_non_empty(request.model_override)
+                .or_else(|| request.bot.model_override.clone());
+            record.last_thought_level = trim_non_empty(request.thought_level_override)
+                .or_else(|| request.bot.thought_level_override.clone());
+            record.last_mode_id = trim_non_empty(request.permission_mode)
+                .or_else(|| request.bot.permission_mode.clone());
+        }
 
         record.backend_meta.bot_session = Some(BotSessionMeta {
             bot_id: request.bot.id.clone(),
@@ -361,6 +382,117 @@ impl BotRuntimeService {
         Ok(record)
     }
 
+    /// Returns an existing persisted Home Chat for `bot`, creating one if none exists.
+    pub async fn ensure_home_chat(&self, bot: &BotRecord) -> BotResult<ChatId> {
+        if let Some(chat_id) = bot.home_chat_id.clone() {
+            let lookup = chat_id.clone();
+
+            if self
+                .db
+                .read(move |db| db.get_chat(&lookup))
+                .await?
+                .is_some()
+            {
+                return Ok(chat_id);
+            }
+        }
+
+        let provider_id = bot.provider_id.clone();
+
+        let provider = self
+            .db
+            .read(move |db| db.get_provider(&provider_id))
+            .await?
+            .ok_or_else(|| {
+                BotError::NotFound(format!(
+                    "Provider `{}` not found for bot `{}`",
+                    bot.provider_id.as_str(),
+                    bot.name
+                ))
+            })?;
+
+        let record = self
+            .create_bot_chat(CreateBotChatRequest {
+                bot: bot.clone(),
+                provider,
+                title: Some(bot.name.clone()),
+                set_as_home_chat: true,
+                mode: BotSessionMode::Normal,
+                is_worker_session: false,
+                workspace_id_override: None,
+                cwd_override: None,
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                automation_id: None,
+                automation_run_id: None,
+            })
+            .await?;
+
+        Ok(record.chat_id)
+    }
+
+    /// Posts a local assistant message directly into the Bot's Home Chat transcript (updating the
+    /// live session if active and persisting to SQLite) without invoking an LLM turn.
+    pub async fn post_direct_message_to_home_chat(
+        &self,
+        bot: &BotRecord,
+        text: String,
+    ) -> BotResult<ChatId> {
+        let home_chat_id = self.ensure_home_chat(bot).await?;
+        let trimmed = text.trim().to_string();
+
+        if trimmed.is_empty() {
+            return Ok(home_chat_id);
+        }
+
+        if let Some(active) = self.chat_runtime.get_active_chat(&home_chat_id) {
+            active.append_local_assistant_message(trimmed).await?;
+            return Ok(home_chat_id);
+        }
+
+        let chat_id_write = home_chat_id.clone();
+        let now = now_ms();
+
+        self.db
+            .write(move |db| {
+                let tail = db.read().get_transcript_tail(&chat_id_write, 1)?;
+                let next_seq = tail
+                    .last_seq
+                    .map(|seq| usize::try_from(seq + 1).unwrap_or(tail.total_items))
+                    .unwrap_or(tail.total_items);
+
+                let next_turn = tail
+                    .items
+                    .last()
+                    .map(TranscriptItem::turn)
+                    .unwrap_or(0)
+                    .saturating_add(1);
+
+                let item = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn: next_turn,
+                    text: trimmed,
+                    images: None,
+                    async_questions: None,
+                    streaming: false,
+                    created_at_ms: now,
+                }));
+
+                db.append_transcript_items(&chat_id_write, next_seq, &[item])
+            })
+            .await?;
+
+        Ok(home_chat_id)
+    }
+
+    /// Best-effort cancellation of any active turn running in `chat_id`.
+    pub async fn cancel_chat_turn(&self, chat_id: &ChatId) {
+        if let Some(active) = self.chat_runtime.get_active_chat(chat_id) {
+            let _ = active.cancel_turn().await;
+        }
+    }
+
     /// Returns a live `ActiveChat` for `chat_id`, resuming dormant sessions and applying
     /// persisted chat or Bot model, thought-level, and permission-mode overrides.
     pub async fn ensure_live_bot_chat(
@@ -384,10 +516,17 @@ impl BotRuntimeService {
             .await?
             .ok_or_else(|| BotError::NotFound(format!("Chat `{}` not found", chat_id.as_str())))?;
 
+        let is_worker = chat
+            .backend_meta
+            .bot_session
+            .as_ref()
+            .is_some_and(|meta| meta.is_worker_session);
+        let effective_bot = if is_worker { None } else { bot };
+
         let provider_id = chat
             .provider_id
             .clone()
-            .or_else(|| bot.map(|record| record.provider_id.clone()))
+            .or_else(|| effective_bot.map(|record| record.provider_id.clone()))
             .unwrap_or_else(|| ProviderId::from(chat.provider_type.as_str()));
 
         let provider_lookup = provider_id.clone();
@@ -422,7 +561,7 @@ impl BotRuntimeService {
             &active,
             &provider,
             &chat,
-            bot,
+            effective_bot,
         )
         .await;
 
