@@ -6,17 +6,15 @@
 
 mod side_chat_pane;
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder;
+#[cfg(test)]
+use gpui::ScrollHandle;
 use gpui::{
     Anchor, AnimationExt, AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea,
-    canvas, div, point, px,
+    SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, WindowControlArea, div, point, px,
 };
 use nmd_app_core::{LifecycleRequest, ToastMessage};
 use nmd_base::id::{BotId, ChatId, TranscriptItemId};
@@ -26,8 +24,8 @@ use nmd_protocol::chat::RewoundPromptDraft;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
-    DotPulseSpinner, EdgeFadeMask, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, Scrollbar,
-    StyledExt, UiSize, UiTone, apply_vertical_wheel_to_horizontal_scroll, center_box, h_between,
+    DotPulseSpinner, EmptyState, Icon, IconButton, IconName, InsetCanvas, PopoverMenu,
+    ScrollableTabStrip, Selectable, StyledExt, TabPill, TabStripState, UiSize, UiTone, h_between,
     h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
@@ -82,9 +80,7 @@ pub(crate) struct RightSidebarPane {
     sidebar_width_px: u32,
     last_sidebar_width_revision: u64,
     animate_left_inset: bool,
-    tabs_scroll_handle: ScrollHandle,
-    tabs_fade_edges: (bool, bool),
-    tabs_fade_edges_painted: Rc<Cell<(bool, bool)>>,
+    tab_strip: TabStripState,
     side_panes: HashMap<ChatId, HostedSideChat>,
     bot_panes: HashMap<BotId, Entity<BotPanelView>>,
     bot_tab_badges: Vec<(BotId, String, u32, bool)>,
@@ -190,9 +186,7 @@ impl RightSidebarPane {
             sidebar_width_px,
             last_sidebar_width_revision,
             animate_left_inset: false,
-            tabs_scroll_handle: ScrollHandle::new(),
-            tabs_fade_edges: (false, false),
-            tabs_fade_edges_painted: Rc::new(Cell::new((false, false))),
+            tab_strip: TabStripState::new(),
             side_panes: HashMap::new(),
             bot_panes: HashMap::new(),
             bot_tab_badges: Vec::new(),
@@ -407,9 +401,7 @@ impl RightSidebarPane {
     }
 
     fn reset_tabs_scroll_state(&mut self) {
-        self.tabs_scroll_handle.set_offset(point(px(0.0), px(0.0)));
-        self.tabs_fade_edges = (false, false);
-        self.tabs_fade_edges_painted.set((false, false));
+        self.tab_strip.reset();
     }
 
     fn scroll_active_tab_into_view(&mut self) {
@@ -420,7 +412,7 @@ impl RightSidebarPane {
                 .iter()
                 .position(|tab| &tab.id == active_id)
         {
-            self.tabs_scroll_handle.scroll_to_item(idx);
+            self.tab_strip.scroll_to_item(idx);
         } else if self.panel_state.open_tabs.is_empty() {
             self.reset_tabs_scroll_state();
         }
@@ -429,9 +421,6 @@ impl RightSidebarPane {
     /// Scrolls the active tab into view only when the tab strip overflows and the active pill
     /// is currently clipped at either edge, avoiding redundant redraws on repeated clicks.
     fn scroll_active_tab_into_view_if_clipped(&self) -> bool {
-        if f32::from(self.tabs_scroll_handle.max_offset().x) <= 0.5 {
-            return false;
-        }
         let Some(active_id) = self.panel_state.active_tab.as_ref() else {
             return false;
         };
@@ -444,22 +433,7 @@ impl RightSidebarPane {
             return false;
         };
 
-        let viewport = self.tabs_scroll_handle.bounds();
-        let offset_x = self.tabs_scroll_handle.offset().x;
-
-        let clipped = self
-            .tabs_scroll_handle
-            .bounds_for_item(idx)
-            .is_none_or(|bounds| {
-                bounds.left() + offset_x < viewport.left()
-                    || bounds.right() + offset_x > viewport.right()
-            });
-
-        if clipped {
-            self.tabs_scroll_handle.scroll_to_item(idx);
-        }
-
-        clipped
+        self.tab_strip.scroll_item_into_view_if_clipped(idx)
     }
 
     fn sync_from_store_if_needed(&mut self, cx: &mut Context<Self>) {
@@ -568,7 +542,7 @@ impl RightSidebarPane {
 
     #[cfg(test)]
     pub(crate) fn tabs_scroll_handle_for_test(&self) -> ScrollHandle {
-        self.tabs_scroll_handle.clone()
+        self.tab_strip.scroll_handle().clone()
     }
 
     #[cfg(test)]
@@ -962,123 +936,27 @@ impl RightSidebarPane {
         let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
         let hidden_chats = self.panel_state.hidden_side_chats();
         let hidden_count = hidden_chats.len();
+        let weak_edges = cx.weak_entity();
 
-        let scroll_handle = self.tabs_scroll_handle.clone();
-        let wheel_handle = self.tabs_scroll_handle.clone();
-        let tabs_view_id = cx.entity_id();
-
-        let mut tabs_row = div()
-            .id("right-sidebar-tabs-scroll")
-            .debug_selector(|| "right-sidebar-tabs-scroll".to_string())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .size_full()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&scroll_handle)
-            .on_scroll(move |event: &ScrollEvent, _window, cx| {
-                apply_vertical_wheel_to_horizontal_scroll(
-                    &wheel_handle,
-                    event,
-                    false,
-                    tabs_view_id,
-                    cx,
-                );
-            });
+        let mut tabs_viewport =
+            ScrollableTabStrip::new("right-sidebar-tabs-scroll", &self.tab_strip, cx.entity_id())
+                .scrollbar_id("right-sidebar-tabs-scrollbar")
+                .fade_width(px(TAB_EDGE_FADE_WIDTH_PX))
+                .fade_selectors(
+                    "right-sidebar-tabs-fade-left",
+                    "right-sidebar-tabs-fade-right",
+                )
+                .empty_label(tr!(cx, "side_chat.panel_title"))
+                .on_fade_edges_change(move |next_edges, cx| {
+                    let _ = weak_edges.update(cx, |this, cx| {
+                        if this.tab_strip.set_fade_edges(next_edges) {
+                            cx.notify();
+                        }
+                    });
+                });
 
         for tab in &self.panel_state.open_tabs {
-            tabs_row = tabs_row.child(self.render_tab_pill(tab, parent_id.as_ref(), cx));
-        }
-
-        let theme = cx.theme();
-        let fg_muted = theme.fg_muted;
-        let bg_frame = theme.bg_frame;
-
-        let mut tabs_viewport = div().relative().flex_min_w_0().h_full().overflow_hidden();
-
-        if self.panel_state.open_tabs.is_empty() {
-            tabs_row = tabs_row.child(
-                div()
-                    .px(px(6.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg_muted)
-                    .truncate()
-                    .child(tr!(cx, "side_chat.panel_title")),
-            );
-
-            tabs_viewport = tabs_viewport.child(tabs_row);
-        } else {
-            let (show_left_fade, show_right_fade) = self.tabs_fade_edges;
-            let edge_handle = self.tabs_scroll_handle.clone();
-            let edge_painted = Rc::clone(&self.tabs_fade_edges_painted);
-            let weak_edges = cx.weak_entity();
-
-            let edge_sync = canvas(
-                |_, _, _| {},
-                move |_bounds, _, _window, cx| {
-                    let max_x = f32::from(edge_handle.max_offset().x);
-                    let scrolled_px =
-                        (-f32::from(edge_handle.offset().x)).clamp(0.0, max_x.max(0.0));
-                    let next_edges = (
-                        max_x > 0.5 && scrolled_px > 1.0,
-                        max_x > 0.5 && (max_x - scrolled_px) > 1.0,
-                    );
-
-                    if edge_painted.get() == next_edges {
-                        return;
-                    }
-
-                    edge_painted.set(next_edges);
-                    let weak = weak_edges.clone();
-
-                    cx.defer(move |cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.tabs_fade_edges != next_edges {
-                                this.tabs_fade_edges = next_edges;
-                                cx.notify();
-                            }
-                        });
-                    });
-                },
-            )
-            .absolute()
-            .inset_0();
-
-            let tabs_scrollbar = Scrollbar::horizontal(self.tabs_scroll_handle.clone())
-                .id("right-sidebar-tabs-scrollbar")
-                .thin();
-            tabs_viewport = tabs_viewport.child(tabs_row).child(edge_sync);
-
-            if show_left_fade {
-                tabs_viewport = tabs_viewport.child(
-                    div()
-                        .debug_selector(|| "right-sidebar-tabs-fade-left".to_string())
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(TAB_EDGE_FADE_WIDTH_PX))
-                        .child(EdgeFadeMask::left(bg_frame, px(TAB_EDGE_FADE_WIDTH_PX))),
-                );
-            }
-
-            if show_right_fade {
-                tabs_viewport = tabs_viewport.child(
-                    div()
-                        .debug_selector(|| "right-sidebar-tabs-fade-right".to_string())
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(TAB_EDGE_FADE_WIDTH_PX))
-                        .child(EdgeFadeMask::right(bg_frame, px(TAB_EDGE_FADE_WIDTH_PX))),
-                );
-            }
-
-            tabs_viewport = tabs_viewport.child(tabs_scrollbar);
+            tabs_viewport = tabs_viewport.child(self.render_tab_pill(tab, parent_id.as_ref(), cx));
         }
 
         let mut right_actions = h_stack(2.0)
@@ -1225,7 +1103,7 @@ impl RightSidebarPane {
         tab: &AuxTab,
         parent_id: Option<&ChatId>,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> TabPill {
         let theme = cx.theme();
         let is_active = self.panel_state.active_tab.as_ref() == Some(&tab.id);
 
@@ -1274,65 +1152,37 @@ impl RightSidebarPane {
         let store_close = self.store.clone();
         let store_mid = self.store.clone();
 
-        let bg = if is_active {
-            theme.bg_canvas
-        } else {
-            theme.bg_panel.opacity(0.0)
-        };
-
-        let hover_bg = if is_active {
-            theme.bg_canvas
-        } else {
-            theme.bg_control
-        };
-
-        let text_color = if is_active {
-            theme.fg_primary
-        } else {
-            theme.fg_muted
-        };
-
-        let close_fg = theme.fg_muted;
-        let close_hover_bg = theme.bg_control;
-
-        div()
-            .id(SharedString::from(format!(
-                "right-sidebar-tab-{tab_dom_id}"
+        let leading = if is_working {
+            DotPulseSpinner::new(SharedString::from(format!(
+                "right-tab-spinner-{tab_dom_id}"
             )))
-            .debug_selector({
-                let dom_id = tab_dom_id.clone();
-                move || format!("right-sidebar-tab-{dom_id}")
-            })
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(5.0))
-            .h(px(28.0))
-            .min_w(px(TAB_PILL_MIN_WIDTH_PX))
-            .max_w(px(TAB_PILL_MAX_WIDTH_PX))
-            .pl(px(10.0))
-            .pr(px(5.0))
-            .rounded_full()
-            .cursor_pointer()
-            .bg(bg)
-            .when(is_active, |el| {
-                el.border_1().border_color(theme.border_subtle)
-            })
-            .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Middle, move |_ev, _window, cx| {
-                cx.stop_propagation();
+            .size(px(4.5))
+            .color(theme.accent)
+            .into_any_element()
+        } else {
+            Icon::new(tab_icon)
+                .size(px(11.5))
+                .color(if is_active {
+                    theme.accent
+                } else {
+                    theme.fg_muted
+                })
+                .into_any_element()
+        };
 
+        let mut pill = TabPill::new(format!("right-sidebar-tab-{tab_dom_id}"), title)
+            .selected(is_active)
+            .min_width(px(TAB_PILL_MIN_WIDTH_PX))
+            .max_width(px(TAB_PILL_MAX_WIDTH_PX))
+            .leading(leading)
+            .on_middle_click(move |_ev, _window, cx| {
                 if let Some(pid) = parent_mid.as_ref() {
                     store_mid.update(cx, |store, cx| {
                         store.close_right_panel_tab(pid, &tab_id_mid, cx);
                     });
                 }
             })
-            .on_click(cx.listener(move |this, _ev, _window, cx| {
+            .on_select(cx.listener(move |this, _ev, _window, cx| {
                 if let Some(pid) = parent_select.as_ref() {
                     let was_active = this.panel_state.active_tab.as_ref() == Some(&tab_id_select);
                     store_select.update(cx, |store, cx| {
@@ -1359,98 +1209,36 @@ impl RightSidebarPane {
                     });
                 }
             }))
-            .child(if is_working {
-                DotPulseSpinner::new(SharedString::from(format!(
-                    "right-tab-spinner-{tab_dom_id}"
-                )))
-                .size(px(4.5))
-                .color(theme.accent)
-                .into_any_element()
-            } else {
-                Icon::new(tab_icon)
-                    .size(px(11.5))
-                    .color(if is_active {
-                        theme.accent
-                    } else {
-                        theme.fg_muted
-                    })
-                    .into_any_element()
-            })
-            .child(
-                text_el(11.5, text_color, title)
-                    .ellipsis()
-                    .line_height(px(16.0))
-                    .font_weight(if is_active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    }),
-            )
-            .when(badge_count > 0, |el| {
-                el.child(Badge::new(badge_count.to_string()).tone(UiTone::Warn))
-            })
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "right-sidebar-tab-close-{tab_dom_id}"
-                    )))
-                    .debug_selector(move || format!("right-sidebar-tab-close-{tab_dom_id}"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(close_hover_bg))
-                    .tooltip(tooltip_text(tr!(cx, "side_chat.close_tab")))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, _window, cx| {
-                        cx.stop_propagation();
+            .close_button(
+                format!("right-sidebar-tab-close-{tab_dom_id}"),
+                tr!(cx, "side_chat.close_tab"),
+                move |_ev, _window, cx| {
+                    if let Some(pid) = parent_close.as_ref() {
+                        store_close.update(cx, |store, cx| {
+                            store.close_right_panel_tab(pid, &tab_id_close, cx);
+                        });
+                    }
+                },
+            );
 
-                        if let Some(pid) = parent_close.as_ref() {
-                            store_close.update(cx, |store, cx| {
-                                store.close_right_panel_tab(pid, &tab_id_close, cx);
-                            });
-                        }
-                    })
-                    .child(Icon::new(IconName::X).size(px(11.0)).color(close_fg)),
-            )
+        if badge_count > 0 {
+            pill = pill.badge(Badge::new(badge_count.to_string()).tone(UiTone::Warn));
+        }
+
+        pill
     }
 
-    fn render_empty_body(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_empty_body(&self, cx: &mut Context<Self>) -> EmptyState {
         let theme = cx.theme();
         let hidden = self.panel_state.hidden_side_chats();
         let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
 
-        let mut container = v_stack(12.0)
-            .items_center()
-            .justify_center()
-            .size_full()
-            .pad_xy(20.0, 24.0)
-            .child(
-                center_box()
-                    .size(px(40.0))
-                    .rounded(px(10.0))
-                    .bg(theme.bg_control)
-                    .child(
-                        Icon::new(IconName::PanelRight)
-                            .size(px(18.0))
-                            .color(theme.fg_muted),
-                    ),
-            )
-            .child(
-                text_el(13.5, theme.fg_primary, tr!(cx, "side_chat.empty_title"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_center(),
-            )
-            .child(
-                text_el(12.0, theme.fg_muted, tr!(cx, "side_chat.empty_desc"))
-                    .max_w(px(280.0))
-                    .line_height(px(18.0))
-                    .text_center(),
-            )
-            .child(
+        let mut empty = EmptyState::new(IconName::PanelRight, tr!(cx, "side_chat.empty_title"))
+            .icon_tile()
+            .fill_parent()
+            .description(tr!(cx, "side_chat.empty_desc"))
+            .description_max_width(px(280.0))
+            .action(
                 Button::new("right-sidebar-empty-new-btn", tr!(cx, "side_chat.new_tab"))
                     .variant(ButtonVariant::Primary)
                     .size(UiSize::Sm)
@@ -1555,10 +1343,10 @@ impl RightSidebarPane {
                 );
             }
 
-            container = container.child(list);
+            empty = empty.footer(list);
         }
 
-        container
+        empty
     }
 }
 

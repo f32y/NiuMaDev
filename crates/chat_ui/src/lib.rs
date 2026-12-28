@@ -37,6 +37,7 @@ pub use crate::completion_popup::{
     format_mention_replacement, format_mention_token, format_skill_replacement,
     index_merged_slash_commands, index_skill_commands, render_completion_popup,
 };
+pub use crate::composer_chrome::{ComposerActionButton, ComposerCardShell};
 pub use crate::diff_body::{clear_diff_shaped_line_cache, diff_shaped_line_cache_len};
 pub use crate::diff_stats::{
     DIFF_CACHE_CAPACITY, DiffLineType, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
@@ -161,6 +162,7 @@ mod chat_lifecycle;
 mod chat_view;
 mod client_commands;
 mod completion_popup;
+mod composer_chrome;
 mod diff_body;
 mod diff_card;
 mod diff_stats;

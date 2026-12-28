@@ -4,9 +4,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Edges, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, px,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use nmd_app_core::{
     CancelTurnTarget, ConfirmKind, ConfirmSpec, InteractionSurface, LifecycleEffect, LifecyclePlan,
@@ -15,8 +14,8 @@ use nmd_app_core::{
 };
 use nmd_base::id::{ChatId, TranscriptItemId};
 use nmd_chat_ui::{
-    ChatTranscriptHost, ChatView, ChatViewEvent, PromptCardsPanel, PromptCardsPanelEvent,
-    PromptCardsPanelStyle,
+    ChatTranscriptHost, ChatView, ChatViewEvent, ComposerActionButton, ComposerCardShell,
+    PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatPhase, RewoundPromptDraft, ViewSlots};
@@ -25,10 +24,9 @@ use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_storage::preferences::SendShortcut;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
-    ActiveTheme, Banner, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton,
-    IconName, StyledExt, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, UiTone,
-    center_box, contrast_foreground, h_between_gap, h_flex, h_stack, text_el, tooltip_text, v_flex,
-    v_stack,
+    ActiveTheme, Banner, Button, ButtonVariant, Disableable, DotPulseSpinner, EmptyState, Icon,
+    IconButton, IconName, PaneHeaderBar, StyledExt, TextAreaEvent, TextAreaView, TextInputEvent,
+    Theme, UiSize, UiTone, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::app_state::{AppState, SideChatEntry};
@@ -966,7 +964,7 @@ impl SideChatPane {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, cx: &mut Context<Self>) -> PaneHeaderBar {
         let theme = cx.theme();
         let is_working = self.phase.is_working();
 
@@ -1036,16 +1034,6 @@ impl SideChatPane {
                 })),
             );
         } else {
-            if is_working {
-                actions = actions.child(
-                    IconButton::new("side-chat-stop-btn", IconName::Square)
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .tooltip(tooltip_text(tr!(cx, "side_chat.stop")))
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_generation(cx))),
-                );
-            }
-
             let side_id_promote = self.entry.chat_id.clone();
 
             let promote_tip = if is_working {
@@ -1112,49 +1100,40 @@ impl SideChatPane {
                 ));
         }
 
-        h_between_gap(8.0)
-            .h(px(32.0))
-            .px(px(10.0))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(left)
-            .child(actions)
+        PaneHeaderBar::new().leading(left).trailing(actions)
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> Div {
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let can_send = self.has_draft_text;
+        let is_focused = self.input.focus_handle(cx).is_focused(window);
+        let cancelling = self.phase == ChatPhase::Cancelling;
 
-        let action_btn = if self.phase.is_working() && !can_send {
-            composer_action_btn(
-                "side-chat-composer-stop",
-                theme.danger,
-                true,
-                Icon::new(IconName::Square)
-                    .size(px(12.0))
-                    .color(contrast_foreground(theme.danger)),
-                tr!(cx, "side_chat.stop"),
-                cx.listener(|this, _, _, cx| this.stop_generation(cx)),
-            )
-        } else {
-            let (bg, fg) = if can_send {
-                (theme.accent, theme.accent_fg)
+        let action_btn: AnyElement = if (self.phase.is_working() || cancelling) && !can_send {
+            let tip = if cancelling {
+                tr!(cx, "chat.stopping")
             } else {
-                (theme.bg_control, theme.fg_muted)
+                tr!(cx, "side_chat.stop")
             };
 
-            composer_action_btn(
-                "side-chat-composer-send",
-                bg,
-                can_send,
-                Icon::new(IconName::ArrowUp).size(px(14.0)).color(fg),
-                tr!(cx, "side_chat.send"),
-                cx.listener(|this, _, window, cx| {
+            ComposerActionButton::stop("side-chat-composer-stop")
+                .size(UiSize::Sm)
+                .disabled(cancelling)
+                .stop_mouse_down_propagation()
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| this.stop_generation(cx)))
+                .into_any_element()
+        } else {
+            ComposerActionButton::send("side-chat-composer-send")
+                .size(UiSize::Sm)
+                .disabled(!can_send)
+                .stop_mouse_down_propagation()
+                .tooltip(tr!(cx, "side_chat.send"))
+                .on_click(cx.listener(|this, _, window, cx| {
                     let draft = this.input.read(cx).text().to_string();
                     this.submit_prompt(draft, Some(window), cx);
-                }),
-            )
+                }))
+                .into_any_element()
         };
 
         let mut column = v_stack(6.0).w_full().mx_auto();
@@ -1169,15 +1148,9 @@ impl SideChatPane {
                 el.child(Banner::new(UiTone::Danger, err).compact())
             })
             .child(
-                div()
+                ComposerCardShell::compact()
+                    .focused(is_focused)
                     .debug_selector(|| "side-chat-composer-box".to_string())
-                    .flex()
-                    .items_end()
-                    .gap(px(6.0))
-                    .pl(px(8.0))
-                    .pr(px(6.0))
-                    .py(px(6.0))
-                    .surface(10.0, theme.border_subtle, theme.bg_panel)
                     .child(div().flex_min_w_0().child(self.input.clone()))
                     .child(action_btn),
             );
@@ -1190,44 +1163,24 @@ impl SideChatPane {
             .child(column)
     }
 
-    fn render_empty_transcript(cx: &App) -> Div {
-        let theme = cx.theme();
-
-        v_stack(8.0)
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .px(px(20.0))
-            .child(
-                center_box()
-                    .size(px(36.0))
-                    .surface(10.0, theme.border_subtle, theme.bg_control)
-                    .child(
-                        Icon::new(IconName::Sparkles)
-                            .size(px(16.0))
-                            .color(theme.fg_muted),
-                    ),
-            )
-            .child(
-                text_el(
-                    12.5,
-                    theme.fg_muted,
-                    tr!(cx, "side_chat.empty_transcript_hint"),
-                )
-                .line_height(px(18.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_center(),
-            )
+    fn render_empty_transcript(cx: &App) -> EmptyState {
+        EmptyState::new(
+            IconName::Sparkles,
+            tr!(cx, "side_chat.empty_transcript_hint"),
+        )
+        .compact()
+        .muted_title()
+        .icon_tile_bordered()
+        .fill_overlay()
     }
 }
 
 impl Render for SideChatPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty_transcript = self.chat_view.read(cx).items().is_empty() && !self.is_working();
         let stage = self.chat_host.render_stage(self.chat_view.clone(), None);
         let header = self.render_header(cx);
-        let composer = self.render_composer(cx);
+        let composer = self.render_composer(window, cx);
         let empty_overlay = is_empty_transcript.then(|| Self::render_empty_transcript(cx));
 
         v_flex()
@@ -1267,31 +1220,5 @@ fn header_icon_btn(
         .disabled(disabled)
         .tooltip(tooltip)
         .on_click(on_click)
-        .into_any_element()
-}
-
-fn composer_action_btn(
-    id: &'static str,
-    bg: Hsla,
-    interactive: bool,
-    icon: Icon,
-    tip: SharedString,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    h_flex()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .justify_center()
-        .size(px(28.0))
-        .rounded(px(7.0))
-        .when(interactive, |el| {
-            el.cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .on_click(on_click)
-        })
-        .bg(bg)
-        .tooltip(tooltip_text(tip))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(icon)
         .into_any_element()
 }

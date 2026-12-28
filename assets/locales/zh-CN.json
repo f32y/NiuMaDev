@@ -1964,6 +1964,20 @@
     "memory_undo": "撤销",
     "memory_undone_toast": "已撤销该次记忆变更",
     "loading_files": "正在加载 Bot 文件...",
-    "reload_files": "刷新"
+    "reload_files": "刷新",
+    "actor_owner": "主人",
+    "actor_bot": "Bot",
+    "actor_system": "系统",
+    "automation_precheck_detail": "前置检查退出码 %{code}（%{ms}ms）",
+    "item_timeline_loading": "正在加载时间线...",
+    "item_event_created": "已创建",
+    "item_event_status_changed": "状态变更为 %{status}",
+    "item_event_asked": "提问：%{ask}",
+    "item_event_asked_owner": "向主人提问",
+    "item_event_answered": "已回复：%{answer}",
+    "item_event_owner_answered": "主人已回复",
+    "item_event_comment": "备注",
+    "item_event_linked": "已附加链接",
+    "item_event_updated": "已更新"
   }
 }

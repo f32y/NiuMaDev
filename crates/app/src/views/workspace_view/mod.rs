@@ -8,6 +8,7 @@ pub(crate) mod trust_modal_host;
 mod chat_activity;
 mod empty_states;
 mod events;
+mod external_sync;
 mod prompt_pipeline;
 mod sheets;
 mod terminals;

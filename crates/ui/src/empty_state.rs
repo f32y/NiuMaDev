@@ -1,16 +1,24 @@
 //! Empty-state, loading-card, and centered status-placeholder primitives.
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
 use crate::badge::Badge;
 use crate::card::Card;
 use crate::icon::{Icon, Spinner};
-use crate::styled_ext::{UiTone, center_box, h_stack, text_el, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, UiTone, center_box, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
+
+type DebugSelectorFn = Box<dyn FnOnce() -> String + 'static>;
+
+enum EmptyStateIconStyle {
+    CircleBadge,
+    Tile,
+    BorderedTile,
+}
 
 /// Centered placeholder shown when a list or view has no content yet.
 #[derive(IntoElement)]
@@ -18,7 +26,15 @@ pub struct EmptyState {
     icon: IconName,
     title: SharedString,
     description: Option<SharedString>,
+    description_max_width: Option<Pixels>,
     action: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    compact: bool,
+    muted_title: bool,
+    icon_style: EmptyStateIconStyle,
+    fill_parent: bool,
+    fill_overlay: bool,
+    debug_selector: Option<DebugSelectorFn>,
 }
 
 impl EmptyState {
@@ -27,7 +43,15 @@ impl EmptyState {
             icon,
             title: title.into(),
             description: None,
+            description_max_width: None,
             action: None,
+            footer: None,
+            compact: false,
+            muted_title: false,
+            icon_style: EmptyStateIconStyle::CircleBadge,
+            fill_parent: false,
+            fill_overlay: false,
+            debug_selector: None,
         }
     }
 
@@ -36,8 +60,56 @@ impl EmptyState {
         self
     }
 
+    pub fn description_max_width(mut self, width: Pixels) -> Self {
+        self.description_max_width = Some(width);
+        self
+    }
+
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
+        self
+    }
+
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    pub fn muted_title(mut self) -> Self {
+        self.muted_title = true;
+        self
+    }
+
+    /// Renders the icon inside a rounded-square control tile instead of a circular badge.
+    pub fn icon_tile(mut self) -> Self {
+        self.icon_style = EmptyStateIconStyle::Tile;
+        self
+    }
+
+    /// Renders the icon inside a bordered rounded-square control tile.
+    pub fn icon_tile_bordered(mut self) -> Self {
+        self.icon_style = EmptyStateIconStyle::BorderedTile;
+        self
+    }
+
+    pub fn fill_parent(mut self) -> Self {
+        self.fill_parent = true;
+        self
+    }
+
+    /// Positions the empty state as an absolute centered overlay covering its relative parent.
+    pub fn fill_overlay(mut self) -> Self {
+        self.fill_overlay = true;
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl FnOnce() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
         self
     }
 }
@@ -47,25 +119,112 @@ impl RenderOnce for EmptyState {
         let theme = cx.theme();
         let (icon_bg, icon_fg) = UiTone::Neutral.soft_colors(theme);
 
-        let mut column = v_stack(8.0)
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .child(
+        let icon_el = match self.icon_style {
+            EmptyStateIconStyle::CircleBadge => {
+                let (box_sz, glyph_sz) = if self.compact {
+                    (32.0, 16.0)
+                } else {
+                    (36.0, 18.0)
+                };
+
                 center_box()
-                    .size(px(36.0))
+                    .size(px(box_sz))
                     .rounded_full()
                     .bg(icon_bg)
-                    .child(Icon::new(self.icon).size(px(18.0)).color(icon_fg)),
-            )
-            .child(text_el(14.0, theme.fg_primary, self.title).font_weight(FontWeight::MEDIUM));
+                    .child(Icon::new(self.icon).size(px(glyph_sz)).color(icon_fg))
+            }
+            EmptyStateIconStyle::Tile => {
+                let (box_sz, glyph_sz) = if self.compact {
+                    (36.0, 16.0)
+                } else {
+                    (40.0, 18.0)
+                };
+
+                center_box()
+                    .size(px(box_sz))
+                    .rounded(px(10.0))
+                    .bg(theme.bg_control)
+                    .child(
+                        Icon::new(self.icon)
+                            .size(px(glyph_sz))
+                            .color(theme.fg_muted),
+                    )
+            }
+            EmptyStateIconStyle::BorderedTile => {
+                let (box_sz, glyph_sz) = if self.compact {
+                    (36.0, 16.0)
+                } else {
+                    (40.0, 18.0)
+                };
+
+                center_box()
+                    .size(px(box_sz))
+                    .surface(10.0, theme.border_subtle, theme.bg_control)
+                    .child(
+                        Icon::new(self.icon)
+                            .size(px(glyph_sz))
+                            .color(theme.fg_muted),
+                    )
+            }
+        };
+
+        let (gap, title_size, title_weight) = if self.compact {
+            (8.0, 12.5, FontWeight::MEDIUM)
+        } else if matches!(self.icon_style, EmptyStateIconStyle::Tile) {
+            (12.0, 13.5, FontWeight::SEMIBOLD)
+        } else {
+            (8.0, 14.0, FontWeight::MEDIUM)
+        };
+
+        let title_color = if self.muted_title {
+            theme.fg_muted
+        } else {
+            theme.fg_primary
+        };
+
+        let mut column = v_stack(gap)
+            .items_center()
+            .justify_center()
+            .child(icon_el)
+            .child(
+                text_el(title_size, title_color, self.title)
+                    .line_height(px(18.0))
+                    .font_weight(title_weight)
+                    .text_center(),
+            );
+
+        if self.fill_overlay {
+            column = column.absolute().inset_0().px(px(20.0));
+        } else if self.fill_parent {
+            column = column.size_full().pad_xy(20.0, 24.0);
+        } else if self.compact {
+            column = column.pad_xy(20.0, 16.0);
+        } else {
+            column = column.p(px(24.0));
+        }
+
+        if let Some(selector) = self.debug_selector {
+            column = column.debug_selector(selector);
+        }
 
         if let Some(description) = self.description {
-            column = column.child(text_el(12.0, theme.fg_muted, description));
+            let mut desc = text_el(12.0, theme.fg_muted, description)
+                .line_height(px(18.0))
+                .text_center();
+
+            if let Some(max_w) = self.description_max_width {
+                desc = desc.max_w(max_w);
+            }
+
+            column = column.child(desc);
         }
 
         if let Some(action) = self.action {
             column = column.child(div().pt(px(4.0)).child(action));
+        }
+
+        if let Some(footer) = self.footer {
+            column = column.child(footer);
         }
 
         column

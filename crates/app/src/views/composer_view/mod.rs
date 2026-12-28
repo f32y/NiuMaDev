@@ -21,18 +21,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, Image, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, px,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, px,
 };
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId};
 use nmd_chat_core::ComposerDraftState;
 use nmd_chat_ui::{
-    AuthRequiredCardHandlers, ClientSlashCommand, ImageLightboxRequest, ModelOptionsPicker,
-    ModelOptionsPickerEvent, PromptCardsPanel, PromptCardsPanelEvent, PromptCardsPanelStyle,
-    QueuedPromptsPanel, QueuedPromptsPanelEvent, parse_client_command, render_auth_required_card,
-    render_completion_popup, render_plan_bar,
+    AuthRequiredCardHandlers, ClientSlashCommand, ComposerActionButton, ComposerCardShell,
+    ImageLightboxRequest, ModelOptionsPicker, ModelOptionsPickerEvent, PromptCardsPanel,
+    PromptCardsPanelEvent, PromptCardsPanelStyle, QueuedPromptsPanel, QueuedPromptsPanelEvent,
+    parse_client_command, render_auth_required_card, render_completion_popup, render_plan_bar,
 };
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
@@ -48,9 +48,9 @@ use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Icon, IconName, OverlayMotion,
-    RenderCounter, StyledExt, SurfaceRim, TextAreaEvent, TextAreaKey, TextAreaSnapshot,
-    TextAreaView, TextInputEvent, Theme, TransientOverlayKind, h_between_gap, h_flex, h_stack,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Disableable, Icon, IconName,
+    OverlayMotion, RenderCounter, TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView,
+    TextInputEvent, Theme, TransientOverlayKind, UiSize, h_between_gap, h_flex, h_stack,
     register_entity_overlay, tooltip_text, unregister_transient_overlay, v_flex,
 };
 
@@ -1646,45 +1646,25 @@ impl ComposerView {
         is_editing_queued: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let cancelling = self.session.phase == ChatPhase::Cancelling;
 
         if (running || cancelling) && !has_content && !is_editing_queued {
-            let is_dark = theme.is_dark();
-            let stop_border = theme.danger.opacity(if is_dark { 0.28 } else { 0.22 });
-            let stop_hover = theme.danger.opacity(if is_dark { 0.24 } else { 0.18 });
-            let stop_hover_border = theme.danger.opacity(if is_dark { 0.38 } else { 0.32 });
-            let stop_active = theme.danger.opacity(if is_dark { 0.32 } else { 0.25 });
-
-            let mut stop_btn = circle_action_btn("composer-stop-btn", 32.0)
-                .border_1()
-                .border_color(stop_border)
-                .bg(theme.danger_soft)
-                .child(
-                    Icon::new(IconName::Square)
-                        .size(px(12.0))
-                        .color(theme.danger),
-                );
-
-            if cancelling {
-                stop_btn = stop_btn
-                    .opacity(0.55)
-                    .tooltip(tooltip_text(tr!(cx, "chat.stopping")));
+            let tip = if cancelling {
+                tr!(cx, "chat.stopping")
             } else {
-                stop_btn = stop_btn
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(stop_hover).border_color(stop_hover_border))
-                    .active(move |s| s.bg(stop_active))
-                    .tooltip(tooltip_text(tr!(cx, "composer.stop")))
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.emit(ComposerEvent::CancelTurn);
-                    }));
-            }
+                tr!(cx, "composer.stop")
+            };
 
-            return stop_btn.into_any_element();
+            return ComposerActionButton::stop("composer-stop-btn")
+                .size(UiSize::Md)
+                .disabled(cancelling)
+                .tooltip(tip)
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(ComposerEvent::CancelTurn);
+                }))
+                .into_any_element();
         }
 
-        let (accent_hover, accent_active) = (theme.accent_hover, theme.accent);
         let is_client_command = self.last_input_is_client_command;
 
         let (tip, action_icon) = if is_editing_queued {
@@ -1699,31 +1679,15 @@ impl ComposerView {
             (tr!(cx, "composer.send"), IconName::ArrowUp)
         };
 
-        let mut send_btn = circle_action_btn("composer-send-btn", 32.0)
-            .relative()
-            .bg(theme.accent)
-            .tooltip(tooltip_text(tip))
-            .child(Icon::new(action_icon).size(px(15.0)).color(theme.accent_fg));
-
-        if has_content {
-            send_btn = send_btn
-                .shadow(theme.shadow_primary_cta.clone())
-                .child(SurfaceRim::button_bevel(
-                    px(16.0),
-                    theme.button_bevel_top,
-                    theme.button_bevel_bottom,
-                ))
-                .cursor_pointer()
-                .hover(move |s| s.bg(accent_hover))
-                .active(move |s| s.bg(accent_active).opacity(0.85))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.submit_current(window, cx);
-                }));
-        } else {
-            send_btn = send_btn.opacity(0.35);
-        }
-
-        send_btn.into_any_element()
+        ComposerActionButton::send("composer-send-btn")
+            .size(UiSize::Md)
+            .icon(action_icon)
+            .disabled(!has_content)
+            .tooltip(tip)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.submit_current(window, cx);
+            }))
+            .into_any_element()
     }
 
     fn render_plan_section(&self, running: bool, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1859,7 +1823,13 @@ impl Render for ComposerView {
             tr!(cx, "composer.attach_files_only")
         };
 
-        let attach_btn = circle_action_btn("composer-attach-btn", 28.0)
+        let attach_btn = h_flex()
+            .id("composer-attach-btn")
+            .debug_selector(|| "composer-attach-btn".to_string())
+            .justify_center()
+            .size(px(28.0))
+            .rounded_full()
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .cursor_pointer()
             .hover(move |s| s.bg(attach_hover))
             .tooltip(tooltip_text(attach_tip))
@@ -1898,34 +1868,17 @@ impl Render for ComposerView {
         let action_btn = self.render_action_button(running, has_content, is_editing_queued, cx);
         right_toolbar = right_toolbar.child(action_btn);
 
-        let theme = cx.theme();
-        let (drop_border, drop_bg) = (theme.accent, theme.accent_soft);
+        let top_banner = self
+            .render_editing_queued_banner(has_content, cx)
+            .or_else(|| self.render_cache_expired_banner(cx));
 
-        let card_specular = if is_focused {
-            theme.surface_specular_top_focus
-        } else {
-            theme.surface_specular_top
-        };
-
-        let mut card = v_flex()
-            .relative()
-            .w_full()
-            .surface(20.0, border_color, theme.elevated_surface())
-            .shadow(theme.shadow_elevated_input.clone())
-            .child(SurfaceRim::specular_top(px(20.0), card_specular))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                style.border_color(drop_border).bg(drop_bg)
-            })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+        let mut card = ComposerCardShell::new()
+            .focused(is_focused)
+            .border_color(border_color)
+            .top_banner(top_banner)
+            .on_external_paths_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach_paths(paths.0.to_vec(), cx);
             }));
-
-        if let Some(banner) = self
-            .render_editing_queued_banner(has_content, cx)
-            .or_else(|| self.render_cache_expired_banner(cx))
-        {
-            card = card.child(banner);
-        }
 
         if let Some(strip) = self.render_attachment_strip(cx) {
             card = card.child(strip);
@@ -2010,14 +1963,4 @@ fn map_prompt_cards_event(ev: &PromptCardsPanelEvent) -> Option<ComposerEvent> {
         PromptCardsPanelEvent::CopyCode(code) => ComposerEvent::CopySnippet(code.clone()),
         PromptCardsPanelEvent::HeightChanged => return None,
     })
-}
-
-fn circle_action_btn(id: &'static str, size_px: f32) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .justify_center()
-        .size(px(size_px))
-        .rounded_full()
-        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }

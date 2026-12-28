@@ -1,7 +1,7 @@
 //! Automations sub-tab view for `BotPanelView`: schedule CRUD, pause/resume switches,
 //! manual `Run Now`, and expandable execution history with precheck and chat links.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use anyhow::Context as _;
@@ -23,9 +23,10 @@ use nmd_protocol::bot::{
     BotAutomationSchedule, BotAutomationTargetMode, DEFAULT_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Select, SelectAlign,
-    SelectOption, StyledExt, TextAreaView, TextInputView, ToggleSwitch, UiSize, UiTone,
-    h_between_gap, h_flex, h_stack, h_wrap, text_el, tooltip_text, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, Disableable, Icon,
+    IconButton, IconName, Select, SelectAlign, SelectOption, StyledExt, TextAreaView,
+    TextInputView, ToggleSwitch, UiSize, UiTone, h_between_gap, h_flex, h_stack, h_wrap,
+    render_rotating_chevron, text_el, tooltip_text, v_stack,
 };
 
 use crate::app_runtime::{call_tokio, now_ms};
@@ -90,7 +91,7 @@ pub(super) struct BotAutomationsTab {
     cached_automations_key: u64,
     cached_automations: Rc<[BotAutomationRecord]>,
     cached_runs_by_auto: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>>,
-    expanded_keys: HashSet<SharedString>,
+    disclosures: AnimatedDisclosureSet,
     show_new_automation_form: bool,
     new_auto_name: Entity<TextInputView>,
     new_auto_prompt: Entity<TextAreaView>,
@@ -156,7 +157,7 @@ impl BotAutomationsTab {
             cached_automations_key: u64::MAX,
             cached_automations: Rc::from([]),
             cached_runs_by_auto: HashMap::new(),
-            expanded_keys: HashSet::new(),
+            disclosures: AnimatedDisclosureSet::new(),
             show_new_automation_form: false,
             new_auto_name,
             new_auto_prompt,
@@ -351,16 +352,32 @@ impl BotAutomationsTab {
                             .child(text_el(11.5, theme.fg_secondary, target_label)),
                     )
                     .child(
-                        Button::new(
-                            "bot-auto-create-submit",
-                            tr!(cx, "bot.automation_create_btn"),
-                        )
-                        .size(UiSize::Sm)
-                        .primary()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _ev, window, cx| {
-                            this.submit_create_automation(window, cx);
-                        })),
+                        h_stack(6.0)
+                            .child(
+                                Button::new("bot-auto-create-cancel", tr!(cx, "common.cancel"))
+                                    .size(UiSize::Sm)
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                                        if this.show_new_automation_form {
+                                            this.show_new_automation_form = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new(
+                                    "bot-auto-create-submit",
+                                    tr!(cx, "bot.automation_create_btn"),
+                                )
+                                .size(UiSize::Sm)
+                                .primary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(
+                                    |this, _ev, window, cx| {
+                                        this.submit_create_automation(window, cx);
+                                    },
+                                )),
+                            ),
                     ),
             );
 
@@ -371,7 +388,9 @@ impl BotAutomationsTab {
         let theme = cx.theme();
         let current_ms = now_ms();
         let expand_key = automation_expand_key(&auto.id);
-        let is_expanded = self.expanded_keys.contains(&expand_key);
+        let is_open = self.disclosures.is_open(&expand_key);
+        let is_mounted = self.disclosures.is_mounted(&expand_key);
+        let initial_open = self.disclosures.initial_open(&expand_key);
         let expand_key_click = expand_key;
         let auto_id_toggle = auto.id.clone();
         let auto_id_run = auto.id.clone();
@@ -400,11 +419,24 @@ impl BotAutomationsTab {
                             .flex_min_w_0()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                if !this.expanded_keys.remove(&expand_key_click) {
-                                    this.expanded_keys.insert(expand_key_click.clone());
-                                }
+                                this.disclosures.toggle(
+                                    expand_key_click.clone(),
+                                    |this: &mut Self| &mut this.disclosures,
+                                    |_this, _key, cx| cx.notify(),
+                                    cx,
+                                );
+
                                 cx.notify();
                             }))
+                            .child(render_rotating_chevron(
+                                SharedString::from(format!(
+                                    "bot-auto-chevron-{}",
+                                    auto.id.as_str()
+                                )),
+                                is_open,
+                                px(12.0),
+                                theme.fg_muted,
+                            ))
                             .child(Icon::new(IconName::Clock).size(px(13.0)).color(
                                 if auto.enabled {
                                     theme.accent
@@ -502,7 +534,7 @@ impl BotAutomationsTab {
                 .line_height(px(16.0)),
             );
 
-        if is_expanded {
+        if is_mounted {
             let runs = self.cached_runs_by_auto.get(&auto.id).cloned();
             let mut run_section = bot_card_section(tr!(cx, "bot.automation_runs_title"), cx);
 
@@ -520,7 +552,14 @@ impl BotAutomationsTab {
                 }
             }
 
-            card = card.child(run_section);
+            card = card.child(
+                CollapsibleReveal::new(
+                    SharedString::from(format!("bot-auto-reveal-{}", auto.id.as_str())),
+                    is_open,
+                    run_section,
+                )
+                .initial_open(initial_open),
+            );
         }
 
         card
@@ -540,10 +579,20 @@ impl BotAutomationsTab {
             .error_text
             .clone()
             .or_else(|| run.summary_text.clone())
+            .map(SharedString::from)
             .or_else(|| {
-                run.precheck
-                    .as_ref()
-                    .map(|pre| format!("precheck exit {:?} ({}ms)", pre.exit_code, pre.duration_ms))
+                run.precheck.as_ref().map(|pre| {
+                    let code = pre
+                        .exit_code
+                        .map_or_else(|| "none".to_string(), |c| c.to_string());
+
+                    tr!(
+                        cx,
+                        "bot.automation_precheck_detail",
+                        code = code,
+                        ms = pre.duration_ms
+                    )
+                })
             });
 
         v_stack(2.0)
@@ -568,7 +617,7 @@ impl BotAutomationsTab {
                     }),
             )
             .when_some(detail_text, |el, detail| {
-                el.child(text_el(11.0, theme.fg_secondary, SharedString::from(detail)).truncate())
+                el.child(text_el(11.0, theme.fg_secondary, detail).truncate())
             })
     }
 

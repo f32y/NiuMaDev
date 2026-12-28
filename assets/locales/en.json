@@ -1964,6 +1964,20 @@
     "memory_undo": "Undo",
     "memory_undone_toast": "Memory change undone",
     "loading_files": "Loading bot files...",
-    "reload_files": "Reload"
+    "reload_files": "Reload",
+    "actor_owner": "Owner",
+    "actor_bot": "Bot",
+    "actor_system": "System",
+    "automation_precheck_detail": "Precheck exit %{code} (%{ms}ms)",
+    "item_timeline_loading": "Loading timeline...",
+    "item_event_created": "Created",
+    "item_event_status_changed": "Status -> %{status}",
+    "item_event_asked": "Asked: %{ask}",
+    "item_event_asked_owner": "Asked owner",
+    "item_event_answered": "Answered: %{answer}",
+    "item_event_owner_answered": "Owner answered",
+    "item_event_comment": "Comment",
+    "item_event_linked": "Attached link",
+    "item_event_updated": "Updated"
   }
 }

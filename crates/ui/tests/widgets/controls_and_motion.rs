@@ -7,14 +7,15 @@ use gpui::{
     Window, WindowHandle, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Banner, Checkbox, CollapsibleReveal,
-    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, Disableable, FileIcon,
-    FileIconId, HoverActionBar, HoverActionItem, Icon, IconButton, IconChoiceChip, IconName,
-    LoadingCard, Radio, RailItem, RailSection, SectionHeaderEvent, SegmentOption, SegmentedControl,
-    Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, StepperSpec,
-    TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone, ValueStepper,
-    clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack, has_active_select,
-    is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
+    ActiveTheme, AnimatedDisclosureSet, Banner, Button, Checkbox, CollapsibleReveal,
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenuItem,
+    Disableable, EmptyState, FileIcon, FileIconId, HoverActionBar, HoverActionItem, Icon,
+    IconButton, IconChoiceChip, IconName, LoadingCard, OverlayHost, PaneHeaderBar, Radio, RailItem,
+    RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, SplitButton, StepperSpec,
+    TabPill, TabStripState, TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone,
+    ValueStepper, clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack,
+    has_active_select, is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
 };
 
 use super::common::{
@@ -1179,6 +1180,198 @@ fn promoted_controls_support_typed_segmented_stepper_icon_chip_and_setting_group
         window
             .read_with(&visual_cx, |v, _| v.chip_selected)
             .expect("chip_selected"),
+        1
+    );
+}
+
+#[gpui::test]
+fn phase3_pane_header_tab_strip_split_button_banner_and_empty_state_work(cx: &mut TestAppContext) {
+    struct Phase3Harness {
+        tab_strip: TabStripState,
+        selected_tab: usize,
+        closed_tab: Option<usize>,
+        primary_clicks: usize,
+        menu_clicks: usize,
+        banner_clicks: usize,
+    }
+
+    impl Render for Phase3Harness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let weak_edges = cx.weak_entity();
+            let selected_tab = self.selected_tab;
+
+            let mut strip =
+                ScrollableTabStrip::new("test-tab-strip", &self.tab_strip, cx.entity_id())
+                    .fade_selectors("test-tabs-fade-left", "test-tabs-fade-right")
+                    .on_fade_edges_change(move |edges, cx| {
+                        let _ = weak_edges.update(cx, |this, cx| {
+                            if this.tab_strip.set_fade_edges(edges) {
+                                cx.notify();
+                            }
+                        });
+                    });
+
+            for idx in 0..2 {
+                strip = strip.child(
+                    TabPill::new(format!("test-tab-{idx}"), format!("Tab {idx}"))
+                        .selected(selected_tab == idx)
+                        .on_select(cx.listener(move |this, _ev, _window, cx| {
+                            if this.selected_tab != idx {
+                                this.selected_tab = idx;
+                                cx.notify();
+                            }
+                        }))
+                        .close_button(
+                            format!("test-tab-close-{idx}"),
+                            "Close",
+                            cx.listener(move |this, _ev, _window, cx| {
+                                this.closed_tab = Some(idx);
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+
+            let entity_menu = cx.entity();
+
+            let split = SplitButton::new("test-split-primary", "New Terminal")
+                .icon(IconName::Terminal)
+                .debug_selector(|| "test-split-root".to_string())
+                .primary_debug_selector(|| "test-split-primary".to_string())
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.primary_clicks += 1;
+                    cx.notify();
+                }))
+                .menu(
+                    "test-split-menu",
+                    "test-split-trigger",
+                    move |_window, _cx| {
+                        let entity_menu = entity_menu.clone();
+
+                        vec![
+                            ContextMenuItem::action("PowerShell", move |_window, cx| {
+                                entity_menu.update(cx, |this, cx| {
+                                    this.menu_clicks += 1;
+                                    cx.notify();
+                                });
+                            })
+                            .with_debug_selector("test-split-menu-item"),
+                        ]
+                    },
+                )
+                .menu_trigger_debug_selector("test-split-trigger");
+
+            let banner = Banner::with_body(UiTone::Warn, div().child("Docked banner"))
+                .rounded_top(px(12.0))
+                .align_top()
+                .debug_selector(|| "test-docked-banner".to_string())
+                .action(
+                    Button::new("test-banner-act-1", "Dismiss")
+                        .debug_selector(|| "test-banner-act-1".to_string())
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.banner_clicks += 1;
+                            cx.notify();
+                        })),
+                )
+                .action(
+                    Button::new("test-banner-act-2", "Reload")
+                        .debug_selector(|| "test-banner-act-2".to_string())
+                        .size(UiSize::Xs)
+                        .primary(),
+                );
+
+            let empty = EmptyState::new(IconName::Sparkles, "Nothing yet")
+                .compact()
+                .icon_tile_bordered()
+                .debug_selector(|| "test-empty-tile".to_string())
+                .footer(div().child("Footer note"));
+
+            v_flex()
+                .relative()
+                .size_full()
+                .gap(px(8.0))
+                .child(
+                    PaneHeaderBar::new()
+                        .debug_selector(|| "test-pane-header".to_string())
+                        .leading(div().child("Header title"))
+                        .trailing(split),
+                )
+                .child(div().h(px(34.0)).w_full().child(strip))
+                .child(banner)
+                .child(empty)
+                .child(OverlayHost::new())
+        }
+    }
+
+    let (window, mut visual_cx) = init_light_window(cx, 640.0, 480.0, |_, _| Phase3Harness {
+        tab_strip: TabStripState::new(),
+        selected_tab: 0,
+        closed_tab: None,
+        primary_clicks: 0,
+        menu_clicks: 0,
+        banner_clicks: 0,
+    });
+
+    assert!(visual_cx.debug_bounds("test-pane-header").is_some());
+    assert!(visual_cx.debug_bounds("test-docked-banner").is_some());
+    assert!(visual_cx.debug_bounds("test-banner-act-2").is_some());
+    assert!(visual_cx.debug_bounds("test-empty-tile").is_some());
+
+    // Selecting tab 1 updates selected_tab.
+    let tab1 = require_bounds(&mut visual_cx, "test-tab-1");
+    click_bounds(&mut visual_cx, tab1);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.selected_tab)
+            .expect("selected_tab"),
+        1
+    );
+
+    // Clicking tab 0's close button invokes close without switching selected_tab back to 0.
+    let close0 = require_bounds(&mut visual_cx, "test-tab-close-0");
+    click_bounds(&mut visual_cx, close0);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.selected_tab, v.closed_tab))
+            .expect("close state"),
+        (1, Some(0))
+    );
+
+    // SplitButton primary click triggers primary callback.
+    let primary_btn = require_bounds(&mut visual_cx, "test-split-primary");
+    click_bounds(&mut visual_cx, primary_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.primary_clicks)
+            .expect("primary_clicks"),
+        1
+    );
+
+    // SplitButton chevron opens menu and selecting an item triggers menu callback.
+    mouse_down_selector(&mut visual_cx, "test-split-trigger");
+    let menu_item = require_bounds(&mut visual_cx, "test-split-menu-item");
+    click_bounds(&mut visual_cx, menu_item);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.menu_clicks)
+            .expect("menu_clicks"),
+        1
+    );
+
+    // Docked Banner multi-action button works.
+    let banner_btn = require_bounds(&mut visual_cx, "test-banner-act-1");
+    click_bounds(&mut visual_cx, banner_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.banner_clicks)
+            .expect("banner_clicks"),
         1
     );
 }

@@ -16,8 +16,10 @@ use nmd_bot::{BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequ
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotItemEventType, BotItemRecord, BotItemStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, StyledExt, TextInputView,
-    UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, tooltip_text, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, Disableable,
+    FilterChipBar, FilterChipItem, Icon, IconButton, IconName, Spinner, StyledExt, TextInputView,
+    UiSize, UiTone, h_between_gap, h_stack, h_wrap, render_rotating_chevron, text_el, tooltip_text,
+    v_stack,
 };
 use serde_json::Value;
 
@@ -55,7 +57,7 @@ pub(super) struct BotItemsTab {
     new_item_desc: Entity<TextInputView>,
     answering_item_id: Option<BotItemId>,
     answer_input: Entity<TextInputView>,
-    expanded_keys: HashSet<SharedString>,
+    disclosures: AnimatedDisclosureSet,
     item_details: HashMap<BotItemId, BotItemDetail>,
     loading_item_details: HashSet<BotItemId>,
     busy: bool,
@@ -103,7 +105,7 @@ impl BotItemsTab {
             new_item_desc,
             answering_item_id: None,
             answer_input,
-            expanded_keys: HashSet::new(),
+            disclosures: AnimatedDisclosureSet::new(),
             item_details: HashMap::new(),
             loading_item_details: HashSet::new(),
             busy: false,
@@ -323,22 +325,39 @@ impl BotItemsTab {
             .child(self.new_item_title.clone())
             .child(self.new_item_desc.clone())
             .child(
-                div().flex().justify_end().gap(px(6.0)).child(
-                    Button::new("bot-item-create-submit", tr!(cx, "bot.item_create_btn"))
-                        .size(UiSize::Sm)
-                        .primary()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _ev, window, cx| {
-                            this.submit_create_item(window, cx);
-                        })),
-                ),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(
+                        Button::new("bot-item-create-cancel", tr!(cx, "common.cancel"))
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                if this.show_new_item_form {
+                                    this.show_new_item_form = false;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("bot-item-create-submit", tr!(cx, "bot.item_create_btn"))
+                            .size(UiSize::Sm)
+                            .primary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.submit_create_item(window, cx);
+                            })),
+                    ),
             )
     }
 
     fn render_item_card(&self, item: &BotItemRecord, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let expand_key = item_expand_key(&item.id);
-        let is_expanded = self.expanded_keys.contains(&expand_key);
+        let is_open = self.disclosures.is_open(&expand_key);
+        let is_mounted = self.disclosures.is_mounted(&expand_key);
+        let initial_open = self.disclosures.initial_open(&expand_key);
         let item_id_expand = item.id.clone();
         let item_id_toggle = item.id.clone();
 
@@ -364,6 +383,12 @@ impl BotItemsTab {
                         .on_click(cx.listener(move |this, _ev, _window, cx| {
                             this.toggle_item_expanded(item_id_expand.clone(), cx);
                         }))
+                        .child(render_rotating_chevron(
+                            SharedString::from(format!("bot-item-chevron-{}", item.id.as_str())),
+                            is_open,
+                            px(12.0),
+                            theme.fg_muted,
+                        ))
                         .child(
                             Badge::new(item_status_label(item.status, cx))
                                 .tone(item_status_tone(item.status)),
@@ -448,12 +473,12 @@ impl BotItemsTab {
             ));
         }
 
-        if is_expanded {
+        if is_mounted {
             let mut timeline = bot_card_section(tr!(cx, "bot.item_timeline"), cx);
 
             if let Some(detail) = self.item_details.get(&item.id) {
                 for ev in detail.events.iter().rev().take(8) {
-                    let summary = format_item_event_summary(ev.event_type, &ev.payload);
+                    let summary = format_item_event_summary(ev.event_type, &ev.payload, cx);
 
                     timeline = timeline.child(
                         h_between_gap(6.0)
@@ -463,7 +488,7 @@ impl BotItemsTab {
                                     .flex_min_w_0()
                                     .text_color(theme.fg_secondary)
                                     .truncate()
-                                    .child(SharedString::from(summary)),
+                                    .child(summary),
                             )
                             .child(
                                 div()
@@ -474,10 +499,23 @@ impl BotItemsTab {
                     );
                 }
             } else if self.loading_item_details.contains(&item.id) {
-                timeline = timeline.child(text_el(11.0, theme.fg_muted, "..."));
+                timeline = timeline.child(
+                    h_stack(6.0)
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(Spinner::new().size(px(11.0)).color(theme.fg_muted))
+                        .child(tr!(cx, "bot.item_timeline_loading")),
+                );
             }
 
-            card = card.child(timeline);
+            card = card.child(
+                CollapsibleReveal::new(
+                    SharedString::from(format!("bot-item-reveal-{}", item.id.as_str())),
+                    is_open,
+                    timeline,
+                )
+                .initial_open(initial_open),
+            );
         }
 
         card
@@ -486,12 +524,17 @@ impl BotItemsTab {
     fn toggle_item_expanded(&mut self, item_id: BotItemId, cx: &mut Context<Self>) {
         let key = item_expand_key(&item_id);
 
-        if self.expanded_keys.remove(&key) {
+        let now_open = self.disclosures.toggle(
+            key,
+            |this: &mut Self| &mut this.disclosures,
+            |_this, _key, cx| cx.notify(),
+            cx,
+        );
+
+        if !now_open {
             cx.notify();
             return;
         }
-
-        self.expanded_keys.insert(key);
 
         if !self.loading_item_details.contains(&item_id) {
             self.loading_item_details.insert(item_id.clone());
@@ -648,17 +691,9 @@ impl Render for BotItemsTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_cache(cx);
 
-        let (bg_panel, bg_control, accent, accent_soft, fg_primary, fg_secondary) = {
+        let (bg_panel, accent, fg_primary) = {
             let theme = cx.theme();
-
-            (
-                theme.bg_panel,
-                theme.bg_control,
-                theme.accent,
-                theme.accent_soft,
-                theme.fg_primary,
-                theme.fg_secondary,
-            )
+            (theme.bg_panel, theme.accent, theme.fg_primary)
         };
 
         let mut container = v_stack(12.0).w_full();
@@ -690,42 +725,34 @@ impl Render for BotItemsTab {
         }
 
         // Filter chips + New Item toggle row.
-        let mut filter_bar = h_between_gap(6.0).flex_wrap();
+        let selected_filter_idx = ITEM_FILTERS
+            .iter()
+            .position(|filter| *filter == self.item_filter)
+            .unwrap_or(0);
 
-        let mut chips = h_wrap(4.0);
+        let chip_items: Vec<FilterChipItem> = ITEM_FILTERS
+            .iter()
+            .map(|&filter| {
+                let dom_key = filter.map_or("all", BotItemStatus::as_str);
+                FilterChipItem::new(
+                    format!("bot-item-filter-{dom_key}"),
+                    item_filter_label(filter, cx),
+                )
+            })
+            .collect();
 
-        for filter in ITEM_FILTERS {
-            let is_selected = self.item_filter == filter;
-            let label = item_filter_label(filter, cx);
-            let bg = if is_selected { accent_soft } else { bg_control };
-            let fg = if is_selected { accent } else { fg_secondary };
-            let dom_key = filter.map_or("all", BotItemStatus::as_str);
+        let chips = FilterChipBar::new(chip_items, selected_filter_idx)
+            .gap(4.0)
+            .on_select(cx.listener(|this, &idx, _window, cx| {
+                if let Some(&filter) = ITEM_FILTERS.get(idx)
+                    && this.item_filter != filter
+                {
+                    this.item_filter = filter;
+                    cx.notify();
+                }
+            }));
 
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("bot-item-filter-{dom_key}")))
-                    .pad_xy(8.0, 3.0)
-                    .rounded_full()
-                    .bg(bg)
-                    .text_size(px(11.0))
-                    .font_weight(if is_selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _ev, _window, cx| {
-                        if this.item_filter != filter {
-                            this.item_filter = filter;
-                            cx.notify();
-                        }
-                    }))
-                    .child(label),
-            );
-        }
-
-        filter_bar = filter_bar.child(chips).child(
+        let filter_bar = h_between_gap(6.0).flex_wrap().child(chips).child(
             bot_new_toggle_button(
                 "bot-item-toggle-new",
                 tr!(cx, "bot.item_new"),
@@ -795,32 +822,36 @@ fn item_status_tone(status: BotItemStatus) -> UiTone {
     }
 }
 
-fn format_item_event_summary(event_type: BotItemEventType, payload: &Value) -> String {
+fn format_item_event_summary(
+    event_type: BotItemEventType,
+    payload: &Value,
+    cx: &App,
+) -> SharedString {
     match event_type {
-        BotItemEventType::Created => "Created".to_string(),
+        BotItemEventType::Created => tr!(cx, "bot.item_event_created"),
         BotItemEventType::StatusChanged => {
-            let to = payload
+            let status = payload
                 .get("to")
                 .and_then(|v| v.as_str())
                 .unwrap_or("updated");
-            format!("Status -> {to}")
+            tr!(cx, "bot.item_event_status_changed", status = status)
         }
         BotItemEventType::Asked => payload
             .get("ask")
             .and_then(|v| v.as_str())
-            .map(|ask| format!("Asked: {ask}"))
-            .unwrap_or_else(|| "Asked owner".to_string()),
+            .map(|ask| tr!(cx, "bot.item_event_asked", ask = ask))
+            .unwrap_or_else(|| tr!(cx, "bot.item_event_asked_owner")),
         BotItemEventType::Answered => payload
             .get("answer")
             .and_then(|v| v.as_str())
-            .map(|ans| format!("Answered: {ans}"))
-            .unwrap_or_else(|| "Owner answered".to_string()),
+            .map(|answer| tr!(cx, "bot.item_event_answered", answer = answer))
+            .unwrap_or_else(|| tr!(cx, "bot.item_event_owner_answered")),
         BotItemEventType::Comment => payload
             .get("comment")
             .and_then(|v| v.as_str())
-            .unwrap_or("Comment")
-            .to_string(),
-        BotItemEventType::Linked => "Attached link".to_string(),
-        BotItemEventType::Updated => "Updated".to_string(),
+            .map(|comment| SharedString::from(comment.to_string()))
+            .unwrap_or_else(|| tr!(cx, "bot.item_event_comment")),
+        BotItemEventType::Linked => tr!(cx, "bot.item_event_linked"),
+        BotItemEventType::Updated => tr!(cx, "bot.item_event_updated"),
     }
 }

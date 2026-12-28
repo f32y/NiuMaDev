@@ -12,8 +12,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{ChatConfigOption, ChatPhase};
 use nmd_storage::provider::{PromptCacheTtl, ProviderConfig};
 use nmd_ui::{
-    ActiveTheme, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, ProviderIcon, ProviderLogo,
-    Select, SelectAlign, SelectOption, StyledExt, h_stack, tooltip_text,
+    ActiveTheme, Banner, Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, ProviderIcon,
+    ProviderLogo, Select, SelectAlign, SelectOption, UiTone, h_stack, tooltip_text,
 };
 
 use crate::app_runtime::now_ms;
@@ -24,18 +24,6 @@ use crate::views::cache_expiry::{
 };
 use crate::views::composer_view::layout::dropdown_state;
 use crate::views::composer_view::{ActiveDropdown, ComposerEvent, ComposerView};
-
-fn composer_top_banner(debug_selector: &'static str, bg: Hsla, border: Hsla, py_px: f32) -> Div {
-    div()
-        .debug_selector(move || debug_selector.to_string())
-        .flex()
-        .w_full()
-        .pad_xy(12.0, py_px)
-        .rounded_t(px(19.0))
-        .border_b_1()
-        .border_color(border)
-        .bg(bg)
-}
 
 fn editing_banner_pill(
     id: &'static str,
@@ -158,29 +146,14 @@ impl ComposerView {
         let ttl = format_cache_minutes_label(expiry.ttl_minutes, cx);
 
         Some(
-            composer_top_banner(
-                "composer-cache-expired-banner",
-                theme.warn_soft,
-                theme.warn.opacity(0.25),
-                7.0,
-            )
-            .items_start()
-            .gap(px(7.0))
-            .child(
-                div().mt(px(1.5)).flex_shrink_0().child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(13.0))
-                        .color(theme.warn),
-                ),
-            )
-            .child(
+            Banner::with_body(
+                UiTone::Warn,
                 div()
                     .flex()
                     .flex_wrap()
                     .items_baseline()
                     .gap_x(px(6.0))
                     .gap_y(px(2.0))
-                    .flex_min_w_0()
                     .text_size(px(12.0))
                     .line_height(px(16.0))
                     .child(
@@ -196,6 +169,13 @@ impl ComposerView {
                         ttl = ttl
                     ))),
             )
+            .rounded_top(px(19.0))
+            .border_color(theme.warn.opacity(0.25))
+            .padding(12.0, 7.0)
+            .gap(7.0)
+            .icon_size(px(13.0))
+            .align_top()
+            .debug_selector(|| "composer-cache-expired-banner".to_string())
             .into_any_element(),
         )
     }
@@ -249,28 +229,24 @@ impl ComposerView {
         }));
 
         Some(
-            composer_top_banner(
-                "queued-editing-banner",
-                theme.accent_soft,
-                theme.border_subtle,
-                6.0,
-            )
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                h_stack(6.0)
+            Banner::with_body(
+                UiTone::Accent,
+                div()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.accent)
-                    .child(
-                        Icon::new(IconName::Pencil)
-                            .size(px(12.0))
-                            .color(theme.accent),
-                    )
                     .child(tr!(cx, "composer.editing_queued_banner")),
             )
-            .child(h_stack(4.0).child(cancel_btn).child(save_btn))
+            .rounded_top(px(19.0))
+            .border_color(theme.border_subtle)
+            .padding(12.0, 6.0)
+            .gap(6.0)
+            .icon(IconName::Pencil)
+            .icon_size(px(12.0))
+            .action_gap(4.0)
+            .debug_selector(|| "queued-editing-banner".to_string())
+            .action(cancel_btn)
+            .action(save_btn)
             .into_any_element(),
         )
     }

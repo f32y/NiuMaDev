@@ -11,16 +11,16 @@ use std::future::Future;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, Div, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 use nmd_base::id::{BotId, ChatId};
 use nmd_i18n::tr;
 use nmd_protocol::bot::BotSummary;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, SegmentOption,
-    SegmentedControl, StyledExt, TextInputView, ToastTone, UiSize, UiTone, center_box,
-    h_between_gap, h_stack, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, PaneHeaderBar,
+    ScrollArea, SegmentOption, SegmentedControl, StyledExt, TextInputView, ToastTone, UiSize,
+    UiTone, center_box, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use self::automations_tab::BotAutomationsTab;
@@ -209,8 +209,8 @@ pub(crate) fn render_bot_avatar(
     }
 }
 
-pub(super) fn bot_empty_state(icon: IconName, label: SharedString) -> Div {
-    div().py(px(24.0)).child(EmptyState::new(icon, label))
+pub(super) fn bot_empty_state(icon: IconName, label: SharedString) -> EmptyState {
+    EmptyState::new(icon, label).compact()
 }
 
 pub(super) fn observe_active_bot_store<V: 'static, S: 'static>(
@@ -439,7 +439,7 @@ impl BotPanelView {
         );
     }
 
-    fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> PaneHeaderBar {
         let theme = cx.theme();
         let bot = &summary.bot;
         let bot_id_edit = bot.id.clone();
@@ -455,89 +455,79 @@ impl BotPanelView {
             Badge::new(tr!(cx, "bot.status_active")).tone(UiTone::Ok)
         };
 
-        h_between_gap(8.0)
-            .pad_xy(12.0, 10.0)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(
-                h_stack(8.0).flex_min_w_0().child(avatar).child(
-                    v_flex()
-                        .min_w_0()
+        let leading = h_stack(8.0).flex_min_w_0().child(avatar).child(
+            v_flex()
+                .min_w_0()
+                .child(
+                    h_stack(6.0)
                         .child(
-                            h_stack(6.0)
-                                .child(
-                                    text_el(
-                                        13.0,
-                                        theme.fg_primary,
-                                        SharedString::from(bot.name.clone()),
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                                )
-                                .child(status_badge),
+                            text_el(13.0, theme.fg_primary, SharedString::from(bot.name.clone()))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
                         )
-                        .when_some(summary.specialty_preview.clone(), |el, preview| {
-                            el.child(
-                                text_el(11.0, theme.fg_muted, SharedString::from(preview))
-                                    .truncate(),
-                            )
-                        }),
-                ),
+                        .child(status_badge),
+                )
+                .when_some(summary.specialty_preview.clone(), |el, preview| {
+                    el.child(text_el(11.0, theme.fg_muted, SharedString::from(preview)).truncate())
+                }),
+        );
+
+        let trailing = h_stack(4.0)
+            .flex_shrink_0()
+            .child(
+                IconButton::new(
+                    "bot-panel-pause-toggle",
+                    if bot.paused {
+                        IconName::Play
+                    } else {
+                        IconName::Square
+                    },
+                )
+                .size(UiSize::Xs)
+                .ghost()
+                .tooltip(tooltip_text(if bot.paused {
+                    tr!(cx, "bot.resume")
+                } else {
+                    tr!(cx, "bot.pause")
+                }))
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.toggle_paused(cx);
+                })),
             )
             .child(
-                h_stack(4.0)
-                    .flex_shrink_0()
-                    .child(
-                        IconButton::new(
-                            "bot-panel-pause-toggle",
-                            if bot.paused {
-                                IconName::Play
-                            } else {
-                                IconName::Square
-                            },
-                        )
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .tooltip(tooltip_text(if bot.paused {
-                            tr!(cx, "bot.resume")
-                        } else {
-                            tr!(cx, "bot.pause")
-                        }))
-                        .on_click(cx.listener(|this, _ev, _window, cx| {
-                            this.toggle_paused(cx);
-                        })),
-                    )
-                    .child(
-                        IconButton::new("bot-panel-edit", IconName::Pencil)
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .tooltip(tooltip_text(tr!(cx, "bot.edit")))
-                            .on_click(move |_ev, _window, cx| {
-                                overlays_edit.update(cx, |overlays, cx| {
-                                    overlays.open_edit_bot(bot_id_edit.clone(), cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("bot-panel-open-home", IconName::FolderOpen)
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .tooltip(tooltip_text(tr!(cx, "bot.open_home_folder")))
-                            .on_click(move |_ev, _window, cx| {
-                                open_bot_home_dir(&store_reveal, &bot_id_reveal, cx);
-                            }),
-                    ),
+                IconButton::new("bot-panel-edit", IconName::Pencil)
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .tooltip(tooltip_text(tr!(cx, "bot.edit")))
+                    .on_click(move |_ev, _window, cx| {
+                        overlays_edit.update(cx, |overlays, cx| {
+                            overlays.open_edit_bot(bot_id_edit.clone(), cx);
+                        });
+                    }),
             )
+            .child(
+                IconButton::new("bot-panel-open-home", IconName::FolderOpen)
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .tooltip(tooltip_text(tr!(cx, "bot.open_home_folder")))
+                    .on_click(move |_ev, _window, cx| {
+                        open_bot_home_dir(&store_reveal, &bot_id_reveal, cx);
+                    }),
+            );
+
+        PaneHeaderBar::new()
+            .auto_height()
+            .padding(12.0, 10.0)
+            .leading(leading)
+            .trailing(trailing)
     }
 }
 
 impl Render for BotPanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(summary) = self.summary.clone() else {
-            return center_box()
-                .size_full()
-                .p(px(16.0))
-                .child(EmptyState::new(IconName::Bot, tr!(cx, "bot.empty")))
+            return EmptyState::new(IconName::Bot, tr!(cx, "bot.empty"))
+                .fill_parent()
                 .into_any_element();
         };
 
@@ -605,17 +595,13 @@ impl Render for BotPanelView {
             .child(header)
             .child(tab_bar)
             .child(
-                div()
-                    .id(SharedString::from(format!(
+                div().flex_1().min_h_0().w_full().child(
+                    ScrollArea::keyed(SharedString::from(format!(
                         "bot-panel-body-scroll-{}",
                         self.bot_id.as_str()
                     )))
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .p(px(12.0))
-                    .child(body),
+                    .child(div().p(px(12.0)).child(body)),
+                ),
             )
             .into_any_element()
     }

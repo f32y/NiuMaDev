@@ -45,8 +45,8 @@ impl BotMemoryTab {
         active: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let soul_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(5).max_lines(14));
-        let memory_editor = cx.new(|cx| TextAreaView::new(cx).min_lines(6).max_lines(16));
+        let soul_editor = cx.new(|cx| TextAreaView::with_lines(5, 14, "", cx));
+        let memory_editor = cx.new(|cx| TextAreaView::with_lines(6, 16, "", cx));
 
         let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this: &Self| this.active);
 
@@ -378,9 +378,9 @@ impl Render for BotMemoryTab {
                 let history_id = entry.id;
 
                 let actor_label = match entry.author_type {
-                    BotActorType::Owner => "Owner",
-                    BotActorType::Bot => "Bot",
-                    BotActorType::System => "System",
+                    BotActorType::Owner => tr!(cx, "bot.actor_owner"),
+                    BotActorType::Bot => tr!(cx, "bot.actor_bot"),
+                    BotActorType::System => tr!(cx, "bot.actor_system"),
                 };
 
                 let actor_tone = match entry.author_type {

@@ -74,6 +74,7 @@ pub use crate::overlay_host::{
 pub use crate::overlay_transition::{
     AnimatedPresence, OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
+pub use crate::pane_header::PaneHeaderBar;
 pub use crate::pane_slot::PaneSlot;
 pub use crate::picker_list::{PickerList, PickerSectionLabel, SearchablePickerBody};
 pub use crate::popover_menu::{MenuTrigger, PopoverChecklistRow, PopoverMenu};
@@ -99,6 +100,7 @@ pub use crate::shortcut::{
     keystroke_to_shortcut_spec, normalize_shortcut_spec, primary_shortcut_label,
 };
 pub use crate::slider::Slider;
+pub use crate::split_button::SplitButton;
 pub use crate::status_indicator::{
     AnimationClock, DotPulseSpinner, PromptCaretIndicator, UnreadPingDot, render_status_dot_ring,
 };
@@ -115,6 +117,7 @@ pub use crate::styled_ext::{
     trunc_text, v_flex, v_stack, weighted_split_row,
 };
 pub use crate::surface::{EdgeFadeDirection, EdgeFadeMask, InsetCanvas, SurfaceRim};
+pub use crate::tab_strip::{ScrollableTabStrip, TabPill, TabStripState};
 pub use crate::text_area::{TextAreaEvent, TextAreaKey, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{
     Copy as EditCopy, Cut as EditCut, Paste as EditPaste, Redo as EditRedo,
@@ -178,6 +181,7 @@ mod modal;
 mod motion;
 mod overlay_host;
 mod overlay_transition;
+mod pane_header;
 mod pane_slot;
 mod picker_list;
 mod popover_menu;
@@ -194,10 +198,12 @@ mod setting_group;
 mod shimmer;
 mod shortcut;
 mod slider;
+mod split_button;
 mod status_indicator;
 mod stream_fade;
 mod styled_ext;
 mod surface;
+mod tab_strip;
 mod text_area;
 mod text_buffer;
 mod text_input;
