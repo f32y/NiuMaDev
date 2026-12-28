@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, OperatingSystem, ParentElement, Render, Styled, TestAppContext, VisualTestContext,
-    Window, div, point, px,
+    MouseButton, OperatingSystem, ParentElement, Render, SharedString, Styled, TestAppContext,
+    VisualTestContext, Window, div, point, px,
 };
 use nmd_ui::{
-    AnimatedPresence, ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost,
-    OverlayLayer, OverlayMotion, ToastQueue, ToastTone, ToastViewport, v_flex,
+    ActiveTheme, AnimatedPresence, ButtonVariant, ConfirmDialog, ConfirmTone, HoverPopoverFrame,
+    MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion, PopoverChecklistRow,
+    ToastQueue, ToastTone, ToastViewport, popover_kv_row, popover_kv_section, v_flex,
 };
 
 use super::common::{
@@ -453,4 +454,151 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     press_keys(visual_cx, "enter");
     assert_eq!(confirmed.get(), 1);
     assert_eq!(cancelled.get(), 1);
+}
+
+#[gpui::test]
+fn confirm_dialog_supports_three_buttons_and_custom_body(cx: &mut TestAppContext) {
+    struct ThreeButtonConfirmView {
+        focus_handle: FocusHandle,
+        primary_hits: Rc<Cell<usize>>,
+        extra_hits: Rc<Cell<usize>>,
+        cancel_hits: Rc<Cell<usize>>,
+    }
+
+    impl Render for ThreeButtonConfirmView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let primary = Rc::clone(&self.primary_hits);
+            let extra = Rc::clone(&self.extra_hits);
+            let cancel = Rc::clone(&self.cancel_hits);
+
+            let dialog = ConfirmDialog::new("three-btn", "Choose Scope", "Fallback")
+                .tone(ConfirmTone::Warning)
+                .width(px(520.0))
+                .focus_handle(self.focus_handle.clone())
+                .custom_body(
+                    div()
+                        .id("three-btn-custom-body")
+                        .debug_selector(|| "three-btn-custom-body".to_string())
+                        .child("Custom rich body content"),
+                )
+                .confirm_label("Primary")
+                .cancel_label("Cancel")
+                .extra_action(
+                    "Middle Action",
+                    ButtonVariant::Secondary,
+                    Some(SharedString::new_static("confirm-extra:three-btn")),
+                    move |_window, _cx| {
+                        extra.set(extra.get() + 1);
+                    },
+                )
+                .on_confirm(move |_window, _cx| {
+                    primary.set(primary.get() + 1);
+                })
+                .on_cancel(move |_window, _cx| {
+                    cancel.set(cancel.get() + 1);
+                });
+
+            div().size_full().child(dialog)
+        }
+    }
+
+    let primary_hits = Rc::new(Cell::new(0usize));
+    let extra_hits = Rc::new(Cell::new(0usize));
+    let cancel_hits = Rc::new(Cell::new(0usize));
+
+    let (_view, visual_cx) = init_light_view(cx, {
+        let primary_hits = Rc::clone(&primary_hits);
+        let extra_hits = Rc::clone(&extra_hits);
+        let cancel_hits = Rc::clone(&cancel_hits);
+
+        move |window, cx| {
+            let focus_handle = cx.focus_handle();
+            window.focus(&focus_handle, cx);
+
+            ThreeButtonConfirmView {
+                focus_handle,
+                primary_hits,
+                extra_hits,
+                cancel_hits,
+            }
+        }
+    });
+
+    assert!(visual_cx.debug_bounds("three-btn-custom-body").is_some());
+
+    let primary_b = require_bounds(visual_cx, "confirm-ok:three-btn");
+    let extra_b = require_bounds(visual_cx, "confirm-extra:three-btn");
+    let cancel_b = require_bounds(visual_cx, "confirm-cancel:three-btn");
+    let os = visual_cx.update(|_window, cx| cx.platform_info().os);
+
+    if os == OperatingSystem::Windows {
+        assert!(primary_b.origin.x < extra_b.origin.x && extra_b.origin.x < cancel_b.origin.x);
+    } else {
+        assert!(cancel_b.origin.x < extra_b.origin.x && extra_b.origin.x < primary_b.origin.x);
+    }
+
+    click_selector(visual_cx, "confirm-extra:three-btn");
+    assert_eq!(
+        (primary_hits.get(), extra_hits.get(), cancel_hits.get()),
+        (0, 1, 0)
+    );
+}
+
+#[gpui::test]
+fn hover_popover_frame_and_checklist_row_render_and_toggle(cx: &mut TestAppContext) {
+    struct PopoverPrimitivesView {
+        checked: bool,
+        footer_clicks: usize,
+    }
+
+    impl Render for PopoverPrimitivesView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+            let entity = cx.entity().clone();
+            let entity_footer = cx.entity().clone();
+
+            let kv = popover_kv_section("Summary", theme)
+                .child(popover_kv_row("Input", "1.2K", false, theme))
+                .child(popover_kv_row("Output", "340", true, theme));
+
+            let row = PopoverChecklistRow::new(
+                "test-checklist-row",
+                "test-checklist-box",
+                "Show branch",
+                self.checked,
+            )
+            .debug_selector("test-checklist-row")
+            .on_toggle(move |&next, _window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.checked = next;
+                    cx.notify();
+                });
+            });
+
+            let frame = HoverPopoverFrame::new("test-hover-frame", "test-hover-body")
+                .header_left(div().child("Stats"))
+                .child(kv)
+                .child(row)
+                .footer("test-hover-footer", "Open settings", move |_, _, cx| {
+                    entity_footer.update(cx, |this, cx| {
+                        this.footer_clicks += 1;
+                        cx.notify();
+                    });
+                });
+
+            div().size_full().p(px(16.0)).child(frame)
+        }
+    }
+
+    let (view, visual_cx) = init_light_view(cx, |_window, _cx| PopoverPrimitivesView {
+        checked: false,
+        footer_clicks: 0,
+    });
+
+    assert!(visual_cx.debug_bounds("test-hover-frame").is_some());
+    click_selector(visual_cx, "test-checklist-row");
+    assert!(view.read_with(visual_cx, |v, _| v.checked));
+
+    click_selector(visual_cx, "test-checklist-row");
+    assert!(!view.read_with(visual_cx, |v, _| v.checked));
 }

@@ -13,7 +13,7 @@ use nmd_chat_ui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BackgroundTask, SubagentStopOutcome};
 use nmd_protocol::state::ChatWidthPreference;
-use nmd_ui::ToastTone;
+use nmd_ui::{OverlayMotion, ToastTone};
 
 use crate::views::app_actions::{dispatch_prompt_response, handle_invalid_url};
 use crate::views::settings_helpers::OverlayToastExt;
@@ -31,16 +31,20 @@ impl WorkspaceView {
         subagent_id: SubagentId,
         cx: &mut Context<Self>,
     ) {
-        self.background_task_sheet = None;
+        let closed_bg_sheet = self.background_task_sheet.take().is_some();
         self.chat_state_mut(&chat_id).open_subagent_id = Some(subagent_id.clone());
 
-        if let Some((existing_chat_id, sheet, _)) = &self.subagent_sheet
+        if let Some((existing_chat_id, sheet, _)) = self.active_subagent_sheet()
             && existing_chat_id == &chat_id
         {
             let sheet = sheet.clone();
             sheet.update(cx, |s, cx| s.switch_subagent(subagent_id, cx));
             self.schedule_focus_handle(sheet.focus_handle(cx), cx);
-            cx.notify();
+
+            if closed_bg_sheet {
+                cx.notify();
+            }
+
             return;
         }
 
@@ -130,8 +134,7 @@ impl WorkspaceView {
             this.handle_subagent_sheet_event(event_chat_id.clone(), event, cx);
         });
         self.schedule_focus_handle(sheet.focus_handle(cx), cx);
-        self.subagent_sheet = Some((chat_id, sheet, sub));
-        cx.notify();
+        self.subagent_sheet.open((chat_id, sheet, sub), cx);
     }
 
     pub(super) fn close_subagent_sheet(
@@ -140,9 +143,20 @@ impl WorkspaceView {
         restore_composer_focus: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some((chat_id, _, _)) = self.subagent_sheet.take() else {
+        let Some((chat_id, sheet)) = self
+            .active_subagent_sheet()
+            .map(|(chat_id, sheet, _)| (chat_id.clone(), sheet.clone()))
+        else {
             return;
         };
+
+        sheet.update(cx, |s, cx| s.set_open(false, cx));
+
+        self.subagent_sheet.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |this| &mut this.subagent_sheet,
+            cx,
+        );
 
         if forget_for_chat {
             self.update_chat_state(&chat_id, |s| s.open_subagent_id = None);
@@ -151,8 +165,6 @@ impl WorkspaceView {
         if restore_composer_focus {
             self.schedule_focus_composer(cx);
         }
-
-        cx.notify();
     }
 
     pub(super) fn sync_subagent_sheet_for_active_chat(
@@ -171,13 +183,13 @@ impl WorkspaceView {
 
         if self
             .subagent_sheet
-            .as_ref()
-            .is_some_and(|(id, _, _)| !self.sheet_belongs_to_active_chat(id, chat_id, cx))
+            .current()
+            .is_some_and(|((id, _, _), _)| !self.sheet_belongs_to_active_chat(id, chat_id, cx))
         {
-            self.subagent_sheet = None;
+            self.subagent_sheet.close_immediately(cx);
         }
 
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
+        if let Some((_, sheet, _)) = self.active_subagent_sheet() {
             let auto_load = self.last_slice.auto_load_external_images;
             sheet.clone().update(cx, |s, cx| {
                 s.set_chat_width(chat_width, cx);
@@ -206,7 +218,7 @@ impl WorkspaceView {
         if from_composer {
             let panel = self.composer.read(cx).prompt_cards().clone();
             clear_panel_prompt_submitting(kind, &panel, request_id, cx);
-        } else if let Some((_, sheet, _)) = &self.subagent_sheet {
+        } else if let Some((_, sheet, _)) = self.active_subagent_sheet() {
             sheet.clone().update(cx, |s, cx| match kind {
                 PromptResponseKind::Permission => s.clear_permission_submitting(request_id, cx),
                 PromptResponseKind::Question => s.clear_question_submitting(request_id, cx),
@@ -260,7 +272,7 @@ impl WorkspaceView {
         match event {
             SubagentSheetEvent::Close => self.close_subagent_sheet(true, true, cx),
             SubagentSheetEvent::FocusSheet => {
-                if let Some((_, sheet, _)) = &self.subagent_sheet {
+                if let Some((_, sheet, _)) = self.active_subagent_sheet() {
                     self.schedule_focus_handle(sheet.focus_handle(cx), cx);
                 }
             }
@@ -327,7 +339,7 @@ impl WorkspaceView {
             return Some(task);
         }
 
-        if let Some((sheet_chat_id, sheet, _)) = &self.subagent_sheet
+        if let Some((sheet_chat_id, sheet, _)) = self.active_subagent_sheet()
             && sheet_chat_id == chat_id
         {
             return find_background_task_in_chat_view(sheet.read(cx).chat_view().read(cx), task_id);
@@ -359,7 +371,7 @@ impl WorkspaceView {
             return;
         };
 
-        self.subagent_sheet = None;
+        self.subagent_sheet.close_immediately(cx);
 
         if let Some((existing_chat_id, sheet, _)) = &self.background_task_sheet
             && existing_chat_id == &chat_id
@@ -457,7 +469,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if is_subagent {
-            if let Some((id, sheet, _)) = &self.subagent_sheet
+            if let Some((id, sheet, _)) = self.active_subagent_sheet()
                 && id == target_chat
             {
                 sheet.clone().update(cx, |s, cx| s.mark_stop_finished(cx));

@@ -124,6 +124,15 @@ impl<T: 'static> AnimatedPresence<T> {
         }
     }
 
+    pub const fn opened(value: T) -> Self {
+        Self {
+            value: Some(value),
+            open: true,
+            generation: 1,
+            open_epoch: 1,
+        }
+    }
+
     pub const fn open_epoch(&self) -> u64 {
         self.open_epoch
     }

@@ -19,10 +19,10 @@ use nmd_protocol::token_usage::{
     format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, StyledExt, Theme, h_between_gap, h_flex, h_stack, hover_popover_frame,
-    popover_empty_state, popover_loading_row, shrink0_text, stacked_proportion_track, text_el,
-    tooltip_text, v_flex, v_stack, wrap_hover_popover,
+    ActiveTheme, HoverPopoverController, HoverPopoverFrame, Icon, IconName, Memoized, ProviderIcon,
+    ProviderLogo, Spinner, Theme, h_between_gap, h_flex, h_stack, popover_empty_state,
+    popover_kv_row, popover_kv_section, popover_loading_row, shrink0_text,
+    stacked_proportion_track, text_el, tooltip_text, v_flex, v_stack, wrap_hover_popover,
 };
 
 use crate::app_state::AppState;
@@ -30,10 +30,6 @@ use crate::views::ShellOverlayState;
 use crate::views::token_stats_helpers::{
     format_integer_tokens, format_usd_cost, get_today_day_entry,
 };
-
-const POPOVER_WIDTH_PX: f32 = 296.0;
-const POPOVER_MAX_BODY_HEIGHT_PX: f32 = 384.0;
-const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(120);
 
 struct CachedTodayPopoverData {
     input_tokens: u64,
@@ -107,7 +103,10 @@ impl SidebarTokenUsageButton {
             last_revision: initial_rev,
             last_label: initial_label,
             popover_cache: Memoized::new(),
-            popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
+            popover: HoverPopoverController::new(
+                Duration::ZERO,
+                HoverPopoverFrame::DEFAULT_CLOSE_DELAY,
+            ),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
@@ -211,17 +210,29 @@ impl SidebarTokenUsageButton {
                     .font_family(theme.mono_font_family.clone()),
             );
 
-        let mut body = v_stack(10.0)
-            .id("sidebar-token-usage-popover-body")
-            .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
-            .overflow_y_scroll()
-            .pad_xy(12.0, 10.0);
+        let mut frame = HoverPopoverFrame::new(
+            "sidebar-token-usage-popover",
+            "sidebar-token-usage-popover-body",
+        )
+        .header_left(header_left)
+        .header_right(header_status)
+        .footer(
+            "sidebar-token-usage-popover-footer",
+            tr!(cx, "token_usage.popover_footer_hint"),
+            cx.listener(|this, _event, _window, cx| {
+                this.navigate_to_token_stats(cx);
+            }),
+        )
+        .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+            this.popover
+                .on_popover_hover(*hovered, |v| &mut v.popover, cx);
+        }));
 
         if let Some(today) = &cache.today {
             let cache_tokens = today.cache_tokens;
             let other_tokens = today.other_tokens;
 
-            body = body.child(
+            frame = frame.child(
                 div()
                     .flex()
                     .items_baseline()
@@ -297,123 +308,77 @@ impl SidebarTokenUsageButton {
                     theme,
                 ));
 
-            body = body.child(v_stack(6.0).child(mix_bar).child(legend));
+            frame = frame.child(v_stack(6.0).child(mix_bar).child(legend));
 
             if !today.sorted_agents.is_empty() {
-                let mut agents_box = v_stack(5.0)
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        text_el(10.0, theme.fg_muted, tr!(cx, "token_usage.by_agent_title"))
-                            .font_weight(FontWeight::MEDIUM),
-                    );
+                let mut agents_box =
+                    popover_kv_section(tr!(cx, "token_usage.by_agent_title"), theme);
 
                 for entry in &today.sorted_agents {
                     let logo = ProviderLogo::from_icon_key(&entry.agent);
 
-                    agents_box = agents_box.child(
-                        h_between_gap(8.0)
-                            .text_size(px(11.0))
-                            .child(
-                                h_stack(6.0)
-                                    .min_w_0()
-                                    .child(
-                                        ProviderIcon::new(logo)
-                                            .size(px(13.0))
-                                            .color(theme.fg_muted),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(theme.fg_primary)
-                                            .child(format_brand_display_name(&entry.agent)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.fg_muted)
-                                    .child(format_compact_token_count(entry.total_tokens)),
-                            ),
-                    );
+                    let left = h_stack(6.0)
+                        .min_w_0()
+                        .child(ProviderIcon::new(logo).size(px(13.0)).color(theme.fg_muted))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(theme.fg_primary)
+                                .child(format_brand_display_name(&entry.agent)),
+                        );
+
+                    agents_box = agents_box.child(popover_kv_row(
+                        left,
+                        format_compact_token_count(entry.total_tokens),
+                        false,
+                        theme,
+                    ));
                 }
 
-                body = body.child(agents_box);
+                frame = frame.child(agents_box);
             }
 
             if !today.top_models.is_empty() {
-                let mut models_box = v_stack(5.0)
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        text_el(10.0, theme.fg_muted, tr!(cx, "token_usage.by_model_title"))
-                            .font_weight(FontWeight::MEDIUM),
-                    );
+                let mut models_box =
+                    popover_kv_section(tr!(cx, "token_usage.by_model_title"), theme);
 
                 for model in &today.top_models {
-                    models_box = models_box.child(
-                        h_between_gap(8.0)
-                            .text_size(px(11.0))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.fg_muted)
-                                    .child(model.model_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.fg_primary)
-                                    .child(format_compact_token_count(model.total_tokens)),
-                            ),
-                    );
+                    let left = div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.fg_muted)
+                        .child(model.model_name.clone());
+
+                    models_box = models_box.child(popover_kv_row(
+                        left,
+                        format_compact_token_count(model.total_tokens),
+                        true,
+                        theme,
+                    ));
                 }
 
-                body = body.child(models_box);
+                frame = frame.child(models_box);
             }
         } else if status == TokenUsageStatus::Unavailable {
-            body = body.child(popover_empty_state(
+            frame = frame.child(popover_empty_state(
                 tr!(cx, "token_usage.popover_unavailable_title"),
                 tr!(cx, "token_usage.popover_unavailable_desc"),
                 theme,
             ));
         } else if is_fetching && !has_snapshot_data {
-            body = body.child(popover_loading_row(
+            frame = frame.child(popover_loading_row(
                 tr!(cx, "token_usage.popover_loading"),
                 theme,
             ));
         } else {
-            body = body.child(popover_empty_state(
+            frame = frame.child(popover_empty_state(
                 tr!(cx, "token_usage.popover_empty_title"),
                 tr!(cx, "token_usage.popover_empty_desc"),
                 theme,
             ));
         }
 
-        hover_popover_frame(
-            "sidebar-token-usage-popover",
-            px(POPOVER_WIDTH_PX),
-            header_left,
-            Some(header_status.into_any_element()),
-            body.into_any_element(),
-            Some((
-                "sidebar-token-usage-popover-footer",
-                tr!(cx, "token_usage.popover_footer_hint"),
-                Box::new(cx.listener(|this, _event, _window, cx| {
-                    this.navigate_to_token_stats(cx);
-                })),
-            )),
-            cx.listener(|this, hovered: &bool, _window, cx| {
-                this.popover
-                    .on_popover_hover(*hovered, |v| &mut v.popover, cx);
-            }),
-            theme,
-        )
+        frame.into_any_element()
     }
 }
 
@@ -448,7 +413,7 @@ fn render_popover_mix_legend_item(
 impl Render for SidebarTokenUsageButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let hover_surface = theme.bg_control_hover;
+        let hover_surface = theme.sidebar_hover;
         let fg_primary = theme.fg_primary;
         let label = self.last_label.clone();
 
@@ -459,9 +424,9 @@ impl Render for SidebarTokenUsageButton {
             .flex()
             .items_center()
             .justify_center()
-            .h(px(28.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
+            .h(px(32.0))
+            .px(px(8.0))
+            .rounded(px(8.0))
             .bg(Hsla::transparent_black())
             .font_family(theme.mono_font_family.clone())
             .text_size(px(11.0))

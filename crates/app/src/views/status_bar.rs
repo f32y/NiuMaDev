@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Easing, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TimedTransformation, Transformation, Window, div, point, px,
+    Anchor, AnyElement, App, Context, Easing, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TimedTransformation, Transformation, Window, div, point, px,
 };
 use nmd_chat_ui::{
     StatusBarItemDisplayModel, format_cache_hit_rate_display, format_git_branch_display,
@@ -18,8 +18,8 @@ use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
 use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::preferences::StatusBarItemId;
 use nmd_ui::{
-    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, RenderCounter,
-    StyledExt, h_stack, text_el, tooltip_text, v_stack,
+    ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverChecklistRow, PopoverMenu,
+    RenderCounter, StyledExt, h_stack, tooltip_text, v_stack,
 };
 
 use crate::app_state::{AppState, StatusBarPrefsSlice};
@@ -270,6 +270,7 @@ impl StatusBar {
         let theme = cx.theme();
         let hover_fg = theme.fg_primary;
         let muted_fg = theme.fg_muted;
+        let gear_group = SharedString::new_static("status-bar-settings-trigger");
 
         PopoverMenu::new("status-bar-popover")
             .attach(Anchor::TopRight)
@@ -280,15 +281,19 @@ impl StatusBar {
                 let mut gear_btn = div()
                     .id("status-bar-settings-trigger")
                     .debug_selector(|| "status-bar-settings-trigger".to_string())
+                    .group(gear_group.clone())
                     .flex()
                     .items_center()
                     .justify_center()
                     .size(px(18.0))
                     .rounded(px(5.0))
                     .cursor_pointer()
-                    .text_color(muted_fg)
-                    .hover(move |s| s.text_color(hover_fg))
-                    .child(Icon::new(IconName::Settings).size(px(12.5)).color(muted_fg));
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .size(px(12.5))
+                            .color(muted_fg)
+                            .group_hover_color(gear_group.clone(), hover_fg),
+                    );
 
                 if !popover_open {
                     gear_btn = gear_btn
@@ -300,7 +305,6 @@ impl StatusBar {
             })
             .content_with_debug_selector("status-bar-popover", move |_window, cx| {
                 let theme = cx.theme();
-                let row_hover = theme.bg_control;
 
                 let mut sheet = v_stack(2.0).w(px(230.0)).p(px(6.0)).child(
                     div()
@@ -323,20 +327,18 @@ impl StatusBar {
                     let store = store.clone();
                     let toggle_id = SharedString::from(format!("status-bar-item-{item_id:?}"));
 
-                    let row = h_stack(8.0)
-                        .id(SharedString::from(format!("status-bar-row-{item_id:?}")))
-                        .w_full()
-                        .pad_xy(8.0, 6.0)
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(row_hover))
-                        .on_click(move |_event: &ClickEvent, _window, cx| {
-                            store.update(cx, |store, cx| {
-                                store.toggle_status_bar_item(item_id, cx);
-                            });
-                        })
-                        .child(Checkbox::new(toggle_id, item.visible))
-                        .child(text_el(12.5, theme.fg_primary, label));
+                    let row = PopoverChecklistRow::new(
+                        SharedString::from(format!("status-bar-row-{item_id:?}")),
+                        toggle_id,
+                        label,
+                        item.visible,
+                    )
+                    .on_toggle(move |_checked, _window, cx| {
+                        store.update(cx, |store, cx| {
+                            store.toggle_status_bar_item(item_id, cx);
+                        });
+                    });
+
                     sheet = sheet.child(row);
                 }
 

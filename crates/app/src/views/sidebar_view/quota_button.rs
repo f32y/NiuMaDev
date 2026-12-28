@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px, svg,
+    Window, div, px,
 };
 use nmd_base::id::ProviderId;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, UiLocale, tr};
@@ -19,10 +19,10 @@ use nmd_protocol::quota::{
     quota_health_tone, remaining_quota_percent,
 };
 use nmd_ui::{
-    ActiveTheme, HoverPopoverController, Icon, IconName, Memoized, ProviderIcon, ProviderLogo,
-    Spinner, StyledExt, Theme, h_between_gap, h_stack, hover_popover_frame, popover_empty_state,
-    popover_loading_row, shrink0_text, text_el, tooltip_text, trunc_text, v_stack,
-    wrap_hover_popover,
+    ActiveTheme, Badge, HoverPopoverController, HoverPopoverFrame, Icon, IconName, Memoized,
+    ProviderIcon, ProviderLogo, Spinner, Theme, UiTone, h_between_gap, h_stack,
+    popover_empty_state, popover_loading_row, shrink0_text, text_el, tooltip_text, trunc_text,
+    v_stack, wrap_hover_popover,
 };
 
 use crate::app_runtime::now_ms;
@@ -35,9 +35,6 @@ use crate::views::quota_helpers::{
     highest_used_percent_across, signed_in_quota_entries,
 };
 
-const POPOVER_WIDTH_PX: f32 = 296.0;
-const POPOVER_MAX_BODY_HEIGHT_PX: f32 = 384.0;
-const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(120);
 const COUNTDOWN_TICK_MS: u64 = 60_000;
 
 struct CachedPopoverWindow {
@@ -129,7 +126,10 @@ impl SidebarQuotaButton {
             last_revisions: initial_revs,
             last_tone: initial_tone,
             popover_cache: Memoized::new(),
-            popover: HoverPopoverController::new(Duration::ZERO, HOVER_CLOSE_DELAY),
+            popover: HoverPopoverController::new(
+                Duration::ZERO,
+                HoverPopoverFrame::DEFAULT_CLOSE_DELAY,
+            ),
             countdown_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -253,11 +253,25 @@ impl SidebarQuotaButton {
                 .into_any_element()
         });
 
-        let mut body = v_stack(12.0)
-            .id("sidebar-quota-popover-body")
-            .max_h(px(POPOVER_MAX_BODY_HEIGHT_PX))
-            .overflow_y_scroll()
-            .pad_xy(12.0, 10.0);
+        let mut frame =
+            HoverPopoverFrame::new("sidebar-quota-popover", "sidebar-quota-popover-body")
+                .body_gap(12.0)
+                .header_left(header_left)
+                .footer(
+                    "sidebar-quota-popover-footer",
+                    tr!(cx, "quota.popover_footer_hint"),
+                    cx.listener(|this, _event, _window, cx| {
+                        this.navigate_to_usage(cx);
+                    }),
+                )
+                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                    this.popover
+                        .on_popover_hover(*hovered, |v| &mut v.popover, cx);
+                }));
+
+        if let Some(right) = header_right {
+            frame = frame.header_right(right);
+        }
 
         if !cache.entries.is_empty() {
             for entry in &cache.entries {
@@ -275,17 +289,7 @@ impl SidebarQuotaButton {
                     );
 
                 if let Some(plan) = entry.plan_label.clone() {
-                    title_row = title_row.child(
-                        div()
-                            .flex_shrink_0()
-                            .rounded(px(4.0))
-                            .bg(theme.bg_control)
-                            .pad_xy(5.0, 1.0)
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_muted)
-                            .child(plan),
-                    );
+                    title_row = title_row.child(Badge::new(plan).tone(UiTone::Neutral).compact());
                 }
 
                 let mut provider_header = h_between_gap(8.0).child(title_row);
@@ -380,44 +384,26 @@ impl SidebarQuotaButton {
                     );
                 }
 
-                body = body.child(v_stack(6.0).child(provider_header).child(windows_col));
+                frame = frame.child(v_stack(6.0).child(provider_header).child(windows_col));
             }
         } else if cache.any_fetching {
-            body = body.child(popover_loading_row(tr!(cx, "quota.popover_loading"), theme));
+            frame = frame.child(popover_loading_row(tr!(cx, "quota.popover_loading"), theme));
         } else {
-            body = body.child(popover_empty_state(
+            frame = frame.child(popover_empty_state(
                 tr!(cx, "quota.popover_empty_title"),
                 tr!(cx, "quota.popover_empty_desc"),
                 theme,
             ));
         }
 
-        hover_popover_frame(
-            "sidebar-quota-popover",
-            px(POPOVER_WIDTH_PX),
-            header_left,
-            header_right,
-            body.into_any_element(),
-            Some((
-                "sidebar-quota-popover-footer",
-                tr!(cx, "quota.popover_footer_hint"),
-                Box::new(cx.listener(|this, _event, _window, cx| {
-                    this.navigate_to_usage(cx);
-                })),
-            )),
-            cx.listener(|this, hovered: &bool, _window, cx| {
-                this.popover
-                    .on_popover_hover(*hovered, |v| &mut v.popover, cx);
-            }),
-            theme,
-        )
+        frame.into_any_element()
     }
 }
 
 impl Render for SidebarQuotaButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let hover_surface = theme.bg_control_hover;
+        let hover_surface = theme.sidebar_hover;
         let fg_primary = theme.fg_primary;
 
         let icon_color = match self.last_tone {
@@ -460,12 +446,10 @@ impl Render for SidebarQuotaButton {
             }))
             .child(self.popover.bounds_probe())
             .child(
-                svg()
-                    .path(IconName::Kanban.path())
+                Icon::new(IconName::Kanban)
                     .size(px(15.0))
-                    .flex_shrink_0()
-                    .text_color(icon_color)
-                    .group_hover(quota_group, move |style| style.text_color(hover_icon_color)),
+                    .color(icon_color)
+                    .group_hover_color(quota_group, hover_icon_color),
             );
 
         let popover = self.popover.mount_state().map(|mount| {

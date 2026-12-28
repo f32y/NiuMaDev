@@ -14,7 +14,7 @@ use gpui::{
 };
 use nmd_chat_ui::{ImageActionNotice, ImageLightboxEvent, ImageLightboxView};
 use nmd_i18n::tr;
-use nmd_ui::{OverlayHost, OverlayLayer, ToastViewport};
+use nmd_ui::{AnimatedPresence, OverlayHost, OverlayLayer, OverlayMotion, ToastViewport};
 
 use crate::app_state::AppState;
 use crate::update::UpdaterController;
@@ -62,7 +62,7 @@ pub(crate) struct ShellOverlayHostView {
     add_workspace: Option<Entity<AddWorkspaceDialog>>,
     bot_form: Option<Entity<BotFormDialog>>,
     last_busy_chat_count: usize,
-    last_updater_card_shown: bool,
+    update_card_presence: AnimatedPresence<()>,
     last_open_dialog: Option<ActiveDialogType>,
     image_lightbox_was_mounted: bool,
     confirm_was_open: bool,
@@ -86,7 +86,7 @@ impl ShellOverlayHostView {
         } = init;
 
         let last_busy_chat_count = store.read(cx).busy_chat_count();
-        let last_updater_card_shown = updater.read(cx).should_show_floating_card();
+        let initial_updater_card_shown = updater.read(cx).should_show_floating_card();
         let mut last_feed_revision = store.read(cx).feed_revision();
 
         let store_sub = cx.observe(&store, move |this, store, cx| {
@@ -102,7 +102,7 @@ impl ShellOverlayHostView {
 
             if this.last_busy_chat_count != busy_count {
                 this.last_busy_chat_count = busy_count;
-                if this.updater.read(cx).should_show_floating_card() {
+                if this.update_card_presence.is_open() {
                     cx.notify();
                 }
             }
@@ -110,8 +110,16 @@ impl ShellOverlayHostView {
 
         let updater_sub = cx.observe(&updater, |this, updater, cx| {
             let shown = updater.read(cx).should_show_floating_card();
-            if shown || this.last_updater_card_shown {
-                this.last_updater_card_shown = shown;
+
+            if shown && !this.update_card_presence.is_open() {
+                this.update_card_presence.open((), cx);
+            } else if !shown && this.update_card_presence.is_open() {
+                this.update_card_presence.close(
+                    OverlayMotion::TOAST_EXIT_DURATION,
+                    |this| &mut this.update_card_presence,
+                    cx,
+                );
+            } else if shown {
                 cx.notify();
             }
         });
@@ -216,7 +224,11 @@ impl ShellOverlayHostView {
             add_workspace: None,
             bot_form: None,
             last_busy_chat_count,
-            last_updater_card_shown,
+            update_card_presence: if initial_updater_card_shown {
+                AnimatedPresence::opened(())
+            } else {
+                AnimatedPresence::closed()
+            },
             last_open_dialog: initial_dialog.as_ref().map(ActiveDialog::ty),
             image_lightbox_was_mounted: initial_lightbox_mounted,
             confirm_was_open: initial_confirm_open,
@@ -510,8 +522,14 @@ impl Render for ShellOverlayHostView {
 
         let has_visible_toasts = toasts.read(cx).has_visible_entries();
 
-        if let Some(card) =
-            render_update_notification_card(self.updater.clone(), self.store.clone(), cx)
+        if let Some(((), is_open)) = self.update_card_presence.current()
+            && let Some(card) = render_update_notification_card(
+                self.updater.clone(),
+                self.store.clone(),
+                is_open,
+                self.update_card_presence.open_epoch(),
+                cx,
+            )
         {
             host = host.mount(OverlayLayer::Toast, card);
         }

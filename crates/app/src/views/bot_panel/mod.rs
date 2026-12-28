@@ -160,6 +160,55 @@ pub(super) fn bot_open_chat_button(
         })
 }
 
+/// Renders a bot's emoji or fallback `Bot` icon, either inside a 24px header tile or inline
+/// at 16px for sidebar tree rows.
+pub(crate) fn render_bot_avatar(
+    avatar_emoji: Option<&str>,
+    active: bool,
+    tile: bool,
+    theme: &nmd_ui::Theme,
+) -> AnyElement {
+    let trimmed = avatar_emoji.map(str::trim).filter(|s| !s.is_empty());
+
+    if tile {
+        if let Some(emoji) = trimmed {
+            center_box()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .bg(theme.bg_control)
+                .text_size(px(14.0))
+                .flex_shrink_0()
+                .child(SharedString::from(emoji.to_string()))
+                .into_any_element()
+        } else {
+            center_box()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .bg(theme.accent_soft)
+                .flex_shrink_0()
+                .child(Icon::new(IconName::Bot).size(px(14.0)).color(theme.accent))
+                .into_any_element()
+        }
+    } else if let Some(emoji) = trimmed {
+        center_box()
+            .size(px(16.0))
+            .text_size(px(13.0))
+            .flex_shrink_0()
+            .child(SharedString::from(emoji.to_string()))
+            .into_any_element()
+    } else {
+        center_box()
+            .size(px(16.0))
+            .flex_shrink_0()
+            .child(Icon::new(IconName::Bot).size(px(15.0)).color(if active {
+                theme.accent
+            } else {
+                theme.fg_muted
+            }))
+            .into_any_element()
+    }
+}
+
 pub(super) fn bot_empty_state(icon: IconName, label: SharedString) -> Div {
     div().py(px(24.0)).child(EmptyState::new(icon, label))
 }
@@ -398,27 +447,7 @@ impl BotPanelView {
         let overlays_edit = self.overlays.clone();
         let store_reveal = self.store.clone();
 
-        let avatar = if let Some(emoji) = bot
-            .avatar_emoji
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            center_box()
-                .size(px(24.0))
-                .rounded(px(6.0))
-                .bg(theme.bg_control)
-                .text_size(px(14.0))
-                .child(SharedString::from(emoji.to_string()))
-                .into_any_element()
-        } else {
-            center_box()
-                .size(px(24.0))
-                .rounded(px(6.0))
-                .bg(theme.accent_soft)
-                .child(Icon::new(IconName::Bot).size(px(14.0)).color(theme.accent))
-                .into_any_element()
-        };
+        let avatar = render_bot_avatar(bot.avatar_emoji.as_deref(), true, true, theme);
 
         let status_badge = if bot.paused {
             Badge::new(tr!(cx, "bot.status_paused")).tone(UiTone::Neutral)

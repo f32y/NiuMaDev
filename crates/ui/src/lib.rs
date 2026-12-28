@@ -41,9 +41,11 @@ pub use crate::form_field::{
 };
 pub use crate::hover_action_bar::{ACTION_FADE_SPRING, HoverActionBar, HoverActionItem};
 pub use crate::hover_popover::{
-    HoverPopoverController, HoverPopoverMount, hover_popover_card, hover_popover_frame,
-    popover_empty_state, popover_loading_row, wrap_hover_popover,
+    HoverPopoverController, HoverPopoverFrame, HoverPopoverMount, hover_popover_card,
+    popover_empty_state, popover_kv_row, popover_kv_section, popover_loading_row,
+    wrap_hover_popover,
 };
+pub use crate::hover_tracker::window_hover_tracker;
 pub use crate::icon::{Icon, Spinner};
 pub use crate::labels::UiLabels;
 pub use crate::master_detail::{MasterDetailLayout, RailItem, RailSectionLabel};
@@ -65,7 +67,7 @@ pub use crate::overlay_transition::{
 pub use crate::pane_slot::PaneSlot;
 pub use crate::picker_list::{PickerList, PickerSectionLabel, SearchablePickerBody};
 pub use crate::placeholder_card::StatusPlaceholderCard;
-pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
+pub use crate::popover_menu::{MenuTrigger, PopoverChecklistRow, PopoverMenu};
 pub use crate::progress::{ProgressBar, ProgressRing};
 pub use crate::provider_assets::{ProviderAssets, ProviderIcon, ProviderLogo};
 pub use crate::radio::Radio;
@@ -74,6 +76,9 @@ pub use crate::scroll_area::{
     HorizontalScrollArea, ScrollArea, apply_vertical_wheel_to_horizontal_scroll,
 };
 pub use crate::scrollbar::{ListScrollbarView, SCROLLBAR_TRACK_WIDTH, Scrollbar};
+pub use crate::section_header::{
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, SectionHeaderEvent,
+};
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{
     Select, SelectAlign, SelectOption, dismiss_active_select, has_active_select, is_select_open,
@@ -143,6 +148,7 @@ mod font_select;
 mod form_field;
 mod hover_action_bar;
 mod hover_popover;
+mod hover_tracker;
 mod icon;
 mod labels;
 mod master_detail;
@@ -158,6 +164,7 @@ mod radio;
 mod resizable_split;
 mod scroll_area;
 mod scrollbar;
+mod section_header;
 mod segmented_control;
 mod select;
 mod setting_group;

@@ -50,8 +50,8 @@ use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
 use nmd_terminal_ui::{TerminalPane, WakeReceiver, WakeSignal};
 use nmd_ui::{
-    ActiveTheme, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot, ResizableSplit, StyledExt,
-    Theme, v_flex,
+    ActiveTheme, AnimatedPresence, CollapsiblePane, InsetCanvas, PaneEdge, PaneSlot,
+    ResizableSplit, StyledExt, Theme, v_flex,
 };
 use tracing::warn;
 
@@ -194,7 +194,7 @@ pub(crate) struct WorkspaceView {
     last_external_sync_check_at: Option<Instant>,
     workspace_commands_cache: RefCell<HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>>,
     active_chat_id: Option<ChatId>,
-    subagent_sheet: Option<(ChatId, Entity<SubagentSheet>, Subscription)>,
+    subagent_sheet: AnimatedPresence<(ChatId, Entity<SubagentSheet>, Subscription)>,
     background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
     last_git_cwd: Option<String>,
     git_poll_task: Option<Task<()>>,
@@ -392,7 +392,7 @@ impl WorkspaceView {
             last_external_sync_check_at: None,
             workspace_commands_cache: RefCell::new(HashMap::new()),
             active_chat_id: None,
-            subagent_sheet: None,
+            subagent_sheet: AnimatedPresence::closed(),
             background_task_sheet: None,
             last_git_cwd: None,
             git_poll_task: None,
@@ -686,7 +686,7 @@ impl WorkspaceView {
             pane.update(cx, |p, cx| p.set_auto_load_external_images(enabled, cx));
         }
 
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
+        if let Some((_, sheet, _)) = self.active_subagent_sheet() {
             sheet
                 .clone()
                 .update(cx, |s, cx| s.set_auto_load_external_images(enabled, cx));
@@ -925,7 +925,7 @@ impl WorkspaceView {
                 .update(cx, |p, cx| _ = p.open_active_side_find(window, cx));
             return;
         }
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
+        if let Some((_, sheet, _)) = self.active_subagent_sheet() {
             sheet.clone().update(cx, |s, cx| s.open_find(window, cx));
             return;
         }
@@ -1039,11 +1039,10 @@ impl WorkspaceView {
 
         if self
             .subagent_sheet
-            .as_ref()
-            .is_some_and(|(id, _, _)| id == side_chat_id)
+            .current()
+            .is_some_and(|((id, _, _), _)| id == side_chat_id)
         {
-            self.subagent_sheet = None;
-            cx.notify();
+            self.subagent_sheet.close_immediately(cx);
         }
 
         if self
@@ -1071,10 +1070,10 @@ impl WorkspaceView {
 
         if self
             .subagent_sheet
-            .as_ref()
-            .is_some_and(|(id, _, _)| id == chat_id)
+            .current()
+            .is_some_and(|((id, _, _), _)| id == chat_id)
         {
-            self.subagent_sheet = None;
+            self.subagent_sheet.close_immediately(cx);
         }
 
         if self
@@ -1119,7 +1118,7 @@ impl WorkspaceView {
             return;
         }
 
-        let selection_source = match &self.subagent_sheet {
+        let selection_source = match self.active_subagent_sheet() {
             Some((_, sheet, _)) => Some((sheet.read(cx).chat_view().clone(), true)),
             None => self.active_chat_pane().map(|pane| (pane, false)),
         };
@@ -1344,7 +1343,7 @@ impl WorkspaceView {
             && self.active_chat_id.is_some()
             && !self.right_panel.maximized
             && !blocked_by_find
-            && self.subagent_sheet.is_none()
+            && self.active_subagent_sheet().is_none()
             && !self.trust_modal_open
             && !self.overlays.read(cx).has_blocking_modal()
     }
@@ -1397,7 +1396,7 @@ impl WorkspaceView {
     ) -> bool {
         let is_escape = event.keystroke.key == "escape";
 
-        if let Some((_, sheet, _)) = &self.subagent_sheet {
+        if let Some((_, sheet, _)) = self.active_subagent_sheet() {
             if is_escape && !sheet.clone().update(cx, |s, cx| s.close_find_if_open(cx)) {
                 self.close_subagent_sheet(true, true, cx);
             }
@@ -1512,9 +1511,17 @@ impl WorkspaceView {
         &self.minimap
     }
 
+    pub(super) fn active_subagent_sheet(
+        &self,
+    ) -> Option<&(ChatId, Entity<SubagentSheet>, Subscription)> {
+        self.subagent_sheet
+            .current()
+            .and_then(|(entry, open)| open.then_some(entry))
+    }
+
     #[cfg(test)]
     pub(crate) fn subagent_sheet(&self) -> Option<&Entity<SubagentSheet>> {
-        self.subagent_sheet.as_ref().map(|(_, sheet, _)| sheet)
+        self.active_subagent_sheet().map(|(_, sheet, _)| sheet)
     }
 
     pub(super) fn cancel_earlier_find_load(
@@ -2009,11 +2016,11 @@ impl WorkspaceView {
             self.chat_states
                 .retain(|id, _| is_awake(id) || is_live_side(id));
 
-            if let Some((sheet_id, _, _)) = &self.subagent_sheet
+            if let Some(((sheet_id, _, _), _)) = self.subagent_sheet.current()
                 && !is_awake(sheet_id)
                 && !is_live_side(sheet_id)
             {
-                self.subagent_sheet = None;
+                self.subagent_sheet.close_immediately(cx);
             }
         }
 
@@ -2338,7 +2345,11 @@ impl Render for WorkspaceView {
         if show_right && self.right_panel.maximized {
             return outer
                 .child(PaneSlot::fill(self.right_sidebar.clone()))
-                .children(self.subagent_sheet.as_ref().map(|(_, s, _)| s.clone()))
+                .children(
+                    self.subagent_sheet
+                        .current()
+                        .map(|((_, s, _), _)| s.clone()),
+                )
                 .children(
                     self.background_task_sheet
                         .as_ref()
@@ -2367,7 +2378,11 @@ impl Render for WorkspaceView {
             .size_full()
             .overflow_hidden()
             .child(body)
-            .children(self.subagent_sheet.as_ref().map(|(_, s, _)| s.clone()))
+            .children(
+                self.subagent_sheet
+                    .current()
+                    .map(|((_, s, _), _)| s.clone()),
+            )
             .children(
                 self.background_task_sheet
                     .as_ref()

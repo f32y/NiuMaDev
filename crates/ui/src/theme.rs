@@ -298,6 +298,10 @@ pub struct Theme {
     pub bg_control_active: Hsla,
     pub bg_code: Hsla,
     pub bg_inline_code: Hsla,
+    pub sidebar_hover: Hsla,
+    pub sidebar_selected: Hsla,
+    pub sidebar_selected_border: Hsla,
+    pub sidebar_action_hover: Hsla,
     pub border_subtle: Hsla,
     pub border_strong: Hsla,
     pub fg_primary: Hsla,
@@ -471,12 +475,31 @@ impl Theme {
             shadow_dialog,
         ] = build_theme_shadows(is_dark, black, ink);
 
+        let bg_frame = parse_hex(c.bg_frame, 0x070708, 0xf8f8f9);
+
+        let (sidebar_hover, sidebar_selected, sidebar_selected_border, sidebar_action_hover) =
+            if is_dark {
+                (
+                    blend_hsla(bg_frame, white, 0.048),
+                    blend_hsla(bg_frame, white, 0.085),
+                    hsla(0.0, 0.0, 1.0, 0.065),
+                    hsla(0.0, 0.0, 1.0, 0.10),
+                )
+            } else {
+                (
+                    blend_hsla(bg_frame, fg_primary, 0.042),
+                    blend_hsla(bg_frame, fg_primary, 0.065),
+                    fg_primary.opacity(0.055),
+                    fg_primary.opacity(0.08),
+                )
+            };
+
         Self {
             id: SharedString::from(spec.id.to_string()),
             name: spec.name.to_string(),
             appearance: spec.mode,
             contrast: spec.contrast,
-            bg_frame: parse_hex(c.bg_frame, 0x070708, 0xf8f8f9),
+            bg_frame,
             bg_canvas,
             bg_panel: bg_canvas,
             bg_popover: dark_surf(0.05),
@@ -488,6 +511,10 @@ impl Theme {
                 .and_then(parse_css_color)
                 .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04)),
             bg_inline_code: bg_control,
+            sidebar_hover,
+            sidebar_selected,
+            sidebar_selected_border,
+            sidebar_action_hover,
             border_subtle,
             border_strong,
             fg_primary,

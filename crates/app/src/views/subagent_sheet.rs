@@ -126,6 +126,7 @@ pub(crate) struct SubagentSheet {
     stream_handle: Option<SubagentStreamHandle>,
     stream_task: Option<Task<()>>,
     open_generation: u64,
+    open: bool,
     loading: bool,
     stopping: bool,
     switcher_open: bool,
@@ -258,6 +259,7 @@ impl SubagentSheet {
             stream_handle: None,
             stream_task: None,
             open_generation: 0,
+            open: true,
             loading: true,
             stopping: false,
             switcher_open: false,
@@ -285,6 +287,20 @@ impl SubagentSheet {
 
     pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
         &self.chat_view
+    }
+
+    pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open == open {
+            return;
+        }
+
+        self.open = open;
+
+        if !open {
+            self.switcher_open = false;
+        }
+
+        cx.notify();
     }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -978,6 +994,7 @@ impl Render for SubagentSheet {
         let weak_close = cx.weak_entity();
 
         let mut drawer = BottomSheet::new("subagent-sheet")
+            .open(self.open)
             .min_height(px(280.0))
             .backdrop_px(px(12.0))
             .backdrop_pt(px(12.0))

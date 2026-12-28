@@ -24,7 +24,7 @@ use nmd_ui::TextInputView;
 use nmd_ui::{
     ActiveTheme, CollapsiblePaneMotion, ContextMenuItem, Disableable, Icon, IconButton, IconName,
     PopoverMenu, RenderCounter, ResizableSplit, StyledExt, ToastTone, UiSize, h_between_gap,
-    h_stack, tooltip_text,
+    h_stack,
 };
 #[cfg(target_os = "windows")]
 use nmd_ui::{SystemFontCatalogStore, system_font_catalog_snapshot};
@@ -612,62 +612,41 @@ impl Render for TopbarView {
                 let store_restart = self.store.clone();
                 let overlays_restart = self.overlays.clone();
                 let workspace_restart = self.workspace.clone();
-                let hover_bg = theme.bg_control;
-                let fg = theme.fg_muted;
-                let fg_hover = theme.fg_primary;
                 let clear_tip = tr!(cx, "terminal.clear");
                 let restart_tip = tr!(cx, "terminal.restart");
 
                 main_controls = main_controls
                     .child(
-                        div()
-                            .id("topbar-terminal-clear")
+                        IconButton::new("topbar-terminal-clear", IconName::Trash)
                             .debug_selector(|| "topbar-terminal-clear".to_string())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(7.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
-                            .tooltip(tooltip_text(clear_tip))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .stop_propagation()
+                            .tooltip_text(clear_tip)
                             .on_click(move |_ev, _window, cx| {
-                                cx.stop_propagation();
-
                                 AppActions::with_optional_weak_workspace(
                                     &store_clear,
                                     &overlays_clear,
                                     workspace_clear.as_ref(),
                                 )
                                 .clear_terminal(clear_id.clone(), cx);
-                            })
-                            .child(Icon::new(IconName::Trash).size(px(14.0)).color(fg)),
+                            }),
                     )
                     .child(
-                        div()
-                            .id("topbar-terminal-restart")
+                        IconButton::new("topbar-terminal-restart", IconName::RotateCcw)
                             .debug_selector(|| "topbar-terminal-restart".to_string())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(7.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
-                            .tooltip(tooltip_text(restart_tip))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .stop_propagation()
+                            .tooltip_text(restart_tip)
                             .on_click(move |_ev, _window, cx| {
-                                cx.stop_propagation();
-
                                 AppActions::with_optional_weak_workspace(
                                     &store_restart,
                                     &overlays_restart,
                                     workspace_restart.as_ref(),
                                 )
                                 .restart_terminal(restart_id.clone(), cx);
-                            })
-                            .child(Icon::new(IconName::RotateCcw).size(px(14.0)).color(fg)),
+                            }),
                     );
             } else if let Some(chat_id) = slice.chat_id.clone()
                 && !slice.active_chat_hibernated
@@ -675,34 +654,22 @@ impl Render for TopbarView {
                 if let Some(bot_id) = slice.active_chat_bot_id.clone() {
                     let store_bot_panel = self.store.clone();
                     let chat_id_bot = chat_id.clone();
-                    let hover_bg = theme.bg_control;
-                    let bot_icon_color = theme.accent;
                     let bot_tip = tr!(cx, "bot.open_panel");
 
                     main_controls = main_controls.child(
-                        div()
-                            .id("topbar-open-bot-panel")
+                        IconButton::new("topbar-open-bot-panel", IconName::Bot)
                             .debug_selector(|| "topbar-open-bot-panel".to_string())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(7.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .tooltip(tooltip_text(bot_tip))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .icon_size(px(15.0))
+                            .icon_color(theme.accent)
+                            .stop_propagation()
+                            .tooltip_text(bot_tip)
                             .on_click(move |_ev, _window, cx| {
-                                cx.stop_propagation();
                                 store_bot_panel.update(cx, |store, cx| {
                                     store.open_bot_panel_tab(&chat_id_bot, bot_id.clone(), cx);
                                 });
-                            })
-                            .child(
-                                Icon::new(IconName::Bot)
-                                    .size(px(15.0))
-                                    .color(bot_icon_color),
-                            ),
+                            }),
                     );
                 }
 
@@ -710,46 +677,23 @@ impl Render for TopbarView {
                 let overlays_drawer = self.overlays.clone();
                 let drawer_open = slice.active_chat_drawer_open;
                 let drawer_tip = tr!(cx, "terminal.toggle_drawer");
-                let active_bg = theme.accent_soft;
-                let hover_bg = theme.bg_control;
-
-                let icon_color = if drawer_open {
-                    theme.accent
-                } else {
-                    theme.fg_muted
-                };
 
                 main_controls = main_controls.child(
-                    div()
-                        .id("topbar-toggle-terminal-drawer")
+                    IconButton::new("topbar-toggle-terminal-drawer", IconName::PanelBottom)
                         .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.0))
-                        .rounded(px(7.0))
-                        .cursor_pointer()
-                        .bg(if drawer_open {
-                            active_bg
-                        } else {
-                            theme.bg_frame.opacity(0.0)
-                        })
-                        .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .accent_selected(drawer_open)
+                        .icon_size(px(15.0))
+                        .stop_propagation()
                         .tooltip(tooltip_for_action(
                             drawer_tip,
                             ACTION_TERMINAL_TOGGLE_DRAWER,
                         ))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_ev, _window, cx| {
-                            cx.stop_propagation();
                             AppActions::new(&store_drawer, &overlays_drawer)
                                 .request_toggle_terminal_drawer(chat_id.clone(), cx);
-                        })
-                        .child(
-                            Icon::new(IconName::PanelBottom)
-                                .size(px(15.0))
-                                .color(icon_color),
-                        ),
+                        }),
                 );
             }
         }
@@ -882,42 +826,15 @@ impl TopbarView {
             }
 
             let term_id_rename = term.id.clone();
-            let title_for_rename = term_title.clone();
-            let hover_bg = theme.bg_control;
 
-            let mut title_chip = div()
-                .id("breadcrumb-terminal-title")
-                .debug_selector(|| "breadcrumb-terminal-title".to_string())
-                .occlude()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .min_w_0()
-                .max_w_full()
-                .h(px(26.0))
-                .ml(px(-6.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .text_color(theme.fg_primary)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        if event.click_count >= 2 {
-                            this.begin_inline_rename(
-                                InlineRenameTarget::Terminal(term_id_rename.clone()),
-                                &title_for_rename,
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
+            let mut title_chip = self
+                .render_breadcrumb_rename_chip(
+                    "breadcrumb-terminal-title",
+                    InlineRenameTarget::Terminal(term_id_rename),
+                    term_title.clone(),
+                    cx,
                 )
+                .gap(px(6.0))
                 .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
                 .child(div().min_w_0().truncate().child(term_title));
 
@@ -956,50 +873,61 @@ impl TopbarView {
         }
 
         let title_for_rename = chat_title.to_string();
-        let chat_id_for_rename = chat_id.clone();
-        let hover_bg = theme.bg_control;
 
         container.child(
-            div()
-                .id("breadcrumb-chat-title")
-                .debug_selector(|| "breadcrumb-chat-title".to_string())
-                .occlude()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .max_w_full()
-                .h(px(26.0))
-                .ml(px(-6.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .text_color(theme.fg_primary)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-
-                        if event.click_count >= 2 {
-                            this.begin_inline_rename(
-                                InlineRenameTarget::Chat(chat_id_for_rename.clone()),
-                                &title_for_rename,
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "breadcrumb-chat-title-text".to_string())
-                        .min_w_0()
-                        .truncate()
-                        .child(chat_title),
-                ),
+            self.render_breadcrumb_rename_chip(
+                "breadcrumb-chat-title",
+                InlineRenameTarget::Chat(chat_id),
+                title_for_rename,
+                cx,
+            )
+            .child(
+                div()
+                    .debug_selector(|| "breadcrumb-chat-title-text".to_string())
+                    .min_w_0()
+                    .truncate()
+                    .child(chat_title),
+            ),
         )
+    }
+
+    fn render_breadcrumb_rename_chip(
+        &self,
+        id: &'static str,
+        target: InlineRenameTarget,
+        initial_title: String,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control;
+
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .occlude()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w_full()
+            .h(px(26.0))
+            .ml(px(-6.0))
+            .px(px(6.0))
+            .rounded(px(6.0))
+            .text_size(px(13.0))
+            .line_height(px(18.0))
+            .text_color(theme.fg_primary)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    if event.click_count >= 2 {
+                        this.begin_inline_rename(target.clone(), &initial_title, window, cx);
+                    }
+                }),
+            )
     }
 }
 
@@ -1608,39 +1536,20 @@ impl Render for TopbarRightCluster {
             let workspace_right = self.workspace.clone();
             let right_open = slice.active_chat_right_panel_open;
             let right_tip = tr!(cx, "side_chat.toggle_panel");
-            let active_bg = theme.accent_soft;
-            let hover_bg = theme.bg_control;
-
-            let right_icon_color = if right_open {
-                theme.accent
-            } else {
-                theme.fg_muted
-            };
 
             controls = controls.child(
-                div()
-                    .id("topbar-toggle-right-sidebar")
+                IconButton::new("topbar-toggle-right-sidebar", IconName::PanelRight)
                     .debug_selector(|| "topbar-toggle-right-sidebar".to_string())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .bg(if right_open {
-                        active_bg
-                    } else {
-                        theme.bg_frame.opacity(0.0)
-                    })
-                    .hover(move |s| s.bg(if right_open { active_bg } else { hover_bg }))
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .accent_selected(right_open)
+                    .icon_size(px(15.0))
+                    .stop_propagation()
                     .tooltip(tooltip_for_action(
                         right_tip,
                         ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
                     ))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
-                        cx.stop_propagation();
-
                         AppActions::with_weak_workspace(
                             &store_right,
                             &overlays_right,
@@ -1651,12 +1560,7 @@ impl Render for TopbarRightCluster {
                             Some(window),
                             cx,
                         );
-                    })
-                    .child(
-                        Icon::new(IconName::PanelRight)
-                            .size(px(15.0))
-                            .color(right_icon_color),
-                    ),
+                    }),
             );
         }
 

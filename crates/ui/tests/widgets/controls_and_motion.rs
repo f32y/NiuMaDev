@@ -2,12 +2,14 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
-    TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseExitEvent,
+    ParentElement, Render, SharedString, Styled, Subscription, TestAppContext, VisualTestContext,
+    Window, WindowHandle, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Banner, Checkbox, CollapsibleReveal, FileIcon, FileIconId,
-    IconButton, IconName, Radio, SegmentOption, SegmentedControl, Select, SelectAlign,
+    ActiveTheme, AnimatedDisclosureSet, Banner, Checkbox, CollapsibleReveal,
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, FileIcon, FileIconId, IconButton,
+    IconName, Radio, SectionHeaderEvent, SegmentOption, SegmentedControl, Select, SelectAlign,
     SelectOption, SettingRow, ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache,
     dismiss_active_select, h_stack, has_active_select, is_select_open, render_rotating_chevron,
     v_flex,
@@ -15,8 +17,8 @@ use nmd_ui::{
 
 use super::common::{
     advance_clock, assert_idle_frames, bounds_h, bounds_x, click_bounds, init_dark_window,
-    init_light_view, init_light_window, mouse_down_selector, require_bounds, settle_frames,
-    step_frame, update_view,
+    init_light_view, init_light_window, mouse_down_selector, mouse_move, require_bounds,
+    settle_frames, step_frame, update_view,
 };
 
 fn assert_spring_forward<V: Render + 'static>(
@@ -780,5 +782,147 @@ async fn icon_button_extended_variants_and_banner_selector_work(cx: &mut TestApp
             .read_with(&visual_cx, |v, _| v.danger_clicks)
             .expect("read danger_clicks"),
         1
+    );
+}
+
+#[gpui::test]
+fn collapsible_section_header_hover_reveal_click_and_window_exit(cx: &mut TestAppContext) {
+    struct HeaderHarness {
+        header: Entity<CollapsibleSectionHeader>,
+        open: bool,
+        toggles: usize,
+        actions: usize,
+        header_notifications: usize,
+        _subs: Vec<Subscription>,
+    }
+
+    impl Render for HeaderHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().p(px(12.0)).child(self.header.clone())
+        }
+    }
+
+    let (window, mut visual_cx) = init_light_window(cx, 320.0, 160.0, |_, cx| {
+        let header = cx.new(|cx| {
+            let mut h = CollapsibleSectionHeader::new(
+                CollapsibleSectionHeaderConfig::new("test-sec", "Section")
+                    .action(IconName::Plus, "Add item")
+                    .header_selector("test-sec-header")
+                    .toggle_selector("test-sec-toggle")
+                    .action_selector("test-sec-action"),
+                true,
+                cx,
+            );
+            h.set_badge(Some((SharedString::new_static("3"), UiTone::Warn)), cx);
+
+            h
+        });
+
+        let sub = cx.subscribe(&header, |this: &mut HeaderHarness, header, event, cx| {
+            match event {
+                SectionHeaderEvent::Toggle => {
+                    this.toggles += 1;
+                    this.open = !this.open;
+                    let next_open = this.open;
+                    header.update(cx, |h, cx| h.set_open(next_open, cx));
+                }
+                SectionHeaderEvent::ActionClicked => {
+                    this.actions += 1;
+                }
+            }
+
+            cx.notify();
+        });
+
+        let observe_sub = cx.observe(&header, |this: &mut HeaderHarness, _hdr, _cx| {
+            this.header_notifications += 1;
+        });
+
+        HeaderHarness {
+            header,
+            open: true,
+            toggles: 0,
+            actions: 0,
+            header_notifications: 0,
+            _subs: vec![sub, observe_sub],
+        }
+    });
+
+    let header_bounds = require_bounds(&mut visual_cx, "test-sec-header");
+    let away = point(px(280.0), px(140.0));
+
+    // Action button starts hidden at rest and schedules zero idle frames.
+    assert!(visual_cx.debug_bounds("test-sec-action").is_none());
+    assert_idle_frames(&mut visual_cx, "resting section header must stay idle");
+
+    // Hovering header reveals action button with spring frames and allows clicking it.
+    mouse_move(&mut visual_cx, header_bounds.center());
+    assert!(visual_cx.debug_bounds("test-sec-action").is_some());
+    assert!(step_frame(&mut visual_cx, 32) > 0);
+    let _ = step_frame(&mut visual_cx, 500);
+    assert_idle_frames(
+        &mut visual_cx,
+        "settled hovered section header must stay idle",
+    );
+
+    let action_bounds = require_bounds(&mut visual_cx, "test-sec-action");
+    click_bounds(&mut visual_cx, action_bounds);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.toggles, v.actions))
+            .expect("read counts"),
+        (0, 1)
+    );
+
+    // Clicking the toggle emits Toggle without triggering ActionClicked.
+    let toggle_bounds = require_bounds(&mut visual_cx, "test-sec-toggle");
+    click_bounds(&mut visual_cx, toggle_bounds);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.open, v.toggles, v.actions))
+            .expect("read toggled state"),
+        (false, 1, 1)
+    );
+
+    // MouseExitEvent clears hover state and unmounts action button once settled.
+    visual_cx.simulate_event(MouseExitEvent {
+        position: point(px(-10.0), header_bounds.center().y),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    });
+
+    visual_cx.run_until_parked();
+    let _ = step_frame(&mut visual_cx, 500);
+    assert!(visual_cx.debug_bounds("test-sec-action").is_none());
+
+    // Moving away after re-hovering also hides the action button cleanly.
+    mouse_move(&mut visual_cx, header_bounds.center());
+    assert!(visual_cx.debug_bounds("test-sec-action").is_some());
+    mouse_move(&mut visual_cx, away);
+    let _ = step_frame(&mut visual_cx, 500);
+    assert!(visual_cx.debug_bounds("test-sec-action").is_none());
+
+    // Exiting and re-entering the window while unhovered must emit zero header notifications.
+    let before_exit_notifications = window
+        .read_with(&visual_cx, |v, _| v.header_notifications)
+        .expect("read notification count");
+
+    visual_cx.simulate_event(MouseExitEvent {
+        position: point(px(-10.0), away.y),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    });
+
+    visual_cx.run_until_parked();
+    mouse_move(&mut visual_cx, away);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.header_notifications)
+            .expect("read notification count after unhovered window exit/re-enter"),
+        before_exit_notifications,
+        "window exit/re-enter while unhovered must not notify CollapsibleSectionHeader"
     );
 }

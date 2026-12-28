@@ -2,9 +2,8 @@
 
 use gpui::{
     AnyElement, AppContext, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
-    svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, px, svg,
 };
 use nmd_app_core::{LifecycleRequest, TabCloseScope, ToastMessage};
 use nmd_base::id::WorkspaceId;
@@ -15,8 +14,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, StatusDot,
-    StyledExt, UiTone, h_stack, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, Badge, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator,
+    StatusDot, StyledExt, UiTone, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::app_state::{
@@ -26,10 +25,13 @@ use crate::app_state::{
 };
 use crate::utils::resolve_chat_provider_logo;
 use crate::views::app_actions::emit_err_toast;
+use crate::views::sidebar_view::row_chrome::{
+    sidebar_action_icon_button, sidebar_hover_actions_strip,
+};
 use crate::views::sidebar_view::{
     DraggedPillIcon, DraggedSidebarPillPreview, DraggedWorkspace, DraggedWorkspaceTab,
-    SidebarContextMenu, SidebarEvent, SidebarInlineEdit, SidebarMenuAnchor, SidebarRowPalette,
-    SidebarView, WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
+    SidebarContextMenu, SidebarEvent, SidebarInlineEdit, SidebarMenuAnchor, SidebarView,
+    WORKSPACE_TAB_BODY_INDENT, workspace_disclosure_key,
 };
 
 impl SidebarView {
@@ -39,9 +41,10 @@ impl SidebarView {
         dbg: String,
         pl_px: f32,
         leading_icon: Option<(IconName, Hsla)>,
-        palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let theme = cx.theme();
+
         let mut row = div()
             .id(id)
             .debug_selector(move || dbg.clone())
@@ -51,7 +54,7 @@ impl SidebarView {
             .h(px(32.0))
             .pl(px(pl_px))
             .pr(px(8.0))
-            .surface(8.0, palette.selected_border, palette.selected_surface)
+            .surface(8.0, theme.sidebar_selected_border, theme.sidebar_selected)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
                 this.cancel_rename(window, cx);
@@ -92,7 +95,6 @@ impl SidebarView {
         tabs: &[ResolvedTabSlot],
         collapsed: bool,
         current_ms: u64,
-        palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -113,13 +115,11 @@ impl SidebarView {
         let is_editing_ws = self
             .inline_rename
             .is_editing_target(&SidebarInlineEdit::Workspace(workspace.id.clone()));
-        let hover_surface = palette.hover_surface;
-        let action_hover_bg = palette.action_hover_bg;
+        let hover_surface = theme.sidebar_hover;
         let drop_bg = theme.accent_soft;
         let drop_border = theme.accent;
         let base_fg = theme.fg_muted;
         let hover_fg = theme.fg_secondary;
-        let primary_fg = theme.fg_primary;
 
         let is_temporary = workspace.temporary;
 
@@ -136,7 +136,6 @@ impl SidebarView {
                 format!("ws-header-edit:{}", workspace.id.as_str()),
                 7.0,
                 Some((folder_icon, hover_fg)),
-                palette,
                 cx,
             )
         } else {
@@ -151,15 +150,13 @@ impl SidebarView {
             let this_ws_more = cx.entity().clone();
             let this_ws_new_tab = cx.entity().clone();
 
-            let ws_more_btn = MenuTrigger::new(render_sidebar_action_icon_button(
+            let ws_more_btn = MenuTrigger::new(sidebar_action_icon_button(
                 SharedString::from(format!("ws-more-{}", workspace.id.as_str())),
                 format!("ws-more:{}", workspace.id.as_str()),
                 SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str())),
                 IconName::EllipsisVertical,
                 px(13.0),
-                action_hover_bg,
-                base_fg,
-                primary_fg,
+                theme,
             ))
             .open(is_ws_more_open)
             .on_open(move |bounds, _window, cx| {
@@ -181,15 +178,13 @@ impl SidebarView {
             });
 
             let ws_add_btn = MenuTrigger::new(
-                render_sidebar_action_icon_button(
+                sidebar_action_icon_button(
                     SharedString::from(format!("ws-add-chat-{}", workspace.id.as_str())),
                     format!("ws-add-chat:{}", workspace.id.as_str()),
                     SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str())),
                     IconName::Plus,
                     px(14.0),
-                    action_hover_bg,
-                    base_fg,
-                    primary_fg,
+                    theme,
                 )
                 .tooltip(tooltip_text(tr!(cx, "nav.new_chat"))),
             )
@@ -221,9 +216,6 @@ impl SidebarView {
             let ws_id_drag_over = workspace.id.clone();
             let ws_id_on_drop = workspace.id.clone();
 
-            let temp_badge_bg = theme.bg_control;
-            let temp_badge_border = theme.border_subtle;
-            let temp_badge_fg = theme.fg_muted;
             let temp_tooltip = tr!(cx, "workspace.temporary_tooltip");
 
             let mut ws_label_row = div()
@@ -293,16 +285,11 @@ impl SidebarView {
                             move || format!("ws-temp-badge:{}", ws_id.as_str())
                         })
                         .flex_shrink_0()
-                        .pad_xy(5.0, 1.0)
-                        .rounded_full()
-                        .bg(temp_badge_bg)
-                        .border_1()
-                        .border_color(temp_badge_border)
-                        .text_size(px(10.0))
-                        .line_height(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(temp_badge_fg)
-                        .child(tr!(cx, "workspace.temporary_badge")),
+                        .child(
+                            Badge::new(tr!(cx, "workspace.temporary_badge"))
+                                .tone(UiTone::Neutral)
+                                .compact(),
+                        ),
                 );
             }
 
@@ -401,7 +388,7 @@ impl SidebarView {
                 .child(
                     // Stop left mouse-down and click propagation on the hover action strip
                     // instead of occluding hitboxes so the parent row keeps `group_hover` active.
-                    render_hover_actions_strip(
+                    sidebar_hover_actions_strip(
                         format!("ws-actions:{}", workspace.id.as_str()),
                         hover_surface,
                         16.0,
@@ -463,15 +450,13 @@ impl SidebarView {
                 match tab {
                     ResolvedTabSlot::Chat(chat_idx) => {
                         if let Some(chat) = self.last_slice.chats.get(chat_idx) {
-                            body = body.child(
-                                self.render_chat_row(chat, tab_index, current_ms, palette, cx),
-                            );
+                            body =
+                                body.child(self.render_chat_row(chat, tab_index, current_ms, cx));
                         }
                     }
                     ResolvedTabSlot::Terminal(term_idx) => {
                         if let Some(term) = self.last_slice.terminals.get(term_idx) {
-                            body =
-                                body.child(self.render_terminal_row(term, tab_index, palette, cx));
+                            body = body.child(self.render_terminal_row(term, tab_index, cx));
                         }
                     }
                 }
@@ -523,7 +508,6 @@ impl SidebarView {
         on_left_down: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
         on_right_down: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
         on_action: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
-        palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> AnyElement {
         if is_editing {
@@ -532,21 +516,23 @@ impl SidebarView {
                 format!("{kind_prefix}-row-edit:{raw_id}"),
                 3.0,
                 None,
-                palette,
                 cx,
             );
         }
 
         let theme = cx.theme();
         let row_group = SharedString::from(format!("{kind_prefix}-row-{raw_id}"));
-        let hover_surface = palette.hover_surface;
-        let selected_surface = palette.selected_surface;
-        let action_hover_bg = palette.action_hover_bg;
+        let hover_surface = theme.sidebar_hover;
+        let selected_surface = theme.sidebar_selected;
         let drop_bg = theme.accent_soft;
         let drop_border = theme.accent;
 
         let (row_bg, row_border, action_surface) = if is_selected {
-            (selected_surface, palette.selected_border, selected_surface)
+            (
+                selected_surface,
+                theme.sidebar_selected_border,
+                selected_surface,
+            )
         } else if is_menu_open {
             (hover_surface, Hsla::transparent_black(), hover_surface)
         } else {
@@ -557,8 +543,6 @@ impl SidebarView {
             )
         };
 
-        let base_action_fg = theme.fg_muted;
-        let hover_action_fg = theme.fg_primary;
         let action_btn_group =
             SharedString::from(format!("{kind_prefix}-{action_slug}-btn-{raw_id}"));
         let ws_can_drop = workspace_id.clone();
@@ -665,17 +649,15 @@ impl SidebarView {
         }
 
         row.child(
-            render_hover_actions_strip(actions_dbg, action_surface, 18.0, 7.0, false, row_group)
+            sidebar_hover_actions_strip(actions_dbg, action_surface, 18.0, 7.0, false, row_group)
                 .child(
-                    render_sidebar_action_icon_button(
+                    sidebar_action_icon_button(
                         SharedString::from(format!("{kind_prefix}-row-{action_slug}-{raw_id}")),
                         action_btn_dbg,
                         action_btn_group,
                         action_icon,
                         px(13.0),
-                        action_hover_bg,
-                        base_action_fg,
-                        hover_action_fg,
+                        theme,
                     )
                     .tooltip(tooltip_text(action_tooltip))
                     .on_mouse_down(MouseButton::Left, cx.listener(on_action)),
@@ -689,7 +671,6 @@ impl SidebarView {
         chat: &ChatSummary,
         chat_index: usize,
         current_ms: u64,
-        palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -877,7 +858,6 @@ impl SidebarView {
                     );
                 }
             },
-            palette,
             cx,
         )
     }
@@ -886,7 +866,6 @@ impl SidebarView {
         &self,
         term: &TerminalSummary,
         tab_index: usize,
-        palette: &SidebarRowPalette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -1009,72 +988,9 @@ impl SidebarView {
                     cx,
                 );
             },
-            palette,
             cx,
         )
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_sidebar_action_icon_button(
-    id: SharedString,
-    dbg: String,
-    btn_group: SharedString,
-    icon: IconName,
-    icon_size: Pixels,
-    hover_bg: Hsla,
-    base_fg: Hsla,
-    hover_fg: Hsla,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || dbg.clone())
-        .group(btn_group.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg))
-        .child(
-            svg()
-                .path(icon.path())
-                .size(icon_size)
-                .flex_shrink_0()
-                .text_color(base_fg)
-                .group_hover(btn_group, move |style| style.text_color(hover_fg)),
-        )
-}
-
-fn render_hover_actions_strip(
-    dbg: String,
-    fade_surface: Hsla,
-    pl_px: f32,
-    rounded_r_px: f32,
-    always_visible: bool,
-    row_group: SharedString,
-) -> Div {
-    let actions_fade = linear_gradient(
-        90.0,
-        linear_color_stop(fade_surface.opacity(0.0), 0.0),
-        linear_color_stop(fade_surface, 0.34),
-    );
-
-    div()
-        .debug_selector(move || dbg.clone())
-        .absolute()
-        .right(px(4.0))
-        .top_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .pl(px(pl_px))
-        .rounded_r(px(rounded_r_px))
-        .bg(actions_fade)
-        .opacity(if always_visible { 1.0 } else { 0.0 })
-        .group_hover(row_group, |style| style.opacity(1.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 fn sidebar_tab_title_color(

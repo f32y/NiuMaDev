@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
-use crate::button::{Button, IconButton};
+use crate::button::{Button, ButtonVariant, IconButton};
 use crate::checkbox::Checkbox;
 use crate::icon::Icon;
 use crate::overlay_host::{
@@ -42,10 +42,12 @@ pub enum ConfirmTone {
     Danger,
 }
 
-/// Platform-ordered modal action footer pairing a secondary/cancel action with a primary action.
+/// Platform-ordered modal action footer pairing a secondary/cancel action, an optional
+/// middle action, and a primary action.
 #[derive(IntoElement)]
 pub struct ModalFooter {
     secondary: AnyElement,
+    extra: Option<AnyElement>,
     primary: AnyElement,
 }
 
@@ -53,6 +55,19 @@ impl ModalFooter {
     pub fn new(secondary: impl IntoElement, primary: impl IntoElement) -> Self {
         Self {
             secondary: secondary.into_any_element(),
+            extra: None,
+            primary: primary.into_any_element(),
+        }
+    }
+
+    pub fn with_extra(
+        secondary: impl IntoElement,
+        extra: impl IntoElement,
+        primary: impl IntoElement,
+    ) -> Self {
+        Self {
+            secondary: secondary.into_any_element(),
+            extra: Some(extra.into_any_element()),
             primary: primary.into_any_element(),
         }
     }
@@ -60,10 +75,24 @@ impl ModalFooter {
 
 impl RenderOnce for ModalFooter {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut row = h_stack(8.0);
+
         if cx.platform_info().os == OperatingSystem::Windows {
-            h_stack(8.0).child(self.primary).child(self.secondary)
+            row = row.child(self.primary);
+
+            if let Some(extra) = self.extra {
+                row = row.child(extra);
+            }
+
+            row.child(self.secondary)
         } else {
-            h_stack(8.0).child(self.secondary).child(self.primary)
+            row = row.child(self.secondary);
+
+            if let Some(extra) = self.extra {
+                row = row.child(extra);
+            }
+
+            row.child(self.primary)
         }
     }
 }
@@ -313,16 +342,26 @@ struct ConfirmCheckbox {
     on_toggle: CheckboxHandler,
 }
 
-/// Opinionated confirmation modal with semantic tones, optional checkbox, platform-native
-/// action button ordering, and safe keyboard defaults.
+struct ConfirmExtraAction {
+    label: SharedString,
+    variant: ButtonVariant,
+    debug_selector: Option<SharedString>,
+    on_click: OverlayAction,
+}
+
+/// Opinionated confirmation modal with semantic tones, optional checkbox, custom body content,
+/// optional third action, platform-native button ordering, and safe keyboard defaults.
 #[derive(IntoElement)]
 pub struct ConfirmDialog {
     id: SharedString,
     title: SharedString,
     message: SharedString,
     detail: Option<SharedString>,
+    custom_body: Option<AnyElement>,
     confirm_label: SharedString,
     cancel_label: SharedString,
+    extra_action: Option<ConfirmExtraAction>,
+    width: Pixels,
     tone: ConfirmTone,
     icon: Option<IconName>,
     checkbox: Option<ConfirmCheckbox>,
@@ -348,8 +387,11 @@ impl ConfirmDialog {
             title,
             message,
             detail: None,
+            custom_body: None,
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
+            extra_action: None,
+            width: px(440.0),
             tone: ConfirmTone::Neutral,
             icon: None,
             checkbox: None,
@@ -370,9 +412,47 @@ impl ConfirmDialog {
         on_cancel(impl Fn(&mut Window, &mut App) + 'static => Rc::new) -> on_cancel_rc(OverlayAction) |this, v| this.on_cancel = Some(v);
     );
 
-    define_setters!(@val tone(ConfirmTone) => tone; open(bool) => open;);
+    define_setters!(@val width(Pixels) => width; tone(ConfirmTone) => tone; open(bool) => open;);
 
     define_setters!(@opt icon(IconName) => icon; focus_handle(FocusHandle) => focus_handle;);
+
+    pub fn custom_body(self, body: impl IntoElement) -> Self {
+        self.custom_body_inner(body.into_any_element())
+    }
+
+    #[inline(never)]
+    fn custom_body_inner(mut self, body: AnyElement) -> Self {
+        self.custom_body = Some(body);
+        self
+    }
+
+    pub fn extra_action(
+        self,
+        label: impl Into<SharedString>,
+        variant: ButtonVariant,
+        debug_selector: Option<SharedString>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.extra_action_inner(label.into(), variant, debug_selector, Rc::new(on_click))
+    }
+
+    #[inline(never)]
+    fn extra_action_inner(
+        mut self,
+        label: SharedString,
+        variant: ButtonVariant,
+        debug_selector: Option<SharedString>,
+        on_click: OverlayAction,
+    ) -> Self {
+        self.extra_action = Some(ConfirmExtraAction {
+            label,
+            variant,
+            debug_selector,
+            on_click,
+        });
+
+        self
+    }
 
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.tone = if destructive {
@@ -506,6 +586,10 @@ impl RenderOnce for ConfirmDialog {
             );
         }
 
+        if let Some(custom_body) = self.custom_body {
+            body = body.child(custom_body);
+        }
+
         if let Some(cb) = self.checkbox {
             let on_toggle = cb.on_toggle;
 
@@ -521,13 +605,29 @@ impl RenderOnce for ConfirmDialog {
             );
         }
 
+        let footer = if let Some(extra) = self.extra_action {
+            let on_extra = extra.on_click;
+
+            let mut extra_btn = Button::new((self.id.clone(), 13usize), extra.label)
+                .variant(extra.variant)
+                .on_click(move |_, window, cx| on_extra(window, cx));
+
+            if let Some(sel) = extra.debug_selector {
+                extra_btn = extra_btn.debug_selector(move || sel.to_string());
+            }
+
+            ModalFooter::with_extra(cancel_slot, extra_btn, confirm_slot)
+        } else {
+            ModalFooter::new(cancel_slot, confirm_slot)
+        };
+
         let mut modal = ModalDialog::new(self.id)
-            .width(px(440.0))
+            .width(self.width)
             .open(self.open)
             .priority(OVERLAY_PRIORITY_CONFIRM)
             .title(self.title)
             .body(body)
-            .footer(ModalFooter::new(cancel_slot, confirm_slot));
+            .footer(footer);
 
         if let Some((icon_name, bg, fg)) = header_badge {
             modal = modal.header_icon(

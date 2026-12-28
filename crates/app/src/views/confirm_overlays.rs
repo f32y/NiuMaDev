@@ -2,17 +2,16 @@
 //! execution to `AppActions`.
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    OperatingSystem, ParentElement, SharedString, Styled, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, px,
 };
 use nmd_app_core::{ConfirmKind, LifecycleEffect};
 use nmd_base::id::WorkspaceId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::RewindScope;
 use nmd_ui::{
-    ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    ModalFooter, OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, center_box, h_stack, text_el,
-    v_stack,
+    ActiveTheme, ButtonVariant, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, Selectable,
+    text_el, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -330,144 +329,67 @@ fn render_delete_workspace_modal(
     overlays: Entity<ShellOverlayState>,
     workspace_view: Entity<WorkspaceView>,
     cx: &App,
-) -> ModalDialog {
-    let theme = cx.theme();
-    let is_windows = cx.platform_info().os == OperatingSystem::Windows;
-
+) -> ConfirmDialog {
     let store_with_data = store.clone();
     let overlays_with_data = overlays.clone();
     let workspace_with_data = workspace_view.clone();
     let ws_with_data = workspace_id.clone();
 
-    let delete_with_data_slot = div()
-        .debug_selector(|| "confirm-ok:confirm-delete-workspace".to_string())
-        .child(
-            Button::new(
-                ("confirm-delete-workspace", 11usize),
-                tr!(cx, "confirm.delete_workspace_with_data"),
-            )
-            .danger()
-            .on_click(move |_event, _window, cx| {
-                overlays_with_data.update(cx, |o, cx| o.dismiss_confirm(cx));
+    let overlays_keep_data = overlays.clone();
+    let overlays_cancel = overlays;
 
-                AppActions::with_workspace(
-                    &store_with_data,
-                    &overlays_with_data,
-                    &workspace_with_data,
-                )
+    let mut confirm = ConfirmDialog::new(
+        "confirm-delete-workspace",
+        tr!(cx, "confirm.delete_workspace_title", name = name),
+        tr!(cx, "confirm.delete_workspace_message"),
+    )
+    .width(px(620.0))
+    .tone(ConfirmTone::Danger)
+    .open(is_open)
+    .cancel_label(tr!(cx, "common.cancel"))
+    .confirm_label(tr!(cx, "confirm.delete_workspace_with_data"))
+    .extra_action(
+        tr!(cx, "confirm.delete_workspace_only"),
+        ButtonVariant::Warning,
+        Some(SharedString::new_static(
+            "confirm-keep-data:confirm-delete-workspace",
+        )),
+        move |_window, cx| {
+            overlays_keep_data.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+            AppActions::with_workspace(&store, &overlays_keep_data, &workspace_view)
                 .execute_lifecycle(
                     LifecycleEffect::DeleteWorkspace {
-                        workspace_id: ws_with_data.clone(),
-                        delete_data: true,
+                        workspace_id: workspace_id.clone(),
+                        delete_data: false,
                     },
                     None,
                     cx,
                 );
-            }),
-        );
-
-    let overlays_keep_data = overlays.clone();
-
-    let delete_only_slot = div()
-        .debug_selector(|| "confirm-keep-data:confirm-delete-workspace".to_string())
-        .child(
-            Button::new(
-                ("confirm-delete-workspace", 12usize),
-                tr!(cx, "confirm.delete_workspace_only"),
-            )
-            .warning()
-            .on_click(move |_event, _window, cx| {
-                overlays_keep_data.update(cx, |o, cx| o.dismiss_confirm(cx));
-
-                AppActions::with_workspace(&store, &overlays_keep_data, &workspace_view)
-                    .execute_lifecycle(
-                        LifecycleEffect::DeleteWorkspace {
-                            workspace_id: workspace_id.clone(),
-                            delete_data: false,
-                        },
-                        None,
-                        cx,
-                    );
-            }),
-        );
-
-    let overlays_cancel = overlays.clone();
-
-    let cancel_slot = div()
-        .debug_selector(|| "confirm-cancel:confirm-delete-workspace".to_string())
-        .rounded_full()
-        .p(px(1.5))
-        .border_1()
-        .border_color(theme.accent_border)
-        .child(
-            Button::new(
-                ("confirm-delete-workspace", 10usize),
-                tr!(cx, "common.cancel"),
-            )
-            .secondary()
-            .on_click(move |_event, _window, cx| {
-                overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
-            }),
-        );
-
-    let footer = if is_windows {
-        h_stack(8.0)
-            .child(delete_with_data_slot)
-            .child(delete_only_slot)
-            .child(cancel_slot)
-    } else {
-        h_stack(8.0)
-            .child(cancel_slot)
-            .child(delete_only_slot)
-            .child(delete_with_data_slot)
-    };
-
-    let body = text_el(
-        13.0,
-        theme.fg_secondary,
-        tr!(cx, "confirm.delete_workspace_message"),
+        },
     )
-    .line_height(px(19.0));
+    .on_confirm(move |_window, cx| {
+        overlays_with_data.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-    let overlays_close = overlays.clone();
-    let overlays_enter = overlays;
-
-    let mut modal = ModalDialog::new("confirm-delete-workspace")
-        .width(px(620.0))
-        .open(is_open)
-        .priority(OVERLAY_PRIORITY_CONFIRM)
-        .title(tr!(cx, "confirm.delete_workspace_title", name = name))
-        .header_icon(
-            div()
-                .debug_selector(|| "confirm-tone-icon:confirm-delete-workspace".to_string())
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .size(px(32.0))
-                .rounded(px(9.0))
-                .bg(theme.danger_soft)
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(16.0))
-                        .color(theme.danger),
-                ),
-        )
-        .body(body)
-        .footer(footer)
-        .on_close(move |_window, cx| {
-            overlays_close.update(cx, |o, cx| o.dismiss_confirm(cx));
-        })
-        // Destructive dialogs default Enter to Cancel so pressing Enter cannot delete data by mistake.
-        .on_enter(move |_window, cx| {
-            overlays_enter.update(cx, |o, cx| o.dismiss_confirm(cx));
-        });
+        AppActions::with_workspace(&store_with_data, &overlays_with_data, &workspace_with_data)
+            .execute_lifecycle(
+                LifecycleEffect::DeleteWorkspace {
+                    workspace_id: ws_with_data.clone(),
+                    delete_data: true,
+                },
+                None,
+                cx,
+            );
+    })
+    .on_cancel(move |_window, cx| {
+        overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));
+    });
 
     if let Some(handle) = focus_handle {
-        modal = modal.focus_handle(handle);
+        confirm = confirm.focus_handle(handle);
     }
 
-    modal
+    confirm
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -481,32 +403,8 @@ fn render_rewind_scope_modal(
     overlays_cancel: Entity<ShellOverlayState>,
     focus_handle: Option<FocusHandle>,
     cx: &App,
-) -> ModalDialog {
+) -> ConfirmDialog {
     let theme = cx.theme();
-    let overlays_close = overlays_cancel.clone();
-    let overlays_enter = overlays_cancel.clone();
-
-    let mut body = v_stack(10.0).child(
-        text_el(
-            13.0,
-            theme.fg_secondary,
-            tr!(cx, "confirm.rewind_turn_choose_scope_message", turn = turn),
-        )
-        .line_height(px(19.0)),
-    );
-
-    if let Some(snippet) = preview {
-        body = body.child(
-            div()
-                .w_full()
-                .pad_xy(10.0, 8.0)
-                .surface(8.0, theme.border_subtle, theme.bg_control)
-                .text_size(px(12.0))
-                .line_height(px(17.0))
-                .text_color(theme.fg_primary)
-                .child(snippet),
-        );
-    }
 
     let options = [
         (
@@ -550,10 +448,10 @@ fn render_rewind_scope_modal(
         );
     }
 
-    body = body.child(scope_list);
+    let mut custom_body = v_stack(10.0).child(scope_list);
 
     if selected_scope.includes_files() {
-        body = body.child(
+        custom_body = custom_body.child(
             div()
                 .flex()
                 .items_start()
@@ -578,66 +476,33 @@ fn render_rewind_scope_modal(
         );
     }
 
-    let cancel_slot = div()
-        .debug_selector(|| "confirm-cancel:confirm-rewind-turn".to_string())
-        .rounded_full()
-        .p(px(1.5))
-        .border_1()
-        .border_color(theme.accent_border)
-        .child(
-            Button::new(("confirm-rewind-turn", 10usize), tr!(cx, "common.cancel"))
-                .secondary()
-                .on_click(move |_event, _window, cx| {
-                    overlays_cancel.update(cx, |overlays, cx| {
-                        overlays.dismiss_confirm(cx);
-                    });
-                }),
-        );
-
-    let confirm_btn = Button::new(
-        ("confirm-rewind-turn", 11usize),
-        tr!(cx, "confirm.rewind_confirm"),
+    let mut confirm = ConfirmDialog::new(
+        "confirm-rewind-turn",
+        tr!(cx, "confirm.rewind_turn_title", turn = turn),
+        tr!(cx, "confirm.rewind_turn_choose_scope_message", turn = turn),
     )
-    .debug_selector(|| "confirm-ok:confirm-rewind-turn".to_string())
-    .danger()
-    .on_click(move |_event, window, cx| {
+    .width(px(460.0))
+    .tone(ConfirmTone::Danger)
+    .open(is_open)
+    .cancel_label(tr!(cx, "common.cancel"))
+    .confirm_label(tr!(cx, "confirm.rewind_confirm"))
+    .custom_body(custom_body)
+    .on_confirm(move |window, cx| {
         run_rewind(selected_scope, window, cx);
+    })
+    .on_cancel(move |_window, cx| {
+        overlays_cancel.update(cx, |overlays, cx| {
+            overlays.dismiss_confirm(cx);
+        });
     });
 
-    let mut modal = ModalDialog::new("confirm-rewind-turn")
-        .width(px(460.0))
-        .open(is_open)
-        .priority(OVERLAY_PRIORITY_CONFIRM)
-        .title(tr!(cx, "confirm.rewind_turn_title", turn = turn))
-        .header_icon(
-            center_box()
-                .debug_selector(|| "confirm-tone-icon:confirm-rewind-turn".to_string())
-                .flex_shrink_0()
-                .size(px(32.0))
-                .rounded(px(9.0))
-                .bg(theme.danger_soft)
-                .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(16.0))
-                        .color(theme.danger),
-                ),
-        )
-        .body(body)
-        .footer(ModalFooter::new(cancel_slot, confirm_btn))
-        .on_close(move |_window, cx| {
-            overlays_close.update(cx, |overlays, cx| {
-                overlays.dismiss_confirm(cx);
-            });
-        })
-        .on_enter(move |_window, cx| {
-            overlays_enter.update(cx, |overlays, cx| {
-                overlays.dismiss_confirm(cx);
-            });
-        });
-
-    if let Some(handle) = focus_handle {
-        modal = modal.focus_handle(handle);
+    if let Some(snippet) = preview {
+        confirm = confirm.detail(snippet);
     }
 
-    modal
+    if let Some(handle) = focus_handle {
+        confirm = confirm.focus_handle(handle);
+    }
+
+    confirm
 }

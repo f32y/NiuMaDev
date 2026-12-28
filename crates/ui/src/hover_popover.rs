@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, point, px,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point,
+    px,
 };
 
 use crate::assets::IconName;
@@ -20,7 +21,7 @@ use crate::overlay_host::{
 };
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
 use crate::styled_ext::{StyledExt, h_between, h_between_gap, h_flex, h_stack, text_el, v_stack};
-use crate::theme::Theme;
+use crate::theme::{ActiveTheme, Theme};
 
 /// Copyable mount snapshot produced by `HoverPopoverController::mount_state`.
 #[derive(Clone, Copy, Debug)]
@@ -349,12 +350,13 @@ pub fn wrap_hover_popover(trigger: impl IntoElement, popover: Option<AnyElement>
 
 type PopoverClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+type PopoverHoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
 /// Optional clickable footer link `(id, label, on_click)` rendered at the bottom of a hover popover.
 pub type PopoverFooterLink = (&'static str, SharedString, PopoverClickHandler);
 
-/// Renders a standard bordered hover popover frame with header, scrollable body, and optional footer link.
 #[allow(clippy::too_many_arguments)]
-pub fn hover_popover_frame(
+fn hover_popover_frame(
     id: &'static str,
     width: Pixels,
     header_left: impl IntoElement,
@@ -405,6 +407,154 @@ pub fn hover_popover_frame(
             )
         })
         .into_any_element()
+}
+
+/// Declarative hover popover frame providing standard width, scrollable body, header, and footer.
+#[derive(IntoElement)]
+pub struct HoverPopoverFrame {
+    id: &'static str,
+    body_id: ElementId,
+    width: Pixels,
+    max_body_height: Pixels,
+    body_gap: f32,
+    header_left: Option<AnyElement>,
+    header_right: Option<AnyElement>,
+    children: Vec<AnyElement>,
+    footer: Option<PopoverFooterLink>,
+    on_hover: Option<PopoverHoverHandler>,
+}
+
+impl HoverPopoverFrame {
+    pub const DEFAULT_WIDTH_PX: f32 = 296.0;
+
+    pub const DEFAULT_MAX_BODY_HEIGHT_PX: f32 = 384.0;
+
+    pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(120);
+
+    pub fn new(id: &'static str, body_id: impl Into<ElementId>) -> Self {
+        Self {
+            id,
+            body_id: body_id.into(),
+            width: px(Self::DEFAULT_WIDTH_PX),
+            max_body_height: px(Self::DEFAULT_MAX_BODY_HEIGHT_PX),
+            body_gap: 10.0,
+            header_left: None,
+            header_right: None,
+            children: Vec::new(),
+            footer: None,
+            on_hover: None,
+        }
+    }
+
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn max_body_height(mut self, height: Pixels) -> Self {
+        self.max_body_height = height;
+        self
+    }
+
+    pub fn body_gap(mut self, gap_px: f32) -> Self {
+        self.body_gap = gap_px;
+        self
+    }
+
+    pub fn header_left(mut self, left: impl IntoElement) -> Self {
+        self.header_left = Some(left.into_any_element());
+        self
+    }
+
+    pub fn header_right(mut self, right: impl IntoElement) -> Self {
+        self.header_right = Some(right.into_any_element());
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    pub fn footer(
+        mut self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.footer = Some((id, label.into(), Box::new(on_click)));
+        self
+    }
+
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for HoverPopoverFrame {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+
+        let mut body = v_stack(self.body_gap)
+            .id(self.body_id)
+            .max_h(self.max_body_height)
+            .overflow_y_scroll()
+            .pad_xy(12.0, 10.0);
+
+        for child in self.children {
+            body = body.child(child);
+        }
+
+        let header_left = self.header_left.unwrap_or_else(|| div().into_any_element());
+        let on_hover = self.on_hover;
+
+        hover_popover_frame(
+            self.id,
+            self.width,
+            header_left,
+            self.header_right,
+            body.into_any_element(),
+            self.footer,
+            move |hovered, window, cx| {
+                if let Some(handler) = &on_hover {
+                    handler(hovered, window, cx);
+                }
+            },
+            theme,
+        )
+    }
+}
+
+/// Top-bordered labeled section container shared by breakdown hover popovers.
+pub fn popover_kv_section(title: impl Into<SharedString>, theme: &Theme) -> Div {
+    v_stack(5.0)
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .child(text_el(10.0, theme.fg_muted, title.into()).font_weight(FontWeight::MEDIUM))
+}
+
+/// Horizontal key-value row with a truncating left slot and a monospace right-aligned value.
+pub fn popover_kv_row(
+    left: impl IntoElement,
+    value: impl Into<SharedString>,
+    primary_value: bool,
+    theme: &Theme,
+) -> Div {
+    let value_color = if primary_value {
+        theme.fg_primary
+    } else {
+        theme.fg_muted
+    };
+
+    h_between_gap(8.0).text_size(px(11.0)).child(left).child(
+        div()
+            .flex_shrink_0()
+            .font_family(theme.mono_font_family.clone())
+            .text_color(value_color)
+            .child(value.into()),
+    )
 }
 
 pub fn popover_loading_row(label: impl Into<SharedString>, theme: &Theme) -> Div {

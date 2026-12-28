@@ -3,12 +3,12 @@
 
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Styled, deferred, div, px,
+    ParentElement, SharedString, Styled, deferred, div, point, px,
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_FLOATING_BANNER, Spinner, StyledExt,
-    UiSize, h_stack, text_el,
+    ActiveTheme, Icon, IconButton, IconName, OVERLAY_PRIORITY_FLOATING_BANNER, OverlayMotion,
+    Spinner, StyledExt, SurfaceRim, UiSize, h_stack, overlay_surface_transition, text_el,
 };
 
 use crate::app_state::AppState;
@@ -17,16 +17,14 @@ use crate::views::update_presenter::{
     UpdateSnapshotView, UpdateSurface, render_download_progress, render_update_button,
 };
 
-/// Renders the floating update card when `updater.should_show_floating_card()` is true.
+/// Renders the floating update card with enter/exit transitions driven by `is_open`.
 pub(crate) fn render_update_notification_card(
     updater: Entity<UpdaterController>,
     store: Entity<AppState>,
+    is_open: bool,
+    open_epoch: u64,
     cx: &App,
 ) -> Option<AnyElement> {
-    if !updater.read(cx).should_show_floating_card() {
-        return None;
-    }
-
     let snapshot = UpdateSnapshotView::read(&updater, &store, cx);
     let theme = cx.theme();
     let version = snapshot.version();
@@ -117,7 +115,7 @@ pub(crate) fn render_update_notification_card(
     let mut card = div()
         .id("update-notification-card")
         .debug_selector(|| "update-notification-card".to_string())
-        .occlude()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -126,10 +124,16 @@ pub(crate) fn render_update_notification_card(
         .p(px(14.0))
         .surface(12.0, theme.border_strong, theme.bg_popover)
         .shadow(theme.shadow_popover.clone())
-        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-            cx.stop_propagation();
-        })
+        .child(SurfaceRim::inset_hairline(px(12.0), theme.surface_hairline))
         .child(header);
+
+    if is_open {
+        card = card
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            });
+    }
 
     if let Some(desc) = body_text {
         card = card.child(text_el(12.0, theme.fg_secondary, desc).line_height(px(17.0)));
@@ -145,11 +149,18 @@ pub(crate) fn render_update_notification_card(
         card = card.child(actions);
     }
 
+    let animated_card = overlay_surface_transition(
+        ("update-notification-card-anim", open_epoch as usize),
+        is_open,
+        OverlayMotion::popover(point(1.0, 1.0), px(10.0)),
+        card,
+    );
+
     let positioned = div()
         .absolute()
         .right(px(20.0))
         .bottom(px(20.0))
-        .child(card);
+        .child(animated_card);
 
     Some(
         deferred(positioned)

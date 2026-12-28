@@ -7,19 +7,20 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, div,
-    point, px,
+    Anchor, AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
+use crate::checkbox::Checkbox;
 use crate::context_menu::{ContextMenu, ContextMenuItem};
 use crate::overlay_host::{
     OVERLAY_PRIORITY_CONTEXT_MENU, OverlayPlacement, TransientOverlayKind, anchored_overlay,
     close_presence_overlay, open_presence_overlay, transient_popover_surface,
 };
 use crate::overlay_transition::AnimatedPresence;
-use crate::styled_ext::h_flex;
+use crate::styled_ext::{StyledExt, h_flex, h_stack, text_el};
 use crate::theme::ActiveTheme;
 
 type TriggerOpenHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -326,5 +327,76 @@ impl RenderOnce for PopoverMenu {
         };
 
         container.child(overlay)
+    }
+}
+
+type ChecklistToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
+/// Hover-highlighted checklist row for configuration and filter popovers.
+#[derive(IntoElement)]
+pub struct PopoverChecklistRow {
+    id: ElementId,
+    toggle_id: ElementId,
+    label: SharedString,
+    checked: bool,
+    debug_selector: Option<SharedString>,
+    on_toggle: Option<ChecklistToggleHandler>,
+}
+
+impl PopoverChecklistRow {
+    pub fn new(
+        id: impl Into<ElementId>,
+        toggle_id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        checked: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            toggle_id: toggle_id.into(),
+            label: label.into(),
+            checked,
+            debug_selector: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
+        self
+    }
+
+    pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for PopoverChecklistRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let row_hover = theme.bg_control;
+        let next_checked = !self.checked;
+
+        let mut row = h_stack(8.0)
+            .id(self.id)
+            .w_full()
+            .pad_xy(8.0, 6.0)
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(row_hover))
+            .child(Checkbox::new(self.toggle_id, self.checked))
+            .child(text_el(12.5, theme.fg_primary, self.label));
+
+        if let Some(selector) = self.debug_selector {
+            row = row.debug_selector(move || selector.to_string());
+        }
+
+        if let Some(handler) = self.on_toggle {
+            row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                handler(&next_checked, window, cx);
+            });
+        }
+
+        row
     }
 }

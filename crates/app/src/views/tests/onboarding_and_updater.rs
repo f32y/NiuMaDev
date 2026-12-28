@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::TestAppContext;
 use nmd_base::id::ProviderId;
@@ -9,7 +10,7 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
 use nmd_protocol::state::UpdateChannel;
 use nmd_storage::preferences::AppPreferencesPatch;
-use nmd_ui::ToastTone;
+use nmd_ui::{OverlayMotion, ToastTone};
 #[cfg(not(windows))]
 use nmd_updater::InstallError;
 #[cfg(windows)]
@@ -254,8 +255,13 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
         "floating card should present manual download button when install dir is not writable"
     );
 
-    // Dismissing the floating card hides the overlay while About still displays the manual-update banner.
+    // Dismissing the floating card plays its exit transition and then unmounts while About keeps
+    // the manual-update banner.
     h.click("update-card-dismiss");
+    h.visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::TOAST_EXIT_DURATION + Duration::from_millis(20));
+    h.park();
     assert!(h.bounds("update-notification-card").is_none());
     overlays.update(h.visual_cx, |overlays, cx| {
         overlays.open_settings(cx);

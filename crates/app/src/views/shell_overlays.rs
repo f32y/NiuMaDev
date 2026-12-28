@@ -126,6 +126,11 @@ impl ShellOverlayState {
         self.is_dialog_open(ActiveDialogType::AddWorkspace)
     }
 
+    #[cfg(test)]
+    pub fn is_bot_form_open(&self) -> bool {
+        self.is_dialog_open(ActiveDialogType::BotForm)
+    }
+
     pub fn is_quick_search_open(&self) -> bool {
         self.is_dialog_open(ActiveDialogType::QuickSearch)
     }

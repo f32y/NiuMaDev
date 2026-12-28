@@ -8,9 +8,9 @@ mod actions;
 mod bots_section;
 mod context_menus;
 mod quota_button;
+mod row_chrome;
 mod rows;
 mod scrollbar;
-mod section_header;
 mod token_usage_button;
 
 use std::cell::Cell;
@@ -22,22 +22,22 @@ use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowControlArea,
-    canvas, div, hsla, px, svg,
+    canvas, div, px,
 };
 use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
-use nmd_i18n::tr;
+use nmd_i18n::{UiLocale, tr};
 #[cfg(test)]
 use nmd_ui::TextInputView;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, Divider,
-    DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt, Theme,
-    UiTone, blend_hsla, h_between, h_stack, hex_hsla, tooltip_text, v_flex, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, Divider, DragPreviewPill, Icon,
+    IconButton, IconName, ProviderIcon, ProviderLogo, RenderCounter, SectionHeaderEvent, StyledExt,
+    Theme, UiSize, UiTone, h_between, h_stack, v_flex, v_stack,
 };
 
 use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
-use self::section_header::{WorkspacesHeaderEvent, WorkspacesSectionHeader};
 use self::token_usage_button::SidebarTokenUsageButton;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
@@ -47,7 +47,6 @@ use crate::app_state::{
 };
 use crate::utils::schedule_relative_time_refresh;
 use crate::views::app_actions::InlineRenameController;
-use crate::views::settings_helpers::observe_theme_locale;
 use crate::views::{ShellOverlayState, WorkspaceView};
 use crate::window::TITLEBAR_HEIGHT;
 
@@ -160,31 +159,6 @@ pub(super) enum SidebarContextMenu {
     },
 }
 
-pub(super) struct SidebarRowPalette {
-    pub(super) hover_surface: Hsla,
-    pub(super) selected_surface: Hsla,
-    pub(super) selected_border: Hsla,
-    pub(super) action_hover_bg: Hsla,
-}
-
-fn sidebar_row_palette(theme: &Theme) -> SidebarRowPalette {
-    if theme.is_dark() {
-        SidebarRowPalette {
-            hover_surface: blend_hsla(theme.bg_frame, hex_hsla(0xffffff), 0.048),
-            selected_surface: blend_hsla(theme.bg_frame, hex_hsla(0xffffff), 0.085),
-            selected_border: hsla(0.0, 0.0, 1.0, 0.065),
-            action_hover_bg: hsla(0.0, 0.0, 1.0, 0.10),
-        }
-    } else {
-        SidebarRowPalette {
-            hover_surface: blend_hsla(theme.bg_frame, theme.fg_primary, 0.042),
-            selected_surface: blend_hsla(theme.bg_frame, theme.fg_primary, 0.065),
-            selected_border: theme.fg_primary.opacity(0.055),
-            action_hover_bg: theme.fg_primary.opacity(0.08),
-        }
-    }
-}
-
 const WORKSPACES_SECTION_KEY: SharedString = SharedString::new_static("workspaces-section");
 
 /// Left inset applied to workspace tab rows so the row background pill starts just
@@ -217,7 +191,7 @@ pub(crate) struct SidebarView {
     inline_rename: InlineRenameController<SidebarInlineEdit>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
     bots_section: Entity<SidebarBotsSection>,
-    workspaces_header: Entity<WorkspacesSectionHeader>,
+    workspaces_header: Entity<CollapsibleSectionHeader>,
     quota_button: Entity<SidebarQuotaButton>,
     token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
@@ -285,7 +259,19 @@ impl SidebarView {
             }
         });
 
-        let [theme_sub, locale_sub] = observe_theme_locale(cx);
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            let title = tr!(cx, "workspace.heading");
+            let add_tip = tr!(cx, "workspace.add");
+
+            this.workspaces_header.update(cx, |hdr, cx| {
+                hdr.set_title(title, cx);
+                hdr.set_action_tooltip(Some(add_tip), cx);
+            });
+
+            cx.notify();
+        });
 
         let window_visible = store.read(cx).is_window_visible();
         let mut disclosures = AnimatedDisclosureSet::default_open();
@@ -296,8 +282,16 @@ impl SidebarView {
 
         let bots_section =
             cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx));
+
+        let workspaces_header_config =
+            CollapsibleSectionHeaderConfig::new("sidebar-workspaces", tr!(cx, "workspace.heading"))
+                .action(IconName::Plus, tr!(cx, "workspace.add"))
+                .header_selector("sidebar-workspaces-header")
+                .toggle_selector("sidebar-workspaces-toggle")
+                .action_selector("sidebar-add-workspace");
+
         let workspaces_header =
-            cx.new(|cx| WorkspacesSectionHeader::new(overlays.clone(), true, cx));
+            cx.new(|cx| CollapsibleSectionHeader::new(workspaces_header_config, true, cx));
         let quota_button =
             cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
         let token_usage_button =
@@ -307,7 +301,7 @@ impl SidebarView {
             &workspaces_header,
             window,
             |this, _hdr, event, window, cx| match event {
-                WorkspacesHeaderEvent::ToggleSection => {
+                SectionHeaderEvent::Toggle => {
                     let now_open = this.disclosures.toggle(
                         WORKSPACES_SECTION_KEY,
                         |this| &mut this.disclosures,
@@ -316,7 +310,7 @@ impl SidebarView {
                     );
 
                     this.workspaces_header.update(cx, |hdr, cx| {
-                        hdr.set_section_open(now_open, cx);
+                        hdr.set_open(now_open, cx);
                     });
 
                     if !now_open && this.inline_rename.is_editing() {
@@ -325,6 +319,11 @@ impl SidebarView {
 
                     this.sync_relative_time_timer(cx);
                     cx.notify();
+                }
+                SectionHeaderEvent::ActionClicked => {
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.open_add_workspace(cx);
+                    });
                 }
             },
         );
@@ -467,6 +466,21 @@ impl SidebarView {
         self.workspaces_header.read(cx).is_hovered()
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_bots_header_hovered(&self, cx: &App) -> bool {
+        self.bots_section.read(cx).is_header_hovered(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_bots_section_collapsed(&self, cx: &App) -> bool {
+        self.bots_section.read(cx).is_section_collapsed()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_bot_context_menu_open(&self, cx: &App) -> bool {
+        self.bots_section.read(cx).is_context_menu_open()
+    }
+
     /// Schedules a single wakeup at the earliest relative-time bucket rollover across visible
     /// sidebar rows so timestamps (`now -> 1m -> ... -> 1h`) stay current without polling.
     fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {
@@ -566,8 +580,7 @@ impl Render for SidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.record();
         let theme = cx.theme();
-        let palette = sidebar_row_palette(theme);
-        let hover_surface = palette.hover_surface;
+        let hover_surface = theme.sidebar_hover;
         let current_ms = now_ms();
         let overlays_settings = self.overlays.clone();
 
@@ -580,14 +593,20 @@ impl Render for SidebarView {
         let new_chat_hover_bg = if theme.is_dark() {
             theme.bg_control_hover
         } else {
-            palette.hover_surface
+            theme.sidebar_hover
         };
 
         let section_key = WORKSPACES_SECTION_KEY;
         let section_open = self.disclosures.is_open(&section_key);
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);
-        let mut list_content = v_flex().w_full().px(px(8.0));
+
+        let mut list_content = v_flex()
+            .w_full()
+            .px(px(8.0))
+            .child(self.bots_section.clone())
+            .child(div().mx(px(2.0)).my(px(4.0)).child(Divider::horizontal()))
+            .child(self.workspaces_header.clone());
 
         if section_mounted {
             let mut section_body = v_stack(6.0).relative().pb(px(12.0)).w_full();
@@ -615,7 +634,7 @@ impl Render for SidebarView {
                         .unwrap_or(&[]);
 
                     section_body = section_body.child(self.render_workspace_group(
-                        workspace, ws_index, ws_tabs, collapsed, current_ms, &palette, cx,
+                        workspace, ws_index, ws_tabs, collapsed, current_ms, cx,
                     ));
                 }
             }
@@ -656,7 +675,7 @@ impl Render for SidebarView {
             .px(px(10.0))
             .rounded(px(8.0))
             .bg(if feed_selected {
-                palette.selected_surface
+                theme.sidebar_selected
             } else {
                 Hsla::transparent_black()
             })
@@ -798,14 +817,6 @@ impl Render for SidebarView {
                     .child(feed_row),
             )
             .child(div().mx(px(10.0)).child(Divider::horizontal()))
-            .child(self.bots_section.clone())
-            .child(div().mx(px(10.0)).child(Divider::horizontal()))
-            .child(
-                div()
-                    .w_full()
-                    .px(px(8.0))
-                    .child(self.workspaces_header.clone()),
-            )
             .child(
                 div()
                     .relative()
@@ -824,50 +835,29 @@ impl Render for SidebarView {
                     .child(scrollbar_viewport_probe),
             )
             .child(div().mx(px(10.0)).child(Divider::horizontal()))
-            .child({
-                let settings_group = SharedString::new_static("nav-settings-btn");
-                let fg_muted = theme.fg_muted;
-                let fg_primary = theme.fg_primary;
-
+            .child(
                 h_between()
                     .px(px(8.0))
                     .pt(px(6.0))
                     .child(
-                        div()
-                            .id("nav-settings")
+                        IconButton::new("nav-settings", IconName::Settings)
                             .debug_selector(|| "nav-settings".to_string())
-                            .group(settings_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(32.0))
-                            .rounded(px(8.0))
-                            .bg(Hsla::transparent_black())
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover_surface))
-                            .tooltip(tooltip_text(tr!(cx, "nav.settings")))
+                            .size(UiSize::Md)
+                            .ghost()
+                            .hover_bg(hover_surface)
+                            .tooltip_text(tr!(cx, "nav.settings"))
                             .on_click(move |_event, _window, cx| {
                                 overlays_settings.update(cx, |overlays, cx| {
                                     overlays.open_settings(cx);
                                 });
-                            })
-                            .child(
-                                svg()
-                                    .path(IconName::Settings.path())
-                                    .size(px(15.0))
-                                    .flex_shrink_0()
-                                    .text_color(fg_muted)
-                                    .group_hover(settings_group, move |style| {
-                                        style.text_color(fg_primary)
-                                    }),
-                            ),
+                            }),
                     )
                     .child(
                         h_stack(4.0)
                             .child(self.token_usage_button.clone())
                             .child(self.quota_button.clone()),
-                    )
-            });
+                    ),
+            );
 
         if let Some(menu) = self.render_context_menu(cx) {
             root = root.child(menu);

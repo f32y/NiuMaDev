@@ -38,6 +38,7 @@ use nmd_storage::provider::{
     ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
 };
 use nmd_storage::records::ChatRecordPatch;
+use nmd_ui::OverlayMotion;
 use parking_lot::Mutex;
 use serde_json::json;
 use tempfile::TempDir;
@@ -1697,6 +1698,9 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
 
     // 7. Close sheet -> composer renders clickable subagent pill -> click pill reopens grand-1!
     h.click_no_park("subagent-sheet-close-btn");
+    h.visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(20));
 
     assert!(
         pump_until(h.visual_cx, |vcx| {

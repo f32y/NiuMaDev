@@ -528,7 +528,7 @@ impl WorkspaceView {
         slots: &ViewSlots,
         cx: &mut Context<Self>,
     ) {
-        if let Some((id, sheet, _)) = &self.subagent_sheet
+        if let Some((id, sheet, _)) = self.active_subagent_sheet()
             && id == chat_id
         {
             sheet.clone().update(cx, |sheet, cx| {

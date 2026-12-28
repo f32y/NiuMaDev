@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -8,10 +9,11 @@ use gpui::{
     TestAppContext, TouchPhase, VisualTestContext, point, px,
 };
 use nmd_base::FieldPatch;
-use nmd_base::id::{ChatId, ProviderId, TerminalProfileId, TranscriptItemId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, ProviderId, TerminalProfileId, TranscriptItemId, WorkspaceId};
 use nmd_chat::agent_client::{ClientEvent, PromptOutcome, PromptStopReason, TranscriptEvent};
 use nmd_chat::test_support::{ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript};
 use nmd_chat_ui::PreparedRow;
+use nmd_protocol::bot::{BotCatalogSnapshot, BotRecord, BotSummary};
 use nmd_protocol::chat::{ChatPatch, ChatPhase, StoredComposerDraft, ViewOp};
 use nmd_protocol::fixtures::{ChatSnapshotBuilder, assistant_msg_at, user_msg_at};
 use nmd_protocol::provider::ProviderType;
@@ -2464,4 +2466,203 @@ async fn delete_workspace_dialog_offers_three_horizontal_actions_and_keep_data_r
         fresh_ws.id, ws.id,
         "re-adding after deleting with data must create a brand-new workspace ID"
     );
+}
+
+#[gpui::test]
+async fn sidebar_bots_section_matches_workspaces_header_hover_collapse_and_context_menu(
+    cx: &mut TestAppContext,
+) {
+    let mut h = AppTestHarness::builder().mount_ready(cx).await;
+    let store = h.store();
+    let overlays = h.overlays();
+    let sidebar = h.sidebar();
+
+    let bot_id = BotId::from("bot-sidebar-1");
+    let bot_ws_id = WorkspaceId::from("ws-bot-sidebar-1");
+
+    let ws_path = h
+        .temp_dir
+        .path()
+        .join("sidebar-bots-ws")
+        .to_string_lossy()
+        .into_owned();
+
+    store.update(h.visual_cx, |s, cx| {
+        let _ = s
+            .add_workspace(ws_path, Some("Sidebar Bots WS".to_string()), cx)
+            .expect("add workspace");
+
+        let now = now_ms();
+
+        let summary = BotSummary {
+            bot: BotRecord {
+                id: bot_id.clone(),
+                name: "Research Bot".to_string(),
+                slug: "research-bot".to_string(),
+                workspace_id: bot_ws_id,
+                provider_id: ProviderId::from("claude"),
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                avatar_emoji: Some("🤖".to_string()),
+                avatar_color: None,
+                home_chat_id: None,
+                first_run: false,
+                paused: false,
+                sort_order: 0,
+                config: serde_json::json!({}),
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
+            specialty_preview: Some("Deep research".to_string()),
+            needs_you_count: 1,
+            active_run_count: 0,
+        };
+
+        s.apply_bot_catalog(
+            Arc::new(BotCatalogSnapshot {
+                bots: vec![summary],
+            }),
+            cx,
+        );
+    });
+
+    h.park();
+
+    let scroll_bounds = h
+        .bounds("sidebar-workspace-scroll")
+        .expect("unified sidebar scroll area rendered");
+    let bots_header = h
+        .bounds("sidebar-bots-header")
+        .expect("bots section header rendered");
+    let ws_header = h
+        .bounds("sidebar-workspaces-header")
+        .expect("workspaces section header rendered");
+
+    // 1. Bots and Workspaces headers share identical geometry inside the unified scroll area.
+    assert!(
+        bots_header.origin.y >= scroll_bounds.origin.y && ws_header.origin.y > bots_header.origin.y,
+        "Bots header must sit inside the main scroll container above Workspaces header"
+    );
+    assert!(
+        (f32::from(bots_header.origin.x) - f32::from(ws_header.origin.x)).abs() <= 1.0
+            && (f32::from(bots_header.size.height) - f32::from(ws_header.size.height)).abs() <= 1.0,
+        "Bots and Workspaces headers must share left alignment and height: bots={bots_header:?}, ws={ws_header:?}"
+    );
+
+    // 2. Resting state: create-bot `+` button is hidden and schedules no idle frames.
+    let away = point(px(640.0), px(280.0));
+    assert!(
+        h.bounds("sidebar-create-bot").is_none(),
+        "create bot button must be hidden at rest"
+    );
+    assert_eq!(
+        h.step_frame(0),
+        0,
+        "hidden create bot button must not schedule idle animation frames"
+    );
+
+    // 3. Hovering Bots header fades in `+`, stays visible when hovered, and opens BotFormDialog.
+    h.move_mouse(bots_header.center());
+    assert!(
+        h.bounds("sidebar-create-bot").is_some(),
+        "hovering Bots header must reveal sidebar-create-bot"
+    );
+    assert!(
+        h.step_frame(32) > 0,
+        "hovering Bots header must drive spring fade-in"
+    );
+    h.step_frame(500);
+    assert_eq!(h.step_frame(0), 0);
+
+    let create_btn = h
+        .bounds("sidebar-create-bot")
+        .expect("create bot button visible while hovered");
+    h.move_mouse(create_btn.center());
+    assert!(h.bounds("sidebar-create-bot").is_some());
+
+    h.click_point(create_btn.center());
+    assert!(
+        overlays.read_with(h.visual_cx, |o, _| o.is_bot_form_open()),
+        "clicking hovered sidebar-create-bot must open BotFormDialog"
+    );
+    overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    h.step_frame(
+        (OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50)).as_millis() as u64,
+    );
+
+    // 4. MouseExitEvent clears bots header hover and unmounts `+`.
+    h.move_mouse(bots_header.center());
+    h.step_frame(500);
+    assert!(h.bounds("sidebar-create-bot").is_some());
+
+    h.visual_cx.simulate_event(MouseExitEvent {
+        position: point(px(-10.0), bots_header.center().y),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    });
+
+    h.park();
+    assert!(
+        !sidebar.read_with(h.visual_cx, |s, cx| s.is_bots_header_hovered(cx)),
+        "MouseExitEvent must clear bots header hover"
+    );
+    h.step_frame(500);
+    assert!(
+        h.bounds("sidebar-create-bot").is_none(),
+        "window exit must hide sidebar-create-bot once fade-out settles"
+    );
+
+    // 5. Bot row aligns to 32px row height and opens right-click context menu.
+    let bot_row_sel = format!("sidebar-bot-row:{}", bot_id.as_str());
+    let bot_row_bounds = h
+        .bounds(&bot_row_sel)
+        .expect("bot row rendered inside Bots section");
+
+    assert!(
+        (f32::from(bot_row_bounds.size.height) - 32.0).abs() <= 1.0,
+        "bot row height must align with workspace 32px rows, got {:?}",
+        bot_row_bounds.size.height
+    );
+
+    h.right_click(&bot_row_sel);
+    assert!(
+        sidebar.read_with(h.visual_cx, |s, cx| s.is_bot_context_menu_open(cx)),
+        "right-clicking a bot row must open the bot context menu"
+    );
+    assert!(
+        h.bounds("sidebar-bot-menu-new-chat").is_some()
+            && h.bounds("sidebar-bot-menu-edit").is_some()
+            && h.bounds("sidebar-bot-menu-delete").is_some(),
+        "bot context menu must expose New Chat, Edit, and Delete items"
+    );
+
+    // Dismiss context menu before testing section collapse.
+    h.click_point(away);
+    h.step_frame(
+        (OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20)).as_millis() as u64,
+    );
+    assert!(!sidebar.read_with(h.visual_cx, |s, cx| s.is_bot_context_menu_open(cx)));
+
+    // 6. Clicking Bots toggle collapses and unmounts the body after CollapsibleMotion::EXIT_DURATION.
+    assert!(h.bounds("sidebar-bots-reveal").is_some());
+    h.click("sidebar-bots-toggle");
+    assert!(
+        sidebar.read_with(h.visual_cx, |s, cx| s.is_bots_section_collapsed(cx)),
+        "clicking sidebar-bots-toggle must mark Bots section collapsed"
+    );
+
+    h.visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+    h.park();
+    assert!(
+        h.bounds("sidebar-bots-reveal").is_none(),
+        "collapsed Bots body must unmount after EXIT_DURATION"
+    );
+
+    // Clicking Bots toggle again expands the section back open.
+    h.click("sidebar-bots-toggle");
+    assert!(!sidebar.read_with(h.visual_cx, |s, cx| s.is_bots_section_collapsed(cx)));
+    assert!(h.bounds("sidebar-bots-reveal").is_some());
 }
