@@ -348,12 +348,12 @@ impl SidebarBotsSection {
         open_panel: bool,
         cx: &mut Context<Self>,
     ) {
-        AppActions::new(&self.store, &self.overlays)
-            .open_or_create_bot_chat(summary, force_new, open_panel, cx);
+        AppActions::new(&self.store, &self.overlays, cx)
+            .open_or_create_bot_chat(summary, force_new, open_panel);
     }
 
     fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut Context<Self>) {
-        AppActions::new(&self.store, &self.overlays).toggle_bot_paused(bot_id, paused, cx);
+        AppActions::new(&self.store, &self.overlays, cx).toggle_bot_paused(bot_id, paused);
     }
 
     fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
@@ -425,13 +425,12 @@ impl SidebarBotsSection {
             .with_debug_selector("sidebar-bot-menu-reveal-home"),
             ContextMenuItem::Separator,
             ContextMenuItem::action(tr!(cx, "bot.delete"), move |_window, cx| {
-                AppActions::new(&store_delete, &overlays_delete).request_lifecycle(
+                AppActions::new(&store_delete, &overlays_delete, cx).request_lifecycle(
                     LifecycleRequest::DeleteBot {
                         bot_id: bot_id_delete.clone(),
                         name: bot_name.clone(),
                     },
                     None,
-                    cx,
                 );
             })
             .with_icon(IconName::Trash)

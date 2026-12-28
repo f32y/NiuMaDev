@@ -680,7 +680,7 @@ impl RightSidebarPane {
         let this_weak = cx.weak_entity();
         let window_handle = window.window_handle();
 
-        AppActions::with_weak_workspace(&store, &overlays, &workspace).spawn_create_side_chat(
+        AppActions::with_weak_workspace(&store, &overlays, &workspace, cx).spawn_create_side_chat(
             parent_id,
             window_handle,
             move |entry, window, cx| {
@@ -690,7 +690,6 @@ impl RightSidebarPane {
                 });
             },
             |_| {},
-            cx,
         );
     }
 
@@ -1327,6 +1326,7 @@ impl RightSidebarPane {
                                         &this.store,
                                         &this.overlays,
                                         &this.workspace,
+                                        cx,
                                     )
                                     .request_lifecycle(
                                         LifecycleRequest::DeleteSideChat {
@@ -1335,7 +1335,6 @@ impl RightSidebarPane {
                                             title: title_del.clone(),
                                         },
                                         None,
-                                        cx,
                                     );
                                 },
                             )),

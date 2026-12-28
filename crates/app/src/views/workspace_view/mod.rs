@@ -291,17 +291,12 @@ impl WorkspaceView {
                     parent_chat_id,
                     side_chat_id,
                 } => {
-                    let store = this.store.clone();
-                    let overlays = this.overlays.clone();
-                    let workspace = cx.entity();
-
-                    AppActions::with_workspace(&store, &overlays, &workspace).execute_lifecycle(
+                    this.actions(cx).execute_lifecycle(
                         LifecycleEffect::DeleteSideChat {
                             parent_chat_id: parent_chat_id.clone(),
                             side_chat_id: side_chat_id.clone(),
                         },
                         None,
-                        cx,
                     );
                 }
             }),
@@ -792,6 +787,15 @@ impl WorkspaceView {
         })
     }
 
+    pub(super) fn actions<'a, 'cx>(
+        &'a mut self,
+        cx: &'a mut Context<'cx, Self>,
+    ) -> AppActions<'a, 'cx> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        AppActions::in_workspace(store, overlays, self, cx)
+    }
+
     pub(super) fn spawn_create_side_chat(
         &self,
         parent_chat_id: ChatId,
@@ -800,13 +804,10 @@ impl WorkspaceView {
         on_err: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let store = self.store.clone();
-        let overlays = self.overlays.clone();
-        let workspace = cx.entity();
         let this_ok = cx.weak_entity();
         let this_err = cx.weak_entity();
 
-        AppActions::with_workspace(&store, &overlays, &workspace).spawn_create_side_chat(
+        AppActions::new(&self.store, &self.overlays, cx).spawn_create_side_chat(
             parent_chat_id,
             window_handle,
             move |entry, window, cx| {
@@ -815,7 +816,6 @@ impl WorkspaceView {
             move |async_cx| {
                 let _ = this_err.update(async_cx, |this, cx| on_err(this, cx));
             },
-            cx,
         );
     }
 

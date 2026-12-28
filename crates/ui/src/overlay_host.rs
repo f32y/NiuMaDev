@@ -134,7 +134,7 @@ struct ActiveOverlayEntry {
     kind: TransientOverlayKind,
     id: SharedString,
     entity_id: EntityId,
-    is_open: Rc<dyn Fn(&App) -> bool>,
+    is_alive: Rc<dyn Fn() -> bool>,
     dismiss: Rc<dyn Fn(&mut App) -> bool>,
 }
 
@@ -146,32 +146,32 @@ pub struct ActiveTransientOverlay {
 
 impl Global for ActiveTransientOverlay {}
 
+/// Registers an active transient overlay for global mutual exclusion.
+///
+/// Read queries (`active_transient_overlay_kind`, `active_overlay_matches`) treat registration as
+/// active while `entity` stays alive, without calling `Entity::read(cx)` (so an entity querying
+/// the coordinator during its own update can never re-enter GPUI's lease table). Callers must call
+/// [`unregister_transient_overlay`] on close. `dismiss` runs inside `Entity::update` when another
+/// overlay replaces or dismisses this one and returns whether the overlay was open.
 pub fn register_entity_overlay<T: 'static>(
     kind: TransientOverlayKind,
     id: SharedString,
     entity: &Entity<T>,
-    is_open: impl Fn(&T) -> bool + 'static,
-    close: impl Fn(&mut T, &mut Context<T>) + 'static,
+    dismiss: impl Fn(&mut T, &mut Context<T>) -> bool + 'static,
     cx: &mut App,
 ) {
     let entity_id = entity.entity_id();
-    let (w_open, w_close) = (entity.downgrade(), entity.downgrade());
-    let is_open = Rc::new(is_open);
-    let is_open_for_dismiss = Rc::clone(&is_open);
+    let (w_alive, w_close) = (entity.downgrade(), entity.downgrade());
 
     let entry = ActiveOverlayEntry {
         kind,
         id,
         entity_id,
-        is_open: Rc::new(move |cx| w_open.upgrade().is_some_and(|e| is_open(e.read(cx)))),
+        is_alive: Rc::new(move || w_alive.upgrade().is_some()),
         dismiss: Rc::new(move |cx| {
-            w_close.upgrade().is_some_and(|e| {
-                e.update(cx, |this, cx| {
-                    let was = is_open_for_dismiss(this);
-                    close(this, cx);
-                    was
-                })
-            })
+            w_close
+                .upgrade()
+                .is_some_and(|e| e.update(cx, |this, cx| dismiss(this, cx)))
         }),
     };
 
@@ -187,7 +187,7 @@ pub fn register_entity_overlay<T: 'static>(
     }
 }
 
-pub fn unregister_transient_overlay(entity_id: EntityId, cx: &mut App) {
+pub fn unregister_transient_overlay(entity_id: EntityId, kind: TransientOverlayKind, cx: &mut App) {
     if !cx.has_global::<ActiveTransientOverlay>() {
         return;
     }
@@ -197,7 +197,7 @@ pub fn unregister_transient_overlay(entity_id: EntityId, cx: &mut App) {
     if slot
         .active
         .as_ref()
-        .is_some_and(|e| e.entity_id == entity_id)
+        .is_some_and(|e| e.entity_id == entity_id && e.kind == kind)
     {
         slot.active = None;
     }
@@ -206,7 +206,7 @@ pub fn unregister_transient_overlay(entity_id: EntityId, cx: &mut App) {
 pub fn active_transient_overlay_kind(cx: &App) -> Option<TransientOverlayKind> {
     cx.try_global::<ActiveTransientOverlay>()
         .and_then(|slot| slot.active.as_ref())
-        .filter(|entry| (entry.is_open)(cx))
+        .filter(|entry| (entry.is_alive)())
         .map(|entry| entry.kind)
 }
 
@@ -246,8 +246,11 @@ pub(crate) fn open_presence_overlay<T: 'static>(
         kind,
         id,
         state,
-        AnimatedPresence::is_open,
-        AnimatedPresence::close_popover_self,
+        |presence, cx| {
+            let was = presence.is_open();
+            presence.close_popover_self(cx);
+            was
+        },
         cx,
     );
 
@@ -255,10 +258,11 @@ pub(crate) fn open_presence_overlay<T: 'static>(
 }
 
 pub(crate) fn close_presence_overlay<T: 'static>(
+    kind: TransientOverlayKind,
     state: &Entity<AnimatedPresence<T>>,
     cx: &mut App,
 ) {
-    unregister_transient_overlay(state.entity_id(), cx);
+    unregister_transient_overlay(state.entity_id(), kind, cx);
     state.update(cx, |p, cx| p.close_popover_self(cx));
 }
 
@@ -270,7 +274,7 @@ pub(crate) fn active_overlay_matches(
     cx.try_global::<ActiveTransientOverlay>()
         .and_then(|s| s.active.as_ref())
         .is_some_and(|e| {
-            e.kind == kind && id.is_none_or(|id| e.id.as_ref() == id) && (e.is_open)(cx)
+            e.kind == kind && id.is_none_or(|id| e.id.as_ref() == id) && (e.is_alive)()
         })
 }
 

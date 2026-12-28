@@ -329,7 +329,7 @@ impl RenderOnce for Select {
                             cx,
                         );
                     } else {
-                        close_presence_overlay(&state, cx);
+                        close_presence_overlay(TransientOverlayKind::AutoSelect, &state, cx);
                     }
 
                     if let Some(handler) = &user_handler {

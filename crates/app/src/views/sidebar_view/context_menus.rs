@@ -359,8 +359,9 @@ impl SidebarView {
                             &this.store,
                             &this.overlays,
                             &this.workspace,
+                            cx,
                         )
-                        .restart_terminal(id.clone(), cx);
+                        .restart_terminal(id.clone());
                     }
                 },
                 cx,

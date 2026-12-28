@@ -663,6 +663,23 @@ impl ComposerView {
     }
 
     #[cfg(test)]
+    pub(crate) fn is_provider_dropdown_open_for_test(&self) -> bool {
+        matches!(
+            self.dropdown.current(),
+            Some((ActiveDropdown::Provider, true))
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_provider_dropdown_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_dropdown_open(ActiveDropdown::Provider, true, Some(window), cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn model_picker(&self) -> &Entity<ModelOptionsPicker> {
         &self.model_picker
     }
@@ -880,7 +897,7 @@ impl ComposerView {
     }
 
     fn close_dropdown_presence(&mut self, cx: &mut Context<Self>) {
-        unregister_transient_overlay(cx.entity().entity_id(), cx);
+        unregister_transient_overlay(cx.entity().entity_id(), TransientOverlayKind::Dropdown, cx);
         self.dropdown.close(
             OverlayMotion::POPOVER_EXIT_DURATION,
             |this| &mut this.dropdown,
@@ -912,8 +929,11 @@ impl ComposerView {
                 TransientOverlayKind::Dropdown,
                 overlay_id,
                 &entity,
-                |this: &Self| this.dropdown.is_open(),
-                |this: &mut Self, cx| this.close_dropdown(None, cx),
+                |this: &mut Self, cx| {
+                    let was = this.dropdown.is_open();
+                    this.close_dropdown_presence(cx);
+                    was
+                },
                 cx,
             );
 

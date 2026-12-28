@@ -476,12 +476,11 @@ impl WorkspacesSettingsPanel {
                     .size(UiSize::Sm)
                     .icon(IconName::Check)
                     .on_click(move |_event, _window, cx| {
-                        AppActions::new(&store_activate, &overlays_activate).request_lifecycle(
+                        AppActions::new(&store_activate, &overlays_activate, cx).request_lifecycle(
                             LifecycleRequest::ActivateTempWorkspace {
                                 workspace_id: ws_for_activate.clone(),
                             },
                             None,
-                            cx,
                         );
                     }),
             );

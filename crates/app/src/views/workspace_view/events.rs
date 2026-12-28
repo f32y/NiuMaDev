@@ -12,7 +12,7 @@ use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandTy
 use nmd_protocol::chat::{ChatPhase, ViewSlots, is_thought_level_option_id};
 
 use crate::views::app_actions::{
-    AppActions, cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
+    cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
     execute_artifact_proceed, handle_common_chat_view_event, reopen_async_question,
     runtime_err_toast_handler,
 };
@@ -164,11 +164,7 @@ impl WorkspaceView {
                 preview,
                 is_latest_turn,
             } => {
-                let store = self.store.clone();
-                let overlays = self.overlays.clone();
-                let workspace = cx.entity();
-
-                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                self.actions(cx).request_lifecycle(
                     LifecycleRequest::ForkTurn {
                         chat_id: chat_id.clone(),
                         turn: *turn,
@@ -176,7 +172,6 @@ impl WorkspaceView {
                         is_latest_turn: *is_latest_turn,
                     },
                     None,
-                    cx,
                 );
             }
             ChatViewEvent::RewindTurn {
@@ -185,11 +180,7 @@ impl WorkspaceView {
                 preview,
                 capabilities,
             } => {
-                let store = self.store.clone();
-                let overlays = self.overlays.clone();
-                let workspace = cx.entity();
-
-                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                self.actions(cx).request_lifecycle(
                     LifecycleRequest::RewindTurn {
                         chat_id: chat_id.clone(),
                         turn: *turn,
@@ -197,7 +188,6 @@ impl WorkspaceView {
                         capabilities: *capabilities,
                     },
                     None,
-                    cx,
                 );
             }
             ChatViewEvent::LoadOlderHistory {
@@ -767,11 +757,7 @@ impl WorkspaceView {
                 if let Some(chat_id) = self.active_chat_id.clone()
                     && !self.overlays.read(cx).is_confirm_open()
                 {
-                    let store = self.store.clone();
-                    let overlays = self.overlays.clone();
-                    let workspace = cx.entity();
-
-                    AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
+                    self.actions(cx).request_lifecycle(
                         LifecycleRequest::CacheExpiredSend {
                             chat_id,
                             text: text.clone(),
@@ -782,7 +768,6 @@ impl WorkspaceView {
                             ttl_minutes: *ttl_minutes,
                         },
                         Some(window),
-                        cx,
                     );
                 }
             }
@@ -1029,32 +1014,20 @@ impl WorkspaceView {
                     return;
                 };
 
-                let store = self.store.clone();
-                let overlays = self.overlays.clone();
-                let workspace = cx.entity();
-
-                AppActions::with_workspace(&store, &overlays, &workspace).request_lifecycle(
-                    LifecycleRequest::ResetChat { chat_id },
-                    Some(window),
-                    cx,
-                );
+                self.actions(cx)
+                    .request_lifecycle(LifecycleRequest::ResetChat { chat_id }, Some(window));
             }
             ClientSlashCommand::Fork => {
                 let Some(chat_id) = self.active_chat_id.clone() else {
                     return;
                 };
 
-                let store = self.store.clone();
-                let overlays = self.overlays.clone();
-                let workspace = cx.entity();
-
-                AppActions::with_workspace(&store, &overlays, &workspace).fork_chat_async(
+                self.actions(cx).fork_chat_async(
                     chat_id,
                     None,
                     true,
                     true,
                     Some(window.window_handle()),
-                    cx,
                 );
             }
             ClientSlashCommand::Resume => {

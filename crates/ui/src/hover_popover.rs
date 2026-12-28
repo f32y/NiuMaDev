@@ -77,7 +77,6 @@ impl HoverPopoverMount {
 pub struct HoverPopoverController {
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     presence: AnimatedPresence<Bounds<Pixels>>,
-    is_open_flag: Rc<Cell<bool>>,
     open_delay: Duration,
     close_delay: Duration,
     open_task: Option<Task<()>>,
@@ -89,7 +88,6 @@ impl HoverPopoverController {
         Self {
             trigger_bounds: Rc::new(Cell::new(None)),
             presence: AnimatedPresence::closed(),
-            is_open_flag: Rc::new(Cell::new(false)),
             open_delay,
             close_delay,
             open_task: None,
@@ -146,20 +144,21 @@ impl HoverPopoverController {
         };
 
         if !self.presence.is_open() {
-            self.is_open_flag.set(true);
             self.presence.open(bounds, cx);
 
             let entity = cx.entity();
 
             if let Some(project) = project {
-                let is_open_flag = Rc::clone(&self.is_open_flag);
-
                 register_entity_overlay(
                     TransientOverlayKind::HoverPopover,
                     SharedString::new_static("hover-popover"),
                     &entity,
-                    move |_| is_open_flag.get(),
-                    move |view, cx| project(view).close(project, cx),
+                    move |view, cx| {
+                        let ctrl = project(view);
+                        let was = ctrl.is_open();
+                        ctrl.close(project, cx);
+                        was
+                    },
                     cx,
                 );
             } else {
@@ -191,6 +190,10 @@ impl HoverPopoverController {
     ) -> bool {
         self.cancel_close_timer();
 
+        if self.presence.is_open() {
+            return false;
+        }
+
         if active_transient_overlay_kind(cx)
             .is_some_and(|kind| kind != TransientOverlayKind::HoverPopover)
         {
@@ -201,7 +204,7 @@ impl HoverPopoverController {
             return self.open_internal(Some(project), cx);
         }
 
-        if self.presence.is_open() || self.open_task.is_some() {
+        if self.open_task.is_some() {
             return false;
         }
 
@@ -247,8 +250,12 @@ impl HoverPopoverController {
 
     pub fn close<V: 'static>(&mut self, project: fn(&mut V) -> &mut Self, cx: &mut Context<V>) {
         self.cancel_timers();
-        self.is_open_flag.set(false);
-        unregister_transient_overlay(cx.entity().entity_id(), cx);
+
+        unregister_transient_overlay(
+            cx.entity().entity_id(),
+            TransientOverlayKind::HoverPopover,
+            cx,
+        );
 
         if self.presence.is_open() {
             self.presence.close(
@@ -261,8 +268,13 @@ impl HoverPopoverController {
 
     pub fn close_immediately<V: 'static>(&mut self, cx: &mut Context<V>) {
         self.cancel_timers();
-        self.is_open_flag.set(false);
-        unregister_transient_overlay(cx.entity().entity_id(), cx);
+
+        unregister_transient_overlay(
+            cx.entity().entity_id(),
+            TransientOverlayKind::HoverPopover,
+            cx,
+        );
+
         self.presence.close_immediately(cx);
     }
 
@@ -587,8 +599,8 @@ mod tests {
 
     use super::HoverPopoverController;
     use crate::overlay_host::{
-        TransientOverlayKind, dismiss_active_transient_overlay, register_entity_overlay,
-        unregister_transient_overlay,
+        TransientOverlayKind, active_transient_overlay_kind, dismiss_active_transient_overlay,
+        register_entity_overlay, unregister_transient_overlay,
     };
 
     struct HoverHost {
@@ -638,8 +650,11 @@ mod tests {
                 TransientOverlayKind::Dropdown,
                 SharedString::new_static("test-click-dropdown"),
                 &click_entity,
-                |c: &ClickHost| !c.dismissed.get(),
-                |c: &mut ClickHost, _| c.dismissed.set(true),
+                |c: &mut ClickHost, _| {
+                    let was = !c.dismissed.get();
+                    c.dismissed.set(true);
+                    was
+                },
                 cx,
             );
         });
@@ -653,7 +668,7 @@ mod tests {
 
         // Unregistering the click overlay lets hover popovers open again.
         let click_id = click_host.entity_id();
-        cx.update(|cx| unregister_transient_overlay(click_id, cx));
+        cx.update(|cx| unregister_transient_overlay(click_id, TransientOverlayKind::Dropdown, cx));
 
         host_a.update(cx, |h, cx| {
             assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
@@ -665,5 +680,111 @@ mod tests {
         });
         assert!(host_a.read_with(cx, |h, _| !h.popover.is_open()));
         assert!(!click_dismissed.get());
+    }
+
+    #[gpui::test]
+    async fn rehovering_open_popover_and_querying_overlay_during_update_does_not_reenter(
+        cx: &mut TestAppContext,
+    ) {
+        let bounds = Bounds::new(point(px(10.0), px(10.0)), size(px(24.0), px(24.0)));
+        let host = cx.new(|_| HoverHost {
+            popover: HoverPopoverController::new(Duration::ZERO, Duration::from_millis(120)),
+        });
+
+        host.update(cx, |h, cx| {
+            h.popover.set_trigger_bounds(bounds);
+            assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
+            assert!(h.popover.is_open());
+
+            // Querying the global overlay coordinator while the owning entity is leased must not
+            // re-entrantly call `Entity::read(cx)` on `host`.
+            assert_eq!(
+                active_transient_overlay_kind(cx),
+                Some(TransientOverlayKind::HoverPopover)
+            );
+
+            // Leaving the trigger starts the close timer while leaving the popover open; moving
+            // back onto the trigger cancels the timer without re-entrantly reading `host`.
+            assert!(!h.popover.on_trigger_hover(false, |h| &mut h.popover, cx));
+            assert!(h.popover.is_open());
+            assert!(!h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
+            assert!(h.popover.is_open());
+        });
+    }
+
+    #[gpui::test]
+    async fn same_entity_dropdown_blocks_hover_popover_without_reentering_entity_read(
+        cx: &mut TestAppContext,
+    ) {
+        struct DualOverlayHost {
+            dropdown_open: bool,
+            popover: HoverPopoverController,
+        }
+
+        let bounds = Bounds::new(point(px(10.0), px(10.0)), size(px(24.0), px(24.0)));
+        let dual = cx.new(|_| DualOverlayHost {
+            dropdown_open: false,
+            popover: HoverPopoverController::new(Duration::ZERO, Duration::from_millis(120)),
+        });
+
+        // Open a click-triggered dropdown on `dual`, then hover `dual`'s hover popover trigger.
+        // The dropdown must remain open and registered, and the hover popover must stay closed
+        // without re-entrantly reading `dual`.
+        dual.update(cx, |h, cx| {
+            h.dropdown_open = true;
+            h.popover.set_trigger_bounds(bounds);
+
+            register_entity_overlay(
+                TransientOverlayKind::Dropdown,
+                SharedString::new_static("dual-host-dropdown"),
+                &cx.entity(),
+                |this: &mut DualOverlayHost, _| {
+                    let was = this.dropdown_open;
+                    this.dropdown_open = false;
+                    was
+                },
+                cx,
+            );
+
+            assert!(!h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
+            assert!(h.dropdown_open);
+            assert!(!h.popover.is_open());
+
+            // Closing the inactive hover popover must not accidentally unregister the same
+            // entity's open dropdown.
+            h.popover.close_immediately(cx);
+            assert_eq!(
+                active_transient_overlay_kind(cx),
+                Some(TransientOverlayKind::Dropdown)
+            );
+        });
+
+        cx.read(|cx| {
+            assert_eq!(
+                active_transient_overlay_kind(cx),
+                Some(TransientOverlayKind::Dropdown)
+            );
+        });
+
+        // Closing and unregistering the dropdown allows the hover popover on the same entity to open.
+        dual.update(cx, |h, cx| {
+            h.dropdown_open = false;
+
+            unregister_transient_overlay(
+                cx.entity().entity_id(),
+                TransientOverlayKind::Dropdown,
+                cx,
+            );
+
+            assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
+            assert!(h.popover.is_open());
+        });
+
+        cx.read(|cx| {
+            assert_eq!(
+                active_transient_overlay_kind(cx),
+                Some(TransientOverlayKind::HoverPopover)
+            );
+        });
     }
 }

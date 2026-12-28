@@ -282,7 +282,9 @@ impl RenderOnce for PopoverMenu {
                 .priority(self.priority)
                 .open(is_open)
                 .transition_key(open_epoch)
-                .on_dismiss(move |_, cx| close_presence_overlay(&state_dismiss, cx));
+                .on_dismiss(move |_, cx| {
+                    close_presence_overlay(TransientOverlayKind::PopoverMenu, &state_dismiss, cx)
+                });
 
                 if let Some(min_width) = self.min_width {
                     menu = menu.min_width(min_width);
@@ -301,7 +303,11 @@ impl RenderOnce for PopoverMenu {
                     is_open,
                     false,
                     Some(Rc::new(move |_, cx| {
-                        close_presence_overlay(&state_dismiss, cx)
+                        close_presence_overlay(
+                            TransientOverlayKind::PopoverMenu,
+                            &state_dismiss,
+                            cx,
+                        )
                     })),
                 )
                 .child(content)

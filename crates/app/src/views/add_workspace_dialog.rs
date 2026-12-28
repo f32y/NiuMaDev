@@ -139,8 +139,8 @@ impl AddWorkspaceDialog {
         let name = self.name_input.read(cx).text().trim().to_string();
         let name_opt = (!name.is_empty()).then_some(name);
 
-        if AppActions::new(&self.store, &self.overlays)
-            .add_workspace(path, name_opt, true, cx)
+        if AppActions::new(&self.store, &self.overlays, cx)
+            .add_workspace(path, name_opt, true)
             .is_ok()
         {
             self.path_input

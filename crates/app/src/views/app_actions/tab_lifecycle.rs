@@ -44,10 +44,10 @@ pub(crate) enum LifecycleDispatch {
     Executed,
 }
 
-impl AppActions<'_> {
-    pub(crate) fn request_tab_close(&self, scope: TabCloseScope, cx: &mut App) -> TabCloseDispatch {
+impl AppActions<'_, '_> {
+    pub(crate) fn request_tab_close(&mut self, scope: TabCloseScope) -> TabCloseDispatch {
         let plan = {
-            let store = self.store.read(cx);
+            let store = self.store.read(self.target.app());
             let prefs = store.preferences();
 
             plan_tab_close(
@@ -64,21 +64,22 @@ impl AppActions<'_> {
         match plan {
             TabClosePlan::NoOp => TabCloseDispatch::NoOp,
             TabClosePlan::Confirm(spec) => {
-                open_tab_close_confirm(self.overlays, spec, cx);
+                open_tab_close_confirm(&self.overlays, spec, self.target.app_mut());
                 TabCloseDispatch::Prompted
             }
             TabClosePlan::Execute(TabCloseEffect::CloseWindow { quit_app }) => {
                 TabCloseDispatch::RequestWindowClose { quit_app }
             }
             TabClosePlan::Execute(effect) => {
-                self.execute_tab_close(effect, false, cx);
+                self.execute_tab_close(effect, false);
                 TabCloseDispatch::Executed
             }
         }
     }
 
-    pub(crate) fn request_close_active_tab(&self, cx: &mut App) -> Option<TabCloseDispatch> {
+    pub(crate) fn request_close_active_tab(&mut self) -> Option<TabCloseDispatch> {
         let scope = {
+            let cx = self.target.app();
             let store = self.store.read(cx);
 
             if let Some(term) = store.active_terminal() {
@@ -97,21 +98,20 @@ impl AppActions<'_> {
             }
         }?;
 
-        Some(self.request_tab_close(scope, cx))
+        Some(self.request_tab_close(scope))
     }
 
     /// Executes a tab/drawer/window close effect and optionally disables the matching confirmation
     /// preference. Returns `Some(quit_app)` when the caller must finalize window/app closing.
     pub(crate) fn execute_tab_close(
-        &self,
+        &mut self,
         effect: TabCloseEffect,
         persist_dont_ask_again: bool,
-        cx: &mut App,
     ) -> Option<bool> {
         if persist_dont_ask_again {
             let is_window = matches!(effect, TabCloseEffect::CloseWindow { .. });
 
-            self.store.update(cx, |s, cx| {
+            self.store.update(self.target.app_mut(), |s, cx| {
                 s.update_prefs(
                     |prefs| {
                         if is_window {
@@ -126,51 +126,63 @@ impl AppActions<'_> {
         }
 
         let result = match effect {
-            TabCloseEffect::CloseChat(chat_id) => self
-                .store
-                .update(cx, |s, cx| s.close_chat_tab(&chat_id, cx)),
-            TabCloseEffect::CloseTerminal(terminal_id) => self
-                .store
-                .update(cx, |s, cx| s.close_terminal_tab(&terminal_id, cx)),
+            TabCloseEffect::CloseChat(chat_id) => {
+                self.store.update(self.target.app_mut(), |s, cx| {
+                    s.close_chat_tab(&chat_id, cx)
+                })
+            }
+            TabCloseEffect::CloseTerminal(terminal_id) => {
+                self.store.update(self.target.app_mut(), |s, cx| {
+                    s.close_terminal_tab(&terminal_id, cx)
+                })
+            }
             TabCloseEffect::CloseChatDrawer {
                 chat_id,
                 terminal_id,
-            } => match &self.workspace {
-                Some(workspace) => workspace.update(cx, |ws, cx| {
-                    ws.close_chat_drawer_and_restore_focus(&terminal_id, &chat_id, cx)
+            } => match self.target.update_workspace(|ws, cx| {
+                ws.close_chat_drawer_and_restore_focus(&terminal_id, &chat_id, cx)
+            }) {
+                Some(result) => result,
+                None => self.store.update(self.target.app_mut(), |s, cx| {
+                    s.close_chat_drawer(&chat_id, cx)
                 }),
-                None => self
-                    .store
-                    .update(cx, |s, cx| s.close_chat_drawer(&chat_id, cx)),
             },
             TabCloseEffect::CloseWorkspaceTabs { workspace_id, keep } => self
                 .store
-                .update(cx, |s, cx| {
+                .update(self.target.app_mut(), |s, cx| {
                     s.close_workspace_tabs_with_keep(&workspace_id, keep.as_ref(), cx)
                 })
                 .map(|count| {
                     if count > 0 {
-                        emit_ok_toast(self.overlays, ToastMessage::ClosedAllTabs { count }, cx);
+                        emit_ok_toast(
+                            &self.overlays,
+                            ToastMessage::ClosedAllTabs { count },
+                            self.target.app_mut(),
+                        );
                     }
                 }),
             TabCloseEffect::CloseWindow { quit_app } => return Some(quit_app),
         };
 
         if let Err(err) = result {
-            emit_err_toast(self.overlays, ToastMessage::CloseFailed, err, cx);
+            emit_err_toast(
+                &self.overlays,
+                ToastMessage::CloseFailed,
+                err,
+                self.target.app_mut(),
+            );
         }
 
         None
     }
 
     pub(crate) fn request_lifecycle(
-        &self,
+        &mut self,
         req: LifecycleRequest,
         window: Option<&mut Window>,
-        cx: &mut App,
     ) -> LifecycleDispatch {
         let plan = {
-            let store = self.store.read(cx);
+            let store = self.store.read(self.target.app());
 
             let side_chats = match &req {
                 LifecycleRequest::DeleteSideChat { parent_chat_id, .. } => {
@@ -191,22 +203,26 @@ impl AppActions<'_> {
         match plan {
             LifecyclePlan::NoOp => LifecycleDispatch::NoOp,
             LifecyclePlan::OpenAddWorkspace => {
-                self.overlays.update(cx, |o, cx| o.open_add_workspace(cx));
+                self.overlays
+                    .update(self.target.app_mut(), |o, cx| o.open_add_workspace(cx));
                 LifecycleDispatch::Prompted
             }
             LifecyclePlan::Confirm(spec) => {
-                open_lifecycle_confirm(self.overlays, spec, cx);
+                open_lifecycle_confirm(&self.overlays, spec, self.target.app_mut());
                 LifecycleDispatch::Prompted
             }
             LifecyclePlan::Execute(effect) => {
-                self.execute_lifecycle(effect, window, cx);
+                self.execute_lifecycle(effect, window);
                 LifecycleDispatch::Executed
             }
         }
     }
 
-    pub(crate) fn request_toggle_terminal_drawer(&self, chat_id: ChatId, cx: &mut App) {
-        let right_panel_maximized = self.store.read(cx).is_right_panel_maximized(&chat_id);
+    pub(crate) fn request_toggle_terminal_drawer(&mut self, chat_id: ChatId) {
+        let right_panel_maximized = self
+            .store
+            .read(self.target.app())
+            .is_right_panel_maximized(&chat_id);
 
         self.request_lifecycle(
             LifecycleRequest::ToggleTerminalDrawer {
@@ -214,18 +230,16 @@ impl AppActions<'_> {
                 right_panel_maximized,
             },
             None,
-            cx,
         );
     }
 
     pub(crate) fn request_toggle_right_sidebar(
-        &self,
+        &mut self,
         chat_id: ChatId,
         window: Option<&mut Window>,
-        cx: &mut App,
     ) {
         let (is_open, has_open_tabs, bot_id) = {
-            let store = self.store.read(cx);
+            let store = self.store.read(self.target.app());
             let panel = store.right_panel_state(&chat_id);
 
             (
@@ -235,9 +249,12 @@ impl AppActions<'_> {
             )
         };
 
-        let (focus_in_right, focus_in_drawer) = match (&self.workspace, window.as_deref()) {
-            (Some(ws), Some(win)) => ws.read(cx).right_sidebar_and_drawer_focus(win, cx),
-            _ => (false, false),
+        let (focus_in_right, focus_in_drawer) = match window.as_deref() {
+            Some(win) => self
+                .target
+                .read_workspace(|ws, cx| ws.right_sidebar_and_drawer_focus(win, cx))
+                .unwrap_or((false, false)),
+            None => (false, false),
         };
 
         self.request_lifecycle(
@@ -250,15 +267,13 @@ impl AppActions<'_> {
                 focus_in_drawer,
             },
             window,
-            cx,
         );
     }
 
     pub(crate) fn execute_lifecycle(
-        &self,
+        &mut self,
         effect: LifecycleEffect,
         window: Option<&mut Window>,
-        cx: &mut App,
     ) {
         match effect {
             LifecycleEffect::CreateChat {
@@ -266,13 +281,18 @@ impl AppActions<'_> {
                 provider_id,
                 focus_composer,
             } => {
-                match self.store.update(cx, |s, cx| {
+                match self.store.update(self.target.app_mut(), |s, cx| {
                     s.create_chat(workspace_id, provider_id, None, cx)
                 }) {
-                    Ok(_) if focus_composer => self.focus_composer(window, cx),
+                    Ok(_) if focus_composer => self.focus_composer(window),
                     Ok(_) => {}
                     Err(err) => {
-                        emit_err_toast(self.overlays, ToastMessage::CreateChatFailed, err, cx);
+                        emit_err_toast(
+                            &self.overlays,
+                            ToastMessage::CreateChatFailed,
+                            err,
+                            self.target.app_mut(),
+                        );
                     }
                 }
             }
@@ -280,59 +300,98 @@ impl AppActions<'_> {
                 workspace_id,
                 profile_id,
             } => {
-                if let Err(err) = self.store.update(cx, |s, cx| {
+                if let Err(err) = self.store.update(self.target.app_mut(), |s, cx| {
                     s.create_terminal_tab(workspace_id, profile_id, None, cx)
                 }) {
-                    emit_err_toast(self.overlays, ToastMessage::CreateTerminalFailed, err, cx);
+                    emit_err_toast(
+                        &self.overlays,
+                        ToastMessage::CreateTerminalFailed,
+                        err,
+                        self.target.app_mut(),
+                    );
                 }
             }
             LifecycleEffect::ArchiveChat { chat_id } => {
-                match self.store.update(cx, |s, cx| s.archive_chat(&chat_id, cx)) {
-                    Ok(()) => emit_ok_toast(self.overlays, ToastMessage::ChatArchived, cx),
-                    Err(err) => emit_err_toast(self.overlays, ToastMessage::ArchiveFailed, err, cx),
+                match self
+                    .store
+                    .update(self.target.app_mut(), |s, cx| s.archive_chat(&chat_id, cx))
+                {
+                    Ok(()) => emit_ok_toast(
+                        &self.overlays,
+                        ToastMessage::ChatArchived,
+                        self.target.app_mut(),
+                    ),
+                    Err(err) => emit_err_toast(
+                        &self.overlays,
+                        ToastMessage::ArchiveFailed,
+                        err,
+                        self.target.app_mut(),
+                    ),
                 }
             }
             LifecycleEffect::HibernateChat { chat_id } => {
-                self.store
-                    .update(cx, |s, cx| s.hibernate_chat(&chat_id, cx));
+                self.store.update(self.target.app_mut(), |s, cx| {
+                    s.hibernate_chat(&chat_id, cx)
+                });
             }
             LifecycleEffect::ResumeChat { chat_id } => {
-                self.store.update(cx, |s, cx| s.resume_chat(&chat_id, cx));
+                self.store
+                    .update(self.target.app_mut(), |s, cx| s.resume_chat(&chat_id, cx));
             }
             LifecycleEffect::HibernateTerminal { terminal_id } => {
-                self.store
-                    .update(cx, |s, cx| s.hibernate_terminal(&terminal_id, cx));
+                self.store.update(self.target.app_mut(), |s, cx| {
+                    s.hibernate_terminal(&terminal_id, cx)
+                });
             }
             LifecycleEffect::ResumeTerminal { terminal_id } => {
-                self.store
-                    .update(cx, |s, cx| s.resume_terminal(&terminal_id, cx));
+                self.store.update(self.target.app_mut(), |s, cx| {
+                    s.resume_terminal(&terminal_id, cx)
+                });
             }
             LifecycleEffect::ResetChat { chat_id } => {
-                match self.store.update(cx, |s, cx| s.reset_chat(&chat_id, cx)) {
+                match self
+                    .store
+                    .update(self.target.app_mut(), |s, cx| s.reset_chat(&chat_id, cx))
+                {
                     Ok(_) => {
-                        if let Some(workspace) = &self.workspace {
-                            workspace.update(cx, |ws, cx| {
-                                ws.finish_reset_chat(&chat_id, window, cx);
-                            });
-                        }
+                        self.target.update_workspace(|ws, cx| {
+                            ws.finish_reset_chat(&chat_id, window, cx);
+                        });
                     }
                     Err(err) => {
-                        emit_err_toast(self.overlays, ToastMessage::ResetFailed, err, cx);
+                        emit_err_toast(
+                            &self.overlays,
+                            ToastMessage::ResetFailed,
+                            err,
+                            self.target.app_mut(),
+                        );
                     }
                 }
             }
             LifecycleEffect::HibernateWorkspaceTabs { workspace_id } => {
-                let count = self
-                    .store
-                    .update(cx, |s, cx| s.hibernate_workspace_chats(&workspace_id, cx));
+                let count = self.store.update(self.target.app_mut(), |s, cx| {
+                    s.hibernate_workspace_chats(&workspace_id, cx)
+                });
 
                 if count > 0 {
-                    emit_ok_toast(self.overlays, ToastMessage::HibernatedAllTabs { count }, cx);
+                    emit_ok_toast(
+                        &self.overlays,
+                        ToastMessage::HibernatedAllTabs { count },
+                        self.target.app_mut(),
+                    );
                 }
             }
             LifecycleEffect::DeleteChat { chat_id } => {
-                if let Err(err) = self.store.update(cx, |s, cx| s.delete_chat(&chat_id, cx)) {
-                    emit_err_toast(self.overlays, ToastMessage::DeleteFailed, err, cx);
+                if let Err(err) = self
+                    .store
+                    .update(self.target.app_mut(), |s, cx| s.delete_chat(&chat_id, cx))
+                {
+                    emit_err_toast(
+                        &self.overlays,
+                        ToastMessage::DeleteFailed,
+                        err,
+                        self.target.app_mut(),
+                    );
                 }
             }
             LifecycleEffect::DeleteWorkspace {
@@ -345,30 +404,32 @@ impl AppActions<'_> {
                     WorkspaceRemovalMode::RemoveOnly
                 };
 
-                if let Err(err) = self
-                    .store
-                    .update(cx, |s, cx| s.remove_workspace(&workspace_id, mode, cx))
-                {
-                    emit_err_toast(self.overlays, ToastMessage::RemoveWorkspaceFailed, err, cx);
+                if let Err(err) = self.store.update(self.target.app_mut(), |s, cx| {
+                    s.remove_workspace(&workspace_id, mode, cx)
+                }) {
+                    emit_err_toast(
+                        &self.overlays,
+                        ToastMessage::RemoveWorkspaceFailed,
+                        err,
+                        self.target.app_mut(),
+                    );
                 }
             }
             LifecycleEffect::DeleteBot {
                 bot_id,
                 remove_home_dir,
             } => {
-                self.delete_bot_async(bot_id, remove_home_dir, cx);
+                self.delete_bot_async(bot_id, remove_home_dir);
             }
             LifecycleEffect::DeleteSideChat {
                 parent_chat_id,
                 side_chat_id,
             } => {
-                if let Some(workspace) = &self.workspace {
-                    workspace.update(cx, |ws, cx| {
-                        ws.cleanup_deleted_side_chat(&side_chat_id, cx);
-                    });
-                }
+                self.target.update_workspace(|ws, cx| {
+                    ws.cleanup_deleted_side_chat(&side_chat_id, cx);
+                });
 
-                self.store.update(cx, |s, cx| {
+                self.store.update(self.target.app_mut(), |s, cx| {
                     s.delete_side_chat(&parent_chat_id, &side_chat_id, cx);
                 });
             }
@@ -377,16 +438,20 @@ impl AppActions<'_> {
                 unmaximize_right_panel,
             } => {
                 if unmaximize_right_panel {
-                    self.store.update(cx, |s, cx| {
+                    self.store.update(self.target.app_mut(), |s, cx| {
                         s.set_right_panel_maximized(&chat_id, false, cx);
                     });
                 }
 
-                if let Err(err) = self
-                    .store
-                    .update(cx, |s, cx| s.toggle_chat_drawer(&chat_id, cx))
-                {
-                    emit_err_toast(self.overlays, ToastMessage::ToggleDrawerFailed, err, cx);
+                if let Err(err) = self.store.update(self.target.app_mut(), |s, cx| {
+                    s.toggle_chat_drawer(&chat_id, cx)
+                }) {
+                    emit_err_toast(
+                        &self.overlays,
+                        ToastMessage::ToggleDrawerFailed,
+                        err,
+                        self.target.app_mut(),
+                    );
                 }
             }
             LifecycleEffect::ToggleRightSidebar {
@@ -396,33 +461,34 @@ impl AppActions<'_> {
                 focus,
             } => {
                 if let Some(bot_id) = auto_open_bot_id {
-                    self.store.update(cx, |s, cx| {
+                    self.store.update(self.target.app_mut(), |s, cx| {
                         s.open_bot_panel_tab(&chat_id, bot_id, cx);
                     });
                 } else {
-                    self.store.update(cx, |s, cx| {
+                    self.store.update(self.target.app_mut(), |s, cx| {
                         s.set_right_panel_open(&chat_id, next_open, cx);
                     });
                 }
 
-                if let Some(workspace) = &self.workspace {
-                    workspace.update(cx, |ws, cx| {
-                        ws.apply_right_sidebar_focus(focus, window, cx);
-                    });
-                }
+                self.target.update_workspace(|ws, cx| {
+                    ws.apply_right_sidebar_focus(focus, window, cx);
+                });
             }
             LifecycleEffect::ActivateTempWorkspace { workspace_id } => {
-                match self
-                    .store
-                    .update(cx, |s, cx| s.activate_workspace(&workspace_id, cx))
-                {
-                    Ok(true) => emit_ok_toast(self.overlays, ToastMessage::WorkspaceActivated, cx),
+                match self.store.update(self.target.app_mut(), |s, cx| {
+                    s.activate_workspace(&workspace_id, cx)
+                }) {
+                    Ok(true) => emit_ok_toast(
+                        &self.overlays,
+                        ToastMessage::WorkspaceActivated,
+                        self.target.app_mut(),
+                    ),
                     Ok(false) => {}
                     Err(err) => emit_err_toast(
-                        self.overlays,
+                        &self.overlays,
                         ToastMessage::ActivateWorkspaceFailed,
                         err,
-                        cx,
+                        self.target.app_mut(),
                     ),
                 }
             }
@@ -432,7 +498,7 @@ impl AppActions<'_> {
                 focus_composer,
             } => {
                 let win_handle = window.map(|win| win.window_handle());
-                self.fork_chat_async(chat_id, up_to_turn, false, focus_composer, win_handle, cx);
+                self.fork_chat_async(chat_id, up_to_turn, false, focus_composer, win_handle);
             }
             LifecycleEffect::RewindTurn {
                 chat_id,
@@ -440,7 +506,7 @@ impl AppActions<'_> {
                 scope,
             } => {
                 let win_handle = window.map(|win| win.window_handle());
-                self.rewind_turn_async(chat_id, turn, scope, win_handle, cx);
+                self.rewind_turn_async(chat_id, turn, scope, win_handle);
             }
             LifecycleEffect::SubmitCacheExpiredPrompt {
                 chat_id,
@@ -449,48 +515,45 @@ impl AppActions<'_> {
                 references,
                 steer,
             } => {
-                if let Some(workspace) = &self.workspace {
-                    workspace.update(cx, |ws, cx| {
-                        ws.submit_prompt_for_active_chat(
-                            Some(&chat_id),
-                            text,
-                            attachments,
-                            references,
-                            steer,
-                            window.as_deref(),
-                            cx,
-                        );
-                    });
-                }
+                self.target.update_workspace(|ws, cx| {
+                    ws.submit_prompt_for_active_chat(
+                        Some(&chat_id),
+                        text,
+                        attachments,
+                        references,
+                        steer,
+                        window.as_deref(),
+                        cx,
+                    );
+                });
             }
         }
     }
 
-    pub(crate) fn clear_terminal(&self, terminal_id: TerminalId, cx: &mut App) {
-        self.dispatch_terminal_control(TerminalControlCommand::Clear(terminal_id), cx);
+    pub(crate) fn clear_terminal(&mut self, terminal_id: TerminalId) {
+        self.dispatch_terminal_control(TerminalControlCommand::Clear(terminal_id));
     }
 
-    pub(crate) fn restart_terminal(&self, terminal_id: TerminalId, cx: &mut App) {
-        self.dispatch_terminal_control(TerminalControlCommand::Restart(terminal_id), cx);
+    pub(crate) fn restart_terminal(&mut self, terminal_id: TerminalId) {
+        self.dispatch_terminal_control(TerminalControlCommand::Restart(terminal_id));
     }
 
-    fn dispatch_terminal_control(&self, command: TerminalControlCommand, cx: &mut App) {
-        if let Some(workspace) = &self.workspace {
-            workspace.update(cx, |ws, cx| {
-                ws.execute_terminal_control(command, cx);
-            });
-        }
+    fn dispatch_terminal_control(&mut self, command: TerminalControlCommand) {
+        self.target.update_workspace(|ws, cx| {
+            ws.execute_terminal_control(command, cx);
+        });
     }
 
     /// Adds a workspace directory via `AppState` and emits localized error (and optional success)
     /// toasts.
     pub(crate) fn add_workspace(
-        &self,
+        &mut self,
         path: String,
         name: Option<String>,
         toast_on_success: bool,
-        cx: &mut App,
     ) -> Result<WorkspaceConfig, String> {
+        let cx = self.target.app_mut();
+
         match self
             .store
             .update(cx, |store, cx| store.add_workspace(path, name, cx))
@@ -499,21 +562,22 @@ impl AppActions<'_> {
                 if toast_on_success {
                     let mut spec = ToastSpec::ok(ToastMessage::WorkspaceAdded);
                     spec.detail = Some(workspace.name.clone());
-                    emit_toast(self.overlays, spec, cx);
+                    emit_toast(&self.overlays, spec, cx);
                 }
 
                 Ok(workspace)
             }
             Err(err) => {
                 let detail = err.to_string();
-                emit_err_toast(self.overlays, ToastMessage::WorkspaceInvalid, &detail, cx);
+                emit_err_toast(&self.overlays, ToastMessage::WorkspaceInvalid, &detail, cx);
                 Err(detail)
             }
         }
     }
 
     /// Toggles a bot's paused flag in the runtime and reports save errors with a localized toast.
-    pub(crate) fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut App) {
+    pub(crate) fn toggle_bot_paused(&mut self, bot_id: BotId, paused: bool) {
+        let cx = self.target.app_mut();
         let runtime = self.store.read(cx).runtime().clone();
         let patch = BotRecordPatch {
             paused: Some(paused),
@@ -539,12 +603,12 @@ impl AppActions<'_> {
     /// Opens an existing chat for `summary` (unless `force_new`) or creates a new bot chat using
     /// `resolve_chat_provider`.
     pub(crate) fn open_or_create_bot_chat(
-        &self,
+        &mut self,
         summary: &BotSummary,
         force_new: bool,
         open_panel: bool,
-        cx: &mut App,
     ) {
+        let cx = self.target.app_mut();
         let bot = summary.bot.clone();
 
         if !force_new {
@@ -574,11 +638,11 @@ impl AppActions<'_> {
             }
         }
 
-        let (runtime, provider) = resolve_chat_provider(self.store, &bot.provider_id, cx);
+        let (runtime, provider) = resolve_chat_provider(&self.store, &bot.provider_id, cx);
 
         let Some(provider) = provider else {
             emit_toast(
-                self.overlays,
+                &self.overlays,
                 ToastSpec::err(ToastMessage::BotProviderRequired, None),
                 cx,
             );
@@ -608,13 +672,13 @@ impl AppActions<'_> {
     /// Creates a side chat under `parent_chat_id`, running `on_ok` inside `window_handle` on
     /// success or `on_err` plus a localized error toast on failure.
     pub(crate) fn spawn_create_side_chat(
-        &self,
+        &mut self,
         parent_chat_id: ChatId,
         window_handle: AnyWindowHandle,
         on_ok: impl FnOnce(SideChatEntry, &mut Window, &mut App) + 'static,
         on_err: impl FnOnce(&mut AsyncApp) + 'static,
-        cx: &mut App,
     ) {
+        let cx = self.target.app_mut();
         let task = self
             .store
             .update(cx, |s, cx| s.create_side_chat(&parent_chat_id, None, cx));
@@ -635,59 +699,61 @@ impl AppActions<'_> {
     }
 
     pub(crate) fn fork_chat_async(
-        &self,
+        &mut self,
         chat_id: ChatId,
         up_to_turn: Option<u32>,
         clear_composer_draft: bool,
         focus_composer: bool,
         window_handle: Option<AnyWindowHandle>,
-        cx: &mut App,
     ) {
-        let task = self
-            .store
-            .update(cx, |s, cx| s.fork_chat_from_turn(&chat_id, up_to_turn, cx));
+        let task = self.store.update(self.target.app_mut(), |s, cx| {
+            s.fork_chat_from_turn(&chat_id, up_to_turn, cx)
+        });
         let overlays = self.overlays.downgrade();
-        let workspace = self.workspace.as_ref().map(Entity::downgrade);
+        let workspace = self.target.weak_workspace();
 
-        cx.spawn(async move |cx| match task.await {
-            Ok(_) => {
-                if let Some(turn) = up_to_turn {
-                    emit_toast_async(
-                        &overlays,
-                        ToastSpec::ok(ToastMessage::ForkedTurn { turn }),
-                        cx,
-                    );
-                }
+        self.target
+            .app_mut()
+            .spawn(async move |cx| match task.await {
+                Ok(_) => {
+                    if let Some(turn) = up_to_turn {
+                        emit_toast_async(
+                            &overlays,
+                            ToastSpec::ok(ToastMessage::ForkedTurn { turn }),
+                            cx,
+                        );
+                    }
 
-                if let Some(ws_weak) = workspace {
-                    if let Some(win_handle) = window_handle {
-                        let _ = win_handle.update(cx, |_, window, cx| {
-                            if let Some(ws) = ws_weak.upgrade() {
-                                if clear_composer_draft {
-                                    ws.update(cx, |ws, cx| {
-                                        ws.clear_draft_and_focus_composer(window, cx);
-                                    });
-                                } else if focus_composer {
-                                    let handle = ws.read(cx).composer_focus_handle(cx);
-                                    window.focus(&handle, cx);
+                    if let Some(ws_weak) = workspace {
+                        if let Some(win_handle) = window_handle {
+                            let _ = win_handle.update(cx, |_, window, cx| {
+                                if let Some(ws) = ws_weak.upgrade() {
+                                    if clear_composer_draft {
+                                        ws.update(cx, |ws, cx| {
+                                            ws.clear_draft_and_focus_composer(window, cx);
+                                        });
+                                    } else if focus_composer {
+                                        let handle = ws.read(cx).composer_focus_handle(cx);
+                                        window.focus(&handle, cx);
+                                    }
                                 }
-                            }
-                        });
-                    } else if focus_composer {
-                        let _ = ws_weak.update(cx, |ws, cx| {
-                            ws.schedule_focus_composer_on_interaction(cx);
-                        });
+                            });
+                        } else if focus_composer {
+                            let _ = ws_weak.update(cx, |ws, cx| {
+                                ws.schedule_focus_composer_on_interaction(cx);
+                            });
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                emit_err_toast_async(&overlays, ToastMessage::ForkFailed, err, cx);
-            }
-        })
-        .detach();
+                Err(err) => {
+                    emit_err_toast_async(&overlays, ToastMessage::ForkFailed, err, cx);
+                }
+            })
+            .detach();
     }
 
-    fn delete_bot_async(&self, bot_id: BotId, remove_home_dir: bool, cx: &mut App) {
+    fn delete_bot_async(&mut self, bot_id: BotId, remove_home_dir: bool) {
+        let cx = self.target.app_mut();
         let runtime = self.store.read(cx).runtime().clone();
         let delete_id = bot_id.clone();
         let delete_fut = runtime.call_bot_service(cx, move |svc| async move {
@@ -712,20 +778,22 @@ impl AppActions<'_> {
     }
 
     fn rewind_turn_async(
-        &self,
+        &mut self,
         chat_id: ChatId,
         turn: u32,
         scope: RewindScope,
         window_handle: Option<AnyWindowHandle>,
-        cx: &mut App,
     ) {
+        let workspace_weak = self.target.weak_workspace();
+        let cx = self.target.app_mut();
+
         let Some((bridge, workspace_id, provider, is_side_chat)) =
-            resolve_rewind_context(self.store, &chat_id, cx)
+            resolve_rewind_context(&self.store, &chat_id, cx)
         else {
             let detail = resolve_toast_title(&ToastMessage::RewindProviderNotFound, cx);
 
             emit_toast(
-                self.overlays,
+                &self.overlays,
                 ToastSpec::err(ToastMessage::RewindFailed, Some(detail.to_string())),
                 cx,
             );
@@ -734,7 +802,6 @@ impl AppActions<'_> {
         };
 
         let overlays_weak = self.overlays.downgrade();
-        let workspace_weak = self.workspace.as_ref().map(Entity::downgrade);
         let target_chat = chat_id.clone();
 
         bridge.rewind_chat(
@@ -774,16 +841,17 @@ impl AppActions<'_> {
         );
     }
 
-    pub(crate) fn focus_composer(&self, window: Option<&mut Window>, cx: &mut App) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-
+    pub(crate) fn focus_composer(&mut self, window: Option<&mut Window>) {
         if let Some(window) = window {
-            let handle = workspace.read(cx).composer_focus_handle(cx);
-            window.focus(&handle, cx);
+            if let Some(handle) = self
+                .target
+                .read_workspace(|ws, cx| ws.composer_focus_handle(cx))
+            {
+                window.focus(&handle, self.target.app_mut());
+            }
         } else {
-            workspace.update(cx, |ws, cx| ws.schedule_focus_composer_on_interaction(cx));
+            self.target
+                .update_workspace(|ws, cx| ws.schedule_focus_composer_on_interaction(cx));
         }
     }
 }

@@ -54,13 +54,12 @@ impl WorkspaceView {
             .debug_selector(|| "welcome-terminal-split-button".to_string())
             .primary_debug_selector(|| "welcome-start-terminal".to_string())
             .on_click(move |_, _, cx| {
-                AppActions::new(&store_btn, &overlays_btn).request_lifecycle(
+                AppActions::new(&store_btn, &overlays_btn, cx).request_lifecycle(
                     LifecycleRequest::CreateTerminal {
                         workspace_id: Some(ws_btn.clone()),
                         profile_id: None,
                     },
                     None,
-                    cx,
                 );
             })
             .menu(
@@ -76,13 +75,12 @@ impl WorkspaceView {
                             let (s, o, w) = (store.clone(), overlays.clone(), ws_id.clone());
 
                             let item = ContextMenuItem::action(label, move |_, cx| {
-                                AppActions::new(&s, &o).request_lifecycle(
+                                AppActions::new(&s, &o, cx).request_lifecycle(
                                     LifecycleRequest::CreateTerminal {
                                         workspace_id: Some(w.clone()),
                                         profile_id: profile_id.clone(),
                                     },
                                     None,
-                                    cx,
                                 );
                             })
                             .with_icon(icon)
@@ -159,12 +157,11 @@ impl WorkspaceView {
                     .size(UiSize::Sm)
                     .icon(IconName::Check)
                     .on_click(move |_, _, cx| {
-                        AppActions::new(&store, &overlays).request_lifecycle(
+                        AppActions::new(&store, &overlays, cx).request_lifecycle(
                             LifecycleRequest::ActivateTempWorkspace {
                                 workspace_id: ws_id.clone(),
                             },
                             None,
-                            cx,
                         );
                     }),
             );
@@ -235,14 +232,13 @@ impl WorkspaceView {
                         .primary()
                         .icon(IconName::Plus)
                         .on_click(move |_, window, cx| {
-                            AppActions::with_workspace(&store, &overlays, &workspace)
+                            AppActions::with_workspace(&store, &overlays, &workspace, cx)
                                 .request_lifecycle(
                                     LifecycleRequest::CreateChat {
                                         workspace_id: Some(ws_id.clone()),
                                         provider_id: None,
                                     },
                                     Some(window),
-                                    cx,
                                 );
                         }),
                 )
@@ -373,24 +369,20 @@ impl WorkspaceView {
                 close_label: tr!(cx, "chat.close_tab"),
             },
             move |_, _, cx| {
-                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume)
+                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume, cx)
                     .request_lifecycle(
                         LifecycleRequest::ResumeChat {
                             chat_id: chat_id_resume.clone(),
                         },
                         None,
-                        cx,
                     );
             },
             move |_, _, cx| {
-                AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
-                    .request_tab_close(
-                        TabCloseScope::Single {
-                            tab: WorkspaceTabRef::Chat(chat_id_close.clone()),
-                            title: title_for_close.clone(),
-                        },
-                        cx,
-                    );
+                AppActions::with_workspace(&store_close, &overlays_close, &ws_close, cx)
+                    .request_tab_close(TabCloseScope::Single {
+                        tab: WorkspaceTabRef::Chat(chat_id_close.clone()),
+                        title: title_for_close.clone(),
+                    });
             },
         )
     }

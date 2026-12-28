@@ -234,8 +234,11 @@ impl ModelOptionsPicker {
                 TransientOverlayKind::Dropdown,
                 SharedString::new_static("composer-model-picker"),
                 &entity,
-                Self::is_open,
-                |this, cx| this.close(None, cx),
+                |this, cx| {
+                    let was = this.is_open();
+                    this.close(None, cx);
+                    was
+                },
                 cx,
             );
 
@@ -256,7 +259,12 @@ impl ModelOptionsPicker {
             cx.emit(ModelOptionsPickerEvent::Opened);
         } else if self.dropdown.current().is_some() {
             let restore_focus = window.is_some();
-            unregister_transient_overlay(cx.entity().entity_id(), cx);
+
+            unregister_transient_overlay(
+                cx.entity().entity_id(),
+                TransientOverlayKind::Dropdown,
+                cx,
+            );
 
             self.dropdown.close(
                 OverlayMotion::POPOVER_EXIT_DURATION,

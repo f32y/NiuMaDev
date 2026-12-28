@@ -290,8 +290,8 @@ impl MemoryDiagnosticsPanel {
         };
 
         let dispatch =
-            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
-                .request_lifecycle(req, None, cx);
+            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
+                .request_lifecycle(req, None);
 
         if dispatch == LifecycleDispatch::Executed {
             self.refresh(cx);
@@ -305,8 +305,8 @@ impl MemoryDiagnosticsPanel {
         };
 
         let dispatch =
-            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
-                .request_tab_close(TabCloseScope::Single { tab, title }, cx);
+            AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
+                .request_tab_close(TabCloseScope::Single { tab, title });
 
         if dispatch == TabCloseDispatch::Executed {
             self.refresh(cx);

@@ -244,8 +244,11 @@ impl FontSelect {
             TransientOverlayKind::FontSelect,
             self.id.clone(),
             &cx.entity(),
-            Self::is_open,
-            Self::close,
+            |this, cx| {
+                let was = this.is_open();
+                this.close(cx);
+                was
+            },
             cx,
         );
 
@@ -279,7 +282,7 @@ impl FontSelect {
         }
 
         self.set_query_input(String::new(), true, cx);
-        unregister_transient_overlay(cx.entity_id(), cx);
+        unregister_transient_overlay(cx.entity_id(), TransientOverlayKind::FontSelect, cx);
 
         if immediate {
             self.rows.clear();

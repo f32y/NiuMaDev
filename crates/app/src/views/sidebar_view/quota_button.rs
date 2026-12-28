@@ -472,7 +472,7 @@ fn compute_button_tone(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, Bounds, TestAppContext, point, px, size};
 
     use super::*;
     use crate::views::test_support::AppTestHarness;
@@ -496,5 +496,28 @@ mod tests {
         let after_locale_ptr =
             button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
         assert_ne!(after_locale_ptr, first_ptr);
+    }
+
+    #[gpui::test]
+    async fn quota_button_rehover_while_open_does_not_reenter_entity_read(cx: &mut TestAppContext) {
+        let mut h = AppTestHarness::new(cx);
+        let store = h.store();
+        let overlays = h.overlays();
+        let button = h.visual_cx.update(|_window, app| {
+            app.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx))
+        });
+
+        let bounds = Bounds::new(point(px(12.0), px(400.0)), size(px(32.0), px(32.0)));
+
+        button.update(h.visual_cx, |b, cx| {
+            b.popover.set_trigger_bounds(bounds);
+            assert!(b.popover.on_trigger_hover(true, |v| &mut v.popover, cx));
+            assert!(b.popover.is_open());
+
+            // Simulate pointer leave followed by immediate re-enter while the close timer is pending.
+            assert!(!b.popover.on_trigger_hover(false, |v| &mut v.popover, cx));
+            assert!(!b.popover.on_trigger_hover(true, |v| &mut v.popover, cx));
+            assert!(b.popover.is_open());
+        });
     }
 }

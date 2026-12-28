@@ -9,7 +9,7 @@ use nmd_protocol::chat::RewoundPromptDraft;
 
 use crate::app_state::ActiveSurface;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
-use crate::views::app_actions::{AppActions, cancel_turn};
+use crate::views::app_actions::cancel_turn;
 use crate::views::chat_stream::extract_chat_selection_with_window;
 use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::workspace_view::WorkspaceView;
@@ -208,15 +208,8 @@ impl WorkspaceView {
             return;
         };
 
-        let store = self.store.clone();
-        let overlays = self.overlays.clone();
-        let workspace = cx.entity();
-
-        AppActions::with_workspace(&store, &overlays, &workspace).request_toggle_right_sidebar(
-            chat_id,
-            Some(window),
-            cx,
-        );
+        self.actions(cx)
+            .request_toggle_right_sidebar(chat_id, Some(window));
     }
 
     /// Expands the auxiliary right sidebar and either quotes the current transcript selection

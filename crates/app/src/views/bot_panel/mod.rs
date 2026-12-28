@@ -454,11 +454,8 @@ impl BotPanelView {
 
         let next_paused = !summary.bot.paused;
 
-        AppActions::new(&self.store, &self.overlays).toggle_bot_paused(
-            self.bot_id.clone(),
-            next_paused,
-            cx,
-        );
+        AppActions::new(&self.store, &self.overlays, cx)
+            .toggle_bot_paused(self.bot_id.clone(), next_paused);
     }
 
     fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> PaneHeaderBar {

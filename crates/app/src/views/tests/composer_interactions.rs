@@ -3309,3 +3309,90 @@ async fn composer_up_down_recalls_chat_history_preserves_draft_and_avoids_comple
         "editing a recalled entry must detach from history browsing"
     );
 }
+
+#[gpui::test]
+async fn slash_new_clear_and_model_picker_switch_do_not_reenter_entities(cx: &mut TestAppContext) {
+    let project_dir = TempDir::new().expect("project dir");
+    let mut h = AppTestHarness::builder().raw().mount_ready(cx).await;
+    let store = h.store();
+
+    let (ws, initial_chat) = h.create_workspace_and_chat(
+        project_dir.path(),
+        Some("ReentrancyWs"),
+        None,
+        Some("Initial Thread"),
+    );
+
+    // 1. `/new` and `/clear` execute inside `WorkspaceView::handle_composer_event` and must not
+    //    re-entrantly update `WorkspaceView`.
+    h.submit_prompt("/new");
+    h.park();
+
+    let after_new = h.active_chat_id().expect("active chat after /new");
+    assert_ne!(after_new, initial_chat.chat_id);
+    assert_eq!(h.draft_text(), "");
+
+    h.submit_prompt("/clear");
+    h.park();
+
+    let after_clear = h.active_chat_id().expect("active chat after /clear");
+    assert_ne!(after_clear, after_new);
+    assert_eq!(h.draft_text(), "");
+
+    // 2. Opening `ModelOptionsPicker` while `ComposerView`'s provider dropdown is registered in
+    //    `ActiveTransientOverlay` must dismiss only `ComposerView`'s dropdown presence without
+    //    re-entrantly updating `ModelOptionsPicker`.
+    let composer = h.composer();
+    let provider_id = store.read_with(h.visual_cx, |s, _| {
+        s.providers().first().expect("provider").id.clone()
+    });
+
+    let slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![ChatConfigOption::select(
+            "model",
+            "Model",
+            "claude-sonnet-4",
+            vec![ConfigSelectOption {
+                value: "claude-sonnet-4".to_string(),
+                name: "Claude Sonnet 4".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: Some(true),
+                is_elevated_permission: false,
+            }],
+        )],
+        ..ViewSlots::default()
+    };
+
+    composer.update(h.visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id,
+                ProviderType::Claude,
+                false,
+                &slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    h.park();
+
+    composer.update_in(h.visual_cx, |composer, window, cx| {
+        composer.open_provider_dropdown_for_test(window, cx);
+    });
+    h.park();
+    assert!(composer.read_with(h.visual_cx, |c, _| c.is_provider_dropdown_open_for_test()));
+
+    let picker = composer.read_with(h.visual_cx, |c, _| c.model_picker().clone());
+    picker.update_in(h.visual_cx, |picker, window, cx| {
+        assert!(picker.toggle_open(window, cx));
+    });
+    h.park();
+
+    assert!(picker.read_with(h.visual_cx, |p, _| p.is_open()));
+    assert!(!composer.read_with(h.visual_cx, |c, _| c.is_provider_dropdown_open_for_test()));
+}

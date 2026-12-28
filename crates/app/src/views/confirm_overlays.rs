@@ -161,11 +161,11 @@ impl ShellOverlayHostView {
                         let skip = allow_skip && overlays.read(cx).confirm_checkbox_checked();
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                        let actions =
-                            AppActions::with_workspace(&store, &overlays, &workspace_view);
+                        let quit_app =
+                            AppActions::with_workspace(&store, &overlays, &workspace_view, cx)
+                                .execute_tab_close(effect.clone(), skip);
 
-                        if let Some(quit_app) = actions.execute_tab_close(effect.clone(), skip, cx)
-                        {
+                        if let Some(quit_app) = quit_app {
                             this_close.update(cx, |this, cx| {
                                 this.emit_confirmed_window_close(quit_app, cx);
                             });
@@ -214,7 +214,7 @@ impl ShellOverlayHostView {
                         move |scope, window, cx| {
                             overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                            AppActions::with_workspace(&store, &overlays, &workspace_view, cx)
                                 .execute_lifecycle(
                                     LifecycleEffect::RewindTurn {
                                         chat_id: chat_id.clone(),
@@ -222,7 +222,6 @@ impl ShellOverlayHostView {
                                         scope,
                                     },
                                     Some(window),
-                                    cx,
                                 );
                         },
                         overlays_cancel,
@@ -246,14 +245,13 @@ impl ShellOverlayHostView {
                             let remove_home_dir = overlays.read(cx).confirm_checkbox_checked();
                             overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-                            AppActions::with_workspace(&store, &overlays, &workspace_view)
+                            AppActions::with_workspace(&store, &overlays, &workspace_view, cx)
                                 .execute_lifecycle(
                                     LifecycleEffect::DeleteBot {
                                         bot_id: bot_id.clone(),
                                         remove_home_dir,
                                     },
                                     Some(window),
-                                    cx,
                                 );
                         },
                     )
@@ -276,8 +274,8 @@ impl ShellOverlayHostView {
                         tone,
                         move |window, cx| {
                             overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-                            AppActions::with_workspace(&store, &overlays, &workspace_view)
-                                .execute_lifecycle(effect.clone(), Some(window), cx);
+                            AppActions::with_workspace(&store, &overlays, &workspace_view, cx)
+                                .execute_lifecycle(effect.clone(), Some(window));
                         },
                     )
                     .detail(copy.detail)
@@ -289,8 +287,9 @@ impl ShellOverlayHostView {
                             &store_cancel,
                             &overlays_cancel,
                             &workspace_cancel,
+                            cx,
                         )
-                        .focus_composer(Some(window), cx);
+                        .focus_composer(Some(window));
                     })
                 }
                 _ => {
@@ -306,8 +305,8 @@ impl ShellOverlayHostView {
                         tone,
                         move |window, cx| {
                             overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
-                            AppActions::with_workspace(&store, &overlays, &workspace_view)
-                                .execute_lifecycle(effect.clone(), Some(window), cx);
+                            AppActions::with_workspace(&store, &overlays, &workspace_view, cx)
+                                .execute_lifecycle(effect.clone(), Some(window));
                         },
                     )
                     .detail(copy.detail)
@@ -357,29 +356,32 @@ fn render_delete_workspace_modal(
         move |_window, cx| {
             overlays_keep_data.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-            AppActions::with_workspace(&store, &overlays_keep_data, &workspace_view)
+            AppActions::with_workspace(&store, &overlays_keep_data, &workspace_view, cx)
                 .execute_lifecycle(
                     LifecycleEffect::DeleteWorkspace {
                         workspace_id: workspace_id.clone(),
                         delete_data: false,
                     },
                     None,
-                    cx,
                 );
         },
     )
     .on_confirm(move |_window, cx| {
         overlays_with_data.update(cx, |o, cx| o.dismiss_confirm(cx));
 
-        AppActions::with_workspace(&store_with_data, &overlays_with_data, &workspace_with_data)
-            .execute_lifecycle(
-                LifecycleEffect::DeleteWorkspace {
-                    workspace_id: ws_with_data.clone(),
-                    delete_data: true,
-                },
-                None,
-                cx,
-            );
+        AppActions::with_workspace(
+            &store_with_data,
+            &overlays_with_data,
+            &workspace_with_data,
+            cx,
+        )
+        .execute_lifecycle(
+            LifecycleEffect::DeleteWorkspace {
+                workspace_id: ws_with_data.clone(),
+                delete_data: true,
+            },
+            None,
+        );
     })
     .on_cancel(move |_window, cx| {
         overlays_cancel.update(cx, |o, cx| o.dismiss_confirm(cx));

@@ -358,12 +358,9 @@ impl Render for TopbarRightCluster {
                             &store_right,
                             &overlays_right,
                             &workspace_right,
-                        )
-                        .request_toggle_right_sidebar(
-                            right_chat_id.clone(),
-                            Some(window),
                             cx,
-                        );
+                        )
+                        .request_toggle_right_sidebar(right_chat_id.clone(), Some(window));
                     }),
             );
         }

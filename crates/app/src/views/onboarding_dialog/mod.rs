@@ -259,11 +259,10 @@ impl OnboardingDialog {
             };
 
             let _ = cx.update(|_window, cx| {
-                let _ = AppActions::new(&store, &overlays).add_workspace(
+                let _ = AppActions::new(&store, &overlays, cx).add_workspace(
                     chosen.to_string_lossy().into_owned(),
                     None,
                     false,
-                    cx,
                 );
 
                 let _ = this.update(cx, |_this, cx| cx.notify());

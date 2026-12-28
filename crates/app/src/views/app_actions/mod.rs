@@ -30,64 +30,152 @@ mod prompt_submit;
 mod tab_lifecycle;
 mod toast_bridge;
 
-use gpui::{Entity, WeakEntity};
+use gpui::{App, Context, Entity, WeakEntity};
 
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::workspace_view::WorkspaceView;
 
-/// Lightweight borrowed facade for dispatching desktop UI business actions.
-pub(crate) struct AppActions<'a> {
-    pub(super) store: &'a Entity<AppState>,
-    pub(super) overlays: &'a Entity<ShellOverlayState>,
-    pub(super) workspace: Option<Entity<WorkspaceView>>,
+enum WorkspaceTarget<'a, 'cx> {
+    Detached {
+        workspace: Option<Entity<WorkspaceView>>,
+        cx: &'a mut App,
+    },
+    Active {
+        workspace: &'a mut WorkspaceView,
+        cx: &'a mut Context<'cx, WorkspaceView>,
+    },
 }
 
-impl<'a> AppActions<'a> {
+impl WorkspaceTarget<'_, '_> {
+    fn app(&self) -> &App {
+        match self {
+            Self::Detached { cx, .. } => cx,
+            Self::Active { cx, .. } => cx,
+        }
+    }
+
+    fn app_mut(&mut self) -> &mut App {
+        match self {
+            Self::Detached { cx, .. } => cx,
+            Self::Active { cx, .. } => cx,
+        }
+    }
+
+    fn weak_workspace(&self) -> Option<WeakEntity<WorkspaceView>> {
+        match self {
+            Self::Detached { workspace, .. } => workspace.as_ref().map(Entity::downgrade),
+            Self::Active { cx, .. } => Some(cx.weak_entity()),
+        }
+    }
+
+    fn read_workspace<R>(&self, f: impl FnOnce(&WorkspaceView, &App) -> R) -> Option<R> {
+        match self {
+            Self::Detached { workspace, cx } => workspace.as_ref().map(|ws| f(ws.read(cx), cx)),
+            Self::Active { workspace, cx } => Some(f(workspace, cx)),
+        }
+    }
+
+    fn update_workspace<R>(
+        &mut self,
+        f: impl FnOnce(&mut WorkspaceView, &mut Context<WorkspaceView>) -> R,
+    ) -> Option<R> {
+        match self {
+            Self::Detached { workspace, cx } => workspace.as_ref().map(|ws| ws.update(*cx, f)),
+            Self::Active { workspace, cx } => Some(f(workspace, cx)),
+        }
+    }
+}
+
+/// Unified facade for dispatching desktop UI business actions.
+///
+/// External surfaces construct `AppActions` via [`Self::new`] / [`Self::with_workspace`] /
+/// [`Self::with_weak_workspace`]. Code running inside an active `WorkspaceView` update must use
+/// [`Self::in_workspace`] (via `WorkspaceView::actions(cx)`) so synchronous workspace hooks run
+/// directly against `(&mut WorkspaceView, &mut Context<WorkspaceView>)` without re-entrantly
+/// leasing `WorkspaceView` in GPUI.
+pub(crate) struct AppActions<'a, 'cx> {
+    store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
+    target: WorkspaceTarget<'a, 'cx>,
+}
+
+impl<'a> AppActions<'a, 'static> {
     pub(crate) fn new(
-        store: &'a Entity<AppState>,
-        overlays: &'a Entity<ShellOverlayState>,
+        store: &Entity<AppState>,
+        overlays: &Entity<ShellOverlayState>,
+        cx: &'a mut App,
     ) -> Self {
         Self {
-            store,
-            overlays,
-            workspace: None,
+            store: store.clone(),
+            overlays: overlays.clone(),
+            target: WorkspaceTarget::Detached {
+                workspace: None,
+                cx,
+            },
         }
     }
 
     pub(crate) fn with_workspace(
-        store: &'a Entity<AppState>,
-        overlays: &'a Entity<ShellOverlayState>,
+        store: &Entity<AppState>,
+        overlays: &Entity<ShellOverlayState>,
         workspace: &Entity<WorkspaceView>,
+        cx: &'a mut App,
     ) -> Self {
         Self {
-            store,
-            overlays,
-            workspace: Some(workspace.clone()),
+            store: store.clone(),
+            overlays: overlays.clone(),
+            target: WorkspaceTarget::Detached {
+                workspace: Some(workspace.clone()),
+                cx,
+            },
         }
     }
 
     pub(crate) fn with_weak_workspace(
-        store: &'a Entity<AppState>,
-        overlays: &'a Entity<ShellOverlayState>,
+        store: &Entity<AppState>,
+        overlays: &Entity<ShellOverlayState>,
         workspace: &WeakEntity<WorkspaceView>,
+        cx: &'a mut App,
     ) -> Self {
         Self {
-            store,
-            overlays,
-            workspace: workspace.upgrade(),
+            store: store.clone(),
+            overlays: overlays.clone(),
+            target: WorkspaceTarget::Detached {
+                workspace: workspace.upgrade(),
+                cx,
+            },
         }
     }
 
     pub(crate) fn with_optional_weak_workspace(
-        store: &'a Entity<AppState>,
-        overlays: &'a Entity<ShellOverlayState>,
+        store: &Entity<AppState>,
+        overlays: &Entity<ShellOverlayState>,
         workspace: Option<&WeakEntity<WorkspaceView>>,
+        cx: &'a mut App,
+    ) -> Self {
+        Self {
+            store: store.clone(),
+            overlays: overlays.clone(),
+            target: WorkspaceTarget::Detached {
+                workspace: workspace.and_then(WeakEntity::upgrade),
+                cx,
+            },
+        }
+    }
+}
+
+impl<'a, 'cx> AppActions<'a, 'cx> {
+    pub(crate) fn in_workspace(
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        workspace: &'a mut WorkspaceView,
+        cx: &'a mut Context<'cx, WorkspaceView>,
     ) -> Self {
         Self {
             store,
             overlays,
-            workspace: workspace.and_then(WeakEntity::upgrade),
+            target: WorkspaceTarget::Active { workspace, cx },
         }
     }
 }

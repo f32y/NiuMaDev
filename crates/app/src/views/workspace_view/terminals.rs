@@ -520,18 +520,12 @@ impl WorkspaceView {
                             .unwrap_or(fallback)
                     };
 
-                    let store = self.store.clone();
-                    let overlays = self.overlays.clone();
-                    let workspace = cx.entity();
-
-                    AppActions::with_workspace(&store, &overlays, &workspace).request_tab_close(
-                        TabCloseScope::ChatDrawer {
+                    self.actions(cx)
+                        .request_tab_close(TabCloseScope::ChatDrawer {
                             chat_id,
                             terminal_id: id.clone(),
                             title,
-                        },
-                        cx,
-                    );
+                        });
                 }
             }
         }
@@ -723,8 +717,8 @@ impl WorkspaceView {
                     .primary()
                     .icon(IconName::RotateCcw)
                     .on_click(move |_, _, cx| {
-                        AppActions::with_workspace(&store, &overlays, &workspace)
-                            .restart_terminal(term_id.clone(), cx);
+                        AppActions::with_workspace(&store, &overlays, &workspace, cx)
+                            .restart_terminal(term_id.clone());
                     }),
             )
             .into_any_element();
@@ -781,24 +775,20 @@ impl WorkspaceView {
                 close_label: tr!(cx, "terminal.close_tab"),
             },
             move |_, _, cx| {
-                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume)
+                AppActions::with_workspace(&store_resume, &overlays_resume, &ws_resume, cx)
                     .request_lifecycle(
                         LifecycleRequest::ResumeTerminal {
                             terminal_id: term_id_resume.clone(),
                         },
                         None,
-                        cx,
                     );
             },
             move |_, _, cx| {
-                AppActions::with_workspace(&store_close, &overlays_close, &ws_close)
-                    .request_tab_close(
-                        TabCloseScope::Single {
-                            tab: WorkspaceTabRef::Terminal(term_id_close.clone()),
-                            title: title_for_close.clone(),
-                        },
-                        cx,
-                    );
+                AppActions::with_workspace(&store_close, &overlays_close, &ws_close, cx)
+                    .request_tab_close(TabCloseScope::Single {
+                        tab: WorkspaceTabRef::Terminal(term_id_close.clone()),
+                        title: title_for_close.clone(),
+                    });
             },
         )
     }

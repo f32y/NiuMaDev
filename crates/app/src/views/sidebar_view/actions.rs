@@ -74,8 +74,8 @@ impl SidebarView {
     }
 
     pub(super) fn dispatch_tab_close(&self, scope: TabCloseScope, cx: &mut Context<Self>) {
-        AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
-            .request_tab_close(scope, cx);
+        AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
+            .request_tab_close(scope);
     }
 
     pub(super) fn dispatch_lifecycle(
@@ -84,7 +84,7 @@ impl SidebarView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace)
-            .request_lifecycle(req, window, cx);
+        AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
+            .request_lifecycle(req, window);
     }
 }

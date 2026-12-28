@@ -343,8 +343,9 @@ impl MainView {
                     &store_for_close,
                     &overlays_for_close,
                     &workspace_for_close,
+                    cx,
                 )
-                .request_tab_close(TabCloseScope::Window { quit_app: false }, cx)
+                .request_tab_close(TabCloseScope::Window { quit_app: false })
                     == (TabCloseDispatch::RequestWindowClose { quit_app: false })
             {
                 let bridge = store_for_close.read(cx).runtime();
@@ -568,8 +569,8 @@ impl MainView {
         }
     }
 
-    fn actions(&self) -> AppActions<'_> {
-        AppActions::with_workspace(&self.store, &self.overlays, &self.workspace_view)
+    fn actions<'a>(&self, cx: &'a mut App) -> AppActions<'a, 'static> {
+        AppActions::with_workspace(&self.store, &self.overlays, &self.workspace_view, cx)
     }
 
     /// Prompts for confirmation when active tasks are running or `confirm_before_close_window`
@@ -584,8 +585,8 @@ impl MainView {
         self.flush_window_bounds(window, cx);
 
         if self
-            .actions()
-            .request_tab_close(TabCloseScope::Window { quit_app }, cx)
+            .actions(cx)
+            .request_tab_close(TabCloseScope::Window { quit_app })
             == (TabCloseDispatch::RequestWindowClose { quit_app })
         {
             self.perform_confirmed_window_close(quit_app, window, cx);
@@ -593,7 +594,7 @@ impl MainView {
     }
 
     pub(crate) fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.actions().request_close_active_tab(cx).is_none() {
+        if self.actions(cx).request_close_active_tab().is_none() {
             self.request_window_close(false, window, cx);
         }
     }
@@ -611,21 +612,17 @@ impl MainView {
             return;
         };
 
-        self.actions().request_lifecycle(
-            LifecycleRequest::ArchiveChat { chat_id, title },
-            None,
-            cx,
-        );
+        self.actions(cx)
+            .request_lifecycle(LifecycleRequest::ArchiveChat { chat_id, title }, None);
     }
 
     fn create_terminal_or_prompt_workspace(&mut self, cx: &mut Context<Self>) {
-        self.actions().request_lifecycle(
+        self.actions(cx).request_lifecycle(
             LifecycleRequest::CreateTerminal {
                 workspace_id: None,
                 profile_id: None,
             },
             None,
-            cx,
         );
     }
 
@@ -640,7 +637,7 @@ impl MainView {
             return;
         };
 
-        self.actions().request_toggle_terminal_drawer(chat_id, cx);
+        self.actions(cx).request_toggle_terminal_drawer(chat_id);
     }
 
     pub(crate) fn flush_pending_drafts(&self, cx: &mut gpui::App) {
@@ -706,13 +703,12 @@ impl MainView {
     }
 
     fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.actions().request_lifecycle(
+        self.actions(cx).request_lifecycle(
             LifecycleRequest::CreateChat {
                 workspace_id: None,
                 provider_id: None,
             },
             Some(window),
-            cx,
         );
     }
 }

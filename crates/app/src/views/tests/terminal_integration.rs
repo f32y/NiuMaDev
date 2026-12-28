@@ -1352,3 +1352,37 @@ async fn minimized_and_background_terminal_drawers_release_memory_on_clean_exit(
         "active chat composer focus must stay intact"
     );
 }
+
+#[gpui::test]
+async fn closing_terminal_drawer_button_does_not_reenter_workspace_view(cx: &mut TestAppContext) {
+    let mut h = AppTestHarness::disk(cx);
+    let (_ws, chat) = create_repo_workspace_and_chat(&mut h, "DrawerCloseRepo");
+    let store = h.store();
+
+    store.update(h.visual_cx, |store, cx| {
+        store.update_prefs(
+            |p| {
+                p.confirm_before_close_tab = Some(false);
+                p.reduce_motion = Some(true);
+            },
+            cx,
+        );
+    });
+
+    let (drawer_id, _pane, _controller, _session) = h.open_chat_drawer_with_mock_pty(&chat.chat_id);
+    h.park();
+
+    assert!(store.read_with(h.visual_cx, |s, _| s.terminal_by_id(&drawer_id).is_some()));
+
+    h.click("terminal-drawer-close");
+
+    assert!(
+        !h.overlays()
+            .read_with(h.visual_cx, |o, _| o.is_confirm_open()),
+        "idle drawer close with confirm disabled must execute directly without prompting"
+    );
+    assert!(
+        store.read_with(h.visual_cx, |s, _| s.terminal_by_id(&drawer_id).is_none()),
+        "clicking drawer close button must close the drawer without re-entrantly updating WorkspaceView"
+    );
+}

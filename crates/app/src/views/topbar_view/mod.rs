@@ -371,8 +371,9 @@ impl Render for TopbarView {
                                     &store_clear,
                                     &overlays_clear,
                                     workspace_clear.as_ref(),
+                                    cx,
                                 )
-                                .clear_terminal(clear_id.clone(), cx);
+                                .clear_terminal(clear_id.clone());
                             }),
                     )
                     .child(
@@ -387,8 +388,9 @@ impl Render for TopbarView {
                                     &store_restart,
                                     &overlays_restart,
                                     workspace_restart.as_ref(),
+                                    cx,
                                 )
-                                .restart_terminal(restart_id.clone(), cx);
+                                .restart_terminal(restart_id.clone());
                             }),
                     );
             } else if let Some(chat_id) = slice.chat_id.clone()
@@ -434,8 +436,8 @@ impl Render for TopbarView {
                             ACTION_TERMINAL_TOGGLE_DRAWER,
                         ))
                         .on_click(move |_ev, _window, cx| {
-                            AppActions::new(&store_drawer, &overlays_drawer)
-                                .request_toggle_terminal_drawer(chat_id.clone(), cx);
+                            AppActions::new(&store_drawer, &overlays_drawer, cx)
+                                .request_toggle_terminal_drawer(chat_id.clone());
                         }),
                 );
             }
