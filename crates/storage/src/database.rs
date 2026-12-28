@@ -1,5 +1,8 @@
 pub use self::actor::{CoalesceKey, Database};
-pub use self::bots::{DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_MEMORY_HISTORY_RETENTION};
+pub use self::bots::{
+    DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION,
+    DEFAULT_BOT_MEMORY_HISTORY_RETENTION,
+};
 pub use self::recap::RecapBackfillProgress;
 pub use self::workspaces::TemporaryWorkspacePurge;
 

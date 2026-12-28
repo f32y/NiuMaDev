@@ -3,10 +3,11 @@
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId};
 use nmd_protocol::bot::{
     BotAutomationPatch, BotAutomationRecord, BotAutomationRunPatch, BotAutomationRunRecord,
+    BotAutomationRunStatus,
 };
 use rusqlite::{Result as SqliteResult, Row, params};
 
-use crate::database::bots::clamp_usize_limit;
+use crate::database::bots::{DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION, clamp_usize_limit};
 use crate::database::query_helpers::{
     RowCursor, apply_opt, exec_cached, exec_changed, query_all, query_opt,
 };
@@ -290,6 +291,19 @@ impl DbWrite<'_> {
                 ],
             )?;
 
+            if matches!(
+                patch.status,
+                Some(
+                    BotAutomationRunStatus::SkippedPrecheck
+                        | BotAutomationRunStatus::SkippedUnavailable
+                )
+            ) {
+                tx.prune_skipped_bot_automation_runs(
+                    &run.automation_id,
+                    DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION,
+                )?;
+            }
+
             Ok(run)
         })
     }
@@ -299,17 +313,64 @@ impl DbWrite<'_> {
         automation_id: &BotAutomationId,
         keep_limit: usize,
     ) -> Result<usize, StorageError> {
+        let skipped_limit = keep_limit.min(DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION);
+        self.prune_bot_automation_runs_tiered(automation_id, keep_limit, skipped_limit)
+    }
+
+    /// Retains up to `keep_substantive_limit` non-skipped runs and up to `keep_skipped_limit`
+    /// skipped runs (`skipped_precheck`, `skipped_unavailable`) independently per automation so
+    /// high-frequency no-op polling cycles cannot evict real execution history.
+    pub fn prune_bot_automation_runs_tiered(
+        &mut self,
+        automation_id: &BotAutomationId,
+        keep_substantive_limit: usize,
+        keep_skipped_limit: usize,
+    ) -> Result<usize, StorageError> {
+        let deleted_substantive = exec_cached(
+            self.raw(),
+            "DELETE FROM bot_automation_runs
+             WHERE automation_id = ?1
+               AND status NOT IN ('skipped_precheck', 'skipped_unavailable')
+               AND id NOT IN (
+                 SELECT id FROM bot_automation_runs
+                 WHERE automation_id = ?1
+                   AND status NOT IN ('skipped_precheck', 'skipped_unavailable')
+                 ORDER BY created_at_ms DESC, rowid DESC
+                 LIMIT ?2
+               )",
+            params![
+                automation_id.as_str(),
+                clamp_usize_limit(keep_substantive_limit)
+            ],
+        )?;
+
+        let deleted_skipped =
+            self.prune_skipped_bot_automation_runs(automation_id, keep_skipped_limit)?;
+
+        Ok(deleted_substantive + deleted_skipped)
+    }
+
+    fn prune_skipped_bot_automation_runs(
+        &mut self,
+        automation_id: &BotAutomationId,
+        keep_skipped_limit: usize,
+    ) -> Result<usize, StorageError> {
         exec_cached(
             self.raw(),
             "DELETE FROM bot_automation_runs
              WHERE automation_id = ?1
+               AND status IN ('skipped_precheck', 'skipped_unavailable')
                AND id NOT IN (
                  SELECT id FROM bot_automation_runs
                  WHERE automation_id = ?1
+                   AND status IN ('skipped_precheck', 'skipped_unavailable')
                  ORDER BY created_at_ms DESC, rowid DESC
                  LIMIT ?2
                )",
-            params![automation_id.as_str(), clamp_usize_limit(keep_limit)],
+            params![
+                automation_id.as_str(),
+                clamp_usize_limit(keep_skipped_limit)
+            ],
         )
     }
 }

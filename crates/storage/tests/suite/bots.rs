@@ -20,7 +20,10 @@ use nmd_storage::records::{
     ChatListFilter, ChatRecord, GlobalSearchQuery, GlobalSearchScope, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
-use nmd_storage::{Database, StorageError};
+use nmd_storage::{
+    DEFAULT_BOT_AUTOMATION_RUNS_RETENTION, DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION, Database,
+    StorageError,
+};
 use serde_json::json;
 
 use super::sqlite_fixtures::run_migration_roundtrip;
@@ -607,4 +610,165 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         Ok(())
     })
     .expect("automations and memory history");
+}
+
+#[test]
+fn bot_automation_runs_tiered_retention_preserves_real_runs_under_noop_flood() {
+    let cipher = SecretCipher::ephemeral();
+    let (ws, bot) = make_bot_and_home("bot-tier", "tier-bot", "ws-tier", "claude", "/bots/tier");
+
+    let _ = Database::open_in_memory_and_hydrate(|tx| {
+        tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
+        tx.create_bot_with_home_workspace(&ws, &bot)?;
+
+        let auto = BotAutomationRecord {
+            id: BotAutomationId::from("auto-tier"),
+            bot_id: bot.id.clone(),
+            name: "5m Dump Poller".to_string(),
+            prompt: String::new(),
+            schedule: BotAutomationSchedule::Cron {
+                expression: "*/5 * * * *".to_string(),
+            },
+            timezone: None,
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            pipeline: None,
+            enabled: true,
+            once: false,
+            missed_run_grace_ms: DEFAULT_BOT_MISSED_RUN_GRACE_MS,
+            next_run_at_ms: Some(1_000),
+            last_run_at_ms: None,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        tx.upsert_bot_automation(&auto)?;
+
+        // Seed 5 real substantive runs first (older timestamps).
+        let substantive_statuses = [
+            BotAutomationRunStatus::Succeeded,
+            BotAutomationRunStatus::PartialSucceeded,
+            BotAutomationRunStatus::Failed,
+            BotAutomationRunStatus::Cancelled,
+            BotAutomationRunStatus::Succeeded,
+        ];
+
+        for (idx, status) in substantive_statuses.iter().enumerate() {
+            let ts = (idx as u64 + 1) * 1_000;
+
+            let run = BotAutomationRunRecord {
+                id: BotAutomationRunId::from(format!("real-{idx}")),
+                automation_id: auto.id.clone(),
+                bot_id: bot.id.clone(),
+                trigger_type: BotAutomationTriggerType::Scheduled,
+                status: *status,
+                scheduled_for_ms: ts,
+                started_at_ms: Some(ts),
+                finished_at_ms: Some(ts + 50),
+                chat_id: None,
+                precheck: None,
+                item_runs: Vec::new(),
+                script_errors: Vec::new(),
+                summary_text: Some(format!("Processed dump #{idx}")),
+                error_text: None,
+                created_at_ms: ts,
+            };
+            tx.create_bot_automation_run(&run, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
+        }
+
+        // Simulate 35 high-frequency polling ticks that start as `Prechecking` and settle as
+        // `SkippedPrecheck` or `SkippedUnavailable`.
+        for idx in 0..35u64 {
+            let ts = 100_000 + idx * 1_000;
+            let run_id = BotAutomationRunId::from(format!("skip-{idx}"));
+
+            let run = BotAutomationRunRecord {
+                id: run_id.clone(),
+                automation_id: auto.id.clone(),
+                bot_id: bot.id.clone(),
+                trigger_type: BotAutomationTriggerType::Scheduled,
+                status: BotAutomationRunStatus::Prechecking,
+                scheduled_for_ms: ts,
+                started_at_ms: Some(ts),
+                finished_at_ms: None,
+                chat_id: None,
+                precheck: None,
+                item_runs: Vec::new(),
+                script_errors: Vec::new(),
+                summary_text: None,
+                error_text: None,
+                created_at_ms: ts,
+            };
+            tx.create_bot_automation_run(&run, DEFAULT_BOT_AUTOMATION_RUNS_RETENTION)?;
+
+            let final_status = if idx % 7 == 0 {
+                BotAutomationRunStatus::SkippedUnavailable
+            } else {
+                BotAutomationRunStatus::SkippedPrecheck
+            };
+
+            tx.update_bot_automation_run(
+                &run_id,
+                BotAutomationRunPatch {
+                    status: Some(final_status),
+                    finished_at_ms: FieldPatch::Set(ts + 10),
+                    ..BotAutomationRunPatch::default()
+                },
+            )?;
+        }
+
+        let runs = tx.read().list_bot_automation_runs(&auto.id, 100)?;
+
+        let real_ids: Vec<&str> = runs
+            .iter()
+            .filter(|r| r.id.as_str().starts_with("real-"))
+            .map(|r| r.id.as_str())
+            .collect();
+
+        let skip_ids: Vec<&str> = runs
+            .iter()
+            .filter(|r| r.id.as_str().starts_with("skip-"))
+            .map(|r| r.id.as_str())
+            .collect();
+
+        assert_eq!(
+            real_ids.len(),
+            5,
+            "all 5 older real runs must survive the skipped-run flood"
+        );
+        assert_eq!(
+            skip_ids.len(),
+            DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION,
+            "skipped runs must be capped independently at 20"
+        );
+        assert_eq!(skip_ids[0], "skip-34");
+        assert_eq!(skip_ids[skip_ids.len() - 1], "skip-15");
+
+        // Explicit tiered prune trims each tier independently.
+        let pruned = tx.prune_bot_automation_runs_tiered(&auto.id, 3, 2)?;
+        assert_eq!(
+            pruned,
+            2 + (DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION - 2)
+        );
+
+        let trimmed = tx.read().list_bot_automation_runs(&auto.id, 100)?;
+
+        assert_eq!(trimmed.len(), 5);
+        assert_eq!(
+            trimmed
+                .iter()
+                .filter(|r| r.id.as_str().starts_with("real-"))
+                .count(),
+            3
+        );
+        assert_eq!(
+            trimmed
+                .iter()
+                .filter(|r| r.id.as_str().starts_with("skip-"))
+                .count(),
+            2
+        );
+
+        Ok(())
+    })
+    .expect("tiered retention");
 }

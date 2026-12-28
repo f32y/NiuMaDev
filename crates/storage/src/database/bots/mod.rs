@@ -6,8 +6,12 @@ mod items;
 mod memory;
 mod records;
 
-/// Maximum number of retained automation run records per automation.
+/// Maximum number of retained substantive automation run records per automation.
 pub const DEFAULT_BOT_AUTOMATION_RUNS_RETENTION: usize = 100;
+
+/// Maximum number of retained skipped/no-op automation run records (`skipped_precheck`,
+/// `skipped_unavailable`) per automation so frequent polling skips cannot evict real runs.
+pub const DEFAULT_BOT_AUTOMATION_SKIPPED_RUNS_RETENTION: usize = 20;
 
 /// Maximum number of retained `MEMORY.md` history records per bot.
 pub const DEFAULT_BOT_MEMORY_HISTORY_RETENTION: usize = 50;
