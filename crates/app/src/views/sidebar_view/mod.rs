@@ -30,7 +30,7 @@ use nmd_i18n::tr;
 #[cfg(test)]
 use nmd_ui::TextInputView;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal, Divider,
     DragPreviewPill, Icon, IconName, ProviderIcon, ProviderLogo, RenderCounter, StyledExt, Theme,
     UiTone, blend_hsla, h_between, h_stack, hex_hsla, tooltip_text, v_flex, v_stack,
 };
@@ -797,9 +797,9 @@ impl Render for SidebarView {
                     )
                     .child(feed_row),
             )
-            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(div().mx(px(10.0)).child(Divider::horizontal()))
             .child(self.bots_section.clone())
-            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(div().mx(px(10.0)).child(Divider::horizontal()))
             .child(
                 div()
                     .w_full()
@@ -823,7 +823,7 @@ impl Render for SidebarView {
                     )
                     .child(scrollbar_viewport_probe),
             )
-            .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.border_subtle))
+            .child(div().mx(px(10.0)).child(Divider::horizontal()))
             .child({
                 let settings_group = SharedString::new_static("nav-settings-btn");
                 let fg_muted = theme.fg_muted;

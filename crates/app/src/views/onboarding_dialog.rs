@@ -952,19 +952,16 @@ impl OnboardingDialog {
             );
 
         header_bar = header_bar.child(
-            div()
+            Button::new("onboarding-rescan-btn", tr!(cx, "onboarding.rescan"))
                 .debug_selector(|| "onboarding-rescan".to_string())
-                .child(
-                    Button::new("onboarding-rescan-btn", tr!(cx, "onboarding.rescan"))
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .icon(IconName::RefreshCw)
-                        .loading(self.scanning)
-                        .disabled(self.scanning)
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.start_harness_scan(true, cx);
-                        })),
-                ),
+                .size(UiSize::Xs)
+                .secondary()
+                .icon(IconName::RefreshCw)
+                .loading(self.scanning)
+                .disabled(self.scanning)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.start_harness_scan(true, cx);
+                })),
         );
 
         let mut content = v_stack(14.0).pt(px(14.0)).child(header_bar);
@@ -1182,9 +1179,8 @@ impl OnboardingDialog {
             };
 
             right_controls = right_controls.child(
-                div()
-                    .debug_selector(move || format!("onboarding-harness-default:{debug_key}"))
-                    .child(default_btn),
+                default_btn
+                    .debug_selector(move || format!("onboarding-harness-default:{debug_key}")),
             );
         }
 
@@ -1270,18 +1266,14 @@ impl OnboardingDialog {
                             ),
                     )
                     .child(
-                        div()
+                        Button::new("onboarding-choose-folder-btn", choose_label)
                             .debug_selector(|| "onboarding-choose-folder".to_string())
-                            .flex_shrink_0()
-                            .child(
-                                Button::new("onboarding-choose-folder-btn", choose_label)
-                                    .size(UiSize::Sm)
-                                    .secondary()
-                                    .icon(IconName::Folder)
-                                    .on_click(cx.listener(|this, _event, window, cx| {
-                                        this.browse_and_add_workspace(window, cx);
-                                    })),
-                            ),
+                            .size(UiSize::Sm)
+                            .secondary()
+                            .icon(IconName::Folder)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.browse_and_add_workspace(window, cx);
+                            })),
                     ),
             );
 

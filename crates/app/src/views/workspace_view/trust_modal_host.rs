@@ -116,8 +116,10 @@ impl Render for WorkspaceTrustModalHost {
 
                     Rc::new(move |idx, _, cx| {
                         entity.update(cx, |this, cx| {
-                            this.selected_file_index = idx;
-                            cx.notify();
+                            if this.selected_file_index != idx {
+                                this.selected_file_index = idx;
+                                cx.notify();
+                            }
                         });
                     })
                 },

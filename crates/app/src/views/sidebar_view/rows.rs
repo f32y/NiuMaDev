@@ -15,8 +15,8 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::find_terminal_profile;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, StyledExt,
-    h_stack, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, CollapsibleReveal, Icon, IconName, MenuTrigger, PromptCaretIndicator, StatusDot,
+    StyledExt, UiTone, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::app_state::{
@@ -1210,13 +1210,7 @@ fn render_terminal_trailing_status(
 
     // Status priority: SpawnFailed/Exited > Spawning/Busy > Hibernated; idle terminals omit timestamps.
     if matches!(&term.state, TerminalRuntimeState::SpawnFailed(_)) {
-        return Some(
-            div()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(theme.danger)
-                .into_any_element(),
-        );
+        return Some(StatusDot::new(UiTone::Danger).size(6.0).into_any_element());
     }
     if let TerminalRuntimeState::Exited(code) = &term.state {
         let label = match code {
@@ -1226,7 +1220,7 @@ fn render_terminal_trailing_status(
 
         return Some(
             h_stack(4.0)
-                .child(div().size(px(6.0)).rounded_full().bg(theme.warn))
+                .child(StatusDot::new(UiTone::Warn).size(6.0))
                 .child(text_el(11.0, theme.warn, label))
                 .into_any_element(),
         );

@@ -1503,14 +1503,10 @@ impl Render for TopbarRightCluster {
             .anchor(Anchor::TopRight)
             .offset(point(px(0.0), px(4.0)))
             .trigger(
-                div()
-                    .id("topbar-more-menu-trigger")
+                IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
                     .debug_selector(|| "topbar-more-menu-trigger".to_string())
-                    .child(
-                        IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
-                            .size(UiSize::Sm)
-                            .ghost(),
-                    ),
+                    .size(UiSize::Sm)
+                    .ghost(),
             )
             .items(move |_window, cx| {
                 let mut items = Vec::new();

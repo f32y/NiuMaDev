@@ -296,24 +296,21 @@ impl WorkspaceView {
 
             actions = actions
                 .child(
-                    div()
+                    Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
                         .debug_selector(|| "welcome-start-chat".to_string())
-                        .child(
-                            Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
-                                .primary()
-                                .icon(IconName::Plus)
-                                .on_click(move |_, window, cx| {
-                                    AppActions::with_workspace(&store, &overlays, &workspace)
-                                        .request_lifecycle(
-                                            LifecycleRequest::CreateChat {
-                                                workspace_id: Some(ws_id.clone()),
-                                                provider_id: None,
-                                            },
-                                            Some(window),
-                                            cx,
-                                        );
-                                }),
-                        ),
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(move |_, window, cx| {
+                            AppActions::with_workspace(&store, &overlays, &workspace)
+                                .request_lifecycle(
+                                    LifecycleRequest::CreateChat {
+                                        workspace_id: Some(ws_id.clone()),
+                                        provider_id: None,
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                        }),
                 )
                 .child(split_btn);
         } else {

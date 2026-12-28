@@ -821,6 +821,7 @@ impl ComposerView {
         let prev_id = self.editing_queued_id.replace(item_id.clone());
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
+        self.sync_input_flags(cx);
         self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, true, cx);
 
         if let Some(prev_id) = prev_id {
@@ -836,6 +837,7 @@ impl ComposerView {
         self.editing_queued_id = None;
         self.sync_history_navigation_capture(cx);
         self.sync_queued_panel(cx);
+        self.sync_input_flags(cx);
         self.restore_stashed_draft(window, cx);
     }
 
@@ -1251,6 +1253,7 @@ impl ComposerView {
         }
 
         self.sync_queued_panel(cx);
+        self.sync_input_flags(cx);
 
         if config_changed {
             self.sync_model_picker(cx);
@@ -1682,13 +1685,7 @@ impl ComposerView {
         }
 
         let (accent_hover, accent_active) = (theme.accent_hover, theme.accent);
-
-        let is_client_command = parse_client_command(
-            self.input.read(cx).text(),
-            self.client_command_capabilities(),
-        )
-        .is_some();
-        self.last_input_is_client_command = is_client_command;
+        let is_client_command = self.last_input_is_client_command;
 
         let (tip, action_icon) = if is_editing_queued {
             (tr!(cx, "composer.editing_queued_save"), IconName::Check)
@@ -1839,8 +1836,7 @@ impl Render for ComposerView {
 
         let theme = cx.theme();
         let is_focused = host_input_focus.is_focused(window);
-        let has_text = !self.input.read(cx).text().trim().is_empty();
-        self.last_input_has_text = has_text;
+        let has_text = self.last_input_has_text;
         let has_content = has_text || !self.draft.state.is_empty();
         let running = self.is_running();
         let is_editing_queued = self.editing_queued_id.is_some();

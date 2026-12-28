@@ -370,6 +370,7 @@ pub struct Banner {
     title: Option<SharedString>,
     message: SharedString,
     action: Option<AnyElement>,
+    debug_selector: Option<DebugSelectorFn>,
     compact: bool,
     flat: bool,
 }
@@ -387,6 +388,7 @@ impl Banner {
             title: None,
             message,
             action: None,
+            debug_selector: None,
             compact: false,
             flat: false,
         }
@@ -420,6 +422,11 @@ impl Banner {
     /// Renders as a full-bleed flat strip with a bottom hairline instead of a rounded inset card.
     pub fn flat(mut self) -> Self {
         self.flat = true;
+        self
+    }
+
+    pub fn debug_selector(mut self, selector: impl FnOnce() -> String + 'static) -> Self {
+        self.debug_selector = Some(Box::new(selector));
         self
     }
 }
@@ -467,6 +474,10 @@ impl RenderOnce for Banner {
         };
 
         let mut banner = h_stack(gap).w_full().pad_xy(pad_x, pad_y).bg(bg);
+
+        if let Some(selector) = self.debug_selector {
+            banner = banner.debug_selector(selector);
+        }
 
         if self.flat {
             banner = banner.border_b_1().border_color(fg.opacity(0.22));

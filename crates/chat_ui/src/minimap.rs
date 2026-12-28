@@ -21,8 +21,9 @@ use nmd_chat_core::{OUTLINE_PREVIEW_MAX_CHARS, format_user_message_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::OutlineEntry;
 use nmd_ui::{
-    ActiveTheme, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, RenderCounter, Spinner, StyledExt,
-    Theme, anchored_overlay, blend_hsla, h_between_gap, h_flex, h_stack, text_el, v_stack,
+    ActiveTheme, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, RenderCounter, Spinner, StatusDot,
+    StyledExt, Theme, UiTone, anchored_overlay, blend_hsla, h_between_gap, h_flex, h_stack,
+    text_el, v_stack,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -990,7 +991,7 @@ impl MinimapView {
                     .child(tr!(cx, "chat.minimap_loading")),
             );
         } else if is_active {
-            header = header.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
+            header = header.child(StatusDot::new(UiTone::Accent).size(6.0));
         }
 
         let mut card = v_stack(4.0)

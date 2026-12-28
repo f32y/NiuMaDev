@@ -1,7 +1,7 @@
 use gpui::{
     AnyView, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, px,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -9,6 +9,9 @@ use crate::card::SurfaceRim;
 use crate::icon::{Icon, Spinner};
 use crate::styled_ext::{Disableable, Selectable, UiSize, center_box, h_stack};
 use crate::theme::{ActiveTheme, Theme};
+use crate::tooltip::tooltip_text;
+
+const BUTTON_HOVER_GROUP: SharedString = SharedString::new_static("nmd-btn");
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -85,6 +88,16 @@ macro_rules! impl_button_common_builders {
                 self
             }
 
+            pub fn warning(mut self) -> Self {
+                self.common.variant = ButtonVariant::Warning;
+                self
+            }
+
+            pub fn danger(mut self) -> Self {
+                self.common.variant = ButtonVariant::Danger;
+                self
+            }
+
             pub fn size(mut self, size: UiSize) -> Self {
                 self.common.size = size;
                 self
@@ -128,6 +141,10 @@ macro_rules! impl_button_common_builders {
                 builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
             ) -> Self {
                 self.tooltip_boxed(Box::new(builder))
+            }
+
+            pub fn tooltip_text(self, text: impl Into<SharedString>) -> Self {
+                self.tooltip(tooltip_text(text.into()))
             }
 
             #[inline(never)]
@@ -183,16 +200,6 @@ impl Button {
         }
     }
 
-    pub fn warning(mut self) -> Self {
-        self.common.variant = ButtonVariant::Warning;
-        self
-    }
-
-    pub fn danger(mut self) -> Self {
-        self.common.variant = ButtonVariant::Danger;
-        self
-    }
-
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
         self
@@ -245,16 +252,33 @@ impl RenderOnce for Button {
             self.common.tooltip,
         );
 
+        let icon_hover_fg = (!inactive && style.hover_fg != style.fg).then_some(style.hover_fg);
+
+        if icon_hover_fg.is_some()
+            && !self.loading
+            && (self.leading_icon.is_some() || self.trailing_icon.is_some())
+        {
+            element = element.group(BUTTON_HOVER_GROUP);
+        }
+
         if self.loading {
             element = element.child(Spinner::new().size(size.icon_size()).color(style.fg));
         } else if let Some(icon) = self.leading_icon {
-            element = element.child(Icon::new(icon).size(size.icon_size()).color(style.fg));
+            let mut icon_el = Icon::new(icon).size(size.icon_size()).color(style.fg);
+            if let Some(hover_fg) = icon_hover_fg {
+                icon_el = icon_el.group_hover_color(BUTTON_HOVER_GROUP, hover_fg);
+            }
+            element = element.child(icon_el);
         }
 
         element = element.child(self.label);
 
         if let Some(icon) = self.trailing_icon {
-            element = element.child(Icon::new(icon).size(size.icon_size()).color(style.fg));
+            let mut icon_el = Icon::new(icon).size(size.icon_size()).color(style.fg);
+            if let Some(hover_fg) = icon_hover_fg {
+                icon_el = icon_el.group_hover_color(BUTTON_HOVER_GROUP, hover_fg);
+            }
+            element = element.child(icon_el);
         }
 
         element
@@ -267,6 +291,11 @@ pub struct IconButton {
     common: ButtonCommon,
     icon: IconName,
     icon_color: Option<Hsla>,
+    hover_icon_color: Option<Hsla>,
+    hover_bg: Option<Hsla>,
+    icon_size: Option<Pixels>,
+    accent_selected: bool,
+    indicator_dot: Option<Hsla>,
     rounded_full: bool,
 }
 
@@ -283,12 +312,44 @@ impl IconButton {
             common: ButtonCommon::new(id, ButtonVariant::Ghost),
             icon,
             icon_color: None,
+            hover_icon_color: None,
+            hover_bg: None,
+            icon_size: None,
+            accent_selected: false,
+            indicator_dot: None,
             rounded_full: false,
         }
     }
 
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
+        self
+    }
+
+    pub fn hover_icon_color(mut self, color: Hsla) -> Self {
+        self.hover_icon_color = Some(color);
+        self
+    }
+
+    pub fn hover_bg(mut self, color: Hsla) -> Self {
+        self.hover_bg = Some(color);
+        self
+    }
+
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = Some(size);
+        self
+    }
+
+    /// Highlights the active toggle state with `theme.accent_soft` fill and `theme.accent` icon tint.
+    pub fn accent_selected(mut self, active: bool) -> Self {
+        self.accent_selected = active;
+        self
+    }
+
+    /// Renders a small status indicator dot at the top-right corner of the button.
+    pub fn indicator_dot(mut self, color: Option<Hsla>) -> Self {
+        self.indicator_dot = color;
         self
     }
 
@@ -301,16 +362,34 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let style = resolve_button_colors(theme, self.common.variant, self.common.selected);
+        let mut style = resolve_button_colors(theme, self.common.variant, self.common.selected);
+
+        if self.accent_selected {
+            style.bg = theme.accent_soft;
+            style.hover_bg = theme.accent_soft;
+            style.fg = theme.accent;
+            style.hover_fg = theme.accent;
+        }
+
+        if let Some(hover_bg) = self.hover_bg {
+            style.hover_bg = hover_bg;
+        }
+
         let size = self.common.size;
         let side = size.height();
+        let icon_size = self.icon_size.unwrap_or_else(|| size.icon_size());
         let icon_color = self.icon_color.unwrap_or(style.fg);
+        let hover_icon_color = self
+            .hover_icon_color
+            .or_else(|| self.icon_color.is_none().then_some(style.hover_fg))
+            .filter(|&hc| !self.common.disabled && hc != icon_color);
 
-        let element = apply_button_chrome(
+        let mut element = apply_button_chrome(
             center_box()
                 .id(self.common.id)
                 .relative()
                 .size(side)
+                .text_color(icon_color)
                 .flex_shrink_0(),
             theme,
             self.common.variant,
@@ -325,11 +404,28 @@ impl RenderOnce for IconButton {
             self.common.tooltip,
         );
 
-        element.child(
-            Icon::new(self.icon)
-                .size(size.icon_size())
-                .color(icon_color),
-        )
+        let mut icon_el = Icon::new(self.icon).size(icon_size).color(icon_color);
+
+        if let Some(hover_fg) = hover_icon_color {
+            element = element.group(BUTTON_HOVER_GROUP);
+            icon_el = icon_el.group_hover_color(BUTTON_HOVER_GROUP, hover_fg);
+        }
+
+        element = element.child(icon_el);
+
+        if let Some(dot_color) = self.indicator_dot {
+            element = element.child(
+                div()
+                    .absolute()
+                    .top(px(3.0))
+                    .right(px(3.0))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(dot_color),
+            );
+        }
+
+        element
     }
 }
 

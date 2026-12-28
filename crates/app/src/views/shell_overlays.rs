@@ -82,7 +82,7 @@ pub(crate) struct ShellOverlayState {
     settings_request: Option<(u64, SettingsTarget)>,
     settings_request_seq: u64,
     pub(super) confirm_delete: AnimatedPresence<ConfirmTarget>,
-    confirm_dont_ask_again: bool,
+    confirm_checkbox_checked: bool,
     rewind_scope: RewindScope,
     pub toasts: Entity<ToastQueue>,
 }
@@ -97,7 +97,7 @@ impl ShellOverlayState {
             settings_request: None,
             settings_request_seq: 0,
             confirm_delete: AnimatedPresence::closed(),
-            confirm_dont_ask_again: false,
+            confirm_checkbox_checked: false,
             rewind_scope: RewindScope::ConversationOnly,
             toasts,
         }
@@ -182,13 +182,13 @@ impl ShellOverlayState {
         self.confirm_delete.is_open()
     }
 
-    pub fn confirm_dont_ask_again(&self) -> bool {
-        self.confirm_dont_ask_again
+    pub fn confirm_checkbox_checked(&self) -> bool {
+        self.confirm_checkbox_checked
     }
 
-    pub fn set_confirm_dont_ask_again(&mut self, checked: bool, cx: &mut Context<Self>) {
-        if self.confirm_dont_ask_again != checked {
-            self.confirm_dont_ask_again = checked;
+    pub fn set_confirm_checkbox_checked(&mut self, checked: bool, cx: &mut Context<Self>) {
+        if self.confirm_checkbox_checked != checked {
+            self.confirm_checkbox_checked = checked;
             cx.notify();
         }
     }
@@ -404,7 +404,7 @@ impl ShellOverlayState {
             self.active_dialog.close_immediately(cx);
         }
 
-        self.confirm_dont_ask_again = false;
+        self.confirm_checkbox_checked = false;
         self.confirm_delete.open(target, cx);
     }
 
@@ -532,7 +532,7 @@ impl ShellOverlayState {
     }
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
-        self.confirm_dont_ask_again = false;
+        self.confirm_checkbox_checked = false;
         self.confirm_delete.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.confirm_delete,

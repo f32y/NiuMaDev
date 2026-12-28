@@ -280,7 +280,7 @@ impl ProvidersSettingsPanel {
     pub(super) fn submodal_cancel_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
         Button::new(id, tr!(cx, "common.cancel"))
             .size(UiSize::Md)
-            .ghost()
+            .secondary()
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.dismiss_active_submodal(cx);
             }))

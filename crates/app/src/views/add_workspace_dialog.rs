@@ -30,10 +30,17 @@ impl AddWorkspaceDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let path_input =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
-        let name_input =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.name_placeholder")));
+        let path_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(tr!(cx, "workspace.path_placeholder"))
+        });
+
+        let name_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(tr!(cx, "workspace.name_placeholder"))
+        });
 
         let [path_submit_sub, name_submit_sub] = [&path_input, &name_input].map(|input| {
             cx.subscribe_in(

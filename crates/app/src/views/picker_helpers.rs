@@ -15,15 +15,6 @@ use crate::app_state::AppState;
 use crate::utils::{resolve_provider_config_logo, resolve_provider_logo};
 use crate::views::ShellOverlayState;
 
-/// Wraps a list selection index by `delta` within `0..count` (or `0` when empty).
-pub(super) fn wrap_selection_index(current: usize, count: usize, delta: isize) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    let clamped = current.min(count - 1) as isize;
-    (clamped + delta).rem_euclid(count as isize) as usize
-}
-
 /// Creates a search `TextInputView` paired with a `UiLocale` subscription that refreshes its
 /// translated placeholder whenever the active locale changes, skipping parent redraws while
 /// `is_visible` returns `false`.

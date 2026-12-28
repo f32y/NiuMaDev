@@ -376,11 +376,14 @@ pub fn hover_popover_frame(
         .child(header)
         .child(body)
         .when_some(footer, |card, (footer_id, footer_label, on_click)| {
-            let (hover_bg, fg_primary) = (theme.bg_control_hover, theme.fg_primary);
+            let (hover_bg, fg_primary, fg_muted) =
+                (theme.bg_control_hover, theme.fg_primary, theme.fg_muted);
+            let footer_group = SharedString::new_static("nmd-hover-popover-footer");
 
             card.child(
                 h_between()
                     .id(footer_id)
+                    .group(footer_group.clone())
                     .w_full()
                     .pad_xy(12.0, 8.0)
                     .border_t_1()
@@ -388,12 +391,17 @@ pub fn hover_popover_frame(
                     .bg(theme.bg_frame)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
+                    .text_color(fg_muted)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).text_color(fg_primary))
                     .on_click(move |event, window, cx| on_click(event, window, cx))
                     .child(footer_label)
-                    .child(Icon::new(IconName::ChevronRight).size(px(13.0))),
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(13.0))
+                            .color(fg_muted)
+                            .group_hover_color(footer_group, fg_primary),
+                    ),
             )
         })
         .into_any_element()

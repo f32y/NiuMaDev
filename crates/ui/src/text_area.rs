@@ -1179,7 +1179,7 @@ impl Render for TextAreaView {
         let mut rendered = container
             .child(
                 div()
-                    .id("nmd-textarea-scroll")
+                    .id(("nmd-textarea-scroll", cx.entity_id()))
                     .track_scroll(&self.scroll_handle)
                     .w_full()
                     .max_h(max_height + padding.top + padding.bottom)

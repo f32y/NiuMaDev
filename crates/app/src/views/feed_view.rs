@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, div, px,
@@ -783,14 +784,6 @@ impl Render for FeedView {
             )
     }
 }
-
-trait FluentWhen: Sized {
-    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if condition { f(self) } else { self }
-    }
-}
-
-impl<T> FluentWhen for T {}
 
 #[cfg(test)]
 mod tests {

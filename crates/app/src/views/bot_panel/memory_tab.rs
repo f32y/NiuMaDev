@@ -3,14 +3,14 @@
 
 use gpui::{
     AnyWindowHandle, AppContext, Context, Div, Entity, FontWeight, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, div, px,
+    Render, SharedString, Styled, Subscription, Window, px,
 };
 use nmd_base::id::BotId;
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, IconName, StyledExt, TextAreaView, UiSize, UiTone,
-    h_between, h_between_gap, h_stack, text_el, v_stack,
+    ActiveTheme, Badge, Banner, Button, Disableable, IconName, Spinner, StyledExt, TextAreaView,
+    UiSize, UiTone, h_between, h_between_gap, h_stack, text_el, v_stack,
 };
 
 use crate::app_runtime::now_ms;
@@ -323,24 +323,17 @@ impl Render for BotMemoryTab {
 
         if self.loading && !self.loaded {
             return container.child(
-                div()
+                h_stack(8.0)
                     .py(px(20.0))
                     .text_size(px(12.0))
                     .text_color(theme.fg_muted)
+                    .child(Spinner::new().size(px(13.0)).color(theme.fg_muted))
                     .child(tr!(cx, "bot.loading_files")),
             );
         }
 
         if let Some(error) = &self.load_error {
-            container = container.child(
-                div()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(theme.bg_panel)
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_muted)
-                    .child(SharedString::from(error.clone())),
-            );
+            container = container.child(Banner::new(UiTone::Danger, error.clone()).compact());
         }
 
         // SOUL.md and MEMORY.md editors.

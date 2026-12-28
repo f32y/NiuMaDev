@@ -2,10 +2,7 @@
 //! and the floating `UpdateNotificationCard`.
 
 use chrono::{Local, TimeZone};
-use gpui::{
-    AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, px,
-};
+use gpui::{AnyElement, App, Div, Entity, IntoElement, ParentElement, SharedString, Styled, px};
 use nmd_i18n::tr;
 use nmd_ui::{
     Button, Disableable, IconName, ProgressBar, Theme, UiSize, UiTone, h_between, v_stack,
@@ -507,13 +504,10 @@ pub(super) fn render_update_button(
     }
 
     if let Some(selector) = spec.selector {
-        div()
-            .debug_selector(move || selector.to_string())
-            .child(btn)
-            .into_any_element()
-    } else {
-        btn.into_any_element()
+        btn = btn.debug_selector(move || selector.to_string());
     }
+
+    btn.into_any_element()
 }
 
 pub(super) fn render_download_progress(

@@ -465,8 +465,9 @@ impl SidebarBotsSection {
         if summary.active_run_count > 0 {
             row = row.child(
                 DotPulseSpinner::new(SharedString::from(format!("sidebar-bot-run-{bot_dom_id}")))
-                    .size(px(4.5))
-                    .color(theme.accent),
+                    .size(px(12.0))
+                    .color(theme.accent)
+                    .active(self.window_visible),
             );
         }
 
@@ -515,8 +516,9 @@ impl SidebarBotsSection {
                                 DotPulseSpinner::new(SharedString::from(format!(
                                     "sidebar-bot-chat-spin-{chat_dom}"
                                 )))
-                                .size(px(4.0))
-                                .color(theme.accent),
+                                .size(px(10.0))
+                                .color(theme.accent)
+                                .active(self.window_visible),
                             )
                         })
                         .child(
@@ -567,6 +569,9 @@ impl Render for SidebarBotsSection {
                     .flex_min_w_0()
                     .h_full()
                     .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(section_fg)
                     .hover(move |s| s.text_color(section_hover_fg))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.section_open = !this.section_open;
@@ -578,10 +583,7 @@ impl Render for SidebarBotsSection {
                         px(12.0),
                         section_fg,
                     ))
-                    .child(
-                        text_el(11.5, section_fg, tr!(cx, "bot.section_title"))
-                            .font_weight(FontWeight::MEDIUM),
-                    )
+                    .child(tr!(cx, "bot.section_title"))
                     .when(total_needs_you > 0, |el| {
                         el.child(Badge::new(total_needs_you.to_string()).tone(UiTone::Warn))
                     }),

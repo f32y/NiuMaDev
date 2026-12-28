@@ -751,10 +751,12 @@ impl Render for TextInputView {
 
         if self.search_style && has_content && !self.core.disabled {
             let hover_fg = theme.fg_primary;
+            let clear_group = SharedString::new_static("nmd-search-clear");
 
             container = container.child(
                 center_box()
-                    .id("search-clear-button")
+                    .id(("search-clear-button", cx.entity_id()))
+                    .group(clear_group.clone())
                     .size(px(18.0))
                     .rounded_full()
                     .cursor_pointer()
@@ -766,7 +768,12 @@ impl Render for TextInputView {
                             this.clear(window, cx);
                         }),
                     )
-                    .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted)),
+                    .child(
+                        Icon::new(IconName::X)
+                            .size(px(12.0))
+                            .color(theme.fg_muted)
+                            .group_hover_color(clear_group, hover_fg),
+                    ),
             );
         }
 

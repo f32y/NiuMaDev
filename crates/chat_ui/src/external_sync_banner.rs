@@ -93,41 +93,35 @@ pub fn render_external_sync_banner(
             h_stack(6.0)
                 .flex_shrink_0()
                 .child(
-                    div()
-                        .debug_selector(|| "external-sync-dismiss-btn".to_string())
-                        .child(
-                            Button::new(
-                                "external-sync-dismiss",
-                                tr!(cx, "external_sessions.banner_dismiss"),
-                            )
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .disabled(reloading)
-                            .on_click(move |_ev, window, cx| {
-                                on_dismiss(chat_id_dismiss.clone(), window, cx);
-                            }),
-                        ),
+                    Button::new(
+                        "external-sync-dismiss",
+                        tr!(cx, "external_sessions.banner_dismiss"),
+                    )
+                    .debug_selector(|| "external-sync-dismiss-btn".to_string())
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .disabled(reloading)
+                    .on_click(move |_ev, window, cx| {
+                        on_dismiss(chat_id_dismiss.clone(), window, cx);
+                    }),
                 )
                 .child(
-                    div()
-                        .debug_selector(|| "external-sync-reload-btn".to_string())
-                        .child(
-                            Button::new(
-                                "external-sync-reload",
-                                if reloading {
-                                    tr!(cx, "external_sessions.banner_reloading")
-                                } else {
-                                    tr!(cx, "external_sessions.banner_reload")
-                                },
-                            )
-                            .size(UiSize::Xs)
-                            .primary()
-                            .icon(IconName::RefreshCw)
-                            .disabled(reloading)
-                            .on_click(move |_ev, window, cx| {
-                                on_reload(chat_id_reload.clone(), window, cx);
-                            }),
-                        ),
+                    Button::new(
+                        "external-sync-reload",
+                        if reloading {
+                            tr!(cx, "external_sessions.banner_reloading")
+                        } else {
+                            tr!(cx, "external_sessions.banner_reload")
+                        },
+                    )
+                    .debug_selector(|| "external-sync-reload-btn".to_string())
+                    .size(UiSize::Xs)
+                    .primary()
+                    .icon(IconName::RefreshCw)
+                    .disabled(reloading)
+                    .on_click(move |_ev, window, cx| {
+                        on_reload(chat_id_reload.clone(), window, cx);
+                    }),
                 ),
         )
 }

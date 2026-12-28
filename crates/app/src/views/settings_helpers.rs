@@ -1381,7 +1381,7 @@ pub(super) fn inline_drawer_footer(
             .child(
                 Button::new(cancel_id, cancel_label)
                     .size(UiSize::Xs)
-                    .secondary()
+                    .ghost()
                     .on_click(on_cancel),
             )
             .child(
@@ -1520,6 +1520,7 @@ pub(super) fn section_block(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append_shared_rail_section(
     list: Div,
+    section_label: SharedString,
     id: &'static str,
     label: SharedString,
     icon: IconName,
@@ -1546,7 +1547,7 @@ pub(super) fn append_shared_rail_section(
     }
 
     list.child(div().my(px(6.0)).child(Divider::horizontal()))
-        .child(RailSectionLabel::new(tr!(cx, "providers_page.rail_shared")))
+        .child(RailSectionLabel::new(section_label))
         .child(row)
 }
 

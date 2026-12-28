@@ -64,6 +64,17 @@ impl BotFormDialog {
                 })
             });
 
+        let specialty_sub = cx.subscribe_in(
+            &specialty_input,
+            window,
+            |this, _input, event: &TextInputEvent, _window, cx| {
+                if matches!(event, TextInputEvent::Escape) {
+                    this.overlays
+                        .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+                }
+            },
+        );
+
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
             if this.open {
                 cx.notify();
@@ -100,7 +111,14 @@ impl BotFormDialog {
             selected_provider_id: None,
             submitting: false,
             open: false,
-            _subscriptions: vec![name_sub, emoji_sub, model_sub, theme_sub, locale_sub],
+            _subscriptions: vec![
+                name_sub,
+                emoji_sub,
+                model_sub,
+                specialty_sub,
+                theme_sub,
+                locale_sub,
+            ],
         }
     }
 

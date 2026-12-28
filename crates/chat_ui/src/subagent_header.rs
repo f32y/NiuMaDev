@@ -11,8 +11,8 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
 use nmd_ui::{
-    ActiveTheme, Button, Disableable, Icon, IconButton, IconName, StyledExt, UiSize, blend_hsla,
-    h_between, h_stack, tooltip_text, trunc_text,
+    ActiveTheme, Banner, Button, Disableable, Icon, IconButton, IconName, StyledExt, UiSize,
+    UiTone, h_stack, tooltip_text, trunc_text,
 };
 
 use crate::subagent_card::subagent_status_icon_for;
@@ -189,34 +189,11 @@ pub fn render_cross_agent_needs_you_banner(
     on_jump: SubagentActionFn,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-
-    h_between()
+    Banner::new(UiTone::Warn, tr!(cx, "subagent.needs_you", label = label))
+        .compact()
+        .flat()
         .debug_selector(|| "subagent-sheet-needs-you-banner".to_string())
-        .gap(px(10.0))
-        .w_full()
-        .pad_xy(14.0, 7.0)
-        .border_b_1()
-        .border_color(blend_hsla(theme.border_subtle, theme.warn, 0.45))
-        .bg(theme.warn_soft)
-        .child(
-            h_stack(7.0)
-                .flex_min_w_0()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(13.5))
-                        .color(theme.warn),
-                )
-                .child(
-                    trunc_text(
-                        12.0,
-                        theme.fg_primary,
-                        tr!(cx, "subagent.needs_you", label = label),
-                    )
-                    .font_weight(FontWeight::MEDIUM),
-                ),
-        )
-        .child(
+        .action(
             Button::new(
                 "subagent-needs-you-jump",
                 tr!(cx, "subagent.needs_you_jump"),

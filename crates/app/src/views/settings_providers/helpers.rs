@@ -5,7 +5,7 @@ use std::fmt::Display;
 
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, Styled, Window, div, px,
 };
 use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
 use nmd_chat::harness::HarnessRegistry;
@@ -23,8 +23,8 @@ use nmd_storage::provider::{
     thought_level_sort_rank,
 };
 use nmd_ui::{
-    Banner, Button, Disableable, Icon, IconName, OVERLAY_PRIORITY_SUBMODAL_SELECT, PathInputField,
-    SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
+    Banner, Button, Disableable, IconButton, IconName, OVERLAY_PRIORITY_SUBMODAL_SELECT,
+    PathInputField, SelectAlign, SelectOption, TextInputView, Theme, ToastTone, UiSize, UiTone,
 };
 
 use crate::views::ShellOverlayState;
@@ -509,23 +509,21 @@ pub(super) fn compact_row_icon_button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = theme.bg_control_hover;
-    let fg = if active { theme.accent } else { theme.fg_muted };
     let dbg_id = id.clone();
 
-    div()
-        .id(id)
+    let mut btn = IconButton::new(id, icon)
         .debug_selector(move || dbg_id.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(20.0))
-        .rounded(px(5.0))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg))
-        .on_click(on_click)
-        .child(Icon::new(icon).size(px(12.0)).color(fg))
-        .into_any_element()
+        .size(UiSize::Xxs)
+        .ghost()
+        .icon_size(px(12.0))
+        .hover_bg(theme.bg_control_hover)
+        .on_click(on_click);
+
+    if active {
+        btn = btn.icon_color(theme.accent);
+    }
+
+    btn.into_any_element()
 }
 
 pub(super) fn toggle_in_vec(list: &mut Vec<String>, target: &str) {

@@ -11,7 +11,8 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::RewindScope;
 use nmd_ui::{
     ActiveTheme, Button, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, h_stack, text_el, v_stack,
+    ModalFooter, OVERLAY_PRIORITY_CONFIRM, Selectable, StyledExt, center_box, h_stack, text_el,
+    v_stack,
 };
 
 use crate::app_state::AppState;
@@ -120,12 +121,12 @@ impl ShellOverlayHostView {
         }
 
         if let Some(label) = spec.checkbox_label {
-            let checked = self.overlays.read(cx).confirm_dont_ask_again();
+            let checked = self.overlays.read(cx).confirm_checkbox_checked();
             let overlays_check = self.overlays.clone();
 
             confirm = confirm.checkbox(label, checked, move |&next, _window, cx| {
                 overlays_check.update(cx, |overlays, cx| {
-                    overlays.set_confirm_dont_ask_again(next, cx);
+                    overlays.set_confirm_checkbox_checked(next, cx);
                 });
             });
         }
@@ -158,7 +159,7 @@ impl ShellOverlayHostView {
                     copy.confirm_label,
                     tone,
                     move |_window, cx| {
-                        let skip = allow_skip && overlays.read(cx).confirm_dont_ask_again();
+                        let skip = allow_skip && overlays.read(cx).confirm_checkbox_checked();
                         overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
                         let actions =
@@ -226,6 +227,7 @@ impl ShellOverlayHostView {
                                 );
                         },
                         overlays_cancel,
+                        Some(self.confirm_focus_handle.clone()),
                         cx,
                     )
                     .into_any_element();
@@ -242,7 +244,7 @@ impl ShellOverlayHostView {
                         copy.confirm_label,
                         tone,
                         move |window, cx| {
-                            let remove_home_dir = overlays.read(cx).confirm_dont_ask_again();
+                            let remove_home_dir = overlays.read(cx).confirm_checkbox_checked();
                             overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
 
                             AppActions::with_workspace(&store, &overlays, &workspace_view)
@@ -477,10 +479,12 @@ fn render_rewind_scope_modal(
     overlays_scope: Entity<ShellOverlayState>,
     run_rewind: impl Fn(RewindScope, &mut Window, &mut App) + 'static,
     overlays_cancel: Entity<ShellOverlayState>,
+    focus_handle: Option<FocusHandle>,
     cx: &App,
 ) -> ModalDialog {
     let theme = cx.theme();
     let overlays_close = overlays_cancel.clone();
+    let overlays_enter = overlays_cancel.clone();
 
     let mut body = v_stack(10.0).child(
         text_el(
@@ -574,45 +578,66 @@ fn render_rewind_scope_modal(
         );
     }
 
-    let cancel_btn = Button::new(("confirm-rewind-turn", 10usize), tr!(cx, "common.cancel"))
-        .secondary()
-        .on_click(move |_event, _window, cx| {
-            overlays_cancel.update(cx, |overlays, cx| {
-                overlays.dismiss_confirm(cx);
-            });
-        });
+    let cancel_slot = div()
+        .debug_selector(|| "confirm-cancel:confirm-rewind-turn".to_string())
+        .rounded_full()
+        .p(px(1.5))
+        .border_1()
+        .border_color(theme.accent_border)
+        .child(
+            Button::new(("confirm-rewind-turn", 10usize), tr!(cx, "common.cancel"))
+                .secondary()
+                .on_click(move |_event, _window, cx| {
+                    overlays_cancel.update(cx, |overlays, cx| {
+                        overlays.dismiss_confirm(cx);
+                    });
+                }),
+        );
 
     let confirm_btn = Button::new(
         ("confirm-rewind-turn", 11usize),
         tr!(cx, "confirm.rewind_confirm"),
     )
+    .debug_selector(|| "confirm-ok:confirm-rewind-turn".to_string())
     .danger()
     .on_click(move |_event, window, cx| {
         run_rewind(selected_scope, window, cx);
     });
 
-    ModalDialog::new("confirm-rewind-turn")
+    let mut modal = ModalDialog::new("confirm-rewind-turn")
         .width(px(460.0))
         .open(is_open)
         .priority(OVERLAY_PRIORITY_CONFIRM)
         .title(tr!(cx, "confirm.rewind_turn_title", turn = turn))
-        .body(body)
-        .footer(
-            h_stack(8.0)
+        .header_icon(
+            center_box()
+                .debug_selector(|| "confirm-tone-icon:confirm-rewind-turn".to_string())
+                .flex_shrink_0()
+                .size(px(32.0))
+                .rounded(px(9.0))
+                .bg(theme.danger_soft)
                 .child(
-                    div()
-                        .debug_selector(|| "confirm-cancel:confirm-rewind-turn".to_string())
-                        .child(cancel_btn),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "confirm-ok:confirm-rewind-turn".to_string())
-                        .child(confirm_btn),
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(16.0))
+                        .color(theme.danger),
                 ),
         )
+        .body(body)
+        .footer(ModalFooter::new(cancel_slot, confirm_btn))
         .on_close(move |_window, cx| {
             overlays_close.update(cx, |overlays, cx| {
                 overlays.dismiss_confirm(cx);
             });
         })
+        .on_enter(move |_window, cx| {
+            overlays_enter.update(cx, |overlays, cx| {
+                overlays.dismiss_confirm(cx);
+            });
+        });
+
+    if let Some(handle) = focus_handle {
+        modal = modal.focus_handle(handle);
+    }
+
+    modal
 }

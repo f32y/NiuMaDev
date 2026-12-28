@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Hsla, IntoElement, Pixels, RenderOnce, Styled, TimedTransformation, Transformation,
-    Window, px, svg,
+    App, Hsla, InteractiveElement, IntoElement, Pixels, RenderOnce, SharedString, Styled,
+    TimedTransformation, Transformation, Window, px, svg,
 };
 
 use crate::assets::IconName;
@@ -15,6 +15,7 @@ pub struct Icon {
     name: IconName,
     size: Pixels,
     color: Option<Hsla>,
+    group_hover_color: Option<(SharedString, Hsla)>,
 }
 
 impl Icon {
@@ -23,6 +24,7 @@ impl Icon {
             name,
             size: px(16.0),
             color: None,
+            group_hover_color: None,
         }
     }
 
@@ -35,16 +37,29 @@ impl Icon {
         self.color = Some(color);
         self
     }
+
+    /// Overrides the icon tint when an ancestor `.group(group)` is hovered.
+    pub fn group_hover_color(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.group_hover_color = Some((group.into(), color));
+        self
+    }
 }
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().fg_primary);
-        svg()
+
+        let mut el = svg()
             .path(self.name.path())
             .size(self.size)
             .flex_shrink_0()
-            .text_color(color)
+            .text_color(color);
+
+        if let Some((group, hover_color)) = self.group_hover_color {
+            el = el.group_hover(group, move |s| s.text_color(hover_color));
+        }
+
+        el
     }
 }
 

@@ -211,14 +211,19 @@ impl BotPanelView {
             (s.bot_summary(&bot_id).cloned(), s.bots_revision())
         };
 
-        let subscriptions = observe_active_bot_store(
-            &store,
-            |this: &Self| this.active,
-            Self::sync_summary_from_store,
-            cx,
-        );
+        let store_sub = cx.observe(&store, |this, _store, cx| {
+            if !this.active {
+                return;
+            }
+            if this.sync_summary_from_store(cx) {
+                cx.notify();
+            }
+        });
 
-        Self {
+        let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this: &Self| this.active);
+        let subscriptions = vec![store_sub, theme_sub, locale_sub];
+
+        let mut panel = Self {
             bot_id,
             store,
             overlays,
@@ -231,7 +236,13 @@ impl BotPanelView {
             automations_tab: None,
             memory_tab: None,
             _subscriptions: subscriptions,
+        };
+
+        if panel.summary.is_some() {
+            panel.ensure_active_tab(cx);
         }
+
+        panel
     }
 
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -244,6 +255,9 @@ impl BotPanelView {
 
         if active {
             self.sync_summary_from_store(cx);
+            if self.summary.is_some() {
+                self.ensure_active_tab(cx);
+            }
             cx.notify();
         }
     }
@@ -254,8 +268,27 @@ impl BotPanelView {
         }
 
         self.active_tab = next;
+
+        if self.summary.is_some() {
+            self.ensure_active_tab(cx);
+        }
+
         self.sync_child_active_states(cx);
         cx.notify();
+    }
+
+    fn ensure_active_tab(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab {
+            BotPanelSubTab::Items => {
+                let _ = self.ensure_items_tab(cx);
+            }
+            BotPanelSubTab::Automations => {
+                let _ = self.ensure_automations_tab(cx);
+            }
+            BotPanelSubTab::Memory => {
+                let _ = self.ensure_memory_tab(cx);
+            }
+        }
     }
 
     fn sync_child_active_states(&self, cx: &mut Context<Self>) {
@@ -322,7 +355,7 @@ impl BotPanelView {
         tab
     }
 
-    fn sync_summary_from_store(&mut self, cx: &Context<Self>) -> bool {
+    fn sync_summary_from_store(&mut self, cx: &mut Context<Self>) -> bool {
         let bots_rev = self.store.read(cx).bots_revision();
 
         if bots_rev == self.last_bots_revision {
@@ -334,6 +367,9 @@ impl BotPanelView {
 
         if self.summary != next_summary {
             self.summary = next_summary;
+            if self.summary.is_some() {
+                self.ensure_active_tab(cx);
+            }
             return true;
         }
 
@@ -477,9 +513,18 @@ impl Render for BotPanelView {
         };
 
         let body: AnyElement = match self.active_tab {
-            BotPanelSubTab::Items => self.ensure_items_tab(cx).into_any_element(),
-            BotPanelSubTab::Automations => self.ensure_automations_tab(cx).into_any_element(),
-            BotPanelSubTab::Memory => self.ensure_memory_tab(cx).into_any_element(),
+            BotPanelSubTab::Items => self
+                .items_tab
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            BotPanelSubTab::Automations => self
+                .automations_tab
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            BotPanelSubTab::Memory => self
+                .memory_tab
+                .clone()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
         };
 
         let bg_canvas = cx.theme().bg_canvas;

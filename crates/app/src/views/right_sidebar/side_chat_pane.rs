@@ -25,9 +25,10 @@ use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_storage::preferences::SendShortcut;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
-    ActiveTheme, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton, IconName,
-    StyledExt, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, center_box,
-    h_between_gap, h_flex, h_stack, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, Banner, Button, ButtonVariant, Disableable, DotPulseSpinner, Icon, IconButton,
+    IconName, StyledExt, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiSize, UiTone,
+    center_box, contrast_foreground, h_between_gap, h_flex, h_stack, text_el, tooltip_text, v_flex,
+    v_stack,
 };
 
 use crate::app_state::{AppState, SideChatEntry};
@@ -1002,30 +1003,26 @@ impl SideChatPane {
             let delete_busy =
                 matches!(spec.kind, ConfirmKind::DeleteSideChat { is_busy: true, .. });
 
-            let mut confirm_wrap = div()
-                .id("side-chat-delete-confirm-wrap")
-                .debug_selector(|| "side-chat-delete-confirm".to_string())
-                .child(
-                    Button::new(
-                        "side-chat-delete-confirm",
-                        tr!(cx, "side_chat.delete_confirm"),
-                    )
-                    .variant(ButtonVariant::Danger)
-                    .size(UiSize::Xs)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pending_delete = None;
-                        cx.emit(SideChatPaneEvent::DeleteRequested {
-                            side_chat_id: side_id.clone(),
-                        });
-                    })),
-                );
+            let mut confirm_btn = Button::new(
+                "side-chat-delete-confirm",
+                tr!(cx, "side_chat.delete_confirm"),
+            )
+            .debug_selector(|| "side-chat-delete-confirm".to_string())
+            .variant(ButtonVariant::Danger)
+            .size(UiSize::Xs)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pending_delete = None;
+                cx.emit(SideChatPaneEvent::DeleteRequested {
+                    side_chat_id: side_id.clone(),
+                });
+            }));
 
             if delete_busy {
-                confirm_wrap =
-                    confirm_wrap.tooltip(tooltip_text(tr!(cx, "side_chat.delete_busy_tooltip")));
+                confirm_btn =
+                    confirm_btn.tooltip(tooltip_text(tr!(cx, "side_chat.delete_busy_tooltip")));
             }
 
-            actions = actions.child(confirm_wrap).child(
+            actions = actions.child(confirm_btn).child(
                 Button::new(
                     "side-chat-delete-cancel",
                     tr!(cx, "side_chat.delete_cancel"),
@@ -1136,13 +1133,13 @@ impl SideChatPane {
                 true,
                 Icon::new(IconName::Square)
                     .size(px(12.0))
-                    .color(theme.bg_canvas),
+                    .color(contrast_foreground(theme.danger)),
                 tr!(cx, "side_chat.stop"),
                 cx.listener(|this, _, _, cx| this.stop_generation(cx)),
             )
         } else {
             let (bg, fg) = if can_send {
-                (theme.accent, theme.bg_canvas)
+                (theme.accent, theme.accent_fg)
             } else {
                 (theme.bg_control, theme.fg_muted)
             };
@@ -1169,16 +1166,7 @@ impl SideChatPane {
         column = column
             .child(self.prompt_cards.clone())
             .when_some(self.last_error.clone(), |el, err| {
-                el.child(
-                    div()
-                        .pad_xy(8.0, 5.0)
-                        .rounded(px(6.0))
-                        .bg(theme.danger_soft)
-                        .text_size(px(11.5))
-                        .line_height(px(15.0))
-                        .text_color(theme.danger)
-                        .child(err),
-                )
+                el.child(Banner::new(UiTone::Danger, err).compact())
             })
             .child(
                 div()
@@ -1265,24 +1253,20 @@ impl Render for SideChatPane {
 }
 
 fn header_icon_btn(
-    wrap_id: &'static str,
+    selector: &'static str,
     btn_id: &'static str,
     icon: IconName,
     disabled: bool,
     tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(wrap_id)
-        .debug_selector(move || wrap_id.to_string())
-        .child(
-            IconButton::new(btn_id, icon)
-                .size(UiSize::Xs)
-                .ghost()
-                .disabled(disabled)
-                .tooltip(tooltip)
-                .on_click(on_click),
-        )
+    IconButton::new(btn_id, icon)
+        .debug_selector(move || selector.to_string())
+        .size(UiSize::Xs)
+        .ghost()
+        .disabled(disabled)
+        .tooltip(tooltip)
+        .on_click(on_click)
         .into_any_element()
 }
 
@@ -1301,12 +1285,13 @@ fn composer_action_btn(
         .size(px(28.0))
         .rounded(px(7.0))
         .when(interactive, |el| {
-            el.cursor_pointer().hover(|s| s.opacity(0.9))
+            el.cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .on_click(on_click)
         })
         .bg(bg)
         .tooltip(tooltip_text(tip))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
         .child(icon)
         .into_any_element()
 }

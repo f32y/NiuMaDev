@@ -6,10 +6,11 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Checkbox, CollapsibleReveal, FileIcon, FileIconId, Radio,
-    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingRow, ToggleSwitch,
-    ValueStepper, clear_file_icon_cache, dismiss_active_select, h_stack, has_active_select,
-    is_select_open, render_rotating_chevron, v_flex,
+    ActiveTheme, AnimatedDisclosureSet, Banner, Checkbox, CollapsibleReveal, FileIcon, FileIconId,
+    IconButton, IconName, Radio, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingRow, ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache,
+    dismiss_active_select, h_stack, has_active_select, is_select_open, render_rotating_chevron,
+    v_flex,
 };
 
 use super::common::{
@@ -700,5 +701,84 @@ fn select_auto_handles_open_selection_mutual_exclusion_and_dismiss(cx: &mut Test
         visual_cx
             .debug_bounds("select-menu:auto-select-b")
             .is_none()
+    );
+}
+
+#[gpui::test]
+async fn icon_button_extended_variants_and_banner_selector_work(cx: &mut TestAppContext) {
+    struct ButtonAndBannerHarness {
+        accent_active: bool,
+        danger_clicks: usize,
+    }
+
+    impl Render for ButtonAndBannerHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+
+            v_flex()
+                .size_full()
+                .p(px(16.0))
+                .gap(px(8.0))
+                .child(
+                    h_stack(8.0)
+                        .child(
+                            IconButton::new("test-accent-toggle", IconName::PanelRight)
+                                .debug_selector(|| "test-accent-toggle".to_string())
+                                .size(UiSize::Sm)
+                                .accent_selected(self.accent_active)
+                                .indicator_dot(self.accent_active.then_some(theme.accent))
+                                .tooltip_text("Toggle panel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.accent_active = !this.accent_active;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            IconButton::new("test-danger-icon", IconName::Trash)
+                                .debug_selector(|| "test-danger-icon".to_string())
+                                .size(UiSize::Xxs)
+                                .danger()
+                                .icon_size(px(12.0))
+                                .hover_bg(theme.bg_control_hover)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.danger_clicks += 1;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    Banner::new(UiTone::Warn, "Attention required")
+                        .compact()
+                        .flat()
+                        .debug_selector(|| "test-flat-banner".to_string()),
+                )
+        }
+    }
+
+    let (window, mut visual_cx) =
+        init_light_window(cx, 480.0, 240.0, |_, _| ButtonAndBannerHarness {
+            accent_active: false,
+            danger_clicks: 0,
+        });
+
+    assert!(visual_cx.debug_bounds("test-flat-banner").is_some());
+
+    let toggle_bounds = require_bounds(&mut visual_cx, "test-accent-toggle");
+    click_bounds(&mut visual_cx, toggle_bounds);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.accent_active)
+            .expect("read accent_active")
+    );
+
+    let danger_bounds = require_bounds(&mut visual_cx, "test-danger-icon");
+    click_bounds(&mut visual_cx, danger_bounds);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.danger_clicks)
+            .expect("read danger_clicks"),
+        1
     );
 }

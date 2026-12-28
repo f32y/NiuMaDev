@@ -17,7 +17,7 @@ use nmd_storage::records::ChatRecord;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, StyledExt,
     TextInputEvent, TextInputView, Theme, UiSize, UiTone, h_between, h_between_gap, h_stack,
-    shrink0_text, tooltip_text, trunc_text, v_flex, v_stack,
+    shrink0_text, step_selectable_index, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 #[cfg(test)]
@@ -28,7 +28,7 @@ use crate::views::ShellOverlayState;
 use crate::views::picker_helpers::{
     WorkspaceHistoryLoader, new_search_input_with_locale, picker_empty_state, picker_modal_dialog,
     provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
-    resolve_workspace_name, wrap_selection_index,
+    resolve_workspace_name,
 };
 use crate::views::settings_helpers::{
     IndexedFilterCache, enum_segmented_control, reopen_chat_and_dismiss, tokens_match_any,
@@ -532,7 +532,8 @@ impl WorkspaceHistoryDialog {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.ensure_filtered_indices(cx).len();
-        let next = wrap_selection_index(self.selected_index, count, delta);
+        let next =
+            step_selectable_index(count, Some(self.selected_index), delta, |_| true).unwrap_or(0);
 
         if next != self.selected_index {
             self.selected_index = next;

@@ -198,6 +198,7 @@ impl ProvidersSettingsPanel {
 
         append_shared_rail_section(
             list,
+            tr!(cx, "providers_page.rail_shared"),
             "provider-rail-global-env",
             tr!(cx, "providers_page.global_env"),
             IconName::KeyRound,
@@ -622,7 +623,7 @@ impl ProvidersSettingsPanel {
         let panel = cx.entity().clone();
 
         let mut group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "providers_page.section_cache")).control(
+            SettingRow::new(tr!(cx, "providers_page.cache_ttl_label")).control(
                 enum_segmented_control(
                     "provider-cache-ttl",
                     &[

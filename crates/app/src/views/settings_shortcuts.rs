@@ -522,7 +522,7 @@ impl Render for ShortcutsSettingsPanel {
                             .surface(8.0, theme.accent, theme.accent_soft)
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_fg)
+                            .text_color(theme.accent)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.stop_recording(cx);

@@ -370,6 +370,7 @@ impl WorkspacesSettingsPanel {
 
         append_shared_rail_section(
             list,
+            tr!(cx, "settings.workspaces_rail_shared"),
             "workspace-rail-global",
             tr!(cx, "settings.workspace_global_defaults"),
             IconName::Shield,

@@ -13,8 +13,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnimationExt, AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringPlayback,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea,
     canvas, div, point, px,
 };
@@ -38,6 +38,7 @@ use crate::views::bot_panel::BotPanelView;
 use crate::views::settings_helpers::observe_theme_locale;
 use crate::views::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use crate::views::workspace_view::WorkspaceView;
+use crate::views::workspace_view::chat_session_host::focus_handle_deferred;
 use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
 use crate::views::{INSET_MARGIN, ShellOverlayState};
 use crate::window::TITLEBAR_HEIGHT;
@@ -360,9 +361,16 @@ impl RightSidebarPane {
                 }
                 (Some(text), None) => {
                     let inserted = pane.update(cx, |pane, cx| pane.insert_quote(&text, None, cx));
+
                     if inserted {
-                        self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), true, cx);
+                        focus_handle_deferred(
+                            self.window_handle,
+                            pane.read(cx).input_focus_handle(cx),
+                            true,
+                            cx,
+                        );
                     }
+
                     inserted
                 }
                 (None, Some(window)) => {
@@ -371,7 +379,13 @@ impl RightSidebarPane {
                     false
                 }
                 (None, None) => {
-                    self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), false, cx);
+                    focus_handle_deferred(
+                        self.window_handle,
+                        pane.read(cx).input_focus_handle(cx),
+                        false,
+                        cx,
+                    );
+
                     false
                 }
             }
@@ -390,24 +404,6 @@ impl RightSidebarPane {
 
             queued
         }
-    }
-
-    fn defer_focus_side_input(
-        &self,
-        focus_handle: FocusHandle,
-        notify_ime: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let window_handle = self.window_handle;
-
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                if notify_ime {
-                    window.notify_text_input_changed(&focus_handle);
-                }
-                window.focus(&focus_handle, cx);
-            });
-        });
     }
 
     fn reset_tabs_scroll_state(&mut self) {
@@ -950,7 +946,12 @@ impl RightSidebarPane {
             }
 
             if inserted_any {
-                self.defer_focus_side_input(pane.read(cx).input_focus_handle(cx), true, cx);
+                focus_handle_deferred(
+                    self.window_handle,
+                    pane.read(cx).input_focus_handle(cx),
+                    true,
+                    cx,
+                );
             }
         }
 
@@ -1085,18 +1086,14 @@ impl RightSidebarPane {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         right_actions = right_actions.child(
-            div()
-                .id("right-sidebar-new-tab-btn")
+            IconButton::new("right-sidebar-new-tab-icon", IconName::Plus)
                 .debug_selector(|| "right-sidebar-new-tab-btn".to_string())
-                .child(
-                    IconButton::new("right-sidebar-new-tab-icon", IconName::Plus)
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .tooltip(tooltip_text(tr!(cx, "side_chat.new_tab")))
-                        .on_click(cx.listener(|this, _ev, window, cx| {
-                            this.create_new_side_tab(window, cx);
-                        })),
-                ),
+                .size(UiSize::Xs)
+                .ghost()
+                .tooltip(tooltip_text(tr!(cx, "side_chat.new_tab")))
+                .on_click(cx.listener(|this, _ev, window, cx| {
+                    this.create_new_side_tab(window, cx);
+                })),
         );
 
         if hidden_count > 0
@@ -1111,15 +1108,11 @@ impl RightSidebarPane {
                 .anchor(Anchor::TopRight)
                 .offset(point(px(0.0), px(4.0)))
                 .trigger(
-                    div()
-                        .id("right-sidebar-hidden-history-trigger")
+                    IconButton::new("right-sidebar-hidden-history-btn", IconName::History)
                         .debug_selector(|| "right-sidebar-hidden-history-trigger".to_string())
-                        .child(
-                            IconButton::new("right-sidebar-hidden-history-btn", IconName::History)
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .tooltip(tooltip_text(history_tip)),
-                        ),
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .tooltip(tooltip_text(history_tip)),
                 )
                 .items(move |_window, cx| {
                     let mut items = Vec::with_capacity(hidden_snapshot.len());
@@ -1162,21 +1155,17 @@ impl RightSidebarPane {
             };
 
             right_actions = right_actions.child(
-                div()
-                    .id("right-sidebar-maximize-btn")
+                IconButton::new("right-sidebar-maximize-icon", max_icon)
                     .debug_selector(|| "right-sidebar-maximize-btn".to_string())
-                    .child(
-                        IconButton::new("right-sidebar-maximize-icon", max_icon)
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .tooltip(tooltip_text(max_tip))
-                            .on_click(move |_ev, _window, cx| {
-                                cx.stop_propagation();
-                                store_max.update(cx, |store, cx| {
-                                    store.toggle_right_panel_maximized(&parent_id_max, cx);
-                                });
-                            }),
-                    ),
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .tooltip(tooltip_text(max_tip))
+                    .on_click(move |_ev, _window, cx| {
+                        cx.stop_propagation();
+                        store_max.update(cx, |store, cx| {
+                            store.toggle_right_panel_maximized(&parent_id_max, cx);
+                        });
+                    }),
             );
         }
 

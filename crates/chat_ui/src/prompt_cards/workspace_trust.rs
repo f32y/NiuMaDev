@@ -11,8 +11,8 @@ use nmd_i18n::tr;
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_ui::{
     ActiveTheme, Badge, Button, HorizontalScrollArea, IconName, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, ScrollArea, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap,
-    text_el, tooltip_text, trunc_text, v_flex, v_stack,
+    OVERLAY_PRIORITY_DIALOG, ScrollArea, StatusDot, StyledExt, UiSize, UiTone, h_between_gap,
+    h_stack, h_wrap, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
 use crate::prompt_cards::{
@@ -86,10 +86,10 @@ pub fn render_workspace_trust_modal(
             )
         };
 
-        let dot_color = match file.status {
-            RepoScriptFileStatus::New => theme.warn,
-            RepoScriptFileStatus::Modified => theme.danger,
-            RepoScriptFileStatus::Unchanged => theme.fg_muted,
+        let dot_tone = match file.status {
+            RepoScriptFileStatus::New => UiTone::Warn,
+            RepoScriptFileStatus::Modified => UiTone::Danger,
+            RepoScriptFileStatus::Unchanged => UiTone::Neutral,
         };
 
         let short_name = file
@@ -114,7 +114,7 @@ pub fn render_workspace_trust_modal(
                 .hover(move |s| if is_selected { s } else { s.bg(hover_bg) })
                 .tooltip(tooltip_text(file.display_path.clone()))
                 .on_click(move |_, window, cx| on_select(idx, window, cx))
-                .child(div().size(px(6.0)).rounded_full().bg(dot_color))
+                .child(StatusDot::new(dot_tone).size(6.0))
                 .child(short_name),
         );
     }

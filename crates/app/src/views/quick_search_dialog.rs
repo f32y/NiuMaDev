@@ -20,9 +20,9 @@ use nmd_storage::records::{
     WorkspaceSearchHit,
 };
 use nmd_ui::{
-    ActiveTheme, Button, Checkbox, ContextMenuItem, Icon, IconName, PickerSectionLabel,
-    PopoverMenu, SearchablePickerBody, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
-    center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_stack,
+    ActiveTheme, Button, Checkbox, ContextMenuItem, Divider, Icon, IconName, PickerSectionLabel,
+    PopoverMenu, SearchablePickerBody, Spinner, StyledExt, TextInputEvent, TextInputView, Theme,
+    UiSize, center_box, h_between_gap, h_flex, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::app_runtime::now_ms;
@@ -603,7 +603,7 @@ impl QuickSearchDialog {
                 panel = panel.child(ws_section);
 
                 // Divider
-                panel = panel.child(div().h(px(1.0)).w_full().bg(theme.border_subtle));
+                panel = panel.child(Divider::horizontal());
 
                 // Section 2: Lifecycle toggles
                 let entity_closed = entity.clone();
@@ -641,7 +641,7 @@ impl QuickSearchDialog {
                 panel = panel.child(status_section);
 
                 // Divider
-                panel = panel.child(div().h(px(1.0)).w_full().bg(theme.border_subtle));
+                panel = panel.child(Divider::horizontal());
 
                 // Section 3: Search depth options
                 let entity_titles = entity.clone();
@@ -681,25 +681,21 @@ impl QuickSearchDialog {
                 if has_filters {
                     let entity_reset = entity.clone();
 
-                    panel = panel
-                        .child(div().h(px(1.0)).w_full().bg(theme.border_subtle))
-                        .child(
-                            div().flex().justify_end().child(
-                                Button::new(
-                                    "quick-search-filter-reset",
-                                    tr!(cx, "search.filter_reset"),
-                                )
-                                .size(UiSize::Xs)
-                                .ghost()
-                                .on_click(
-                                    move |_ev, _window, cx| {
-                                        let _ = entity_reset.update(cx, |this, cx| {
-                                            this.reset_filters(cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                        );
+                    panel = panel.child(Divider::horizontal()).child(
+                        div().flex().justify_end().child(
+                            Button::new(
+                                "quick-search-filter-reset",
+                                tr!(cx, "search.filter_reset"),
+                            )
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .on_click(move |_ev, _window, cx| {
+                                let _ = entity_reset.update(cx, |this, cx| {
+                                    this.reset_filters(cx);
+                                });
+                            }),
+                        ),
+                    );
                 }
 
                 panel
@@ -1005,11 +1001,7 @@ impl Render for QuickSearchDialog {
             h_stack(5.0)
                 .text_size(px(11.0))
                 .text_color(fg_muted)
-                .child(
-                    Icon::new(IconName::LoaderCircle)
-                        .size(px(12.0))
-                        .color(fg_muted),
-                )
+                .child(Spinner::new().size(px(12.0)).color(fg_muted))
                 .child(tr!(cx, "search.indexing_history"))
                 .into_any_element()
         } else {
