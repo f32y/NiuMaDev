@@ -10,16 +10,16 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::{PlanStep, PlanStepStatus};
 use nmd_ui::{
-    ActiveTheme, Badge, CollapsibleReveal, DotPulseSpinner, Icon, IconName, ProgressRing,
-    ScrollArea, StyledExt, UiTone, center_box, h_between, h_flex, h_stack, render_rotating_chevron,
-    shrink0_text, text_el, v_flex,
+    ActiveTheme, Badge, CardShell, CollapsibleReveal, DotPulseSpinner, Icon, IconName,
+    ProgressRing, ScrollArea, StyledExt, UiTone, center_box, h_between, h_flex, h_stack,
+    render_rotating_chevron, shrink0_text, text_el, v_flex,
 };
 
 use crate::disclosures::{
     DisclosureKind, DisclosureState, DisclosureToggleHandler, attach_disclosure_toggle,
 };
 use crate::grouper::{PlanCardRow, PlanChipRow, count_completed_plan_steps};
-use crate::utils::{disclosure_reveal_box, inset_card};
+use crate::utils::disclosure_reveal_box;
 
 pub const PLAN_CARD_RADIUS_PX: f32 = 14.0;
 pub const PLAN_CARD_PADDING_X_PX: f32 = 14.0;
@@ -129,14 +129,13 @@ pub fn render_plan_steps_card(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let mut card = inset_card(
-        PLAN_CARD_RADIUS_PX,
-        theme.border_subtle,
-        theme.elevated_surface(),
-    )
-    .debug_selector(move || card_selector.clone())
-    .gap(px(PLAN_STEP_LIST_GAP_PX))
-    .pad_xy(PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX);
+    let mut card = CardShell::inset()
+        .radius(px(PLAN_CARD_RADIUS_PX))
+        .border_color(theme.border_subtle)
+        .bg(theme.elevated_surface())
+        .debug_selector(move || card_selector.clone())
+        .gap(px(PLAN_STEP_LIST_GAP_PX))
+        .padding(PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX);
 
     for (idx, step) in steps.iter().enumerate() {
         card = card.child(render_plan_step_row(
@@ -412,14 +411,12 @@ pub fn render_plan_bar(
         header.rounded(px(PLAN_CARD_RADIUS_PX - 1.0))
     };
 
-    let mut bar = inset_card(
-        PLAN_CARD_RADIUS_PX,
-        theme.border_subtle,
-        theme.elevated_surface(),
-    )
-    .debug_selector(|| "composer-plan-bar".to_string())
-    .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
-    .child(header);
+    let mut bar = CardShell::inset()
+        .radius(px(PLAN_CARD_RADIUS_PX))
+        .border_color(theme.border_subtle)
+        .bg(theme.elevated_surface())
+        .debug_selector(|| "composer-plan-bar".to_string())
+        .child(header);
 
     if mounted {
         let mut list = ScrollArea::keyed("composer-plan-steps")
@@ -458,5 +455,11 @@ pub fn render_plan_bar(
         );
     }
 
-    Some(bar.into_any_element())
+    Some(
+        div()
+            .w_full()
+            .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
+            .child(bar)
+            .into_any_element(),
+    )
 }

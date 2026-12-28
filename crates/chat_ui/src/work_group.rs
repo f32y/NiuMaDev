@@ -11,9 +11,9 @@ use nmd_base::id::TranscriptItemId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, DotPulseSpinner, FileIcon, FileIconId, Icon, IconName,
-    ShimmerText, StreamFadeLookup, StreamFadeSpec, StyledExt, Theme, h_between, h_flex, h_stack,
-    h_wrap, render_rotating_chevron, shrink0_text, text_el, trunc_text, v_flex, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, CardShell, DotPulseSpinner, FileIcon, FileIconId, Icon,
+    IconName, ShimmerText, StreamFadeLookup, StreamFadeSpec, StyledExt, Theme, h_between, h_flex,
+    h_stack, h_wrap, render_rotating_chevron, shrink0_text, text_el, trunc_text, v_flex, v_stack,
 };
 
 use crate::chat_find::FindSegmentKey;
@@ -42,7 +42,7 @@ use crate::image_cache::{
 };
 use crate::plan_card::{render_plan_chip_reveal, render_plan_progress_chip};
 use crate::selection::{FindSegmentLookup, SelectionRenderContext};
-use crate::utils::{disclosure_reveal_box, inset_card};
+use crate::utils::disclosure_reveal_box;
 
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
@@ -928,12 +928,18 @@ fn render_edit_step(
             on_toggle_expand_all: env.ctx.on_toggle_markdown_view.as_ref().map(Rc::clone),
         };
 
-        let body =
-            div().w_full().pt(px(4.0)).child(
-                inset_card(8.0, env.theme.border_subtle, env.theme.bg_code).child(
-                    render_diff_card(summary, &diff_ctx, pending_highlights, env.cx),
-                ),
-            );
+        let body = div().w_full().pt(px(4.0)).child(
+            CardShell::inset()
+                .radius(px(8.0))
+                .border_color(env.theme.border_subtle)
+                .bg(env.theme.bg_code)
+                .child(render_diff_card(
+                    summary,
+                    &diff_ctx,
+                    pending_highlights,
+                    env.cx,
+                )),
+        );
 
         let reveal_selector = id.clone();
 
@@ -1117,7 +1123,7 @@ fn render_selectable_mono_text(
 
 #[allow(clippy::too_many_arguments)]
 fn append_io_section(
-    card: Div,
+    card: CardShell,
     btn_id: SharedString,
     label: Option<SharedString>,
     top_border: bool,
@@ -1126,7 +1132,7 @@ fn append_io_section(
     fallback_fmt: fn(&SharedString) -> SharedString,
     text_color: Hsla,
     env: &StepEnv<'_, '_>,
-) -> Div {
+) -> CardShell {
     let display = preformatted
         .cloned()
         .unwrap_or_else(|| fallback_fmt(raw_text));
@@ -1170,7 +1176,10 @@ fn render_tool_io_box(
     show_no_output_placeholder: bool,
     env: &StepEnv<'_, '_>,
 ) -> AnyElement {
-    let mut card = inset_card(8.0, env.theme.border_subtle, env.theme.bg_code);
+    let mut card = CardShell::inset()
+        .radius(px(8.0))
+        .border_color(env.theme.border_subtle)
+        .bg(env.theme.bg_code);
 
     if let Some(input_text) = io.input {
         card = append_io_section(

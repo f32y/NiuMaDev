@@ -12,9 +12,9 @@ use nmd_chat_core::is_inline_sigil_boundary;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{FileReference, FileReferenceType, SlashCommand, SlashCommandType};
 use nmd_ui::{
-    ActiveTheme, FileIcon, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, Scrollbar, StyledExt, Theme,
-    anchored_overlay, h_between_gap, h_stack, shrink0_text, text_el, transient_popover_surface,
-    v_stack,
+    ActiveTheme, Badge, FileIcon, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, PickerList,
+    StyledExt, Theme, UiTone, anchored_overlay, h_between_gap, h_stack, shrink0_text, text_el,
+    transient_popover_surface,
 };
 
 use crate::client_commands::MergedSlashCommand;
@@ -384,12 +384,10 @@ pub fn render_completion_popup(
         .child(text_el(11.5, theme.fg_secondary, heading).font_weight(FontWeight::SEMIBOLD))
         .child(text_el(11.0, theme.fg_muted, "↑↓  ↵ / Tab  Esc"));
 
-    let mut list = v_stack(2.0)
-        .id("composer-completion-list")
-        .p(px(5.0))
-        .max_h(px(248.0))
-        .overflow_y_scroll()
-        .track_scroll(scroll_handle);
+    let mut list =
+        PickerList::with_max_height("composer-completion-list", scroll_handle.clone(), px(248.0))
+            .p(px(5.0))
+            .gap(px(2.0));
 
     if state.items.is_empty() {
         let empty_text = if state.loading && is_mention {
@@ -458,13 +456,7 @@ pub fn render_completion_popup(
         .w(px(440.0))
         .rounded(px(14.0))
         .child(header)
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .child(list)
-                .child(Scrollbar::vertical(scroll_handle.clone())),
-        );
+        .child(list);
 
     anchored_overlay(
         "composer-completion-popup-motion",
@@ -563,23 +555,17 @@ fn render_command_row(
             )
         };
 
-        let badge = div()
-            .debug_selector(move || sel.clone())
-            .flex_shrink_0()
-            .pad_xy(5.0, 1.0)
-            .rounded(px(4.0))
-            .text_size(px(10.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(label);
+        let badge = Badge::new(label)
+            .compact()
+            .radius(px(4.0))
+            .debug_selector(move || sel.clone());
 
         row = row.child(if is_builtin {
-            badge.bg(theme.accent_soft).text_color(theme.accent)
+            badge.tone(UiTone::Accent)
         } else {
             badge
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_control)
-                .text_color(theme.fg_secondary)
+                .bordered()
+                .colors(theme.fg_secondary, theme.bg_control)
         });
     }
 

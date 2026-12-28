@@ -9,14 +9,15 @@ use gpui::{
 };
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
-    ActiveTheme, IconName, StyledExt, Theme, h_flex, h_stack, text_el, tooltip_text, v_flex,
+    ActiveTheme, ExpandFooterBar, IconName, StyledExt, Theme, h_flex, h_stack, text_el,
+    tooltip_text, v_flex,
 };
 
 use crate::diff_body::DiffBodyElement;
 use crate::diff_stats::{FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
 use crate::diff_theme::{ActiveDiffTheme, DiffThemeColors};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
-use crate::utils::{expand_footer_bar, on_stop_click};
+use crate::utils::on_stop_click;
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -84,19 +85,18 @@ pub fn render_diff_card(
             )
         };
 
-        let mut expand_bar = expand_footer_bar(
+        let mut expand_bar = ExpandFooterBar::new(
             SharedString::from(format!("{}-expand-bar", ctx.card_key)),
-            move || format!("{selector_prefix}:{selector_key}"),
             label,
-            Some(icon),
-            28.0,
-            11.5,
-            theme.fg_secondary,
-            theme.bg_control_hover,
-            None,
-            theme,
         )
-        .bg(theme.bg_control);
+        .debug_selector(move || format!("{selector_prefix}:{selector_key}"))
+        .icon(icon)
+        .height(px(28.0))
+        .text_size(px(11.5))
+        .text_color(theme.fg_secondary)
+        .bg(theme.bg_control)
+        .hover_bg(theme.bg_control_hover)
+        .stop_propagation(false);
 
         if let Some(on_toggle) = ctx.on_toggle_expand_all.as_ref().map(Rc::clone) {
             expand_bar = expand_bar.on_click(move |_event: &ClickEvent, window, cx| {

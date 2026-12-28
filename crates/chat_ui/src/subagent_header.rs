@@ -11,12 +11,11 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::SubagentSummary;
 use nmd_ui::{
-    ActiveTheme, Banner, Button, Disableable, Icon, IconButton, IconName, StyledExt, UiSize,
-    UiTone, h_stack, tooltip_text, trunc_text,
+    ActiveTheme, Banner, Button, Disableable, Icon, IconButton, IconName, PaneHeaderBar, StyledExt,
+    UiSize, UiTone, h_stack, tooltip_text, trunc_text,
 };
 
 use crate::subagent_card::subagent_status_icon_for;
-use crate::utils::sheet_header_bar;
 
 pub type SubagentActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -181,7 +180,13 @@ pub fn render_subagent_sheet_header(
             .on_click(move |_ev, window, cx| on_close(window, cx)),
     );
 
-    sheet_header_bar(left, right, theme).into_any_element()
+    PaneHeaderBar::new()
+        .auto_height()
+        .padding(14.0, 10.0)
+        .gap(10.0)
+        .leading(left)
+        .trailing(right)
+        .into_any_element()
 }
 
 pub fn render_cross_agent_needs_you_banner(

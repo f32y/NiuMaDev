@@ -16,15 +16,15 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BackgroundTask, SubagentSummary, ViewSlots};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Divider, DotPulseSpinner, EdgeFadeMask,
-    Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator, ScrollArea,
-    ShimmerText, StyledExt, UiSize, UiTone, h_between_gap, h_stack, render_rotating_chevron,
-    shrink0_text, text_el,
+    ActiveTheme, AnimatedDisclosureSet, CardShell, CollapsibleReveal, Divider, DotPulseSpinner,
+    EdgeFadeMask, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, PromptCaretIndicator,
+    ScrollArea, ShimmerText, StyledExt, UiSize, UiTone, h_between_gap, h_stack,
+    render_rotating_chevron, shrink0_text, text_el,
 };
 
 use crate::subagent_card::format_operation_text;
 use crate::subagent_header::display_subagent_label;
-use crate::utils::{card_shell, hover_stop_action_btn, section_count_header, stop_prop_button};
+use crate::utils::{hover_stop_action_btn, section_count_header, stop_prop_button};
 use crate::{
     background_task_display_title, background_task_status_icon, format_background_task_elapsed,
     format_subagent_elapsed, is_background_task_active, subagent_status_icon_for,
@@ -262,7 +262,10 @@ pub fn render_running_items_tray(
         theme.accent_border
     };
 
-    let mut bar = card_shell(12.0, border, theme.bg_panel, theme)
+    let mut bar = CardShell::panel()
+        .radius(px(12.0))
+        .border_color(border)
+        .bg(theme.bg_panel)
         .debug_selector(|| "active-subagents-bar".to_string())
         .child(header);
 
@@ -282,8 +285,10 @@ pub fn render_running_items_tray(
         );
     }
 
+    let mut slot = div().w_full().child(bar);
+
     if let Some(width) = data.chat_width.max_width_px() {
-        bar = bar.max_w(px(width as f32));
+        slot = slot.max_w(px(width as f32));
     }
 
     div()
@@ -292,7 +297,7 @@ pub fn render_running_items_tray(
         .w_full()
         .px(px(24.0))
         .pt(px(4.0))
-        .child(bar)
+        .child(slot)
         .into_any_element()
 }
 

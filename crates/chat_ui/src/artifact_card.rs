@@ -5,16 +5,16 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, px,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{ArtifactStatus, ArtifactType};
 use nmd_ui::{
-    ActiveTheme, Badge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone,
+    ActiveTheme, Badge, CardShell, IconBadge, IconName, Kbd, StyledExt, SurfaceRim, UiSize, UiTone,
     format_shortcut_for_os, h_between, h_between_gap, h_stack, text_el, trunc_text, v_stack,
 };
 
-use crate::utils::{card_shell, icon_badge_box, stop_prop_button};
+use crate::utils::stop_prop_button;
 
 pub type ArtifactActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -184,14 +184,13 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
 
     let header_left = h_stack(8.0)
         .flex_min_w_0()
-        .child(icon_badge_box(
-            26.0,
-            7.0,
-            icon_bg,
-            IconName::FileText,
-            14.0,
-            icon_fg,
-        ))
+        .child(
+            IconBadge::new(IconName::FileText)
+                .size(px(26.0))
+                .radius(px(7.0))
+                .icon_size(px(14.0))
+                .colors(icon_bg, icon_fg),
+        )
         .child(
             text_el(13.0, theme.fg_primary, card.data.title.clone())
                 .ellipsis()
@@ -284,21 +283,26 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         theme.border_subtle
     };
 
-    let mut root = card_shell(12.0, border, theme.elevated_surface(), theme)
-        .id(card.id)
-        .debug_selector(move || format!("plan-artifact-card:{artifact_dbg}"))
-        .my(px(6.0))
-        .p(px(12.0))
-        .child(body);
+    let mut inner = div().id(card.id).w_full().p(px(12.0)).child(body);
 
     if let Some(on_open) = card.on_open {
-        root = root
+        inner = inner
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx));
     }
 
-    root.into_any_element()
+    div()
+        .w_full()
+        .my(px(6.0))
+        .child(
+            CardShell::elevated()
+                .radius(px(12.0))
+                .border_color(border)
+                .debug_selector(move || format!("plan-artifact-card:{artifact_dbg}"))
+                .child(inner),
+        )
+        .into_any_element()
 }
 
 fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
@@ -369,14 +373,13 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         .child(
             h_stack(10.0)
                 .flex_min_w_0()
-                .child(icon_badge_box(
-                    24.0,
-                    8.0,
-                    icon_bg,
-                    IconName::FileText,
-                    13.5,
-                    icon_fg,
-                ))
+                .child(
+                    IconBadge::new(IconName::FileText)
+                        .size(px(24.0))
+                        .radius(px(8.0))
+                        .icon_size(px(13.5))
+                        .colors(icon_bg, icon_fg),
+                )
                 .child(text_col),
         )
         .child(right)

@@ -12,8 +12,8 @@ use nmd_base::id::SubagentId;
 #[cfg(test)]
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    Badge, Button, Icon, IconName, ScrollArea, StyledExt, SurfaceRim, Theme, UiTone, center_box,
-    h_between, h_between_gap, h_stack, text_el, tooltip_text, v_flex,
+    Badge, Button, Icon, IconName, ScrollArea, StyledExt, Theme, UiTone, center_box, h_between,
+    text_el, tooltip_text,
 };
 
 use crate::disclosures::DisclosureState;
@@ -72,95 +72,6 @@ pub(crate) fn on_stop_click(
         cx.stop_propagation();
         on_click(ev, window, cx);
     })
-}
-
-/// Standard sheet header bar (`px 14, py 10, border_b_1`) shared by inspector sheets.
-pub(crate) fn sheet_header_bar(
-    left: impl IntoElement,
-    right: impl IntoElement,
-    theme: &Theme,
-) -> Div {
-    h_between_gap(10.0)
-        .w_full()
-        .pad_xy(14.0, 10.0)
-        .border_b_1()
-        .border_color(theme.border_subtle)
-        .child(left)
-        .child(right)
-}
-
-/// Elevated rounded card shell with 1px border, drop shadow, and subtle inset hairline rim.
-pub(crate) fn card_shell(radius_px: f32, border_color: Hsla, bg: Hsla, theme: &Theme) -> Div {
-    v_flex()
-        .relative()
-        .w_full()
-        .surface(radius_px, border_color, bg)
-        .shadow(theme.shadow_card.clone())
-        .overflow_hidden()
-        .child(SurfaceRim::inset_hairline(
-            px(radius_px),
-            theme.surface_hairline,
-        ))
-}
-
-/// Flat rounded container with 1px border and clipped overflow used for code boxes and sub-cards.
-pub(crate) fn inset_card(radius_px: f32, border_color: Hsla, bg: Hsla) -> Div {
-    v_flex()
-        .w_full()
-        .surface(radius_px, border_color, bg)
-        .overflow_hidden()
-}
-
-/// Compact rounded-full status or counter pill.
-pub(crate) fn pill_chip(label: SharedString, fg: Hsla, bg: Hsla) -> Div {
-    div()
-        .flex_shrink_0()
-        .pad_xy(6.0, 1.5)
-        .rounded_full()
-        .bg(bg)
-        .text_size(px(11.0))
-        .line_height(px(14.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(label)
-}
-
-/// Bordered metadata chip supporting standard UI or monospace typography.
-pub(crate) fn meta_pill(label: SharedString, mono: bool, theme: &Theme) -> Div {
-    let mut el = div()
-        .flex_shrink_0()
-        .pad_xy(6.0, 1.5)
-        .surface(5.0, theme.border_subtle, theme.bg_panel)
-        .line_height(px(14.0))
-        .text_color(theme.fg_secondary)
-        .child(label);
-
-    if mono {
-        el = el
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(10.5));
-    } else {
-        el = el.text_size(px(11.0));
-    }
-
-    el
-}
-
-/// Centered square icon tile with tinted background used in artifact and feed cards.
-pub(crate) fn icon_badge_box(
-    box_size: f32,
-    radius: f32,
-    bg: Hsla,
-    icon: IconName,
-    icon_size: f32,
-    fg: Hsla,
-) -> Div {
-    center_box()
-        .size(px(box_size))
-        .rounded(px(radius))
-        .bg(bg)
-        .flex_shrink_0()
-        .child(Icon::new(icon).size(px(icon_size)).color(fg))
 }
 
 /// Muted section title paired with a right-aligned count [`Badge`].
@@ -240,48 +151,6 @@ pub(crate) fn hover_stop_action_btn(
     .opacity(0.0)
     .group_hover(hover_group, |s| s.opacity(1.0))
     .into_any_element()
-}
-
-/// Full-width border-top centered expand/collapse footer strip for bounded cards and lists.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn expand_footer_bar(
-    id: impl Into<ElementId>,
-    selector: impl Fn() -> String + 'static,
-    label: SharedString,
-    icon: Option<IconName>,
-    height: f32,
-    text_size: f32,
-    fg: Hsla,
-    hover_bg: Hsla,
-    hover_fg: Option<Hsla>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let mut bar = h_stack(5.0)
-        .id(id)
-        .debug_selector(selector)
-        .justify_center()
-        .w_full()
-        .h(px(height))
-        .border_t_1()
-        .border_color(theme.border_subtle)
-        .text_size(px(text_size))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |s| {
-            let s = s.bg(hover_bg);
-
-            match hover_fg {
-                Some(color) => s.text_color(color),
-                None => s,
-            }
-        });
-
-    if let Some(icon) = icon {
-        bar = bar.child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted));
-    }
-
-    bar.child(label)
 }
 
 /// Wraps a `CollapsibleReveal` child in a full-width container tagged with `debug_selector`.

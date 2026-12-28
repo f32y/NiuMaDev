@@ -9,8 +9,8 @@ use gpui::{
 use nmd_base::id::TerminalId;
 use nmd_protocol::terminal::TerminalProfileIcon;
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconButton, IconName, PaneSlot, PromptCaretIndicator, RenderCounter,
-    StyledExt, Theme, UiSize, UiTone, tooltip_text, trunc_text,
+    ActiveTheme, Badge, Icon, IconButton, IconName, PaneHeaderBar, PaneSlot, PromptCaretIndicator,
+    RenderCounter, StyledExt, Theme, UiSize, UiTone, h_stack, tooltip_text, trunc_text,
 };
 
 use crate::config::{TerminalDrawerLabels, terminal_profile_icon};
@@ -201,10 +201,7 @@ impl Render for TerminalDrawerHeaderView {
         let show_drawer_controls = header_state.show_drawer_controls;
         let term_id = header_state.id.clone();
 
-        let mut left = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+        let mut left = h_stack(6.0)
             .flex_min_w_0()
             .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
             .child(
@@ -220,7 +217,7 @@ impl Render for TerminalDrawerHeaderView {
             left = left.child(badge);
         }
 
-        let mut right = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+        let mut right = h_stack(2.0).flex_shrink_0();
 
         right = right
             .child(Self::header_icon_button(
@@ -263,19 +260,12 @@ impl Render for TerminalDrawerHeaderView {
                 ));
         }
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .size_full()
-            .px(px(10.0))
-            .border_t_1()
-            .border_b_1()
-            .border_color(theme.border_subtle)
+        PaneHeaderBar::new()
+            .fill_size()
+            .border_top()
             .bg(theme.bg_panel)
-            .child(left)
-            .child(right)
+            .leading(left)
+            .trailing(right)
             .into_any_element()
     }
 }

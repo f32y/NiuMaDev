@@ -19,8 +19,8 @@ use gpui::{
 use nmd_base::format::format_byte_size;
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, StyledExt, Theme, UiSize,
-    h_between_gap, h_flex, h_stack, overlay_backdrop_transition, overlay_surface_transition,
+    ActiveTheme, Icon, IconButton, IconName, OverlayMotion, PaneHeaderBar, Spinner, StyledExt,
+    Theme, UiSize, h_flex, h_stack, overlay_backdrop_transition, overlay_surface_transition,
     shrink0_text, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
@@ -850,14 +850,12 @@ impl Render for ImageLightboxView {
             }
         }
 
-        let header = h_between_gap(12.0)
-            .w_full()
-            .h(px(46.0))
-            .px(px(14.0))
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .child(left_header)
-            .child(controls);
+        let header = PaneHeaderBar::new()
+            .height(px(46.0))
+            .padding(14.0, 0.0)
+            .gap(12.0)
+            .leading(left_header)
+            .trailing(controls);
 
         let stage_w = (dialog_w - 32.0).max(240.0);
         let stage_h = (dialog_h - 46.0 - 30.0 - 32.0).max(200.0);

@@ -4,16 +4,16 @@
 //! Owns its own 1-second elapsed timer so ticking an active subagent redraws only this 28px bar
 //! instead of rebuilding the entire `SubagentSheet` drawer.
 
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Task, Window, px};
+use gpui::{Context, IntoElement, ParentElement, Render, Styled, Task, Window};
 use nmd_base::now_ms;
 use nmd_protocol::chat::SubagentSummary;
-use nmd_ui::{ActiveTheme, StyledExt, h_wrap};
+use nmd_ui::{ActiveTheme, Badge, StyledExt, h_wrap};
 
 use crate::subagent_card::{
     append_subagent_meta_chips, format_subagent_elapsed, subagent_status_colors,
     subagent_status_label,
 };
-use crate::utils::{pill_chip, sync_elapsed_ticker};
+use crate::utils::sync_elapsed_ticker;
 
 pub struct SubagentMetadataBar {
     summary: SubagentSummary,
@@ -75,19 +75,14 @@ impl Render for SubagentMetadataBar {
             .border_color(theme.border_subtle)
             .bg(theme.bg_control.opacity(0.45))
             .child(
-                pill_chip(
-                    subagent_status_label(self.summary.status, cx),
-                    status_fg,
-                    status_bg,
-                )
-                .px(px(7.0)),
+                Badge::new(subagent_status_label(self.summary.status, cx))
+                    .colors(status_fg, status_bg),
             );
 
         append_subagent_meta_chips(
             row,
             &self.summary,
             format_subagent_elapsed(&self.summary, now_ms()),
-            theme,
             cx,
         )
     }

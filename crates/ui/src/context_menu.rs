@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, div, px,
+    Anchor, AnyElement, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -14,9 +14,10 @@ use crate::menu_chrome::{
 };
 use crate::overlay_host::{
     OVERLAY_PRIORITY_CONTEXT_MENU, OverlayAction, OverlayPlacement, anchored_overlay,
+    transient_popover_surface,
 };
 use crate::shortcut::primary_shortcut_label;
-use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el};
+use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el, v_stack};
 use crate::theme::ActiveTheme;
 
 pub(crate) struct TextEditContextMenuParams {
@@ -191,8 +192,11 @@ impl ContextMenuItem {
 pub struct ContextMenu {
     id: SharedString,
     placement: OverlayPlacement,
+    header: Option<AnyElement>,
     items: Vec<ContextMenuItem>,
     min_width: Pixels,
+    width: Option<Pixels>,
+    priority: usize,
     open: bool,
     transition_key: u64,
     on_dismiss: Option<OverlayAction>,
@@ -238,8 +242,11 @@ impl ContextMenu {
         Self {
             id,
             placement,
+            header: None,
             items,
             min_width: px(196.0),
+            width: None,
+            priority: OVERLAY_PRIORITY_CONTEXT_MENU,
             open: true,
             transition_key: 0,
             on_dismiss: None,
@@ -248,9 +255,20 @@ impl ContextMenu {
 
     define_setters!(@val
         min_width(Pixels) => min_width;
+        priority(usize) => priority;
         open(bool) => open;
         transition_key(u64) => transition_key;
     );
+
+    define_setters!(@opt
+        width(Pixels) => width;
+    );
+
+    /// Renders a full-bleed custom header block at the top of the menu above the padded items list.
+    pub fn header(mut self, header: impl IntoElement) -> Self {
+        self.header = Some(header.into_any_element());
+        self
+    }
 
     pub fn on_dismiss(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss_rc(Rc::new(handler))
@@ -268,20 +286,21 @@ impl RenderOnce for ContextMenu {
         let theme = cx.theme();
         let debug_id = self.id.clone();
 
-        let mut menu = menu_popover_surface(
-            theme,
-            self.open,
-            true,
-            self.min_width,
-            self.on_dismiss.as_ref().map(Rc::clone),
-        )
-        .when(self.open, |m| {
-            m.debug_selector(move || debug_id.to_string())
-        });
+        let mut items_container = if self.header.is_some() {
+            v_stack(2.0).p(px(5.0))
+        } else {
+            menu_popover_surface(
+                theme,
+                self.open,
+                true,
+                self.min_width,
+                self.on_dismiss.as_ref().map(Rc::clone),
+            )
+        };
 
         for (index, item) in self.items.into_iter().enumerate() {
-            menu = match item {
-                ContextMenuItem::Separator => menu.child(
+            items_container = match item {
+                ContextMenuItem::Separator => items_container.child(
                     div()
                         .w_full()
                         .h(px(1.0))
@@ -289,7 +308,7 @@ impl RenderOnce for ContextMenu {
                         .bg(theme.border_subtle),
                 ),
                 ContextMenuItem::Section(title) => {
-                    menu.child(menu_section_header(title, theme).pt(px(6.0)).pb(px(3.0)))
+                    items_container.child(menu_section_header(title, theme).pt(px(6.0)).pb(px(3.0)))
                 }
                 ContextMenuItem::Action {
                     label,
@@ -357,10 +376,34 @@ impl RenderOnce for ContextMenu {
                             })
                     });
 
-                    menu.child(row)
+                    items_container.child(row)
                 }
             };
         }
+
+        let mut menu = if let Some(header) = self.header {
+            transient_popover_surface(
+                theme,
+                self.open,
+                true,
+                self.on_dismiss.as_ref().map(Rc::clone),
+            )
+            .flex()
+            .flex_col()
+            .min_w(self.min_width)
+            .child(header)
+            .child(items_container)
+        } else {
+            items_container
+        };
+
+        if let Some(width) = self.width {
+            menu = menu.w(width);
+        }
+
+        menu = menu.when(self.open, |m| {
+            m.debug_selector(move || debug_id.to_string())
+        });
 
         anchored_overlay(
             (
@@ -369,7 +412,7 @@ impl RenderOnce for ContextMenu {
             ),
             self.placement,
             self.open,
-            OVERLAY_PRIORITY_CONTEXT_MENU,
+            self.priority,
             px(8.0),
             menu,
         )

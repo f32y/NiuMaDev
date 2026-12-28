@@ -1,9 +1,10 @@
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, Entity, IntoElement, ParentElement, Pixels, Point, SharedString, Styled,
+    Window, div, px,
 };
 use nmd_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, FindBar, Icon, IconName, StyledExt, TextInputView,
+    ContextMenu, ContextMenuItem, FindBar, FloatingActionBar, FloatingActionItem, IconName,
+    TextInputView,
 };
 
 use crate::config::TerminalActionLabels;
@@ -29,54 +30,27 @@ pub fn render_block_action_pill(
     cx: &mut Context<TerminalPane>,
 ) -> Option<AnyElement> {
     let block_id = chrome.block_id?;
-    let t = cx.theme();
 
-    let (hover_bg, fg, icon_fg, border_strong, bg_popover, shadow_popover) = (
-        t.bg_control,
-        t.fg_primary,
-        t.fg_muted,
-        t.border_strong,
-        t.bg_popover,
-        t.shadow_popover.clone(),
-    );
+    let items = block_action_specs(has_command, labels).map(|(id, icon, label, action)| {
+        FloatingActionItem::button((id, block_id as usize), icon, label).on_click(cx.listener(
+            move |this, _, _window, cx| {
+                this.handle_block_pill_action(block_id, action.clone(), cx);
+            },
+        ))
+    });
 
-    let mut pill = div()
-        .id(("terminal-block-pill", block_id as usize))
-        .absolute()
-        .top(px((chrome.top - pane_top + 24.0).max(8.0)))
-        .right(px(14.0))
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .pad_xy(4.0, 3.0)
-        .surface(8.0, border_strong, bg_popover)
-        .shadow(shadow_popover)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-    for (id, icon, label, action) in block_action_specs(has_command, labels) {
-        pill = pill.child(
-            div()
-                .id((id, block_id as usize))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .pad_xy(6.0, 3.0)
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .text_color(fg)
-                .hover(move |style| style.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.handle_block_pill_action(block_id, action.clone(), cx);
-                }))
-                .child(Icon::new(icon).size(px(12.0)).color(icon_fg))
-                .child(label),
-        );
-    }
-
-    Some(pill.into_any_element())
+    Some(
+        div()
+            .absolute()
+            .top(px((chrome.top - pane_top + 24.0).max(8.0)))
+            .right(px(14.0))
+            .child(
+                FloatingActionBar::inline(("terminal-block-pill", block_id as usize))
+                    .compact()
+                    .items(items),
+            )
+            .into_any_element(),
+    )
 }
 
 fn block_action_specs(

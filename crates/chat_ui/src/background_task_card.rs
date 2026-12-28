@@ -14,15 +14,15 @@ use nmd_base::id::BackgroundTaskId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BackgroundTask, BackgroundTaskStatus};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Icon, IconButton, IconName, PromptCaretIndicator,
-    StyledExt, Theme, UiSize, UiTone, h_between_gap, h_stack, render_rotating_chevron,
-    shrink0_text, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, AnimatedDisclosureSet, CardShell, CopyButton, Icon, IconButton, IconName,
+    PromptCaretIndicator, StyledExt, Theme, UiSize, UiTone, h_between_gap, h_stack,
+    render_rotating_chevron, shrink0_text, text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 use crate::grouper::{BackgroundTaskEntry, BackgroundTaskGroupRow, format_elapsed_duration};
 use crate::utils::{
-    disclosure_reveal_box, hover_stop_action_btn, inset_card, on_stop_click, scrollable_mono_box,
+    disclosure_reveal_box, hover_stop_action_btn, on_stop_click, scrollable_mono_box,
 };
 
 pub type BackgroundTaskActionHandler = Rc<dyn Fn(BackgroundTaskId, &mut Window, &mut App)>;
@@ -449,15 +449,9 @@ fn render_inline_terminal_box(
             copy_output.or_else(|| command_text.map(|c| SharedString::from(c.to_string())))
     {
         prompt_bar_right = prompt_bar_right.child(
-            IconButton::new(
-                SharedString::from(format!("{entry_key}-copy")),
-                IconName::Copy,
-            )
-            .size(UiSize::Xxs)
-            .ghost()
-            .stop_propagation()
-            .tooltip(tooltip_text(tr!(cx, "chat.copy")))
-            .on_click(move |_ev, window, cx| on_copy(payload.clone(), window, cx)),
+            CopyButton::icon(SharedString::from(format!("{entry_key}-copy")))
+                .tooltip(tr!(cx, "chat.copy"))
+                .on_click(move |_ev, window, cx| on_copy(payload.clone(), window, cx)),
         );
     }
 
@@ -479,7 +473,10 @@ fn render_inline_terminal_box(
         );
     }
 
-    let mut box_el = inset_card(8.0, theme.border_subtle, theme.bg_code).my(px(4.0));
+    let mut box_el = CardShell::inset()
+        .radius(px(8.0))
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code);
 
     if command_text.is_some() || ctx.on_open_task.is_some() {
         box_el = box_el.child(
@@ -528,7 +525,11 @@ fn render_inline_terminal_box(
             .into_any_element()
     };
 
-    box_el.child(output_body).into_any_element()
+    div()
+        .w_full()
+        .my(px(4.0))
+        .child(box_el.child(output_body))
+        .into_any_element()
 }
 
 fn compact_display_cwd(raw: &str) -> String {

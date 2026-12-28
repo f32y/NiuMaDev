@@ -16,9 +16,9 @@ use nmd_base::id::TranscriptItemId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::BlobRef;
 use nmd_ui::{
-    ActiveTheme, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner, StreamFadeBinding,
-    StreamFadeSpec, StyledExt, Theme, center_box, h_between, h_flex, h_stack, shrink0_text,
-    text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, CardShell, FileIcon, HorizontalScrollArea, Icon, IconName, Spinner,
+    StreamFadeBinding, StreamFadeSpec, StyledExt, Theme, center_box, h_between, h_flex, h_stack,
+    shrink0_text, text_el, tooltip_text, v_flex, v_stack,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -1526,13 +1526,13 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
         let border_color = non_text_find_border_color(non_text.as_ref(), self.theme);
         let active_rect_out = non_text.and_then(|s| s.active_rect_out);
 
-        let mut card = v_flex()
-            .w_full()
-            .surface(10.0, border_color, bg)
-            .overflow_hidden();
+        let mut card = CardShell::inset()
+            .radius(px(10.0))
+            .border_color(border_color)
+            .bg(bg);
 
         if let Some(debug_id) = debug_id {
-            card = card.debug_selector(move || debug_id.clone());
+            card = card.debug_selector(move || debug_id);
         }
         if let Some(header) = header {
             card = card.child(header);
@@ -1544,7 +1544,7 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
             card = card.child(footer);
         }
         if let Some(rect_out) = active_rect_out {
-            card = card.relative().child(active_find_rect_probe(rect_out));
+            card = card.child(active_find_rect_probe(rect_out));
         }
 
         card.into_any_element()

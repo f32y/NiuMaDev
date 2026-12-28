@@ -14,9 +14,9 @@ use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{SubagentOperation, SubagentStatus, SubagentSummary};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, IconName, ScrollArea, ShimmerText, StyledExt, Theme,
-    h_between, h_stack, h_wrap, render_rotating_chevron, shrink0_text, text_el, trunc_text, v_flex,
-    v_stack,
+    ActiveTheme, AnimatedDisclosureSet, Badge, CardShell, IconName, ScrollArea, ShimmerText,
+    StyledExt, Theme, h_between, h_stack, h_wrap, render_rotating_chevron, shrink0_text, text_el,
+    trunc_text, v_flex, v_stack,
 };
 use rustc_hash::FxHashMap;
 
@@ -30,9 +30,7 @@ use crate::markdown::{
     render_markdown_blocks,
 };
 use crate::subagent_header::display_subagent_label;
-use crate::utils::{
-    card_icon_action_btn, card_shell, hover_stop_action_btn, inset_card, meta_pill, pill_chip,
-};
+use crate::utils::{card_icon_action_btn, hover_stop_action_btn};
 
 const MAX_PREVIEW_HEIGHT_PX: f32 = 220.0;
 const MIN_SETTLED_DURATION_MS: u64 = 100;
@@ -234,35 +232,31 @@ fn render_subagent_group_card(
         .child(shrink0_text(13.0, theme.fg_primary, group_title).font_weight(FontWeight::MEDIUM));
 
     if stats.running > 0 {
-        left = left.child(pill_chip(
-            tr!(cx, "subagent.count_running", count = stats.running),
-            theme.accent,
-            theme.accent_soft,
-        ));
+        left = left.child(
+            Badge::new(tr!(cx, "subagent.count_running", count = stats.running))
+                .colors(theme.accent, theme.accent_soft),
+        );
     }
 
     if stats.completed > 0 {
-        left = left.child(pill_chip(
-            tr!(cx, "subagent.count_completed", count = stats.completed),
-            theme.ok,
-            theme.ok_soft,
-        ));
+        left = left.child(
+            Badge::new(tr!(cx, "subagent.count_completed", count = stats.completed))
+                .colors(theme.ok, theme.ok_soft),
+        );
     }
 
     if stats.failed > 0 {
-        left = left.child(pill_chip(
-            tr!(cx, "subagent.count_failed", count = stats.failed),
-            theme.danger,
-            theme.danger_soft,
-        ));
+        left = left.child(
+            Badge::new(tr!(cx, "subagent.count_failed", count = stats.failed))
+                .colors(theme.danger, theme.danger_soft),
+        );
     }
 
     if stats.stopped > 0 {
-        left = left.child(pill_chip(
-            tr!(cx, "subagent.count_stopped", count = stats.stopped),
-            theme.fg_muted,
-            theme.bg_control,
-        ));
+        left = left.child(
+            Badge::new(tr!(cx, "subagent.count_stopped", count = stats.stopped))
+                .colors(theme.fg_muted, theme.bg_control),
+        );
     }
 
     let mut right = h_stack(8.0)
@@ -306,9 +300,11 @@ fn render_subagent_group_card(
         theme.bg_panel
     };
 
-    let mut card = card_shell(12.0, border_color, bg, theme)
+    let mut card = CardShell::panel()
+        .radius(px(12.0))
+        .border_color(border_color)
+        .bg(bg)
         .debug_selector(move || format!("subagent-group-card:{root_selector}"))
-        .my(px(6.0))
         .child(header);
 
     if disclosure.mounted {
@@ -329,7 +325,7 @@ fn render_subagent_group_card(
         card = card.child(disclosure.reveal(format!("{}-grp-reveal", row.key), children));
     }
 
-    card.into_any_element()
+    div().w_full().my(px(6.0)).child(card).into_any_element()
 }
 
 fn render_subagent_run_card(
@@ -404,19 +400,14 @@ fn render_subagent_run_card(
         );
 
     if let Some(agent_type) = show_agent_type {
-        top_row = top_row.child(meta_pill(
-            SharedString::from(agent_type.to_string()),
-            false,
-            theme,
-        ));
+        top_row = top_row.child(Badge::new(agent_type.to_string()).bordered());
     }
 
     if is_active && summary.is_background {
-        top_row = top_row.child(pill_chip(
-            tr!(cx, "subagent.background_badge"),
-            theme.accent,
-            theme.accent_soft,
-        ));
+        top_row = top_row.child(
+            Badge::new(tr!(cx, "subagent.background_badge"))
+                .colors(theme.accent, theme.accent_soft),
+        );
     }
 
     let mut left = v_stack(2.0).flex_min_w_0().child(top_row);
@@ -528,12 +519,26 @@ fn render_subagent_run_card(
 
     let card_selector = summary.subagent_id.clone();
 
-    let mut card = if nested {
-        let mut el = v_flex().relative().w_full();
+    let body_reveal = disclosure.mounted.then(|| {
+        let body = render_subagent_preview_body(&card_key, entry, ctx, pending_md, cx);
+        disclosure.reveal(format!("{card_key}-reveal"), body)
+    });
+
+    if nested {
+        let mut el = v_flex()
+            .relative()
+            .w_full()
+            .debug_selector(move || format!("subagent-card:{}", card_selector.as_str()))
+            .child(header);
+
         if needs_attention {
             el = el.bg(theme.warn_soft.opacity(0.30));
         }
-        el
+        if let Some(reveal) = body_reveal {
+            el = el.child(reveal);
+        }
+
+        el.into_any_element()
     } else {
         let border = subagent_card_border(
             needs_attention,
@@ -548,17 +553,19 @@ fn render_subagent_run_card(
             theme.bg_panel
         };
 
-        card_shell(14.0, border, bg, theme)
-    }
-    .debug_selector(move || format!("subagent-card:{}", card_selector.as_str()))
-    .child(header);
+        let mut card = CardShell::panel()
+            .radius(px(12.0))
+            .border_color(border)
+            .bg(bg)
+            .debug_selector(move || format!("subagent-card:{}", card_selector.as_str()))
+            .child(header);
 
-    if disclosure.mounted {
-        let body = render_subagent_preview_body(&card_key, entry, ctx, pending_md, cx);
-        card = card.child(disclosure.reveal(format!("{card_key}-reveal"), body));
-    }
+        if let Some(reveal) = body_reveal {
+            card = card.child(reveal);
+        }
 
-    card.into_any_element()
+        card.into_any_element()
+    }
 }
 
 fn render_subagent_preview_body(
@@ -598,13 +605,19 @@ fn render_subagent_preview_body(
         }
 
         body = body.child(
-            inset_card(6.0, theme.border_subtle, theme.bg_code)
-                .pad_xy(8.0, 6.0)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(theme.fg_secondary)
-                .child(text),
+            CardShell::inset()
+                .radius(px(6.0))
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_code)
+                .padding(8.0, 6.0)
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(theme.fg_secondary)
+                        .child(text),
+                ),
         );
     }
 
@@ -617,9 +630,12 @@ fn render_subagent_preview_body(
         has_detail = true;
 
         body = body.child(
-            inset_card(6.0, theme.danger.opacity(0.35), theme.danger_soft)
+            CardShell::inset()
+                .radius(px(6.0))
+                .border_color(theme.danger.opacity(0.35))
+                .bg(theme.danger_soft)
                 .gap(px(3.0))
-                .pad_xy(10.0, 7.0)
+                .padding(10.0, 7.0)
                 .child(
                     text_el(11.5, theme.danger, tr!(cx, "subagent.error_title"))
                         .font_weight(FontWeight::MEDIUM),
@@ -667,13 +683,10 @@ fn render_subagent_preview_body(
 fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> AnyElement {
     let (status_fg, status_bg) = subagent_status_colors(summary.status, theme);
 
-    let pills = h_wrap(6.0).child(pill_chip(
-        subagent_status_label(summary.status, cx),
-        status_fg,
-        status_bg,
-    ));
+    let pills = h_wrap(6.0)
+        .child(Badge::new(subagent_status_label(summary.status, cx)).colors(status_fg, status_bg));
 
-    append_subagent_meta_chips(pills, summary, None, theme, cx).into_any_element()
+    append_subagent_meta_chips(pills, summary, None, cx).into_any_element()
 }
 
 /// Appends optional elapsed, agent type, model, effort, tool count, and token chips to a row.
@@ -681,11 +694,10 @@ pub(crate) fn append_subagent_meta_chips(
     mut row: Div,
     summary: &SubagentSummary,
     elapsed: Option<SharedString>,
-    theme: &Theme,
     cx: &App,
 ) -> Div {
     if let Some(elapsed) = elapsed {
-        row = row.child(meta_pill(elapsed, false, theme));
+        row = row.child(Badge::new(elapsed).bordered());
     }
 
     for (raw, mono) in [
@@ -694,7 +706,11 @@ pub(crate) fn append_subagent_meta_chips(
         (summary.effort.as_deref(), false),
     ] {
         if let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) {
-            row = row.child(meta_pill(SharedString::from(val.to_string()), mono, theme));
+            let mut chip = Badge::new(val.to_string()).bordered();
+            if mono {
+                chip = chip.mono();
+            }
+            row = row.child(chip);
         }
     }
 
@@ -705,19 +721,18 @@ pub(crate) fn append_subagent_meta_chips(
             tr!(cx, "subagent.tools_many", count = tools)
         };
 
-        row = row.child(meta_pill(label, false, theme));
+        row = row.child(Badge::new(label).bordered());
     }
 
     if let Some(tokens) = summary.tokens.filter(|&count| count > 0) {
-        row = row.child(meta_pill(
-            tr!(
+        row = row.child(
+            Badge::new(tr!(
                 cx,
                 "subagent.tokens_compact",
                 tokens = format_compact_tokens(tokens)
-            ),
-            false,
-            theme,
-        ));
+            ))
+            .bordered(),
+        );
     }
 
     row

@@ -3,19 +3,22 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseExitEvent,
-    ParentElement, Render, SharedString, Styled, Subscription, TestAppContext, VisualTestContext,
-    Window, WindowHandle, div, point, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Banner, Button, Checkbox, CollapsibleReveal,
-    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenuItem,
-    Disableable, EmptyState, FileIcon, FileIconId, HoverActionBar, HoverActionItem, Icon,
-    IconButton, IconChoiceChip, IconName, LoadingCard, OverlayHost, PaneHeaderBar, Radio, RailItem,
-    RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, SplitButton, StepperSpec,
-    TabPill, TabStripState, TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone,
-    ValueStepper, clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack,
-    has_active_select, is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Banner, Button, CardShell, Checkbox,
+    ChevronPlacement, ChoiceCard, CollapsibleReveal, CollapsibleSectionHeader,
+    CollapsibleSectionHeaderConfig, ConfirmTone, ContextMenu, ContextMenuItem, CopyButton,
+    Disableable, DisclosureCard, EmptyState, ExpandFooterBar, FileIcon, FileIconId,
+    FloatingActionBar, FloatingActionItem, HoverActionBar, HoverActionItem, Icon, IconBadge,
+    IconButton, IconChoiceChip, IconName, LoadingCard, OverlayHost, PaneHeaderBar, PickerList,
+    Radio, RailItem, RailSection, ScrollableTabStrip, SectionHeaderEvent, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow,
+    SplitButton, StepperSpec, TabPill, TabStripState, TextAreaView, TextInputView, ToastTone,
+    ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache, dismiss_active_select,
+    equal_width_row, h_stack, has_active_select, is_select_open, render_rotating_chevron, v_flex,
+    weighted_split_row,
 };
 
 use super::common::{
@@ -1373,5 +1376,256 @@ fn phase3_pane_header_tab_strip_split_button_banner_and_empty_state_work(cx: &mu
             .read_with(&visual_cx, |v, _| v.banner_clicks)
             .expect("banner_clicks"),
         1
+    );
+}
+
+#[gpui::test]
+fn phase4_cards_floating_bar_copy_button_badges_and_pickers_work(cx: &mut TestAppContext) {
+    struct Phase4Harness {
+        card_open: bool,
+        expanded: bool,
+        copied: bool,
+        bar_clicks: usize,
+        parent_clicks: usize,
+        badge_clicks: usize,
+        choice_selected: bool,
+        menu_open: bool,
+        menu_clicks: usize,
+    }
+
+    impl Render for Phase4Harness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+
+            let disclosure = DisclosureCard::new("test-disclosure-card", self.card_open)
+                .chevron(ChevronPlacement::Left)
+                .leading(IconBadge::new(IconName::FileText).tone(UiTone::Accent))
+                .title(div().child("Summary"))
+                .badge(
+                    Badge::new("v1.0")
+                        .bordered()
+                        .mono()
+                        .debug_selector(|| "test-mono-badge".to_string())
+                        .on_click(
+                            "test-mono-badge",
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.badge_clicks += 1;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .trailing(
+                    CopyButton::icon("test-copy-icon")
+                        .copied(self.copied)
+                        .debug_selector(|| "test-copy-icon".to_string())
+                        .on_click(cx.listener(|this, _ev, _window, cx| {
+                            this.copied = !this.copied;
+                            cx.notify();
+                        })),
+                )
+                .header_debug_selector(|| "test-disclosure-header".to_string())
+                .body_debug_selector(|| "test-disclosure-body".to_string())
+                .on_toggle(cx.listener(|this, _ev, _window, cx| {
+                    this.card_open = !this.card_open;
+                    cx.notify();
+                }))
+                .body(div().p(px(8.0)).child("Expanded card details"))
+                .footer(
+                    ExpandFooterBar::new(
+                        "test-expand-footer",
+                        if self.expanded {
+                            "Show less"
+                        } else {
+                            "Show more"
+                        },
+                    )
+                    .icon(IconName::ChevronDown)
+                    .debug_selector(|| "test-expand-footer".to_string())
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.expanded = !this.expanded;
+                        cx.notify();
+                    })),
+                );
+
+            let bar_host = div()
+                .id("test-bar-parent")
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.parent_clicks += 1;
+                    cx.notify();
+                }))
+                .child(
+                    FloatingActionBar::inline("test-inline-bar")
+                        .compact()
+                        .debug_selector("test-inline-bar")
+                        .items([
+                            FloatingActionItem::button("test-bar-copy", IconName::Copy, "Copy")
+                                .debug_selector("test-bar-copy")
+                                .on_click(cx.listener(|this, _ev, _window, cx| {
+                                    this.bar_clicks += 1;
+                                    cx.notify();
+                                })),
+                            FloatingActionItem::separator(),
+                            FloatingActionItem::button("test-bar-run", IconName::RotateCcw, "Run"),
+                        ]),
+                );
+
+            let choice = ChoiceCard::with_body("test-multi-choice", div().child("Option A"))
+                .compact()
+                .multi_select(true)
+                .selected(self.choice_selected)
+                .shortcut("1")
+                .shortcut_debug_selector(|| "test-choice-kbd".to_string())
+                .debug_selector(|| "test-multi-choice".to_string())
+                .on_click(cx.listener(|this, _ev, _window, cx| {
+                    this.choice_selected = !this.choice_selected;
+                    cx.notify();
+                }));
+
+            let picker = CardShell::inset()
+                .radius(px(8.0))
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .debug_selector(|| "test-inset-shell".to_string())
+                .child(
+                    PickerList::keyed_max_height("test-picker-list", px(90.0))
+                        .p(px(4.0))
+                        .gap(px(2.0))
+                        .child(div().child("Row 1"))
+                        .child(div().child("Row 2")),
+                );
+
+            let mut root = v_flex()
+                .relative()
+                .size_full()
+                .p(px(12.0))
+                .gap(px(8.0))
+                .child(disclosure)
+                .child(bar_host)
+                .child(choice)
+                .child(picker);
+
+            if self.menu_open {
+                let entity = cx.entity().clone();
+
+                root = root.child(
+                    ContextMenu::new(
+                        "test-header-menu",
+                        point(px(20.0), px(20.0)),
+                        vec![
+                            ContextMenuItem::action("Open", move |_window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.menu_clicks += 1;
+                                    this.menu_open = false;
+                                    cx.notify();
+                                });
+                            })
+                            .with_debug_selector("test-header-menu-item"),
+                        ],
+                    )
+                    .header(
+                        div()
+                            .debug_selector(|| "test-context-menu-header".to_string())
+                            .p(px(8.0))
+                            .child("https://example.com"),
+                    ),
+                );
+            }
+
+            root.child(OverlayHost::new())
+        }
+    }
+
+    let (window, mut visual_cx) = init_light_window(cx, 640.0, 560.0, |_, _| Phase4Harness {
+        card_open: false,
+        expanded: false,
+        copied: false,
+        bar_clicks: 0,
+        parent_clicks: 0,
+        badge_clicks: 0,
+        choice_selected: false,
+        menu_open: true,
+        menu_clicks: 0,
+    });
+
+    // ContextMenu header and item render inside OverlayHost and close on click.
+    assert!(visual_cx.debug_bounds("test-context-menu-header").is_some());
+    let menu_item = require_bounds(&mut visual_cx, "test-header-menu-item");
+    click_bounds(&mut visual_cx, menu_item);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.menu_clicks, v.menu_open))
+            .expect("menu state"),
+        (1, false)
+    );
+
+    advance_clock(&mut visual_cx, Duration::from_millis(200));
+
+    assert!(visual_cx.debug_bounds("test-inset-shell").is_some());
+    assert!(visual_cx.debug_bounds("test-choice-kbd").is_some());
+    assert!(visual_cx.debug_bounds("test-disclosure-body").is_none());
+
+    // CopyButton inside DisclosureCard toggles copied state without toggling card open.
+    let copy_btn = require_bounds(&mut visual_cx, "test-copy-icon");
+    click_bounds(&mut visual_cx, copy_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.copied, v.card_open))
+            .expect("copy state"),
+        (true, false)
+    );
+
+    // Clickable Badge triggers its own handler without toggling the parent DisclosureCard.
+    let badge = require_bounds(&mut visual_cx, "test-mono-badge");
+    click_bounds(&mut visual_cx, badge);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.badge_clicks, v.card_open))
+            .expect("badge state"),
+        (1, false)
+    );
+
+    // Clicking DisclosureCard header opens the body.
+    let header = require_bounds(&mut visual_cx, "test-disclosure-header");
+    click_bounds(&mut visual_cx, header);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.card_open)
+            .expect("card_open")
+    );
+    assert!(visual_cx.debug_bounds("test-disclosure-body").is_some());
+
+    // ExpandFooterBar triggers its click handler.
+    let footer = require_bounds(&mut visual_cx, "test-expand-footer");
+    click_bounds(&mut visual_cx, footer);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.expanded)
+            .expect("expanded")
+    );
+
+    // FloatingActionBar button triggers action and blocks propagation to its parent container.
+    let bar_btn = require_bounds(&mut visual_cx, "test-bar-copy");
+    click_bounds(&mut visual_cx, bar_btn);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.bar_clicks, v.parent_clicks))
+            .expect("bar clicks"),
+        (1, 0)
+    );
+
+    // Multi-select ChoiceCard toggles selected state on click.
+    let choice_btn = require_bounds(&mut visual_cx, "test-multi-choice");
+    click_bounds(&mut visual_cx, choice_btn);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.choice_selected)
+            .expect("choice_selected")
     );
 }

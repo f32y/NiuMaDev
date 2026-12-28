@@ -8,7 +8,7 @@ pub use crate::analytics::{
     stacked_proportion_track, table_expand_toggle,
 };
 pub use crate::assets::{IconName, UiAssets};
-pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
+pub use crate::badge::{Badge, Chip, IconBadge, Kbd, StatusDot};
 pub use crate::banner::Banner;
 pub use crate::bottom_sheet::BottomSheet;
 pub use crate::button::{Button, ButtonVariant, IconButton};
@@ -23,12 +23,17 @@ pub use crate::collapsible::{
 pub use crate::collapsible_pane::{CollapsiblePane, CollapsiblePaneMotion, PaneEdge};
 pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{ContextMenu, ContextMenuIcon, ContextMenuItem};
+pub use crate::copy_button::CopyButton;
+pub use crate::disclosure_card::{
+    CardShell, CardVariant, ChevronPlacement, DisclosureCard, ExpandFooterBar,
+};
 pub use crate::divider::Divider;
 pub use crate::drag_preview::{DragGrip, DragPreviewPill};
 pub use crate::empty_state::{EmptyState, LoadingCard, StatusPlaceholderCard};
 pub use crate::file_icon::{FileIcon, FileIconId, SvgIconId, clear_file_icon_cache};
 pub use crate::filter_chip_bar::{FilterChipBar, FilterChipItem};
 pub use crate::find_bar::FindBar;
+pub use crate::floating_action_bar::{FloatingActionBar, FloatingActionItem};
 pub use crate::floating_scroll_pill::{
     FloatingScrollPill, should_show_scroll_to_bottom, should_show_scroll_to_bottom_with_padding,
 };
@@ -158,12 +163,15 @@ mod collapsible;
 mod collapsible_pane;
 mod color_swatch;
 mod context_menu;
+mod copy_button;
+mod disclosure_card;
 mod divider;
 mod drag_preview;
 mod empty_state;
 mod file_icon;
 mod filter_chip_bar;
 mod find_bar;
+mod floating_action_bar;
 mod floating_scroll_pill;
 mod font_catalog;
 mod font_select;

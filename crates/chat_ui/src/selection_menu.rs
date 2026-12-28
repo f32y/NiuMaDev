@@ -3,15 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+    Anchor, AnyElement, App, Bounds, ElementId, IntoElement, ParentElement, Pixels, Point,
+    SharedString, Styled, Window, point, px,
 };
 use nmd_i18n::{reveal_file_label, tr};
 use nmd_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_POPOVER, OverlayPlacement, StyledExt, Theme, UiSize, anchored_overlay,
-    h_between_gap, h_stack, primary_shortcut_label, text_el, v_stack,
+    ActiveTheme, ContextMenu, ContextMenuItem, CopyButton, FloatingActionBar, FloatingActionItem,
+    IconName, OVERLAY_PRIORITY_POPOVER, OverlayPlacement, StyledExt, UiSize, h_between_gap,
+    primary_shortcut_label, text_el,
 };
 
 use crate::image_cache::ImageLightboxRequest;
@@ -75,45 +74,6 @@ pub struct LinkMenuCallbacks {
     pub on_dismiss: SelectionMenuAction,
 }
 
-fn popover_surface(
-    id: &'static str,
-    selector: &'static str,
-    radius_px: f32,
-    theme: &Theme,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || selector.to_string())
-        .occlude()
-        .surface(radius_px, theme.border_subtle, theme.elevated_surface())
-        .shadow(theme.shadow_card.clone())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-}
-
-fn render_floating_popover(
-    motion_id: &'static str,
-    placement: OverlayPlacement,
-    content: impl IntoElement,
-) -> AnyElement {
-    anchored_overlay(
-        ElementId::Name(SharedString::new_static(motion_id)),
-        placement,
-        true,
-        OVERLAY_PRIORITY_POPOVER,
-        px(8.0),
-        content,
-    )
-}
-
-fn attach_menu_click(el: Stateful<Div>, on_click: SelectionMenuAction) -> Stateful<Div> {
-    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_event: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            on_click(window, cx);
-        })
-}
-
 /// Renders the compact horizontal Onyx floating selection toolbar anchored above (or below)
 /// the active transcript selection bounds.
 pub fn render_selection_menu(
@@ -123,7 +83,6 @@ pub fn render_selection_menu(
     callbacks: SelectionMenuCallbacks,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let center_x = f32::from(anchor_bounds.left()) + f32::from(anchor_bounds.size.width) * 0.5;
     let min_x = f32::from(viewport_bounds.left()) + 96.0;
     let clamped_x = center_x.clamp(
@@ -143,45 +102,25 @@ pub fn render_selection_menu(
     let has_send_to_terminal = callbacks.on_send_to_terminal.is_some();
     let has_contextual = detected.is_some();
 
-    let mut toolbar = popover_surface(
-        "transcript-selection-menu-bar",
-        "transcript-selection-menu",
-        11.0,
-        theme,
-    )
-    .flex()
-    .items_center()
-    .gap(px(2.0))
-    .p(px(4.0))
-    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-    for spec in build_selection_action_specs(detected, callbacks, cx) {
-        toolbar = match spec {
-            SelectionActionSpec::Separator => toolbar.child(
-                div()
-                    .w(px(1.0))
-                    .h(px(16.0))
-                    .mx(px(2.0))
-                    .bg(theme.border_subtle),
-            ),
+    let items = build_selection_action_specs(detected, callbacks, cx)
+        .into_iter()
+        .map(|spec| match spec {
+            SelectionActionSpec::Separator => FloatingActionItem::separator(),
             SelectionActionSpec::Action(a) => {
-                let icon_color = if a.accent_icon {
-                    theme.accent
-                } else {
-                    theme.fg_muted
-                };
+                let full_id = SharedString::from(format!("selection-menu-{}", a.id_suffix));
+                let action = a.action;
 
-                toolbar.child(selection_toolbar_button(
-                    a.id_suffix,
-                    a.icon,
-                    icon_color,
-                    a.label,
-                    a.action,
-                    theme,
-                ))
+                let mut item = FloatingActionItem::button(full_id.clone(), a.icon, a.label)
+                    .debug_selector(full_id)
+                    .on_click(move |_ev, window, cx| action(window, cx));
+
+                if a.accent_icon {
+                    item = item.accent_icon();
+                }
+
+                item
             }
-        };
-    }
+        });
 
     let base_width = match (has_contextual, has_send_to_terminal) {
         (true, true) => 380.0,
@@ -192,43 +131,15 @@ pub fn render_selection_menu(
     let est_width = base_width + if has_ask_in_side { 96.0 } else { 0.0 };
     let left_x = (clamped_x - est_width * 0.5).max(f32::from(viewport_bounds.left()) + 8.0);
 
-    render_floating_popover(
-        "transcript-selection-menu-motion",
+    FloatingActionBar::anchored(
+        "transcript-selection-menu-bar",
         OverlayPlacement::Point(point(px(left_x), px(menu_top))),
-        toolbar,
     )
-}
-
-fn selection_toolbar_button(
-    id_suffix: &'static str,
-    icon: IconName,
-    icon_color: Hsla,
-    label: SharedString,
-    on_click: SelectionMenuAction,
-    theme: &Theme,
-) -> AnyElement {
-    let hover_bg = theme.bg_control;
-    let hover_fg = theme.fg_primary;
-    let full_id = SharedString::from(format!("selection-menu-{id_suffix}"));
-    let debug_id = full_id.clone();
-
-    attach_menu_click(
-        h_stack(5.0)
-            .id(full_id)
-            .debug_selector(move || debug_id.to_string())
-            .h(px(28.0))
-            .px(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .text_color(theme.fg_secondary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            .child(Icon::new(icon).size(px(13.0)).color(icon_color))
-            .child(label),
-        on_click,
-    )
+    .motion_id(ElementId::Name(SharedString::new_static(
+        "transcript-selection-menu-motion",
+    )))
+    .debug_selector("transcript-selection-menu")
+    .items(items)
     .into_any_element()
 }
 
@@ -408,24 +319,13 @@ pub fn render_link_menu(
         .border_color(theme.border_subtle)
         .child(text_el(11.5, theme.fg_muted, header_text).ellipsis())
         .child(
-            IconButton::new("link-menu-header-copy", IconName::Copy)
+            CopyButton::icon("link-menu-header-copy")
                 .size(UiSize::Xxs)
-                .ghost()
-                .icon_color(theme.fg_muted)
                 .debug_selector(|| "link-menu-header-copy".to_string())
-                .stop_propagation()
                 .on_click(move |_event, window, cx| copy_header(window, cx)),
         );
 
-    let divider = || {
-        div()
-            .h(px(1.0))
-            .my(px(3.0))
-            .bg(theme.border_subtle)
-            .into_any_element()
-    };
-
-    let mut entries: Vec<AnyElement> = Vec::with_capacity(8);
+    let mut items: Vec<ContextMenuItem> = Vec::with_capacity(8);
 
     if is_local {
         for (id, icon, label, hint, action) in [
@@ -452,42 +352,42 @@ pub fn render_link_menu(
             ),
         ] {
             if let Some(action) = action {
-                entries.push(link_menu_item(id, icon, label, hint, action, theme));
+                let mut item = context_action(label, icon, id, action);
+
+                if let Some(hint) = hint {
+                    item = item.with_shortcut(hint);
+                }
+
+                items.push(item);
             }
         }
 
         if let Some(on_add_ref) = cb.on_add_reference {
-            entries.push(divider());
+            items.push(ContextMenuItem::Separator);
 
-            entries.push(link_menu_item(
-                "link-menu-add-ref",
-                IconName::AtSign,
+            items.push(context_action(
                 tr!(cx, "chat.add_reference"),
-                None,
+                IconName::AtSign,
+                "link-menu-add-ref",
                 on_add_ref,
-                theme,
             ));
         }
 
-        entries.push(divider());
+        items.push(ContextMenuItem::Separator);
 
-        entries.push(link_menu_item(
-            "link-menu-copy-path",
-            IconName::Copy,
+        items.push(context_action(
             tr!(cx, "chat.copy_path"),
-            None,
+            IconName::Copy,
+            "link-menu-copy-path",
             cb.on_copy_primary,
-            theme,
         ));
 
         if let Some(on_copy_rel) = cb.on_copy_relative {
-            entries.push(link_menu_item(
-                "link-menu-copy-relative",
-                IconName::FileText,
+            items.push(context_action(
                 tr!(cx, "chat.copy_relative_path"),
-                None,
+                IconName::FileText,
+                "link-menu-copy-relative",
                 on_copy_rel,
-                theme,
             ));
         }
     } else {
@@ -497,42 +397,25 @@ pub fn render_link_menu(
             (IconName::ExternalLink, tr!(cx, "chat.open_in_browser"))
         };
 
-        entries.push(link_menu_item(
-            "link-menu-open-external",
-            icon,
-            open_label,
-            Some(shortcut_hint),
-            cb.on_open_default,
-            theme,
-        ));
+        items.push(
+            context_action(
+                open_label,
+                icon,
+                "link-menu-open-external",
+                cb.on_open_default,
+            )
+            .with_shortcut(shortcut_hint),
+        );
 
-        entries.push(divider());
+        items.push(ContextMenuItem::Separator);
 
-        entries.push(link_menu_item(
-            "link-menu-copy-url",
-            IconName::Copy,
+        items.push(context_action(
             tr!(cx, "chat.copy_url"),
-            None,
+            IconName::Copy,
+            "link-menu-copy-url",
             cb.on_copy_primary,
-            theme,
         ));
     }
-
-    let body = v_stack(1.0).p(px(4.0)).children(entries);
-    let on_dismiss = cb.on_dismiss;
-
-    let menu = popover_surface(
-        "transcript-link-menu-card",
-        "transcript-link-menu",
-        12.0,
-        theme,
-    )
-    .flex()
-    .flex_col()
-    .w(px(LINK_MENU_WIDTH_PX))
-    .on_mouse_down_out(move |_event, window, cx| on_dismiss(window, cx))
-    .child(header)
-    .child(body);
 
     let est_height = if is_local { 248.0 } else { 132.0 };
     let fits_below = f32::from(viewport_bounds.size.height) <= 0.0
@@ -541,57 +424,31 @@ pub fn render_link_menu(
     let space_above =
         f32::from(state.anchor_bounds.top()) - 6.0 - f32::from(viewport_bounds.top()) - 8.0;
 
-    let placement = if !fits_below && space_above >= 120.0 {
-        OverlayPlacement::Attached {
-            target: state.anchor_bounds,
-            corner: Anchor::TopLeft,
-            anchor: Anchor::BottomLeft,
-            offset: point(px(0.0), px(-6.0)),
-        }
+    let (corner, anchor, offset) = if !fits_below && space_above >= 120.0 {
+        (
+            Anchor::TopLeft,
+            Anchor::BottomLeft,
+            point(px(0.0), px(-6.0)),
+        )
     } else {
-        OverlayPlacement::Attached {
-            target: state.anchor_bounds,
-            corner: Anchor::BottomLeft,
-            anchor: Anchor::TopLeft,
-            offset: point(px(0.0), px(6.0)),
-        }
+        (Anchor::BottomLeft, Anchor::TopLeft, point(px(0.0), px(6.0)))
     };
 
-    render_floating_popover("transcript-link-menu-motion", placement, menu)
-}
+    let on_dismiss = cb.on_dismiss;
 
-fn link_menu_item(
-    id: &'static str,
-    icon: IconName,
-    label: SharedString,
-    shortcut: Option<SharedString>,
-    on_click: SelectionMenuAction,
-    theme: &Theme,
-) -> AnyElement {
-    let hover_bg = theme.bg_control;
-
-    let mut row = attach_menu_click(
-        h_stack(8.0)
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .w_full()
-            .h(px(30.0))
-            .px(px(8.0))
-            .rounded(px(7.0))
-            .text_size(px(12.5))
-            .text_color(theme.fg_primary)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .child(Icon::new(icon).size(px(13.5)).color(theme.fg_muted))
-            .child(div().ellipsis().child(label)),
-        on_click,
-    );
-
-    if let Some(hint) = shortcut {
-        row = row.child(Kbd::new(hint));
-    }
-
-    row.into_any_element()
+    ContextMenu::attached(
+        "transcript-link-menu",
+        state.anchor_bounds,
+        corner,
+        anchor,
+        offset,
+        items,
+    )
+    .header(header)
+    .width(px(LINK_MENU_WIDTH_PX))
+    .priority(OVERLAY_PRIORITY_POPOVER)
+    .on_dismiss(move |window, cx| on_dismiss(window, cx))
+    .into_any_element()
 }
 
 struct SelectionAction {

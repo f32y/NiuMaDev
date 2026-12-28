@@ -11,9 +11,9 @@ use gpui::{
 use nmd_i18n::tr;
 use nmd_protocol::chat::ToolDiffChangeType;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, FileIcon, HoverActionBar, HoverActionItem, Icon, IconName,
-    StyledExt, Theme, h_between, h_between_gap, h_stack, render_rotating_chevron, shrink0_text,
-    text_el, v_flex,
+    ActiveTheme, AnimatedDisclosureSet, CardShell, ExpandFooterBar, FileIcon, HoverActionBar,
+    HoverActionItem, Icon, IconName, StyledExt, Theme, h_between, h_between_gap, h_stack,
+    render_rotating_chevron, shrink0_text, text_el, v_flex,
 };
 
 use crate::diff_card::{
@@ -27,7 +27,7 @@ use crate::disclosures::{
 };
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
-use crate::utils::{disclosure_reveal_box, expand_footer_bar, inset_card, on_stop_click};
+use crate::utils::disclosure_reveal_box;
 
 /// Maximum number of file rows shown inside an expanded turn diff card before pagination.
 pub const INITIAL_VISIBLE_DIFF_FILES: usize = 20;
@@ -154,9 +154,10 @@ fn render_diff_summary_card(
         });
     }
 
-    let mut card = inset_card(12.0, theme.border_subtle, theme.bg_panel)
-        .mt(px(12.0))
-        .mb(px(6.0))
+    let mut card = CardShell::inset()
+        .radius(px(12.0))
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
         .child(
             h_between_gap(10.0)
                 .h(px(44.0))
@@ -309,22 +310,21 @@ fn render_diff_summary_card(
             let show_more_key = row.key.clone();
             let show_more_selector = row.key.clone();
 
-            let mut show_more_btn = expand_footer_bar(
+            let mut show_more_btn = ExpandFooterBar::new(
                 SharedString::from(format!("{}-show-more-files", row.key)),
-                move || format!("diff-show-more:{show_more_selector}"),
                 tr!(cx, "chat.show_more_files", count = remaining_count),
-                None,
-                32.0,
-                12.0,
-                theme.fg_muted,
-                header_hover,
-                Some(theme.fg_primary),
-                theme,
             )
-            .rounded_b(px(11.0));
+            .debug_selector(move || format!("diff-show-more:{show_more_selector}"))
+            .height(px(32.0))
+            .text_size(px(12.0))
+            .text_color(theme.fg_muted)
+            .hover_bg(header_hover)
+            .hover_text_color(theme.fg_primary)
+            .rounded_b(px(11.0))
+            .prevent_default(true);
 
             if let Some(on_show_all) = ctx.on_show_all_files.as_ref().map(Rc::clone) {
-                show_more_btn = on_stop_click(show_more_btn, true, move |_ev, window, cx| {
+                show_more_btn = show_more_btn.on_click(move |_ev, window, cx| {
                     on_show_all(show_more_key.clone(), window, cx);
                 });
             }
@@ -342,7 +342,12 @@ fn render_diff_summary_card(
         ));
     }
 
-    card.into_any_element()
+    div()
+        .w_full()
+        .mt(px(12.0))
+        .mb(px(6.0))
+        .child(card)
+        .into_any_element()
 }
 
 fn render_micro_action_row(

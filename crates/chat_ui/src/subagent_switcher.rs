@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use nmd_base::id::SubagentId;
 use nmd_i18n::tr;
@@ -15,8 +15,9 @@ use nmd_protocol::chat::{
     UrlPrompt, collect_attention_subagent_ids,
 };
 use nmd_ui::{
-    ActiveTheme, Disableable, Divider, Icon, IconName, ScrollArea, StyledExt, Theme, UiSize,
-    UiTone, h_between, h_stack, text_el, trunc_text, v_stack,
+    ActiveTheme, Disableable, Divider, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayPlacement,
+    ScrollArea, StyledExt, Theme, UiSize, UiTone, anchored_overlay, h_between, h_stack, text_el,
+    transient_popover_surface, trunc_text, v_stack,
 };
 
 use crate::prompt_cards::PermissionRespondFn;
@@ -76,6 +77,7 @@ pub struct SubagentSwitcherHandlers {
     pub on_select_subagent: SubagentSelectFn,
     pub on_permission_decision: PermissionRespondFn,
     pub on_expand_section: SubagentGroupExpandFn,
+    pub on_dismiss: Option<SubagentActionFn>,
 }
 
 pub fn render_subagent_tree_switcher(
@@ -274,20 +276,26 @@ pub fn render_subagent_tree_switcher(
         }
     }
 
-    let menu_card = div()
+    let menu_card = transient_popover_surface(theme, true, false, handlers.on_dismiss)
         .debug_selector(|| "subagent-sheet-switcher-menu".to_string())
-        .occlude()
         .w(px(340.0))
-        .surface(12.0, theme.border_strong, theme.bg_popover)
-        .shadow(theme.shadow_glass.clone())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(menu);
 
     div()
         .absolute()
         .top(px(46.0))
         .left(px(14.0))
-        .child(menu_card)
+        .child(anchored_overlay(
+            ElementId::Name(SharedString::new_static("subagent-sheet-switcher-motion")),
+            OverlayPlacement::Relative {
+                anchor: Anchor::TopLeft,
+                offset: point(px(0.0), px(0.0)),
+            },
+            true,
+            OVERLAY_PRIORITY_POPOVER,
+            px(8.0),
+            menu_card,
+        ))
         .into_any_element()
 }
 

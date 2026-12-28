@@ -907,6 +907,7 @@ impl SubagentSheet {
         let weak_select = cx.weak_entity();
         let weak_perm = cx.weak_entity();
         let weak_expand = cx.weak_entity();
+        let weak_dismiss = cx.weak_entity();
 
         render_subagent_tree_switcher(
             &SubagentSwitcherProps {
@@ -942,6 +943,14 @@ impl SubagentSheet {
                         cx.notify();
                     });
                 }),
+                on_dismiss: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_dismiss.update(cx, |this, cx| {
+                        if this.switcher_open {
+                            this.switcher_open = false;
+                            cx.notify();
+                        }
+                    });
+                })),
             },
             cx,
         )

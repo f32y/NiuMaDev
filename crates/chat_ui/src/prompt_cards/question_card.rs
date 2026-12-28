@@ -14,10 +14,10 @@ use nmd_chat_core::parse_boolean_option_id;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption, QuestionPrompt};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
-    IconButton, IconName, ScrollArea, StyledExt, TextInputView, Theme, UiSize, UiTone, blend_hsla,
-    center_box, h_between_gap, h_flex, h_stack, h_wrap, shrink0_text, text_el, trunc_text, v_flex,
-    v_stack,
+    ActiveTheme, Badge, Button, ChoiceCard, CollapsibleMotion, CollapsibleReveal, Disableable,
+    Icon, IconButton, IconName, ScrollArea, Selectable, StyledExt, TextInputView, Theme, UiSize,
+    UiTone, blend_hsla, h_between_gap, h_flex, h_stack, h_wrap, shrink0_text, text_el, trunc_text,
+    v_flex, v_stack,
 };
 
 use crate::cache_util::PendingAssetQueues;
@@ -915,69 +915,26 @@ impl QuestionCardCtx<'_> {
         spec: ChoiceRowSpec,
         content: impl IntoElement,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        theme: &Theme,
+        _theme: &Theme,
     ) -> AnyElement {
-        let hover_bg = theme.bg_control;
-        let hover_border = theme.accent.opacity(0.6);
-
-        let mut row = div()
-            .id(spec.id)
+        let mut card = ChoiceCard::with_body(spec.id, content)
+            .compact()
+            .multi_select(spec.is_multi)
+            .selected(spec.is_selected)
+            .disabled(self.submitting)
+            .disabled_opacity(spec.submitting_opacity)
             .debug_selector(spec.debug_selector)
-            .flex()
-            .items_start()
-            .gap(px(10.0))
-            .w_full()
-            .min_w_0()
-            .pad_xy(10.0, 8.0)
-            .rounded(px(8.0))
-            .border_1()
-            .child(
-                div()
-                    .pt(px(2.0))
-                    .flex_shrink_0()
-                    .child(render_choice_indicator(
-                        spec.is_multi,
-                        spec.is_selected,
-                        theme,
-                    )),
-            )
-            .child(content);
-
-        row = if spec.is_selected {
-            row.border_color(theme.accent)
-                .bg(theme.accent_soft.opacity(0.6))
-        } else {
-            row.border_color(theme.border_subtle)
-                .bg(theme.bg_control.opacity(0.4))
-                .hover(move |s| s.border_color(hover_border).bg(hover_bg))
-        };
+            .on_click(on_click);
 
         if spec.idx < 9 {
-            let mut kbd = center_box()
-                .flex_shrink_0()
-                .min_w(px(20.0))
-                .h(px(20.0))
-                .px(px(4.0))
-                .surface(5.0, theme.border_subtle, theme.bg_panel)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(10.5))
-                .text_color(theme.fg_muted)
-                .child(format!("{}", spec.idx + 1));
+            card = card.shortcut(format!("{}", spec.idx + 1));
 
             if let Some(sel) = spec.kbd_debug_selector {
-                kbd = kbd.debug_selector(sel);
+                card = card.shortcut_debug_selector(sel);
             }
-
-            row = row.child(kbd);
         }
 
-        if self.submitting {
-            row = row.opacity(spec.submitting_opacity);
-        } else {
-            row = row.cursor_pointer().on_click(on_click);
-        }
-
-        row.into_any_element()
+        card.into_any_element()
     }
 }
 
@@ -992,34 +949,4 @@ fn choice_title_div(label: impl Into<SharedString>, theme: &Theme) -> Div {
 fn wrap_text_input(input: impl IntoElement, submitting: bool) -> AnyElement {
     let wrap = div().w_full().child(input);
     if submitting { wrap.opacity(0.6) } else { wrap }.into_any_element()
-}
-
-fn render_choice_indicator(is_multi: bool, is_selected: bool, theme: &Theme) -> AnyElement {
-    let mut el = center_box().size(px(16.0)).border_1();
-
-    el = if is_multi {
-        el.rounded(px(4.0))
-    } else {
-        el.rounded_full()
-    };
-
-    if is_selected {
-        el = el.border_color(theme.accent).bg(theme.accent);
-
-        el = if is_multi {
-            el.child(
-                Icon::new(IconName::Check)
-                    .size(px(11.0))
-                    .color(theme.accent_fg),
-            )
-        } else {
-            el.child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg))
-        };
-    } else {
-        el = el
-            .border_color(theme.fg_muted.opacity(0.55))
-            .bg(theme.bg_panel);
-    }
-
-    el.into_any_element()
 }

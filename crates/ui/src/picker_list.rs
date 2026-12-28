@@ -14,13 +14,20 @@ type MoveSelectionHandler = Rc<dyn Fn(isize, &mut Window, &mut App)>;
 
 type KeyActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Fixed-height scrollable picker result list paired with an overlay vertical scrollbar.
+enum PickerListHeight {
+    Fixed(Pixels),
+    Max(Pixels),
+}
+
+/// Fixed- or max-height scrollable picker result list paired with an overlay vertical scrollbar.
 #[derive(IntoElement)]
 pub struct PickerList {
     scroll_id: SharedString,
-    scroll_handle: ScrollHandle,
-    height: Pixels,
-    content: AnyElement,
+    scroll_handle: Option<ScrollHandle>,
+    height: PickerListHeight,
+    padding: Option<Pixels>,
+    gap: Option<Pixels>,
+    children: Vec<AnyElement>,
 }
 
 impl PickerList {
@@ -32,18 +39,81 @@ impl PickerList {
     ) -> Self {
         Self {
             scroll_id: scroll_id.into(),
-            scroll_handle,
-            height,
-            content: content.into_any_element(),
+            scroll_handle: Some(scroll_handle),
+            height: PickerListHeight::Fixed(height),
+            padding: None,
+            gap: None,
+            children: vec![content.into_any_element()],
         }
+    }
+
+    /// Creates a picker list that shrinks to its content up to `max_height` while binding
+    /// an external `ScrollHandle` for programmatic `scroll_to_item` navigation.
+    pub fn with_max_height(
+        scroll_id: impl Into<SharedString>,
+        scroll_handle: ScrollHandle,
+        max_height: Pixels,
+    ) -> Self {
+        Self {
+            scroll_id: scroll_id.into(),
+            scroll_handle: Some(scroll_handle),
+            height: PickerListHeight::Max(max_height),
+            padding: None,
+            gap: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Creates a self-keyed picker list that shrinks to its content up to `max_height`.
+    pub fn keyed_max_height(scroll_id: impl Into<SharedString>, max_height: Pixels) -> Self {
+        Self {
+            scroll_id: scroll_id.into(),
+            scroll_handle: None,
+            height: PickerListHeight::Max(max_height),
+            padding: None,
+            gap: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn p(mut self, padding: Pixels) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    pub fn gap(mut self, gap: Pixels) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+}
+
+impl ParentElement for PickerList {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
     }
 }
 
 impl RenderOnce for PickerList {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        ScrollArea::new(self.scroll_id, self.scroll_handle)
-            .h(self.height)
-            .child(self.content)
+        let mut area = match (self.scroll_handle, self.height) {
+            (Some(handle), PickerListHeight::Fixed(h)) => {
+                ScrollArea::new(self.scroll_id, handle).h(h)
+            }
+            (Some(handle), PickerListHeight::Max(max_h)) => ScrollArea::keyed(self.scroll_id)
+                .handle(handle)
+                .max_h(max_h),
+            (None, PickerListHeight::Fixed(h)) => ScrollArea::keyed(self.scroll_id).h(h),
+            (None, PickerListHeight::Max(max_h)) => ScrollArea::keyed(self.scroll_id).max_h(max_h),
+        };
+
+        if let Some(padding) = self.padding {
+            area = area.p(padding);
+        }
+        if let Some(gap) = self.gap {
+            area = area.gap(gap);
+        }
+
+        area.children(self.children)
     }
 }
 
@@ -74,18 +144,21 @@ impl RenderOnce for PickerSectionLabel {
     }
 }
 
-/// Standard modal picker body combining a search input, optional header chrome, filter toolbar,
-/// scrollable `PickerList`, optional footer, and Up/Down/Tab/Escape keyboard dispatch.
+/// Standard modal or popover picker body combining an optional search input, optional header
+/// chrome, filter toolbar, scrollable `PickerList`, optional footer, and Up/Down/Tab/Escape
+/// keyboard dispatch.
 #[derive(IntoElement)]
 pub struct SearchablePickerBody {
-    search_input: Entity<TextInputView>,
+    search_input: Option<Entity<TextInputView>>,
     header_leading: Option<AnyElement>,
     header_trailing: Option<AnyElement>,
     toolbar: Option<AnyElement>,
     footer: Option<AnyElement>,
     scroll_id: SharedString,
-    scroll_handle: ScrollHandle,
-    list_height: Pixels,
+    scroll_handle: Option<ScrollHandle>,
+    list_height: PickerListHeight,
+    list_padding: Option<Pixels>,
+    list_gap: Option<Pixels>,
     list_content: AnyElement,
     gap: Pixels,
     debug_selector: Option<SharedString>,
@@ -103,14 +176,16 @@ impl SearchablePickerBody {
         list_content: impl IntoElement,
     ) -> Self {
         Self {
-            search_input,
+            search_input: Some(search_input),
             header_leading: None,
             header_trailing: None,
             toolbar: None,
             footer: None,
             scroll_id: scroll_id.into(),
-            scroll_handle,
-            list_height,
+            scroll_handle: Some(scroll_handle),
+            list_height: PickerListHeight::Fixed(list_height),
+            list_padding: None,
+            list_gap: None,
             list_content: list_content.into_any_element(),
             gap: px(10.0),
             debug_selector: None,
@@ -118,6 +193,48 @@ impl SearchablePickerBody {
             on_tab: None,
             on_escape: None,
         }
+    }
+
+    /// Creates a picker body without an embedded search input (such as completion or short menus).
+    pub fn without_search(
+        scroll_id: impl Into<SharedString>,
+        scroll_handle: Option<ScrollHandle>,
+        max_height: Pixels,
+        list_content: impl IntoElement,
+    ) -> Self {
+        Self {
+            search_input: None,
+            header_leading: None,
+            header_trailing: None,
+            toolbar: None,
+            footer: None,
+            scroll_id: scroll_id.into(),
+            scroll_handle,
+            list_height: PickerListHeight::Max(max_height),
+            list_padding: None,
+            list_gap: None,
+            list_content: list_content.into_any_element(),
+            gap: px(0.0),
+            debug_selector: None,
+            on_move_selection: None,
+            on_tab: None,
+            on_escape: None,
+        }
+    }
+
+    pub fn max_height(mut self, max_height: Pixels) -> Self {
+        self.list_height = PickerListHeight::Max(max_height);
+        self
+    }
+
+    pub fn list_padding(mut self, padding: Pixels) -> Self {
+        self.list_padding = Some(padding);
+        self
+    }
+
+    pub fn list_gap(mut self, gap: Pixels) -> Self {
+        self.list_gap = Some(gap);
+        self
     }
 
     pub fn header_leading(mut self, leading: impl IntoElement) -> Self {
@@ -213,38 +330,54 @@ impl RenderOnce for SearchablePickerBody {
             });
         }
 
-        if self.header_leading.is_some() || self.header_trailing.is_some() {
-            let mut header = h_stack(8.0)
-                .w_full()
-                .pad_xy(12.0, 9.0)
-                .border_b_1()
-                .border_color(cx.theme().border_subtle);
+        if let Some(search_input) = self.search_input {
+            if self.header_leading.is_some() || self.header_trailing.is_some() {
+                let mut header = h_stack(8.0)
+                    .w_full()
+                    .pad_xy(12.0, 9.0)
+                    .border_b_1()
+                    .border_color(cx.theme().border_subtle);
 
-            if let Some(leading) = self.header_leading {
-                header = header.child(leading);
+                if let Some(leading) = self.header_leading {
+                    header = header.child(leading);
+                }
+
+                header = header.child(div().flex_min_w_0().child(search_input));
+
+                if let Some(trailing) = self.header_trailing {
+                    header = header.child(trailing);
+                }
+
+                body = body.child(header);
+            } else {
+                body = body.child(search_input);
             }
-
-            header = header.child(div().flex_min_w_0().child(self.search_input));
-
-            if let Some(trailing) = self.header_trailing {
-                header = header.child(trailing);
-            }
-
-            body = body.child(header);
-        } else {
-            body = body.child(self.search_input);
         }
 
         if let Some(toolbar) = self.toolbar {
             body = body.child(toolbar);
         }
 
-        body = body.child(PickerList::new(
-            self.scroll_id,
-            self.scroll_handle,
-            self.list_height,
-            self.list_content,
-        ));
+        let mut list = match (self.scroll_handle, self.list_height) {
+            (Some(handle), PickerListHeight::Fixed(h)) => {
+                PickerList::new(self.scroll_id, handle, h, self.list_content)
+            }
+            (Some(handle), PickerListHeight::Max(max_h)) => {
+                PickerList::with_max_height(self.scroll_id, handle, max_h).child(self.list_content)
+            }
+            (None, PickerListHeight::Max(max_h) | PickerListHeight::Fixed(max_h)) => {
+                PickerList::keyed_max_height(self.scroll_id, max_h).child(self.list_content)
+            }
+        };
+
+        if let Some(padding) = self.list_padding {
+            list = list.p(padding);
+        }
+        if let Some(gap) = self.list_gap {
+            list = list.gap(gap);
+        }
+
+        body = body.child(list);
 
         if let Some(footer) = self.footer {
             body = body.child(footer);

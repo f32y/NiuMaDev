@@ -14,9 +14,9 @@ use gpui::{
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Icon, IconName, MenuNavAction, OVERLAY_PRIORITY_SELECT,
-    OverlayMotion, OverlayPlacement, ScrollArea, SegmentOption, SegmentedControl, Spinner,
-    StyledExt, TextInputEvent, TextInputView, Theme, ToggleSwitch, TransientOverlayKind,
+    ActiveTheme, AnimatedPresence, Badge, Icon, IconName, MenuNavAction, OVERLAY_PRIORITY_SELECT,
+    OverlayMotion, OverlayPlacement, PickerList, SegmentOption, SegmentedControl, Spinner,
+    StyledExt, TextInputEvent, TextInputView, Theme, ToggleSwitch, TransientOverlayKind, UiTone,
     anchored_overlay, edge_selectable_index, h_between, h_between_gap, h_stack, parse_menu_nav_key,
     register_entity_overlay, step_selectable_index, text_el, tooltip_text,
     transient_popover_surface, trunc_text, unregister_transient_overlay, v_flex, v_stack,
@@ -573,9 +573,8 @@ impl Render for ModelOptionsPicker {
                     .iter()
                     .any(|&i| model.options[i].is_favorite == Some(true));
 
-            let mut list = ScrollArea::keyed("composer-model-list")
+            let mut list = PickerList::keyed_max_height("composer-model-list", px(240.0))
                 .gap(px(2.0))
-                .max_h(px(240.0))
                 .p(px(4.0));
 
             if filtered_len == 0 {
@@ -633,15 +632,10 @@ impl Render for ModelOptionsPicker {
 
                     if choice.is_custom == Some(true) {
                         title_row = title_row.child(
-                            div()
-                                .flex_shrink_0()
-                                .pad_xy(4.0, 1.0)
-                                .rounded(px(4.0))
-                                .bg(theme.accent_soft)
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.accent)
-                                .child(tr!(cx, "composer.custom_badge")),
+                            Badge::new(tr!(cx, "composer.custom_badge"))
+                                .compact()
+                                .tone(UiTone::Accent)
+                                .radius(px(4.0)),
                         );
                     }
 

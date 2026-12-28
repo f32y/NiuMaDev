@@ -17,15 +17,14 @@ use nmd_protocol::chat::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Banner, BottomSheet, Button, Disableable, FloatingScrollPill, Icon,
-    IconButton, IconName, ScrollArea, Scrollbar, StyledExt, Theme, UiSize, UiTone, center_box,
-    h_between_gap, h_stack, should_show_scroll_to_bottom_with_padding, shrink0_text, text_el,
-    tooltip_text, trunc_text, v_stack,
+    IconButton, IconName, PaneHeaderBar, ScrollArea, Scrollbar, StyledExt, Theme, UiSize, UiTone,
+    center_box, h_between_gap, h_stack, should_show_scroll_to_bottom_with_padding, shrink0_text,
+    text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::highlight::{
     HighlightRequest, HighlightedCode, dispatch_highlight_requests, peek_or_queue_code_highlight,
 };
-use crate::utils::sheet_header_bar;
 use crate::{
     background_task_display_title, background_task_status_icon, background_task_status_label,
     background_task_status_tone, format_background_task_elapsed, is_background_task_active,
@@ -498,7 +497,13 @@ impl BackgroundTaskSheet {
                 })),
         );
 
-        sheet_header_bar(header_left, header_right, theme).into_any_element()
+        PaneHeaderBar::new()
+            .auto_height()
+            .padding(14.0, 10.0)
+            .gap(10.0)
+            .leading(header_left)
+            .trailing(header_right)
+            .into_any_element()
     }
 
     fn render_command_section(
