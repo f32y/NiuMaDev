@@ -1,7 +1,5 @@
 //! Reusable menu trigger and self-contained popover menu primitives.
 
-pub(crate) use crate::overlay_host::popover_surface as popover_surface_div;
-
 use std::panic::Location;
 use std::rc::Rc;
 

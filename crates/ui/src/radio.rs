@@ -1,14 +1,16 @@
 use gpui::{
     AnimationExt, AnimationPhase, App, ClickEvent, ElementId, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, SpringAnimation, SpringConfig,
+    IntoElement, ParentElement, RenderOnce, SharedString, SpringAnimation,
     StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
+use crate::motion::RADIO_SPRING;
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::{Disableable, Selectable, center_box, h_stack, text_el, v_stack};
+use crate::styled_ext::{
+    DISABLED_OPACITY, Disableable, Selectable, center_box, h_stack, text_el, v_stack,
+};
 use crate::theme::{ActiveTheme, blend_hsla};
 
-const RADIO_SPRING: SpringConfig = SpringConfig::new(660.0, 38.0, 1.0);
 const RADIO_SIZE_PX: f32 = 16.0;
 const RADIO_DOT_SIZE_PX: f32 = 6.0;
 
@@ -127,7 +129,7 @@ impl RenderOnce for Radio {
         let mut row = h_stack(8.0).id(self.id).child(circle).child(text_col);
 
         if self.disabled {
-            row = row.opacity(0.45);
+            row = row.opacity(DISABLED_OPACITY);
         } else {
             row = row.cursor_pointer();
             if let Some(handler) = self.on_click {

@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    OperatingSystem, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, OperatingSystem, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
@@ -22,10 +22,10 @@ use nmd_terminal::{
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_terminal_ui::terminal_theme::collect_unique_terminal_color_schemes;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconName,
-    MasterDetailLayout, PathInputField, RailItem, SelectOption, StyledExt, TextInputView, Theme,
-    ToggleSwitch, UiSize, UiTone, center_box, dismiss_active_select, h_between_gap, h_stack,
-    h_wrap, parse_css_color, text_el, v_stack,
+    ActiveTheme, Badge, Button, Disableable, FormField, Icon, IconButton, IconChoiceChip, IconName,
+    MasterDetailLayout, PathInputField, RailItem, SelectOption, Selectable, StyledExt,
+    TextInputView, Theme, ToggleSwitch, UiSize, UiTone, center_box, dismiss_active_select,
+    h_between_gap, h_stack, h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
 
@@ -33,8 +33,8 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, icon_choice_chip, observe_settings_section, patch_terminal_prefs,
-    pick_path_into_input, rounded_text_input, settings_group, value_select,
+    OverlayToastExt, PrefsBinder, observe_settings_section, patch_terminal_prefs,
+    pick_path_into_input, settings_group, value_select,
 };
 
 const ALL_PROFILE_ICONS: &[TerminalProfileIcon] = &[
@@ -72,29 +72,37 @@ struct ProfileDraft {
 
 impl ProfileDraft {
     fn from_profile(profile: &TerminalProfile, cx: &mut App) -> Self {
-        let name_input = rounded_text_input(
-            tr!(cx, "terminal_settings.profile_name_placeholder"),
-            &profile.name,
-            cx,
-        );
+        let name_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_settings.profile_name_placeholder"),
+                &profile.name,
+                cx,
+            )
+        });
 
-        let command_input = rounded_text_input(
-            tr!(cx, "terminal_settings.profile_command_placeholder"),
-            &profile.command,
-            cx,
-        );
+        let command_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_settings.profile_command_placeholder"),
+                &profile.command,
+                cx,
+            )
+        });
 
-        let args_input = rounded_text_input(
-            tr!(cx, "terminal_settings.profile_args_placeholder"),
-            format_args(&profile.args),
-            cx,
-        );
+        let args_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_settings.profile_args_placeholder"),
+                format_args(&profile.args),
+                cx,
+            )
+        });
 
-        let cwd_input = rounded_text_input(
-            tr!(cx, "terminal_settings.profile_cwd_placeholder"),
-            profile.starting_directory.as_deref().unwrap_or(""),
-            cx,
-        );
+        let cwd_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_settings.profile_cwd_placeholder"),
+                profile.starting_directory.as_deref().unwrap_or(""),
+                cx,
+            )
+        });
 
         let mut draft = Self {
             profile_id: profile.id.clone(),
@@ -119,14 +127,17 @@ impl ProfileDraft {
     }
 
     fn push_env_row(&mut self, key: String, value: String, cx: &mut App) {
-        let key_input =
-            rounded_text_input(tr!(cx, "terminal_settings.env_key_placeholder"), key, cx);
+        let key_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "terminal_settings.env_key_placeholder"), key, cx)
+        });
 
-        let value_input = rounded_text_input(
-            tr!(cx, "terminal_settings.env_value_placeholder"),
-            value,
-            cx,
-        );
+        let value_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_settings.env_value_placeholder"),
+                value,
+                cx,
+            )
+        });
 
         let id = self.next_env_row_id;
         self.next_env_row_id += 1;
@@ -783,26 +794,27 @@ impl TerminalSettingsPanel {
             for &icon_opt in ALL_PROFILE_ICONS {
                 let active = draft.icon == icon_opt;
 
-                icon_row = icon_row.child(icon_choice_chip(
-                    ("terminal-profile-icon-opt", icon_opt as usize),
-                    active,
-                    Icon::new(terminal_profile_icon(Some(icon_opt)))
-                        .size(px(15.0))
-                        .color(if active {
-                            theme.accent
-                        } else {
-                            theme.fg_secondary
-                        }),
-                    theme,
-                    cx.listener(move |this, _ev, _window, cx| {
+                icon_row = icon_row.child(
+                    IconChoiceChip::new(
+                        ("terminal-profile-icon-opt", icon_opt as usize),
+                        Icon::new(terminal_profile_icon(Some(icon_opt)))
+                            .size(px(15.0))
+                            .color(if active {
+                                theme.accent
+                            } else {
+                                theme.fg_secondary
+                            }),
+                    )
+                    .selected(active)
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
                         if let Some(d) = this.draft.as_mut()
                             && d.icon != icon_opt
                         {
                             d.icon = icon_opt;
                             cx.notify();
                         }
-                    }),
-                ));
+                    })),
+                );
             }
 
             let (scheme_values, scheme_options) = self

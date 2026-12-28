@@ -11,14 +11,14 @@ use crate::assets::IconName;
 use crate::button::{Button, ButtonVariant, IconButton};
 use crate::checkbox::Checkbox;
 use crate::icon::Icon;
+use crate::menu_nav::is_unmodified_enter;
 use crate::overlay_host::{
     EscapeAction, OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_DIALOG, OverlayAction,
-    is_unmodified_enter,
 };
 use crate::overlay_transition::{
     OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
-use crate::styled_ext::{StyledExt, UiSize, h_between, h_stack, text_el, v_flex, v_stack};
+use crate::styled_ext::{StyledExt, UiSize, UiTone, h_between, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
 type CheckboxHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -40,6 +40,22 @@ pub enum ConfirmTone {
     Neutral,
     Warning,
     Danger,
+}
+
+impl ConfirmTone {
+    pub const fn ui_tone(self) -> UiTone {
+        match self {
+            Self::Neutral => UiTone::Neutral,
+            Self::Warning => UiTone::Warn,
+            Self::Danger => UiTone::Danger,
+        }
+    }
+}
+
+impl From<ConfirmTone> for UiTone {
+    fn from(tone: ConfirmTone) -> Self {
+        tone.ui_tone()
+    }
 }
 
 /// Platform-ordered modal action footer pairing a secondary/cancel action, an optional

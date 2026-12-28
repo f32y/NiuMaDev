@@ -5,8 +5,8 @@ use gpui::{
 };
 
 use crate::assets::IconName;
-use crate::card::SurfaceRim;
 use crate::icon::Icon;
+use crate::surface::SurfaceRim;
 use crate::theme::{ActiveTheme, blend_hsla};
 
 /// Returns whether a tail-following virtualized `ListState` is scrolled far enough above the

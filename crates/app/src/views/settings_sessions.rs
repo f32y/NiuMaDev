@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_base::id::{ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
@@ -20,9 +20,10 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, EmptyState, FilterChipBar, FilterChipItem,
-    Icon, IconName, MasterDetailLayout, ProviderIcon, SelectAlign, SelectOption, Spinner,
-    StyledExt, TextInputEvent, TextInputView, ToastTone, UiSize, UiTone, dismiss_active_select,
-    h_between_gap, h_stack, h_wrap, text_el, trunc_text, v_flex, v_stack,
+    Icon, IconName, IndexedFilterCache, MasterDetailLayout, ProviderIcon, SelectAlign,
+    SelectOption, SeqGuard, Spinner, StyledExt, TextInputEvent, TextInputView, ToastTone, UiSize,
+    UiTone, dismiss_active_select, h_between_gap, h_stack, h_wrap, text_el, tokens_match_any,
+    trunc_text, v_flex, v_stack,
 };
 
 use crate::app_runtime::now_ms;
@@ -31,10 +32,9 @@ use crate::utils::resolve_provider_logo;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    IndexedFilterCache, MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts,
-    SeqGuard, default_workspace_id, format_compact_byte_size,
-    observe_section_revisions_with_locale, open_or_reopen_chat_and_dismiss,
-    open_provider_settings_or_first, search_text_input, tokens_match_any, value_select,
+    MONITOR_EXTERNAL_SESSIONS_PREF, OverlayToastExt, PrefsBinder, RowOpts, default_workspace_id,
+    format_compact_byte_size, observe_section_revisions_with_locale,
+    open_or_reopen_chat_and_dismiss, open_provider_settings_or_first, value_select,
 };
 
 const MAX_PREVIEW_CACHE: usize = 30;
@@ -185,7 +185,9 @@ impl ExternalSessionsSettingsPanel {
     ) -> Self {
         let initial_workspace_id = default_workspace_id(store.read(cx));
 
-        let search_input = search_text_input(tr!(cx, "external_sessions.search_placeholder"), cx);
+        let search_input = cx.new(|cx| {
+            TextInputView::with_search(tr!(cx, "external_sessions.search_placeholder"), cx)
+        });
 
         let search_sub = cx.subscribe(&search_input, |this, _input, event, cx| match event {
             TextInputEvent::Changed(value) => {
@@ -255,7 +257,7 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn refresh_tombstone_count_async(&mut self, cx: &mut Context<Self>) {
-        let generation = self.tombstone_refresh_gen.next();
+        let generation = self.tombstone_refresh_gen.advance();
         let db = self.store.read(cx).runtime().db().clone();
 
         cx.spawn(async move |this, cx| {

@@ -1,6 +1,9 @@
-use gpui::{Div, Fill, Hsla, IntoElement, ParentElement, Pixels, Styled, div, px};
+use gpui::{AnyElement, Div, Fill, Hsla, IntoElement, ParentElement, Pixels, Styled, div, px};
 
 use crate::theme::Theme;
+
+/// Standard opacity applied to disabled interactive `nmd_ui` controls.
+pub const DISABLED_OPACITY: f32 = 0.48;
 
 /// Horizontal flex container aligned along the vertical center axis.
 #[inline]
@@ -48,6 +51,43 @@ pub fn center_box() -> Div {
 #[inline]
 pub fn h_wrap(gap_px: f32) -> Div {
     h_stack(gap_px).flex_wrap()
+}
+
+/// Horizontal row that stretches equal-width flex children to a uniform height.
+pub fn equal_width_row(gap: f32, items: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    let mut row = div().flex().items_stretch().gap(px(gap)).w_full();
+
+    for item in items {
+        row = row.child(div().flex().items_stretch().flex_min_w_0().child(item));
+    }
+
+    row.into_any_element()
+}
+
+/// Two-column horizontal split with custom flex weights and uniform stretched height.
+pub fn weighted_split_row(
+    gap: f32,
+    left: (f32, AnyElement),
+    right: (f32, AnyElement),
+) -> AnyElement {
+    let slot = |(weight, el): (f32, AnyElement)| {
+        div()
+            .flex()
+            .items_stretch()
+            .flex_grow(weight)
+            .flex_basis(px(0.0))
+            .min_w_0()
+            .child(el)
+    };
+
+    div()
+        .flex()
+        .items_stretch()
+        .gap(px(gap))
+        .w_full()
+        .child(slot(left))
+        .child(slot(right))
+        .into_any_element()
 }
 
 /// Single-style text container with explicit font size and foreground color.

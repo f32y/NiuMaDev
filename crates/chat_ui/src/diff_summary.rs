@@ -376,7 +376,7 @@ fn render_micro_action_row(
                 );
 
                 if let Some(cb) = on_copy_turn.as_ref().map(Rc::clone) {
-                    copy_item = copy_item.with_on_click(move |_ev, w, cx| cb(turn, w, cx));
+                    copy_item = copy_item.on_click(move |_ev, w, cx| cb(turn, w, cx));
                 }
 
                 items.push(copy_item);
@@ -387,16 +387,16 @@ fn render_micro_action_row(
                 IconName::GitFork,
                 fork_tooltip.clone(),
             )
-            .with_debug_selector(format!("turn-fork:{row_key_lazy}"));
+            .debug_selector(format!("turn-fork:{row_key_lazy}"));
 
             if let Some(cb) = on_fork.as_ref().map(Rc::clone) {
-                fork_item = fork_item.with_on_click(move |_ev, w, cx| cb(turn, w, cx));
+                fork_item = fork_item.on_click(move |_ev, w, cx| cb(turn, w, cx));
             }
 
             items.push(fork_item);
 
             if let Some(timestamp) = format_exact_timestamp(ended_at_ms, now_ms) {
-                items.push(HoverActionItem::label(timestamp).with_margin_left(px(2.0)));
+                items.push(HoverActionItem::label(timestamp).margin_left(px(2.0)));
             }
 
             items

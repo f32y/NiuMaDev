@@ -9,11 +9,13 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::menu_chrome::{
+    SelectAlign, aligned_dropdown_root, dropdown_placement, dropdown_trigger_pill, menu_option_row,
+    menu_popover_surface, menu_trailing_with_check,
+};
 use crate::overlay_host::{
     OVERLAY_PRIORITY_SELECT, OverlayAction, TransientOverlayKind, active_overlay_matches,
-    aligned_dropdown_root, anchored_overlay, close_presence_overlay, dismiss_active_overlay,
-    dropdown_placement, dropdown_trigger_pill, menu_option_row, menu_popover_surface,
-    menu_trailing_with_check, open_presence_overlay,
+    anchored_overlay, close_presence_overlay, dismiss_active_overlay, open_presence_overlay,
 };
 use crate::overlay_transition::AnimatedPresence;
 use crate::styled_ext::{Disableable, StyledExt, h_stack, text_el, v_stack};
@@ -24,13 +26,6 @@ type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum SelectAlign {
-    Left,
-    #[default]
-    Right,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 enum SelectLeading {

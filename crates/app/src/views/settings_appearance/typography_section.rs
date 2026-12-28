@@ -17,16 +17,16 @@ use nmd_storage::preferences::{
 };
 use nmd_ui::{
     ActiveTheme, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset, SelectAlign,
-    SettingRow, StyledExt, TextInputEvent, TextInputView, UiSize, ValueStepper, h_between_gap,
-    h_stack, shrink0_text, text_el, ui_font_display_name, v_flex,
+    SettingRow, StyledExt, TextInputEvent, TextInputView, UiSize, ValidatedInputSlot, ValueStepper,
+    h_between_gap, h_stack, shrink0_text, steppable_input_box, text_el, ui_font_display_name,
+    v_flex,
 };
 
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    PrefsBinder, SETTINGS_SELECT_PRIORITY, ValidatedInputSlot, observe_settings_section,
-    settings_group, steppable_input_box,
+    PrefsBinder, SETTINGS_SELECT_PRIORITY, observe_settings_section, settings_group,
 };
 
 pub(super) enum TypographySectionEvent {

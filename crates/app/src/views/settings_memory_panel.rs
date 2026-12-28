@@ -16,8 +16,8 @@ use nmd_base::format::format_iec_bytes;
 use nmd_i18n::tr;
 use nmd_platform::memory::MemorySnapshot;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconName, SettingGroup, SettingRow, StyledExt, UiSize,
-    UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Icon, IconName, SeqGuard, SettingGroup, SettingRow, StyledExt,
+    UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
 };
 
 use crate::app_runtime::StorageDiagnosticsSnapshot;
@@ -30,8 +30,7 @@ use crate::memory_diagnostics::{
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::{AppActions, LifecycleDispatch, TabCloseDispatch, open_target};
 use crate::views::settings_helpers::{
-    OverlayToastExt, SeqGuard, observe_active_theme_locale, section_header_block,
-    spawn_active_interval_poll,
+    OverlayToastExt, observe_active_theme_locale, spawn_active_interval_poll,
 };
 use crate::views::workspace_view::WorkspaceView;
 
@@ -221,7 +220,7 @@ impl MemoryDiagnosticsPanel {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        let generation = self.sample_gen.next();
+        let generation = self.sample_gen.advance();
         let workspace_entity = self.workspace.upgrade();
 
         let input = {
@@ -1147,13 +1146,6 @@ impl MemoryDiagnosticsPanel {
     fn render_memory_section(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
-        let header = section_header_block(
-            tr!(cx, "settings.memory_panel_title"),
-            Some(tr!(cx, "settings.memory_panel_subtitle")),
-            None,
-            theme,
-        );
-
         let mut card = v_flex()
             .w_full()
             .min_w_0()
@@ -1169,11 +1161,10 @@ impl MemoryDiagnosticsPanel {
                     .child(tr!(cx, "settings.memory_sampling")),
             );
 
-            return v_stack(10.0)
-                .w_full()
-                .min_w_0()
-                .child(header)
-                .child(card)
+            return SettingGroup::new()
+                .title(tr!(cx, "settings.memory_panel_title"))
+                .subtitle(tr!(cx, "settings.memory_panel_subtitle"))
+                .body(card)
                 .into_any_element();
         };
 
@@ -1223,11 +1214,10 @@ impl MemoryDiagnosticsPanel {
 
         card = card.child(self.render_shared_ui_caches(snapshot, cx));
 
-        v_stack(10.0)
-            .w_full()
-            .min_w_0()
-            .child(header)
-            .child(card)
+        SettingGroup::new()
+            .title(tr!(cx, "settings.memory_panel_title"))
+            .subtitle(tr!(cx, "settings.memory_panel_subtitle"))
+            .body(card)
             .into_any_element()
     }
 }

@@ -2,17 +2,15 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnimationPhase, App, ClickEvent, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement,
-    Styled, Window, div, px, svg,
+    Pixels, RenderOnce, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window,
+    div, px, svg,
 };
 
 use crate::assets::IconName;
+use crate::motion::ACTION_FADE_SPRING;
 use crate::styled_ext::{h_flex, h_stack, text_el};
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
-
-/// Crisp critically-damped spring curve shared by hover-revealed micro-action bars.
-pub const ACTION_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -54,14 +52,14 @@ impl HoverActionItem {
         }
     }
 
-    pub fn with_debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
         if let Self::Button { debug_selector, .. } = &mut self {
             *debug_selector = Some(selector.into());
         }
         self
     }
 
-    pub fn with_on_click(
+    pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
@@ -71,7 +69,7 @@ impl HoverActionItem {
         self
     }
 
-    pub fn with_margin_left(mut self, margin: Pixels) -> Self {
+    pub fn margin_left(mut self, margin: Pixels) -> Self {
         if let Self::Label { margin_left, .. } = &mut self {
             *margin_left = margin;
         }

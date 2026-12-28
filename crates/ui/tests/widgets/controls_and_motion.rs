@@ -8,11 +8,13 @@ use gpui::{
 };
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Banner, Checkbox, CollapsibleReveal,
-    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, FileIcon, FileIconId, IconButton,
-    IconName, Radio, SectionHeaderEvent, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingRow, ToggleSwitch, UiSize, UiTone, ValueStepper, clear_file_icon_cache,
-    dismiss_active_select, h_stack, has_active_select, is_select_open, render_rotating_chevron,
-    v_flex,
+    CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ConfirmTone, Disableable, FileIcon,
+    FileIconId, HoverActionBar, HoverActionItem, Icon, IconButton, IconChoiceChip, IconName,
+    LoadingCard, Radio, RailItem, RailSection, SectionHeaderEvent, SegmentOption, SegmentedControl,
+    Select, SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, StepperSpec,
+    TextAreaView, TextInputView, ToastTone, ToggleSwitch, UiSize, UiTone, ValueStepper,
+    clear_file_icon_cache, dismiss_active_select, equal_width_row, h_stack, has_active_select,
+    is_select_open, render_rotating_chevron, v_flex, weighted_split_row,
 };
 
 use super::common::{
@@ -924,5 +926,259 @@ fn collapsible_section_header_hover_reveal_click_and_window_exit(cx: &mut TestAp
             .expect("read notification count after unhovered window exit/re-enter"),
         before_exit_notifications,
         "window exit/re-enter while unhovered must not notify CollapsibleSectionHeader"
+    );
+}
+
+#[gpui::test]
+fn promoted_controls_support_typed_segmented_stepper_icon_chip_and_setting_group(
+    cx: &mut TestAppContext,
+) {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        Fast,
+        Accurate,
+    }
+
+    const FONT_SPEC: StepperSpec<u8> = StepperSpec {
+        min: 10,
+        max: 14,
+        step: 2,
+        default: 12,
+        epsilon: 0,
+        format: |v| SharedString::from(format!("{v}px")),
+    };
+
+    struct PromotedHarness {
+        mode: Mode,
+        disabled_mode: Mode,
+        font_size: u8,
+        chip_selected: usize,
+        rail_selected: bool,
+        rounded_input: Entity<TextInputView>,
+        search_input: Entity<TextInputView>,
+        small_input: Entity<TextInputView>,
+        masked_input: Entity<TextInputView>,
+        notes_area: Entity<TextAreaView>,
+    }
+
+    impl Render for PromotedHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity_mode = cx.entity();
+            let entity_disabled = cx.entity();
+            let entity_step = cx.entity();
+            let entity_chip = cx.entity();
+            let entity_rail = cx.entity();
+
+            let seg = SegmentedControl::for_value(
+                "typed-seg",
+                &[
+                    (Mode::Fast, SharedString::new_static("Fast")),
+                    (Mode::Accurate, SharedString::new_static("Accurate")),
+                ],
+                self.mode,
+                move |next, _window, cx| {
+                    entity_mode.update(cx, |this, cx| {
+                        this.mode = next;
+                        cx.notify();
+                    });
+                },
+            );
+
+            let disabled_seg = SegmentedControl::for_value(
+                "disabled-seg",
+                &[
+                    (Mode::Fast, SharedString::new_static("Fast")),
+                    (Mode::Accurate, SharedString::new_static("Accurate")),
+                ],
+                self.disabled_mode,
+                move |next, _window, cx| {
+                    entity_disabled.update(cx, |this, cx| {
+                        this.disabled_mode = next;
+                        cx.notify();
+                    });
+                },
+            )
+            .disabled(true);
+
+            let stepper = ValueStepper::for_value(
+                "typed-stepper",
+                self.font_size,
+                FONT_SPEC,
+                move |next, _window, cx| {
+                    entity_step.update(cx, |this, cx| {
+                        this.font_size = next;
+                        cx.notify();
+                    });
+                },
+            );
+
+            let chip =
+                IconChoiceChip::new("icon-chip-1", Icon::new(IconName::Sparkles).size(px(14.0)))
+                    .selected(self.chip_selected == 1)
+                    .debug_selector("test-icon-chip")
+                    .on_click(move |_ev, _window, cx| {
+                        entity_chip.update(cx, |this, cx| {
+                            this.chip_selected = 1;
+                            cx.notify();
+                        });
+                    });
+
+            let group = SettingGroup::new()
+                .title("Promoted Group")
+                .subtitle("Unified header with trailing action")
+                .header_action(
+                    div()
+                        .debug_selector(|| "test-group-action".to_string())
+                        .child("Action"),
+                )
+                .row(
+                    SettingRow::new("Mode")
+                        .leading_control(chip)
+                        .control_debug_selector("test-row-control")
+                        .control(seg),
+                )
+                .row(SettingRow::new("Disabled").control(disabled_seg))
+                .row(SettingRow::new("Size").control(stepper));
+
+            let body_group = SettingGroup::new()
+                .title("Custom Body")
+                .body(equal_width_row(
+                    8.0,
+                    [
+                        LoadingCard::new("Loading")
+                            .description("Preparing data")
+                            .into_any_element(),
+                        weighted_split_row(
+                            6.0,
+                            (1.0, div().child("Left").into_any_element()),
+                            (2.0, div().child("Right").into_any_element()),
+                        ),
+                    ],
+                ));
+
+            let rail_section = RailSection::new("Shared").child(
+                RailItem::new("test-rail-item", "Global")
+                    .debug_selector(|| "test-rail-item".to_string())
+                    .selected(self.rail_selected)
+                    .muted(!self.rail_selected)
+                    .leading_icon(IconName::Shield)
+                    .on_click(move |_ev, _window, cx| {
+                        entity_rail.update(cx, |this, cx| {
+                            this.rail_selected = true;
+                            cx.notify();
+                        });
+                    }),
+            );
+
+            let hover_bar = HoverActionBar::new("test-hover-bar", true).items_lazy(|| {
+                vec![
+                    HoverActionItem::button("test-hover-copy", IconName::Copy, "Copy")
+                        .debug_selector("test-hover-copy")
+                        .on_click(|_ev, _window, _cx| {}),
+                    HoverActionItem::label("12:00").margin_left(px(2.0)),
+                ]
+            });
+
+            v_flex()
+                .size_full()
+                .p(px(12.0))
+                .gap(px(10.0))
+                .child(group)
+                .child(body_group)
+                .child(rail_section)
+                .child(hover_bar)
+        }
+    }
+
+    assert_eq!(ConfirmTone::Danger.ui_tone(), UiTone::Danger);
+    assert_eq!(ConfirmTone::Warning.ui_tone(), UiTone::Warn);
+    assert_eq!(ToastTone::Success.ui_tone(), UiTone::Ok);
+    assert_eq!(ToastTone::Error.ui_tone(), UiTone::Danger);
+
+    let (window, mut visual_cx) = init_light_window(cx, 640.0, 640.0, |_, cx| PromotedHarness {
+        mode: Mode::Fast,
+        disabled_mode: Mode::Fast,
+        font_size: 12,
+        chip_selected: 0,
+        rail_selected: false,
+        rounded_input: cx.new(|cx| TextInputView::with_rounded("Name", "alpha", cx)),
+        search_input: cx.new(|cx| TextInputView::with_search("Filter", cx)),
+        small_input: cx.new(|cx| TextInputView::with_small("Hex", "#123456", cx)),
+        masked_input: cx.new(|cx| TextInputView::with_masked("Secret", "tok", cx)),
+        notes_area: cx.new(|cx| TextAreaView::with_lines(2, 6, "Notes", cx)),
+    });
+
+    visual_cx.read(|cx| {
+        let view = window.read(cx).expect("harness");
+        assert_eq!(view.rounded_input.read(cx).text(), "alpha");
+        assert!(view.search_input.read(cx).is_empty());
+        assert_eq!(view.small_input.read(cx).text(), "#123456");
+        assert_eq!(view.masked_input.read(cx).text(), "tok");
+        assert!(view.notes_area.read(cx).is_empty());
+    });
+
+    assert!(visual_cx.debug_bounds("test-group-action").is_some());
+    assert!(visual_cx.debug_bounds("test-row-control").is_some());
+    assert!(visual_cx.debug_bounds("test-hover-copy").is_some());
+
+    // RailSection renders divider, label, and interactive RailItem with leading_icon.
+    let rail_bounds = require_bounds(&mut visual_cx, "test-rail-item");
+    click_bounds(&mut visual_cx, rail_bounds);
+
+    assert!(
+        window
+            .read_with(&visual_cx, |v, _| v.rail_selected)
+            .expect("rail_selected")
+    );
+
+    // Typed SegmentedControl switches enum value on click.
+    let seg_item = require_bounds(&mut visual_cx, "segmented-item:typed-seg:1");
+    click_bounds(&mut visual_cx, seg_item);
+    assert_eq!(
+        window.read_with(&visual_cx, |v, _| v.mode).expect("mode"),
+        Mode::Accurate
+    );
+
+    // Disabled SegmentedControl ignores clicks.
+    let disabled_item = require_bounds(&mut visual_cx, "segmented-item:disabled-seg:1");
+    click_bounds(&mut visual_cx, disabled_item);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.disabled_mode)
+            .expect("disabled mode"),
+        Mode::Fast
+    );
+
+    // Typed ValueStepper increments, clamps at max, and resets back to default.
+    let inc = require_bounds(&mut visual_cx, "typed-stepper-inc");
+    click_bounds(&mut visual_cx, inc);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.font_size)
+            .expect("stepped font_size"),
+        14
+    );
+
+    let reset = require_bounds(&mut visual_cx, "typed-stepper-reset");
+    click_bounds(&mut visual_cx, reset);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.font_size)
+            .expect("reset font_size"),
+        12
+    );
+
+    // IconChoiceChip responds to click.
+    let chip_bounds = require_bounds(&mut visual_cx, "test-icon-chip");
+    click_bounds(&mut visual_cx, chip_bounds);
+
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| v.chip_selected)
+            .expect("chip_selected"),
+        1
     );
 }

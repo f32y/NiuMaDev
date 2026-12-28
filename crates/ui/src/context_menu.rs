@@ -2,39 +2,22 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, OperatingSystem, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled,
-    Window, div, px,
+    Anchor, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::labels::ActiveUiLabels;
-use crate::overlay_host::{
-    OVERLAY_PRIORITY_CONTEXT_MENU, OverlayAction, OverlayPlacement, anchored_overlay,
+use crate::menu_chrome::{
     menu_option_row, menu_pill_badge, menu_popover_surface, menu_section_header,
 };
-use crate::styled_ext::{h_stack, text_el};
+use crate::overlay_host::{
+    OVERLAY_PRIORITY_CONTEXT_MENU, OverlayAction, OverlayPlacement, anchored_overlay,
+};
+use crate::shortcut::primary_shortcut_label;
+use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el};
 use crate::theme::ActiveTheme;
-
-/// Returns `true` when `os`'s primary shortcut modifier is held
-/// (`Cmd` / `platform` on macOS, `Ctrl` on Windows and Linux).
-pub const fn is_primary_modifier(mods: Modifiers, os: OperatingSystem) -> bool {
-    if matches!(os, OperatingSystem::Mac) {
-        mods.platform
-    } else {
-        mods.control
-    }
-}
-
-/// Formats a primary-modifier shortcut label for `os` (`⌘C` on macOS, `Ctrl+C` elsewhere).
-pub fn primary_shortcut_label(key: &str, os: OperatingSystem) -> SharedString {
-    if matches!(os, OperatingSystem::Mac) {
-        SharedString::from(format!("⌘{key}"))
-    } else {
-        SharedString::from(format!("Ctrl+{key}"))
-    }
-}
 
 pub(crate) struct TextEditContextMenuParams {
     pub menu_id: &'static str,
@@ -358,7 +341,7 @@ impl RenderOnce for ContextMenu {
                     .when_some(debug_selector, |r, sel| {
                         r.debug_selector(move || sel.to_string())
                     })
-                    .when(disabled, |r| r.opacity(0.45))
+                    .when(disabled, |r| r.opacity(DISABLED_OPACITY))
                     .when(interactive, |r| {
                         r.cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {

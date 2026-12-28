@@ -9,10 +9,9 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
+use crate::overlay_host::{OVERLAY_PRIORITY_TOAST, popover_surface};
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
-use crate::popover_menu::popover_surface_div;
-use crate::styled_ext::{StyledExt, center_box, text_el, v_stack};
+use crate::styled_ext::{StyledExt, UiTone, center_box, text_el, v_stack};
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -25,6 +24,23 @@ pub enum ToastTone {
     Success,
     Warning,
     Error,
+}
+
+impl ToastTone {
+    pub const fn ui_tone(self) -> UiTone {
+        match self {
+            Self::Info => UiTone::Accent,
+            Self::Success => UiTone::Ok,
+            Self::Warning => UiTone::Warn,
+            Self::Error => UiTone::Danger,
+        }
+    }
+}
+
+impl From<ToastTone> for UiTone {
+    fn from(tone: ToastTone) -> Self {
+        tone.ui_tone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,7 +250,7 @@ impl RenderOnce for ToastViewport {
                     .child(text_el(12.0, theme.fg_muted, description).line_height(px(16.0)));
             }
 
-            let mut card = popover_surface_div(theme)
+            let mut card = popover_surface(theme)
                 .flex()
                 .items_start()
                 .gap(px(10.0))

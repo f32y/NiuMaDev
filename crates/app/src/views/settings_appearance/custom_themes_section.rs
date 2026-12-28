@@ -8,8 +8,8 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_ui::{
-    ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SettingGroup, StyledExt,
-    TextAreaView, UiSize, h_stack, h_wrap, text_el, v_stack,
+    ActiveTheme, Button, IconButton, IconName, InlineImportDrawer, SeqGuard, SettingGroup,
+    StyledExt, TextAreaView, UiSize, h_stack, h_wrap, text_el, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -17,8 +17,7 @@ use crate::views::ShellOverlayState;
 use crate::views::app_actions::open_target;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, SeqGuard, copy_to_clipboard_toast, observe_settings_section, pick_single_path,
-    settings_textarea,
+    OverlayToastExt, copy_to_clipboard_toast, observe_settings_section, pick_single_path,
 };
 
 const CUSTOM_THEME_TEMPLATE: &str = r##"{
@@ -65,8 +64,9 @@ impl CustomThemesSection {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_json_input =
-            settings_textarea(6, 12, tr!(cx, "settings.custom_theme_json_placeholder"), cx);
+        let theme_json_input = cx.new(|cx| {
+            TextAreaView::with_lines(6, 12, tr!(cx, "settings.custom_theme_json_placeholder"), cx)
+        });
 
         let subscriptions = observe_settings_section(
             &store,
@@ -165,7 +165,7 @@ impl CustomThemesSection {
             return;
         }
 
-        let seq = self.import_seq.next();
+        let seq = self.import_seq.advance();
         let bridge = self.store.read(cx).runtime().clone();
 
         let import_task = cx.background_spawn(async move {

@@ -3,7 +3,9 @@ use gpui::{
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::{Disableable, Selectable, StyledExt, center_box, text_el, v_stack};
+use crate::styled_ext::{
+    DISABLED_OPACITY, Disableable, Selectable, StyledExt, center_box, text_el, v_stack,
+};
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -141,7 +143,7 @@ impl RenderOnce for ChoiceCard {
         }
 
         if self.disabled {
-            card = card.opacity(0.5);
+            card = card.opacity(DISABLED_OPACITY);
         } else {
             let selected = self.selected;
             card = card

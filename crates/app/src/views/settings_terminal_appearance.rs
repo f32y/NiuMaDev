@@ -25,9 +25,9 @@ use nmd_terminal_ui::terminal_theme::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, FontChoice, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, InlineImportDrawer, SelectAlign, SelectOption, SettingRow, StyledExt,
-    TextAreaView, TextInputView, Theme, UiSize, UiTone, dismiss_active_select, h_between, h_stack,
-    h_wrap, parse_css_color, text_el, v_stack,
+    IconButton, IconName, InlineImportDrawer, SegmentedControl, SelectAlign, SelectOption,
+    SeqGuard, SettingRow, StepperSpec, StyledExt, TextAreaView, TextInputView, Theme, UiSize,
+    UiTone, dismiss_active_select, h_between, h_stack, h_wrap, parse_css_color, text_el, v_stack,
 };
 use uuid::Uuid;
 
@@ -35,10 +35,9 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, SeqGuard,
-    StepperSpec, copy_to_clipboard_toast, enum_segmented_control, observe_section_revisions,
-    patch_terminal_prefs, pick_single_path, rounded_text_input, settings_group, settings_textarea,
-    small_text_input,
+    OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
+    copy_to_clipboard_toast, observe_section_revisions, patch_terminal_prefs, pick_single_path,
+    settings_group,
 };
 
 const TERMINAL_FONT_SIZE_STEPPER: StepperSpec<u8> = StepperSpec {
@@ -167,11 +166,13 @@ impl SchemeEditorState {
             format!("{} Custom", base.name)
         };
 
-        let name_input = rounded_text_input(
-            tr!(cx, "terminal_appearance.scheme_name_placeholder"),
-            initial_name,
-            cx,
-        );
+        let name_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "terminal_appearance.scheme_name_placeholder"),
+                initial_name,
+                cx,
+            )
+        });
 
         let all_fields = SchemeColorField::CORE
             .iter()
@@ -180,7 +181,8 @@ impl SchemeEditorState {
         let mut color_inputs = Vec::with_capacity(20);
 
         for &field in all_fields {
-            let input = small_text_input("#000000", field.read_from(base), cx);
+            let input =
+                cx.new(|cx| TextInputView::with_small("#000000", field.read_from(base), cx));
             color_inputs.push((field, input));
         }
 
@@ -333,8 +335,9 @@ impl TerminalAppearanceSection {
             .priority(SETTINGS_SELECT_PRIORITY)
         });
 
-        let import_input =
-            settings_textarea(5, 10, tr!(cx, "terminal_appearance.import_placeholder"), cx);
+        let import_input = cx.new(|cx| {
+            TextAreaView::with_lines(5, 10, tr!(cx, "terminal_appearance.import_placeholder"), cx)
+        });
 
         let mut subscriptions = observe_section_revisions(
             &store,
@@ -578,7 +581,7 @@ impl TerminalAppearanceSection {
         fallback_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let seq = self.import_parse_seq.next();
+        let seq = self.import_parse_seq.advance();
 
         cx.spawn(async move |this, cx| {
             let parsed = cx
@@ -634,7 +637,7 @@ impl TerminalAppearanceSection {
     }
 
     fn pick_import_file(&mut self, cx: &mut Context<Self>) {
-        let seq = self.import_parse_seq.next();
+        let seq = self.import_parse_seq.advance();
 
         pick_single_path(
             true,
@@ -1186,7 +1189,7 @@ impl TerminalAppearanceSection {
             .child(
                 h_stack(10.0)
                     .child(div().flex_min_w_0().child(editor.name_input.clone()))
-                    .child(enum_segmented_control(
+                    .child(SegmentedControl::for_value(
                         "terminal-scheme-editor-appearance",
                         &[
                             (ThemeAppearance::Light, tr!(cx, "settings.light_mode")),

@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_app_core::providers_form::apply_text_fields_to_options;
 use nmd_base::id::ProviderId;
@@ -15,14 +15,13 @@ use nmd_storage::provider::{ProviderApiConfig, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Button, Disableable, FormField, IconName, ModalFooter, ProviderIcon, ProviderLogo,
     Scrollbar, SecretInputField, StyledExt, TextInputEvent, TextInputView, Theme, UiSize,
-    h_between, h_stack, text_el, v_flex, v_stack,
+    h_between, h_stack, text_el, tokenize_search_query, tokens_match_any, v_flex, v_stack,
 };
 use uuid::Uuid;
 
 use crate::utils::resolve_provider_logo;
 use crate::views::settings_helpers::{
     OverlayToastExt, eq_trimmed_ascii_lower, pick_path_into_input, probe_provider_and_warm_models,
-    search_text_input, tokenize_search_query, tokens_match_any,
 };
 use crate::views::settings_providers::helpers::{
     ProviderRuntimeFieldsSpec, ProviderRuntimeInputs, RuntimeFieldsMode,
@@ -193,8 +192,9 @@ impl AddProviderWizard {
 impl ProvidersSettingsPanel {
     pub(super) fn open_add_provider_wizard(&mut self, cx: &mut Context<Self>) {
         let harnesses = self.store.read(cx).runtime().harnesses().clone();
-        let search_input =
-            search_text_input(tr!(cx, "providers_page.wizard_search_placeholder"), cx);
+        let search_input = cx.new(|cx| {
+            TextInputView::with_search(tr!(cx, "providers_page.wizard_search_placeholder"), cx)
+        });
         let inputs = ProviderRuntimeInputs::new(&harnesses, None, false, cx);
 
         let subs = [&search_input, &inputs.name]

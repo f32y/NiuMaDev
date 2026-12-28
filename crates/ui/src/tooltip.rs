@@ -3,13 +3,13 @@ use gpui::{
     SharedString, Styled, Window, px,
 };
 
-use crate::popover_menu::popover_surface_div;
+use crate::overlay_host::popover_surface;
 use crate::styled_ext::{StyledExt, text_el};
 use crate::theme::{ActiveTheme, Theme};
 
 /// Builds the themed floating surface container shared by standard and custom tooltips.
 pub fn tooltip_surface(theme: &Theme) -> Div {
-    popover_surface_div(theme)
+    popover_surface(theme)
         .rounded(px(8.0))
         .font(theme.ui_font())
         .text_color(theme.fg_primary)

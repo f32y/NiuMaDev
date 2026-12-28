@@ -4,6 +4,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::assets::IconName;
+use crate::divider::Divider;
+use crate::icon::Icon;
 use crate::scroll_area::ScrollArea;
 use crate::styled_ext::{StyledExt, h_between_gap, h_stack, trunc_text, v_flex, v_stack};
 use crate::theme::ActiveTheme;
@@ -249,6 +252,7 @@ pub struct RailItem {
     muted: bool,
     compact: bool,
     leading: Option<AnyElement>,
+    leading_icon: Option<IconName>,
     title_badges: Vec<AnyElement>,
     subtitle: Option<AnyElement>,
     trailing: Option<AnyElement>,
@@ -265,6 +269,7 @@ impl RailItem {
             muted: false,
             compact: false,
             leading: None,
+            leading_icon: None,
             title_badges: Vec::new(),
             subtitle: None,
             trailing: None,
@@ -297,6 +302,11 @@ impl RailItem {
         self
     }
 
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
     pub fn title_badge(mut self, badge: impl IntoElement) -> Self {
         self.title_badges.push(badge.into_any_element());
         self
@@ -309,6 +319,13 @@ impl RailItem {
 
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
+        self
+    }
+
+    pub fn optional_trailing(mut self, trailing: Option<impl IntoElement>) -> Self {
+        if let Some(trailing) = trailing {
+            self.trailing = Some(trailing.into_any_element());
+        }
         self
     }
 
@@ -389,6 +406,16 @@ impl RenderOnce for RailItem {
 
         if let Some(leading) = self.leading {
             main = main.child(div().flex_shrink_0().child(leading));
+        } else if let Some(icon) = self.leading_icon {
+            main = main.child(
+                div()
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).size(px(15.0)).color(if self.selected {
+                        theme.fg_primary
+                    } else {
+                        theme.fg_muted
+                    })),
+            );
         }
 
         main = main.child(content);
@@ -442,5 +469,48 @@ impl RenderOnce for RailSectionLabel {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().fg_muted)
             .child(self.label)
+    }
+}
+
+/// Divider-separated titled section inside a master-detail navigation rail.
+#[derive(IntoElement)]
+pub struct RailSection {
+    label: SharedString,
+    divider: bool,
+    children: Vec<AnyElement>,
+}
+
+impl RailSection {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            divider: true,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn divider(mut self, show: bool) -> Self {
+        self.divider = show;
+        self
+    }
+}
+
+impl ParentElement for RailSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for RailSection {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut container = v_stack(4.0).w_full();
+
+        if self.divider {
+            container = container.child(div().my(px(6.0)).child(Divider::horizontal()));
+        }
+
+        container
+            .child(RailSectionLabel::new(self.label))
+            .children(self.children)
     }
 }

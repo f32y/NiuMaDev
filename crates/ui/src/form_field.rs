@@ -1,17 +1,15 @@
-//! Reusable declarative form primitives: labeled fields, masked secret inputs, and inline drawers.
-
-use std::rc::Rc;
+//! Reusable declarative form primitives: labeled fields, masked secret inputs, and path inputs.
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
-use crate::icon::Icon;
 use crate::styled_ext::{
-    Disableable, StyledExt, UiSize, h_between_gap, h_stack, h_wrap, text_el, v_flex, v_stack,
+    Disableable, Selectable, StyledExt, UiSize, center_box, h_stack, text_el, v_flex,
 };
 use crate::text_input::TextInputView;
 use crate::theme::ActiveTheme;
@@ -139,143 +137,42 @@ impl SecretInputField {
     }
 }
 
-/// Single option item rendered inside a [`FilterChipBar`].
-pub struct FilterChipItem {
-    pub id: SharedString,
-    pub label: SharedString,
-    pub icon: Option<IconName>,
-    pub count: Option<usize>,
-    pub debug_selector: Option<SharedString>,
-}
+impl RenderOnce for SecretInputField {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut input_slot = div().flex_min_w_0().child(self.input);
 
-impl FilterChipItem {
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            icon: None,
-            count: None,
-            debug_selector: None,
+        if let Some(selector) = self.debug_selector {
+            input_slot = input_slot.debug_selector(move || selector.to_string());
         }
-    }
 
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
-        self
-    }
+        let mut row = h_stack(6.0).w_full().child(input_slot);
 
-    pub fn count(mut self, count: usize) -> Self {
-        self.count = Some(count);
-        self
-    }
-
-    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
-        self.debug_selector = Some(selector.into());
-        self
-    }
-}
-
-type ChipSelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
-
-/// Wrapping pill filter chip bar with active highlight, optional icons/counts, and click handler.
-#[derive(IntoElement)]
-pub struct FilterChipBar {
-    items: Vec<FilterChipItem>,
-    selected_index: usize,
-    gap: f32,
-    on_select: Option<ChipSelectHandler>,
-}
-
-impl FilterChipBar {
-    pub fn new(items: Vec<FilterChipItem>, selected_index: usize) -> Self {
-        Self {
-            items,
-            selected_index,
-            gap: 6.0,
-            on_select: None,
-        }
-    }
-
-    pub fn gap(mut self, gap_px: f32) -> Self {
-        self.gap = gap_px;
-        self
-    }
-
-    pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
-        self.on_select = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for FilterChipBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut bar = h_wrap(self.gap);
-
-        for (index, item) in self.items.into_iter().enumerate() {
-            let active = index == self.selected_index;
-
-            let (bg, border, fg, hover_bg) = if active {
-                (
-                    theme.accent_soft,
-                    theme.accent_border,
-                    theme.accent,
-                    theme.accent_soft,
+        if let Some((id, revealed, on_toggle)) = self.reveal {
+            row = row.child(
+                IconButton::new(
+                    id,
+                    if revealed {
+                        IconName::EyeOff
+                    } else {
+                        IconName::Eye
+                    },
                 )
-            } else {
-                (
-                    theme.bg_control,
-                    theme.border_subtle,
-                    theme.fg_secondary,
-                    theme.bg_control_hover,
-                )
-            };
-
-            let mut chip = h_stack(5.0)
-                .id(item.id)
-                .h(px(26.0))
-                .px(px(10.0))
-                .rounded_full()
-                .border_1()
-                .border_color(border)
-                .bg(bg)
-                .text_size(px(12.0))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg));
-
-            if let Some(selector) = item.debug_selector {
-                chip = chip.debug_selector(move || selector.to_string());
-            }
-            if let Some(icon) = item.icon {
-                chip = chip.child(Icon::new(icon).size(px(12.0)).color(fg));
-            }
-
-            chip = chip.child(item.label);
-
-            if let Some(count) = item.count {
-                chip = chip.child(text_el(
-                    11.0,
-                    if active { theme.accent } else { theme.fg_muted },
-                    count.to_string(),
-                ));
-            }
-
-            if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
-                chip = chip.on_click(move |_event, window, cx| {
-                    handler(&index, window, cx);
-                });
-            }
-
-            bar = bar.child(chip);
+                .size(UiSize::Sm)
+                .ghost()
+                .on_click(move |event, window, cx| on_toggle(event, window, cx)),
+            );
         }
 
-        bar
+        if let Some((id, label, on_clear)) = self.clear {
+            row = row.child(
+                Button::new(id, label)
+                    .size(UiSize::Sm)
+                    .secondary()
+                    .on_click(move |event, window, cx| on_clear(event, window, cx)),
+            );
+        }
+
+        row
     }
 }
 
@@ -355,152 +252,177 @@ impl RenderOnce for PathInputField {
     }
 }
 
-impl RenderOnce for SecretInputField {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut input_slot = div().flex_min_w_0().child(self.input);
-
-        if let Some(selector) = self.debug_selector {
-            input_slot = input_slot.debug_selector(move || selector.to_string());
-        }
-
-        let mut row = h_stack(6.0).w_full().child(input_slot);
-
-        if let Some((id, revealed, on_toggle)) = self.reveal {
-            row = row.child(
-                IconButton::new(
-                    id,
-                    if revealed {
-                        IconName::EyeOff
-                    } else {
-                        IconName::Eye
-                    },
-                )
-                .size(UiSize::Sm)
-                .ghost()
-                .on_click(move |event, window, cx| on_toggle(event, window, cx)),
-            );
-        }
-
-        if let Some((id, label, on_clear)) = self.clear {
-            row = row.child(
-                Button::new(id, label)
-                    .size(UiSize::Sm)
-                    .secondary()
-                    .on_click(move |event, window, cx| on_clear(event, window, cx)),
-            );
-        }
-
-        row
-    }
+/// Reusable state holder for a validated inline text input paired with a persisted scalar value
+/// (such as quiet-hour time inputs or font-size steppers).
+pub struct ValidatedInputSlot<T: Copy + PartialEq> {
+    pub input: Entity<TextInputView>,
+    blur_sub: Option<Subscription>,
+    pub last_synced: T,
+    pub invalid: bool,
 }
 
-/// Bordered inline paste/import drawer card with body, optional error line, optional leading action,
-/// and right-aligned Cancel + Primary submit buttons.
-#[derive(IntoElement)]
-pub struct InlineImportDrawer {
-    body: AnyElement,
-    error: Option<SharedString>,
-    leading_action: Option<AnyElement>,
-    cancel: Option<(ElementId, SharedString, ClickHandler)>,
-    submit: Option<(ElementId, SharedString, bool, ClickHandler)>,
-    strong_border: bool,
-}
-
-impl InlineImportDrawer {
-    pub fn new(body: impl IntoElement) -> Self {
+impl<T: Copy + PartialEq> ValidatedInputSlot<T> {
+    pub fn new(input: Entity<TextInputView>, initial: T) -> Self {
         Self {
-            body: body.into_any_element(),
-            error: None,
-            leading_action: None,
-            cancel: None,
-            submit: None,
-            strong_border: false,
+            input,
+            blur_sub: None,
+            last_synced: initial,
+            invalid: false,
         }
     }
 
-    pub fn error(mut self, error: Option<SharedString>) -> Self {
-        self.error = error;
+    pub fn ensure_blur_subscription<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_blur: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) {
+        if self.blur_sub.is_some() {
+            return;
+        }
+
+        let focus = self.input.read(cx).focus_handle(cx);
+
+        self.blur_sub = Some(
+            cx.on_focus_out(&focus, window, move |this, _event, window, cx| {
+                on_blur(this, window, cx);
+            }),
+        );
+    }
+
+    pub fn sync_from_saved(&mut self, saved: T, format: impl FnOnce(T) -> String, cx: &mut App) {
+        if self.last_synced == saved && !self.invalid {
+            return;
+        }
+
+        self.last_synced = saved;
+        self.invalid = false;
+        let formatted = format(saved);
+
+        self.input.update(cx, |input, cx| {
+            if input.text() != formatted {
+                input.set_value(formatted, cx);
+            }
+        });
+    }
+
+    pub fn commit(
+        &mut self,
+        parse: impl FnOnce(&str) -> Option<T>,
+        format: impl FnOnce(T) -> String,
+        cx: &mut App,
+    ) -> Option<T> {
+        let raw = self.input.read(cx).text().trim().to_string();
+
+        let Some(parsed) = parse(&raw) else {
+            self.invalid = true;
+            return None;
+        };
+
+        self.invalid = false;
+        self.last_synced = parsed;
+        let formatted = format(parsed);
+
+        self.input.update(cx, |input, cx| {
+            if input.text() != formatted {
+                input.set_value(formatted, cx);
+            }
+        });
+
+        Some(parsed)
+    }
+
+    pub fn reset_to_saved(&mut self, saved: T, format: impl FnOnce(T) -> String, cx: &mut App) {
+        self.invalid = true;
+        self.sync_from_saved(saved, format, cx);
+    }
+
+    pub fn clear_invalid(&mut self) -> bool {
+        let was_invalid = self.invalid;
+        self.invalid = false;
+        was_invalid
+    }
+}
+
+/// 30px square selectable icon chip for profile and provider icon pickers.
+#[derive(IntoElement)]
+pub struct IconChoiceChip {
+    id: ElementId,
+    selected: bool,
+    content: AnyElement,
+    debug_selector: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+}
+
+impl IconChoiceChip {
+    pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            selected: false,
+            content: content.into_any_element(),
+            debug_selector: None,
+            on_click: None,
+        }
+    }
+
+    pub fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
         self
     }
 
-    pub fn leading_action(mut self, action: impl IntoElement) -> Self {
-        self.leading_action = Some(action.into_any_element());
-        self
-    }
-
-    pub fn strong_border(mut self, strong: bool) -> Self {
-        self.strong_border = strong;
-        self
-    }
-
-    pub fn cancel_button(
+    pub fn on_click(
         mut self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.cancel = Some((id.into(), label.into(), Box::new(on_cancel)));
-        self
-    }
-
-    pub fn submit_button(
-        mut self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        disabled: bool,
-        on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.submit = Some((id.into(), label.into(), disabled, Box::new(on_submit)));
+        self.on_click = Some(Box::new(handler));
         self
     }
 }
 
-impl RenderOnce for InlineImportDrawer {
+impl Selectable for IconChoiceChip {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+}
+
+impl RenderOnce for IconChoiceChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let hover_bg = theme.bg_control_hover;
 
-        let border_color = if self.strong_border {
-            theme.border_strong
-        } else {
-            theme.border_subtle
-        };
+        let mut chip = center_box()
+            .id(self.id)
+            .size(px(30.0))
+            .surface(
+                8.0,
+                if self.selected {
+                    theme.accent_border
+                } else {
+                    theme.border_subtle
+                },
+                if self.selected {
+                    theme.accent_soft
+                } else {
+                    theme.bg_control
+                },
+            )
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .child(self.content);
 
-        let mut drawer = v_stack(8.0)
-            .p(px(12.0))
-            .surface(10.0, border_color, theme.bg_frame)
-            .child(self.body);
-
-        if let Some(error) = self.error {
-            drawer = drawer.child(text_el(12.0, theme.danger, error));
+        if self.selected {
+            chip = chip.text_color(theme.accent);
         }
 
-        let mut actions = h_stack(6.0);
-
-        if let Some((id, label, on_cancel)) = self.cancel {
-            actions = actions.child(
-                Button::new(id, label)
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .on_click(move |event, window, cx| on_cancel(event, window, cx)),
-            );
+        if let Some(selector) = self.debug_selector {
+            chip = chip.debug_selector(move || selector.to_string());
         }
 
-        if let Some((id, label, disabled, on_submit)) = self.submit {
-            actions = actions.child(
-                Button::new(id, label)
-                    .size(UiSize::Xs)
-                    .primary()
-                    .disabled(disabled)
-                    .on_click(move |event, window, cx| on_submit(event, window, cx)),
-            );
+        if let Some(handler) = self.on_click {
+            chip = chip.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        let footer = if let Some(leading) = self.leading_action {
-            h_between_gap(8.0).child(leading).child(actions)
-        } else {
-            h_stack(8.0).justify_end().child(actions)
-        };
-
-        drawer.child(footer)
+        chip
     }
 }

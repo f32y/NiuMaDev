@@ -8,10 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Div, ElementId,
-    Entity, FileDialogFilter, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, WeakEntity, Window, div, px,
+    AnyElement, App, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, FileDialogFilter,
+    IntoElement, ParentElement, PathPromptOptions, Pixels, SharedString, Styled, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_ui::ImageActionNotice;
@@ -20,11 +19,9 @@ use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus};
 use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut};
 use nmd_ui::{
-    ActiveTheme, Button, Card, Disableable, Divider, Icon, IconName,
-    OVERLAY_PRIORITY_DIALOG_SELECT, RailItem, RailSectionLabel, SegmentOption, SegmentedControl,
-    Select, SelectAlign, SelectOption, SettingRow, Spinner, StyledExt, TextAreaView, TextInputView,
-    Theme, ToastTone, ToggleSwitch, UiSize, ValueStepper, center_box, h_between_gap, h_stack,
-    text_el, v_stack,
+    Button, Disableable, OVERLAY_PRIORITY_DIALOG_SELECT, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingRow, StepperSpec, StepperValue, StyledExt, TextInputView, Theme,
+    ToastTone, ToggleSwitch, UiSize, ValueStepper, h_between_gap, h_stack, text_el,
 };
 use tokio::sync::watch;
 
@@ -171,33 +168,6 @@ impl OverlayToastExt for WeakEntity<ShellOverlayState> {
     }
 }
 
-/// Builds a `SegmentedControl` backed by a slice of `(enum_value, label)` pairs without manual
-/// forward/reverse index matching at each call site.
-pub(super) fn enum_segmented_control<T: Copy + PartialEq + 'static>(
-    id: impl Into<SharedString>,
-    items: &[(T, SharedString)],
-    current: T,
-    on_change: impl Fn(T, &mut Window, &mut App) + 'static,
-) -> SegmentedControl {
-    let selected = items
-        .iter()
-        .position(|(value, _)| *value == current)
-        .unwrap_or(0);
-    let options: Vec<SegmentOption> = items
-        .iter()
-        .map(|(_, label)| SegmentOption::text(label.clone()))
-        .collect();
-    let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
-
-    SegmentedControl::new(id, options, selected).on_select(move |&index, window, cx| {
-        if let Some(&value) = values.get(index)
-            && value != current
-        {
-            on_change(value, window, cx);
-        }
-    })
-}
-
 /// Builds a standard boolean `SettingRow` connected to an arbitrary toggle callback.
 pub(super) fn toggle_setting_row(
     id: &'static str,
@@ -210,7 +180,7 @@ pub(super) fn toggle_setting_row(
         .disabled(opts.disabled)
         .on_toggle(on_toggle);
 
-    build_setting_row(title, toggle.into_any_element(), opts)
+    apply_row_opts(SettingRow::new(title).control(toggle), opts)
 }
 
 type PatchDispatcher<P> = Rc<dyn Fn(P, &mut Window, &mut App)>;
@@ -248,49 +218,6 @@ impl Default for SelectOpts {
     }
 }
 
-/// Numeric bounds and stepping operations for `PrefsBinder::stepper`.
-pub(super) trait StepperValue: Copy + 'static {
-    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self;
-
-    fn bounds_state(self, min: Self, max: Self, default: Self, eps: Self) -> (bool, bool, bool);
-}
-
-impl StepperValue for u8 {
-    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self {
-        (i16::from(self) + i16::from(dir) * i16::from(step)).clamp(i16::from(min), i16::from(max))
-            as u8
-    }
-
-    fn bounds_state(self, min: Self, max: Self, default: Self, _eps: Self) -> (bool, bool, bool) {
-        (self <= min, self >= max, self == default)
-    }
-}
-
-impl StepperValue for f32 {
-    fn step_clamped(self, dir: i8, step: Self, min: Self, max: Self) -> Self {
-        (((self + f32::from(dir) * step) / step).round() * step).clamp(min, max)
-    }
-
-    fn bounds_state(self, min: Self, max: Self, default: Self, eps: Self) -> (bool, bool, bool) {
-        (
-            self <= min + eps,
-            self >= max - eps,
-            (self - default).abs() < eps,
-        )
-    }
-}
-
-/// Static range and label formatter specification for a `ValueStepper` preference row.
-#[derive(Clone, Copy)]
-pub(super) struct StepperSpec<T> {
-    pub(super) min: T,
-    pub(super) max: T,
-    pub(super) step: T,
-    pub(super) default: T,
-    pub(super) epsilon: T,
-    pub(super) format: fn(T) -> SharedString,
-}
-
 /// Reusable specification for a boolean preference row shared across multiple settings sections.
 #[derive(Clone, Copy)]
 pub(super) struct TogglePrefSpec<S, P> {
@@ -322,37 +249,21 @@ pub(super) const MONITOR_EXTERNAL_SESSIONS_PREF: TogglePrefSpec<
 const SHARED_TOGGLE_PREFS: &[TogglePrefSpec<AppPreferences, AppPreferencesPatch>] =
     &[AUTO_PRE_TRUST_PREF, MONITOR_EXTERNAL_SESSIONS_PREF];
 
-fn build_setting_row(
-    title: impl Into<SharedString>,
-    control: AnyElement,
-    opts: RowOpts,
-) -> SettingRow {
-    let primary: AnyElement = match opts.debug_selector {
-        Some(sel) => div()
-            .debug_selector(move || sel.to_string())
-            .child(control)
-            .into_any_element(),
-        None => control,
-    };
-
-    let control_el: AnyElement = match opts.leading_control {
-        Some(leading) => h_stack(8.0)
-            .child(leading)
-            .child(primary)
-            .into_any_element(),
-        None => primary,
-    };
-
-    let mut row = SettingRow::new(title);
-
+fn apply_row_opts(mut row: SettingRow, opts: RowOpts) -> SettingRow {
     if let Some(desc) = opts.description {
         row = row.description(desc);
     }
     if opts.compact {
         row = row.compact();
     }
+    if let Some(sel) = opts.debug_selector {
+        row = row.control_debug_selector(sel);
+    }
+    if let Some(leading) = opts.leading_control {
+        row = row.leading_control(leading);
+    }
 
-    row.control(control_el)
+    row
 }
 
 fn dispatch_field<P: Default, T>(
@@ -420,7 +331,7 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
                 dispatch_field(&dispatch, set_field, checked, window, cx);
             });
 
-        build_setting_row(title, toggle.into_any_element(), opts)
+        apply_row_opts(SettingRow::new(title).control(toggle), opts)
     }
 
     pub(super) fn toggle_spec(
@@ -455,7 +366,7 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
     ) -> SegmentedControl {
         let dispatch = Rc::clone(&self.dispatch);
 
-        enum_segmented_control(id, items, read(self.snapshot), move |next, window, cx| {
+        SegmentedControl::for_value(id, items, read(self.snapshot), move |next, window, cx| {
             dispatch_field(&dispatch, set_field, next, window, cx);
         })
         .compact(compact)
@@ -474,7 +385,7 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
         opts.compact = false;
         let control = self.segmented_control(id, items, read, set_field, control_compact);
 
-        build_setting_row(title, control.into_any_element(), opts)
+        apply_row_opts(SettingRow::new(title).control(control), opts)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -525,7 +436,7 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
             select = select.on_open_change(move |open, w, cx| on_open_change(open, w, cx));
         }
 
-        build_setting_row(title, select.into_any_element(), opts.row)
+        apply_row_opts(SettingRow::new(title).control(select), opts.row)
     }
 
     pub(super) fn stepper<T: StepperValue>(
@@ -537,29 +448,15 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
         set_field: fn(&mut P, T),
         opts: RowOpts,
     ) -> SettingRow {
-        let current = read(self.snapshot);
-        let (at_min, at_max, is_default) =
-            current.bounds_state(spec.min, spec.max, spec.default, spec.epsilon);
-        let dec_next = current.step_clamped(-1, spec.step, spec.min, spec.max);
-        let inc_next = current.step_clamped(1, spec.step, spec.min, spec.max);
+        let dispatch = Rc::clone(&self.dispatch);
 
-        let on_step = |next: T| {
-            let dispatch = Rc::clone(&self.dispatch);
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        let stepper =
+            ValueStepper::for_value(id, read(self.snapshot), spec, move |next, window, cx| {
                 dispatch_field(&dispatch, set_field, next, window, cx);
-            }
-        };
+            })
+            .disabled(opts.disabled);
 
-        let stepper = ValueStepper::new(id, (spec.format)(current))
-            .disabled(opts.disabled)
-            .decrement_disabled(at_min)
-            .increment_disabled(at_max)
-            .on_decrement(on_step(dec_next))
-            .on_increment(on_step(inc_next))
-            .show_reset(!is_default)
-            .on_reset(on_step(spec.default));
-
-        build_setting_row(title, stepper.into_any_element(), opts)
+        apply_row_opts(SettingRow::new(title).control(stepper), opts)
     }
 }
 
@@ -683,108 +580,6 @@ pub(super) fn value_select<T: PartialEq + 'static>(
         .priority(SETTINGS_SELECT_PRIORITY)
 }
 
-/// Creates a search-styled `TextInputView` initialized with `placeholder`.
-pub(super) fn search_text_input(
-    placeholder: impl Into<SharedString>,
-    cx: &mut App,
-) -> Entity<TextInputView> {
-    let placeholder = placeholder.into();
-    cx.new(|cx| TextInputView::new(cx).search().placeholder(placeholder))
-}
-
-/// Creates a rounded-rectangle `TextInputView` initialized with `placeholder` and `value`.
-pub(super) fn rounded_text_input(
-    placeholder: impl Into<SharedString>,
-    value: impl AsRef<str>,
-    cx: &mut App,
-) -> Entity<TextInputView> {
-    let placeholder = placeholder.into();
-    let initial = value.as_ref().to_string();
-
-    cx.new(|cx| {
-        TextInputView::new(cx)
-            .rounded_rect()
-            .placeholder(placeholder)
-            .value(initial)
-    })
-}
-
-/// Creates a compact (`UiSize::Sm`) rounded-rectangle `TextInputView`.
-pub(super) fn small_text_input(
-    placeholder: impl Into<SharedString>,
-    value: impl AsRef<str>,
-    cx: &mut App,
-) -> Entity<TextInputView> {
-    let placeholder = placeholder.into();
-    let initial = value.as_ref().to_string();
-
-    cx.new(|cx| {
-        TextInputView::new(cx)
-            .rounded_rect()
-            .height(UiSize::Sm.height())
-            .placeholder(placeholder)
-            .value(initial)
-    })
-}
-
-/// Creates a masked rounded-rectangle `TextInputView` for secrets and keys.
-pub(super) fn masked_text_input(
-    placeholder: impl Into<SharedString>,
-    value: impl AsRef<str>,
-    cx: &mut App,
-) -> Entity<TextInputView> {
-    let placeholder = placeholder.into();
-    let initial = value.as_ref().to_string();
-
-    cx.new(|cx| {
-        TextInputView::new(cx)
-            .rounded_rect()
-            .placeholder(placeholder)
-            .value(initial)
-            .masked(true)
-    })
-}
-
-/// Creates a multiline `TextAreaView` configured with line bounds and placeholder text.
-pub(super) fn settings_textarea(
-    min_lines: usize,
-    max_lines: usize,
-    placeholder: impl Into<SharedString>,
-    cx: &mut App,
-) -> Entity<TextAreaView> {
-    let placeholder = placeholder.into();
-
-    cx.new(|cx| {
-        TextAreaView::new(cx)
-            .min_lines(min_lines)
-            .max_lines(max_lines)
-            .placeholder(placeholder)
-    })
-}
-
-/// Wraps an inline text input with `up`/`down` arrow key stepping and a stable debug selector.
-pub(super) fn steppable_input_box(
-    debug_id: &'static str,
-    width: Pixels,
-    input: Entity<TextInputView>,
-    on_step: impl Fn(i32, bool, &mut Window, &mut App) + 'static,
-) -> Div {
-    div()
-        .debug_selector(move || debug_id.to_string())
-        .w(width)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let dir = match event.keystroke.key.as_str() {
-                "up" => 1,
-                "down" => -1,
-                _ => return,
-            };
-
-            cx.stop_propagation();
-            on_step(dir, event.keystroke.modifiers.shift, window, cx);
-        })
-        .child(input)
-}
-
 /// Prompts for a single file (`files = true`) or directory (`files = false`) and writes it to `input`.
 pub(super) fn pick_path_into_input<V: 'static>(
     input: Option<Entity<TextInputView>>,
@@ -807,44 +602,6 @@ pub(super) fn pick_path_into_input<V: 'static>(
             input.update(cx, |input, cx| input.set_value(text, cx));
         },
     );
-}
-
-/// Renders a 30px square selectable icon chip for profile and provider icon pickers.
-pub(super) fn icon_choice_chip(
-    id: impl Into<ElementId>,
-    selected: bool,
-    content: impl IntoElement,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let hover_bg = theme.bg_control_hover;
-
-    let mut chip = center_box()
-        .id(id)
-        .size(px(30.0))
-        .surface(
-            8.0,
-            if selected {
-                theme.accent_border
-            } else {
-                theme.border_subtle
-            },
-            if selected {
-                theme.accent_soft
-            } else {
-                theme.bg_control
-            },
-        )
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg))
-        .on_click(on_click)
-        .child(content);
-
-    if selected {
-        chip = chip.text_color(theme.accent);
-    }
-
-    chip.into_any_element()
 }
 
 /// Subscribes a settings panel to `Theme` and `UiLocale`, invoking `on_locale` on every locale
@@ -1023,169 +780,6 @@ pub(super) fn observe_section_revisions_with_locale<
     let [theme_sub, locale_sub] =
         observe_section_theme_and_locale_with(overlays, section, cx, on_locale);
     vec![entity_sub, theme_sub, locale_sub]
-}
-
-/// Reusable state holder for a validated inline text input paired with a persisted scalar value
-/// (such as quiet-hour time inputs or font-size steppers).
-pub(super) struct ValidatedInputSlot<T: Copy + PartialEq> {
-    pub(super) input: Entity<TextInputView>,
-    blur_sub: Option<Subscription>,
-    pub(super) last_synced: T,
-    pub(super) invalid: bool,
-}
-
-impl<T: Copy + PartialEq> ValidatedInputSlot<T> {
-    pub(super) fn new(input: Entity<TextInputView>, initial: T) -> Self {
-        Self {
-            input,
-            blur_sub: None,
-            last_synced: initial,
-            invalid: false,
-        }
-    }
-
-    pub(super) fn ensure_blur_subscription<V: 'static>(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<V>,
-        on_blur: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-    ) {
-        if self.blur_sub.is_some() {
-            return;
-        }
-
-        let focus = self.input.read(cx).focus_handle(cx);
-
-        self.blur_sub = Some(
-            cx.on_focus_out(&focus, window, move |this, _event, window, cx| {
-                on_blur(this, window, cx);
-            }),
-        );
-    }
-
-    pub(super) fn sync_from_saved(
-        &mut self,
-        saved: T,
-        format: impl FnOnce(T) -> String,
-        cx: &mut App,
-    ) {
-        if self.last_synced == saved && !self.invalid {
-            return;
-        }
-
-        self.last_synced = saved;
-        self.invalid = false;
-        let formatted = format(saved);
-
-        self.input.update(cx, |input, cx| {
-            if input.text() != formatted {
-                input.set_value(formatted, cx);
-            }
-        });
-    }
-
-    pub(super) fn commit(
-        &mut self,
-        parse: impl FnOnce(&str) -> Option<T>,
-        format: impl FnOnce(T) -> String,
-        cx: &mut App,
-    ) -> Option<T> {
-        let raw = self.input.read(cx).text().trim().to_string();
-
-        let Some(parsed) = parse(&raw) else {
-            self.invalid = true;
-            return None;
-        };
-
-        self.invalid = false;
-        self.last_synced = parsed;
-        let formatted = format(parsed);
-
-        self.input.update(cx, |input, cx| {
-            if input.text() != formatted {
-                input.set_value(formatted, cx);
-            }
-        });
-
-        Some(parsed)
-    }
-
-    pub(super) fn reset_to_saved(
-        &mut self,
-        saved: T,
-        format: impl FnOnce(T) -> String,
-        cx: &mut App,
-    ) {
-        self.invalid = true;
-        self.sync_from_saved(saved, format, cx);
-    }
-
-    pub(super) fn clear_invalid(&mut self) -> bool {
-        let was_invalid = self.invalid;
-        self.invalid = false;
-        was_invalid
-    }
-}
-
-/// Splits a raw search query into lowercase whitespace-separated tokens.
-pub(super) fn tokenize_search_query(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .filter(|tok| !tok.is_empty())
-        .collect()
-}
-
-/// Returns whether every lowercase search token appears in at least one pre-lowercased field.
-pub(super) fn tokens_match_any(fields: &[&str], tokens: &[String]) -> bool {
-    tokens
-        .iter()
-        .all(|tok| fields.iter().any(|field| field.contains(tok.as_str())))
-}
-
-/// Revision- and query-keyed cache of filtered row indices plus caller-defined summary payload `M`.
-pub(super) struct IndexedFilterCache<K: PartialEq, M = ()> {
-    key: Option<(K, String)>,
-    indices: Vec<usize>,
-    meta: M,
-}
-
-impl<K: PartialEq, M: Default> Default for IndexedFilterCache<K, M> {
-    fn default() -> Self {
-        Self {
-            key: None,
-            indices: Vec::new(),
-            meta: M::default(),
-        }
-    }
-}
-
-impl<K: PartialEq, M: Default> IndexedFilterCache<K, M> {
-    pub(super) fn invalidate(&mut self) {
-        self.key = None;
-    }
-
-    pub(super) fn get_or_compute(
-        &mut self,
-        key: K,
-        query: &str,
-        compute: impl FnOnce(&[String]) -> (Vec<usize>, M),
-    ) -> (&[usize], &M) {
-        let hit = self
-            .key
-            .as_ref()
-            .is_some_and(|(cached_key, cached_query)| *cached_key == key && cached_query == query);
-
-        if !hit {
-            let tokens = tokenize_search_query(query);
-            let (indices, meta) = compute(&tokens);
-            self.indices = indices;
-            self.meta = meta;
-            self.key = Some((key, query.to_string()));
-        }
-
-        (&self.indices, &self.meta)
-    }
 }
 
 /// Spawns a watch-channel observer for a settings panel, updating state unconditionally and
@@ -1393,162 +987,6 @@ pub(super) fn inline_drawer_footer(
             ),
     )
     .into_any_element()
-}
-
-/// Monotonic generation guard for dropping stale async results.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SeqGuard(u64);
-
-impl SeqGuard {
-    pub(super) fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(1);
-        self.0
-    }
-
-    pub(super) fn current(&self) -> u64 {
-        self.0
-    }
-
-    pub(super) fn is_current(&self, seq: u64) -> bool {
-        self.0 == seq
-    }
-}
-
-/// Centered hairline loading card with spinner, title, and optional description.
-pub(super) fn loading_card(
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    padding: f32,
-    theme: &Theme,
-) -> AnyElement {
-    let mut content = v_stack(8.0)
-        .items_center()
-        .child(Spinner::new().size(px(20.0)).color(theme.fg_muted))
-        .child(text_el(13.0, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD));
-
-    if let Some(desc) = description {
-        content = content.child(text_el(11.5, theme.fg_muted, desc));
-    }
-
-    Card::new()
-        .hairline()
-        .padding(padding)
-        .child(content)
-        .into_any_element()
-}
-
-/// Horizontal row that stretches equal-width flex children to a uniform height.
-pub(super) fn equal_width_row(gap: f32, items: impl IntoIterator<Item = AnyElement>) -> AnyElement {
-    let mut row = div().flex().items_stretch().gap(px(gap)).w_full();
-
-    for item in items {
-        row = row.child(div().flex().items_stretch().flex_min_w_0().child(item));
-    }
-
-    row.into_any_element()
-}
-
-/// Two-column horizontal split with custom flex weights and uniform stretched height.
-pub(super) fn weighted_split_row(
-    gap: f32,
-    left: (f32, AnyElement),
-    right: (f32, AnyElement),
-) -> AnyElement {
-    let slot = |(weight, el): (f32, AnyElement)| {
-        div()
-            .flex()
-            .items_stretch()
-            .flex_grow(weight)
-            .flex_basis(px(0.0))
-            .min_w_0()
-            .child(el)
-    };
-
-    div()
-        .flex()
-        .items_stretch()
-        .gap(px(gap))
-        .w_full()
-        .child(slot(left))
-        .child(slot(right))
-        .into_any_element()
-}
-
-/// Standard settings section header with title, optional muted subtitle, and optional trailing slot.
-pub(super) fn section_header_block(
-    title: impl Into<SharedString>,
-    subtitle: Option<SharedString>,
-    trailing: Option<AnyElement>,
-    theme: &Theme,
-) -> AnyElement {
-    let title_el = text_el(12.5, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD);
-
-    let left: AnyElement = match subtitle {
-        Some(sub) => v_stack(2.0)
-            .flex_min_w_0()
-            .child(title_el)
-            .child(text_el(11.5, theme.fg_muted, sub))
-            .into_any_element(),
-        None => title_el.into_any_element(),
-    };
-
-    match trailing {
-        Some(right) => h_between_gap(8.0)
-            .w_full()
-            .child(left)
-            .child(right)
-            .into_any_element(),
-        None => left,
-    }
-}
-
-/// Standard settings section stack pairing [`section_header_block`] with a body element.
-pub(super) fn section_block(
-    title: impl Into<SharedString>,
-    trailing: Option<AnyElement>,
-    body: impl IntoElement,
-    theme: &Theme,
-) -> AnyElement {
-    v_stack(8.0)
-        .w_full()
-        .child(section_header_block(title, None, trailing, theme))
-        .child(body)
-        .into_any_element()
-}
-
-/// Appends the shared bottom section (divider, label, and selectable item) to a master-detail rail.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn append_shared_rail_section(
-    list: Div,
-    section_label: SharedString,
-    id: &'static str,
-    label: SharedString,
-    icon: IconName,
-    selected: bool,
-    trailing: Option<AnyElement>,
-    cx: &App,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    let theme = cx.theme();
-
-    let mut row = RailItem::new(id, label)
-        .debug_selector(move || id.to_string())
-        .selected(selected)
-        .muted(!selected)
-        .leading(Icon::new(icon).size(px(15.0)).color(if selected {
-            theme.fg_primary
-        } else {
-            theme.fg_muted
-        }))
-        .on_click(on_click);
-
-    if let Some(trailing) = trailing {
-        row = row.trailing(trailing);
-    }
-
-    list.child(div().my(px(6.0)).child(Divider::horizontal()))
-        .child(RailSectionLabel::new(section_label))
-        .child(row)
 }
 
 /// Writes `text` to the system clipboard and pushes a success toast with `toast_title`.

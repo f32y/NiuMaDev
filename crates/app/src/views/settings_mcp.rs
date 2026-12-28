@@ -25,9 +25,9 @@ use nmd_storage::mcp::{
 };
 use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, EmptyState, FilterChipBar, FilterChipItem, Icon,
-    IconButton, IconName, SelectOption, SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView,
-    TextInputEvent, TextInputView, ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap,
-    text_el, tooltip_text, v_stack,
+    IconButton, IconName, IndexedFilterCache, SegmentedControl, SelectOption, SeqGuard,
+    SettingGroup, SettingRow, Spinner, StyledExt, TextAreaView, TextInputEvent, TextInputView,
+    ToggleSwitch, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, tooltip_text, v_stack,
 };
 
 use crate::app_runtime::{McpVerifyOutcome, now_ms};
@@ -35,9 +35,8 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    IndexedFilterCache, OverlayToastExt, PrefsBinder, RowOpts, SeqGuard, enum_segmented_control,
-    inline_drawer_footer, observe_settings_section, rounded_text_input, settings_group,
-    settings_textarea, spawn_section_watch, toggle_setting_row, value_select,
+    OverlayToastExt, PrefsBinder, RowOpts, inline_drawer_footer, observe_settings_section,
+    settings_group, spawn_section_watch, toggle_setting_row, value_select,
 };
 
 type McpFilterKey = (u64, McpScopeFilter);
@@ -102,21 +101,27 @@ impl McpSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor_name_input = rounded_text_input("filesystem", "", cx);
-        let editor_command_input = rounded_text_input("npx", "", cx);
-        let editor_args_input =
-            rounded_text_input("-y @modelcontextprotocol/server-filesystem /path", "", cx);
-        let editor_url_input = rounded_text_input("http://localhost:3000/mcp", "", cx);
+        let editor_name_input = cx.new(|cx| TextInputView::with_rounded("filesystem", "", cx));
+        let editor_command_input = cx.new(|cx| TextInputView::with_rounded("npx", "", cx));
 
-        let editor_kv_input = settings_textarea(3, 6, "KEY=value", cx);
-        let editor_launch_env_input = settings_textarea(2, 5, "KEY=value", cx);
+        let editor_args_input = cx.new(|cx| {
+            TextInputView::with_rounded("-y @modelcontextprotocol/server-filesystem /path", "", cx)
+        });
 
-        let import_json_input = settings_textarea(
-            5,
-            10,
-            r#"{ "mcpServers": { "name": { "command": "npx", "args": [] } } }"#,
-            cx,
-        );
+        let editor_url_input =
+            cx.new(|cx| TextInputView::with_rounded("http://localhost:3000/mcp", "", cx));
+
+        let editor_kv_input = cx.new(|cx| TextAreaView::with_lines(3, 6, "KEY=value", cx));
+        let editor_launch_env_input = cx.new(|cx| TextAreaView::with_lines(2, 5, "KEY=value", cx));
+
+        let import_json_input = cx.new(|cx| {
+            TextAreaView::with_lines(
+                5,
+                10,
+                r#"{ "mcpServers": { "name": { "command": "npx", "args": [] } } }"#,
+                cx,
+            )
+        });
 
         let mut subscriptions: Vec<Subscription> = [
             &editor_name_input,
@@ -666,7 +671,7 @@ impl McpSettingsPanel {
             None => (McpServerScope::Global, None),
         };
 
-        let seq = self.import_parse_seq.next();
+        let seq = self.import_parse_seq.advance();
         let now = now_ms();
 
         cx.spawn(async move |this, cx| {
@@ -712,7 +717,7 @@ impl McpSettingsPanel {
                     .control(div().w(px(240.0)).child(self.editor_name_input.clone())),
             )
             .row(
-                SettingRow::new(tr!(cx, "mcp.field_scope")).control(enum_segmented_control(
+                SettingRow::new(tr!(cx, "mcp.field_scope")).control(SegmentedControl::for_value(
                     "mcp-editor-scope",
                     &[
                         (McpServerScope::Global, tr!(cx, "mcp.scope_global")),
@@ -770,7 +775,7 @@ impl McpSettingsPanel {
         }
 
         group = group.row(SettingRow::new(tr!(cx, "mcp.field_transport")).control(
-            enum_segmented_control(
+            SegmentedControl::for_value(
                 "mcp-editor-transport",
                 &[
                     (McpServerTransport::Stdio, SharedString::new_static("Stdio")),
@@ -972,8 +977,8 @@ impl McpSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "mcp.import_title"))
-            .row(
-                SettingRow::new(tr!(cx, "mcp.conflict_strategy")).control(enum_segmented_control(
+            .row(SettingRow::new(tr!(cx, "mcp.conflict_strategy")).control(
+                SegmentedControl::for_value(
                     "mcp-import-strategy",
                     &[
                         (
@@ -992,8 +997,8 @@ impl McpSettingsPanel {
                             cx.notify();
                         });
                     },
-                )),
-            )
+                ),
+            ))
             .row(
                 SettingRow::new(tr!(cx, "mcp.discovered_configs"))
                     .stacked()

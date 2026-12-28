@@ -16,20 +16,15 @@ use nmd_protocol::remote::{
 };
 use nmd_remote::push_sender::is_quiet_hours_active_now;
 use nmd_remote_core::protocol::RemoteHostStatus;
-#[cfg(test)]
-use nmd_ui::TextInputView;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Selectable, SettingRow, StyledExt, TextInputEvent, UiSize, UiTone,
-    h_stack, h_wrap, text_el,
+    ActiveTheme, Badge, Button, Selectable, SettingRow, StyledExt, TextInputEvent, TextInputView,
+    UiSize, UiTone, ValidatedInputSlot, h_stack, h_wrap, steppable_input_box, text_el,
 };
 
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
-use crate::views::settings_helpers::{
-    PrefsBinder, ValidatedInputSlot, observe_settings_section, settings_group, small_text_input,
-    steppable_input_box,
-};
+use crate::views::settings_helpers::{PrefsBinder, observe_settings_section, settings_group};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuietTimeSlot {
@@ -146,11 +141,13 @@ impl NotificationsSettingsPanel {
         let time_slots = QuietTimeSlot::ALL.map(|slot| {
             let initial = slot.read_minute(initial_quiet_hours);
 
-            let input = small_text_input(
-                format_time_of_day(slot.default_minute()),
-                format_time_of_day(initial),
-                cx,
-            );
+            let input = cx.new(|cx| {
+                TextInputView::with_small(
+                    format_time_of_day(slot.default_minute()),
+                    format_time_of_day(initial),
+                    cx,
+                )
+            });
 
             ValidatedInputSlot::new(input, initial)
         });

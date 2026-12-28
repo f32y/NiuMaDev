@@ -1,18 +1,16 @@
+//! Root overlay layering, transient overlay mutual exclusion, and anchored popover placement.
+
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, CursorStyle, Div, ElementId, Entity, EntityId,
-    FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, Styled, Window, anchored,
-    deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, ElementId, Entity, EntityId, Global,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion, overlay_surface_transition};
-use crate::select::SelectAlign;
-use crate::styled_ext::{StyledExt, h_between, h_stack, v_flex};
+use crate::styled_ext::StyledExt;
 use crate::theme::Theme;
 
 pub const OVERLAY_PRIORITY_SHEET: usize = 10;
@@ -27,15 +25,6 @@ pub const OVERLAY_PRIORITY_LIGHTBOX: usize = 70;
 pub const OVERLAY_PRIORITY_CONFIRM: usize = 80;
 pub const OVERLAY_PRIORITY_FLOATING_BANNER: usize = 85;
 pub const OVERLAY_PRIORITY_TOAST: usize = 90;
-
-macro_rules! define_setters {
-    (@val $($name:ident($ty:ty) => $field:ident;)*) => {
-        $(pub fn $name(mut self, value: $ty) -> Self { self.$field = value; self })*
-    };
-    (@opt $($name:ident($ty:ty) => $field:ident;)*) => {
-        $(pub fn $name(mut self, value: $ty) -> Self { self.$field = Some(value); self })*
-    };
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OverlayLayer {
@@ -338,35 +327,6 @@ pub fn transient_popover_surface(
     })
 }
 
-pub(crate) fn menu_popover_surface(
-    theme: &Theme,
-    open: bool,
-    stop_right_click: bool,
-    min_width: Pixels,
-    on_dismiss: Option<OverlayAction>,
-) -> Div {
-    transient_popover_surface(theme, open, stop_right_click, on_dismiss)
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .min_w(min_width)
-        .p(px(5.0))
-}
-
-pub(crate) fn dropdown_placement(align: SelectAlign, open_upward: bool) -> OverlayPlacement {
-    let (anchor, y) = match (align, open_upward) {
-        (SelectAlign::Left, false) => (Anchor::TopLeft, 6.0),
-        (SelectAlign::Right, false) => (Anchor::TopRight, 6.0),
-        (SelectAlign::Left, true) => (Anchor::BottomLeft, -34.0),
-        (SelectAlign::Right, true) => (Anchor::BottomRight, -34.0),
-    };
-
-    OverlayPlacement::Relative {
-        anchor,
-        offset: point(px(0.0), px(y)),
-    }
-}
-
 pub fn anchored_overlay(
     transition_id: impl Into<ElementId>,
     placement: OverlayPlacement,
@@ -428,230 +388,6 @@ pub fn anchored_overlay(
         div().relative().size_0().child(layer).into_any_element()
     } else {
         layer.into_any_element()
-    }
-}
-
-pub(crate) fn aligned_dropdown_root(align: SelectAlign) -> Div {
-    match align {
-        SelectAlign::Left => v_flex().items_start(),
-        SelectAlign::Right => v_flex().items_end(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dropdown_trigger_pill(
-    id: SharedString,
-    is_open: bool,
-    disabled: bool,
-    compact: bool,
-    warn: bool,
-    min_width: Pixels,
-    max_width: Option<Pixels>,
-    content: AnyElement,
-    on_open: Option<OverlayAction>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let (hover_bg, idle_bg, gap, h, pl, pr, text) = if compact {
-        (
-            theme.bg_control,
-            Hsla::transparent_black(),
-            5.0,
-            28.0,
-            9.0,
-            9.0,
-            12.0,
-        )
-    } else {
-        (
-            theme.bg_control_hover,
-            theme.bg_control,
-            10.0,
-            32.0,
-            14.0,
-            11.0,
-            13.0,
-        )
-    };
-
-    let fg = match (disabled, warn, compact) {
-        (true, _, _) => theme.fg_muted,
-        (false, true, _) => theme.warn,
-        (false, false, true) => theme.fg_secondary,
-        (false, false, false) => theme.fg_primary,
-    };
-
-    let debug_id = id.clone();
-
-    let base = h_between()
-        .id(id)
-        .debug_selector(move || debug_id.to_string())
-        .rounded_full()
-        .bg(if is_open { hover_bg } else { idle_bg })
-        .text_color(fg)
-        .flex_shrink_0()
-        .gap(px(gap))
-        .h(px(h))
-        .pl(px(pl))
-        .pr(px(pr))
-        .text_size(px(text))
-        .when(compact, |s| s.font_weight(FontWeight::MEDIUM))
-        .when(!compact, |s| s.min_w(min_width))
-        .when_some(max_width, |s, max_w| s.max_w(max_w))
-        .child(content)
-        .child(
-            Icon::new(IconName::ChevronDown)
-                .size(px(12.0))
-                .color(theme.fg_muted),
-        );
-
-    if disabled {
-        return base.opacity(0.48).cursor(CursorStyle::OperationNotAllowed);
-    }
-
-    base.cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .when_some((!is_open).then_some(on_open).flatten(), |s, open_cb| {
-            s.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                open_cb(window, cx);
-            })
-        })
-}
-
-pub(crate) fn menu_option_row(
-    id: impl Into<ElementId>,
-    gap: Pixels,
-    left: impl IntoElement,
-    trailing: Option<Div>,
-    bg_override: Option<Hsla>,
-    hover_bg: Option<Hsla>,
-) -> Stateful<Div> {
-    let row = h_between()
-        .id(id)
-        .gap(gap)
-        .w_full()
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .child(left)
-        .when_some(trailing, |r, t| r.child(t));
-
-    if let Some(bg) = bg_override {
-        row.bg(bg)
-    } else if let Some(hover) = hover_bg {
-        row.hover(move |s| s.bg(hover))
-    } else {
-        row
-    }
-}
-
-pub(crate) fn menu_section_header(title: SharedString, theme: &Theme) -> Div {
-    div()
-        .px(px(10.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg_muted)
-        .child(title)
-}
-
-pub(crate) fn menu_pill_badge(
-    label: SharedString,
-    bg: Hsla,
-    text_size: Pixels,
-    py: Pixels,
-    theme: &Theme,
-) -> Div {
-    div()
-        .px(px(6.0))
-        .py(py)
-        .rounded_full()
-        .bg(bg)
-        .text_size(text_size)
-        .text_color(theme.fg_muted)
-        .child(label)
-}
-
-pub(crate) fn menu_trailing_with_check(
-    gap: f32,
-    extra: Option<AnyElement>,
-    check_color: Option<Hsla>,
-) -> Div {
-    h_stack(gap)
-        .flex_shrink_0()
-        .when_some(extra, |t, el| t.child(el))
-        .when_some(check_color, |t, c| {
-            t.child(Icon::new(IconName::Check).size(px(14.0)).color(c))
-        })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuNavAction {
-    Move(isize),
-    First,
-    Last,
-    Confirm,
-    Dismiss,
-}
-
-pub(crate) fn is_unmodified_enter(event: &KeyDownEvent) -> bool {
-    let m = event.keystroke.modifiers;
-    event.keystroke.key == "enter" && !m.shift && !m.control && !m.alt && !m.platform
-}
-
-pub fn parse_menu_nav_key(event: &KeyDownEvent) -> Option<MenuNavAction> {
-    let m = event.keystroke.modifiers;
-
-    if m.control || m.alt || m.platform {
-        return None;
-    }
-
-    match event.keystroke.key.as_str() {
-        "down" => Some(MenuNavAction::Move(1)),
-        "up" => Some(MenuNavAction::Move(-1)),
-        "home" => Some(MenuNavAction::First),
-        "end" => Some(MenuNavAction::Last),
-        "enter" if !m.shift => Some(MenuNavAction::Confirm),
-        "escape" => Some(MenuNavAction::Dismiss),
-        _ => None,
-    }
-}
-
-pub fn step_selectable_index(
-    len: usize,
-    current: Option<usize>,
-    delta: isize,
-    is_selectable: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-
-    let step = if delta >= 0 { 1isize } else { -1 };
-
-    let mut cursor = match current {
-        Some(cur) if cur < len => cur,
-        _ if step > 0 => len - 1,
-        _ => 0,
-    };
-
-    for _ in 0..delta.unsigned_abs().max(1) {
-        cursor = (0..len).find_map(|_| {
-            cursor = (cursor as isize + step).rem_euclid(len as isize) as usize;
-            is_selectable(cursor).then_some(cursor)
-        })?;
-    }
-
-    Some(cursor)
-}
-
-pub fn edge_selectable_index(
-    len: usize,
-    from_end: bool,
-    is_selectable: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    if from_end {
-        (0..len).rev().find(|&i| is_selectable(i))
-    } else {
-        (0..len).find(|&i| is_selectable(i))
     }
 }
 

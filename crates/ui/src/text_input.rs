@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::{StyledExt, center_box, h_flex, shrink0_text};
+use crate::styled_ext::{DISABLED_OPACITY, StyledExt, UiSize, center_box, h_flex, shrink0_text};
 use crate::text_buffer::{
     EditableTextView, EnterKey, TextEditorCore, TextInputEvent, attach_shared_text_edit_handlers,
     build_text_runs,
@@ -75,6 +75,41 @@ impl TextInputView {
             last_layout: None,
             shaped_cache: RefCell::new(None),
         }
+    }
+
+    /// Creates a search-styled `TextInputView` initialized with `placeholder`.
+    pub fn with_search(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self::new(cx).search().placeholder(placeholder)
+    }
+
+    /// Creates a rounded-rectangle `TextInputView` initialized with `placeholder` and `value`.
+    pub fn with_rounded(
+        placeholder: impl Into<SharedString>,
+        value: impl AsRef<str>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(cx)
+            .rounded_rect()
+            .placeholder(placeholder)
+            .value(value)
+    }
+
+    /// Creates a compact (`UiSize::Sm`) rounded-rectangle `TextInputView`.
+    pub fn with_small(
+        placeholder: impl Into<SharedString>,
+        value: impl AsRef<str>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_rounded(placeholder, value, cx).height(UiSize::Sm.height())
+    }
+
+    /// Creates a masked rounded-rectangle `TextInputView` for secrets and keys.
+    pub fn with_masked(
+        placeholder: impl Into<SharedString>,
+        value: impl AsRef<str>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_rounded(placeholder, value, cx).masked(true)
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -719,7 +754,7 @@ impl Render for TextInputView {
         }
 
         if self.core.disabled {
-            container = container.opacity(0.5);
+            container = container.opacity(DISABLED_OPACITY);
         }
 
         if self.search_style {

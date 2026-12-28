@@ -13,14 +13,12 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Banner, Button, Disableable, IconName, Select, SelectAlign, SelectOption,
-    StyledExt, UiSize, UiTone, h_stack, text_el, trunc_text, v_flex, v_stack,
+    SettingGroup, StyledExt, UiSize, UiTone, h_stack, text_el, tokenize_search_query,
+    tokens_match_any, trunc_text, v_flex, v_stack,
 };
 
 use crate::app_state::ProviderModelNotice;
-use crate::views::settings_helpers::{
-    SETTINGS_SELECT_PRIORITY, eq_trimmed_ascii_lower, section_block, tokenize_search_query,
-    tokens_match_any,
-};
+use crate::views::settings_helpers::{SETTINGS_SELECT_PRIORITY, eq_trimmed_ascii_lower};
 use crate::views::settings_providers::helpers::{
     collect_provider_effort_choices, compact_row_icon_button, note_box, toggle_in_vec,
 };
@@ -471,12 +469,11 @@ impl ProvidersSettingsPanel {
             )
             .into_any_element();
 
-        section_block(
-            tr!(cx, "providers_page.section_models"),
-            Some(header_actions),
-            content,
-            theme,
-        )
+        SettingGroup::new()
+            .title(tr!(cx, "providers_page.section_models"))
+            .header_action(header_actions)
+            .body(content)
+            .into_any_element()
     }
 
     pub(super) fn render_model_group(

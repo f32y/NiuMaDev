@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, AsyncApp, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use nmd_app_core::providers_form::{ProviderFormTextFields, extract_provider_text_fields};
 use nmd_chat::harness::HarnessRegistry;
@@ -28,9 +28,7 @@ use nmd_ui::{
 };
 
 use crate::views::ShellOverlayState;
-use crate::views::settings_helpers::{
-    SETTINGS_SELECT_PRIORITY, masked_text_input, rounded_text_input, value_select,
-};
+use crate::views::settings_helpers::{SETTINGS_SELECT_PRIORITY, value_select};
 use crate::views::settings_providers::models_section::ResolvedModelRow;
 
 type DirBrowseHandler = Box<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
@@ -86,24 +84,36 @@ impl ProviderRuntimeInputs {
         let key_ph = api_key_placeholder(api_key_redacted, cx);
 
         Self {
-            name: rounded_text_input(
-                tr!(cx, "providers_page.display_name_placeholder"),
-                provider.map_or("", |cfg| cfg.name.as_str()),
-                cx,
-            ),
-            binary: rounded_text_input(binary_ph, bin_val, cx),
-            dir: rounded_text_input(
-                tr!(cx, "providers_page.config_dir_placeholder"),
-                dir_val,
-                cx,
-            ),
-            api_endpoint: rounded_text_input(
-                ep_ph,
-                provider.map_or("", |cfg| cfg.options.custom_api_endpoint()),
-                cx,
-            ),
-            api_key: masked_text_input(key_ph, key_val, cx),
-            args: rounded_text_input(tr!(cx, "providers_page.args_placeholder"), args_val, cx),
+            name: cx.new(|cx| {
+                TextInputView::with_rounded(
+                    tr!(cx, "providers_page.display_name_placeholder"),
+                    provider.map_or("", |cfg| cfg.name.as_str()),
+                    cx,
+                )
+            }),
+            binary: cx.new(|cx| TextInputView::with_rounded(binary_ph, bin_val, cx)),
+            dir: cx.new(|cx| {
+                TextInputView::with_rounded(
+                    tr!(cx, "providers_page.config_dir_placeholder"),
+                    dir_val,
+                    cx,
+                )
+            }),
+            api_endpoint: cx.new(|cx| {
+                TextInputView::with_rounded(
+                    ep_ph,
+                    provider.map_or("", |cfg| cfg.options.custom_api_endpoint()),
+                    cx,
+                )
+            }),
+            api_key: cx.new(|cx| TextInputView::with_masked(key_ph, key_val, cx)),
+            args: cx.new(|cx| {
+                TextInputView::with_rounded(
+                    tr!(cx, "providers_page.args_placeholder"),
+                    args_val,
+                    cx,
+                )
+            }),
         }
     }
 

@@ -39,7 +39,7 @@ use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
     OverlayToastExt, PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler,
-    observe_settings_section, rounded_text_input, settings_group,
+    observe_settings_section, settings_group,
 };
 use crate::views::settings_terminal_appearance::TerminalAppearanceSection;
 
@@ -108,8 +108,9 @@ impl AppearanceSettingsPanel {
     ) -> Self {
         let initial_accent = store.read(cx).preferences().accent_color.clone();
 
-        let accent_hex_input =
-            rounded_text_input("#2F75C3", initial_accent.as_deref().unwrap_or(""), cx);
+        let accent_hex_input = cx.new(|cx| {
+            TextInputView::with_rounded("#2F75C3", initial_accent.as_deref().unwrap_or(""), cx)
+        });
 
         let custom_themes =
             cx.new(|cx| CustomThemesSection::new(store.clone(), overlays.clone(), cx));

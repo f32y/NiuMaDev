@@ -12,15 +12,13 @@ use nmd_i18n::tr;
 use nmd_storage::provider::{ProviderEnvVar, is_valid_provider_env_name};
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, Disableable, Icon, IconButton, IconName,
-    ModalFooter, Select, SelectAlign, SelectOption, Selectable, StyledExt, TextAreaView,
-    TextInputEvent, TextInputView, UiSize, UiTone, dismiss_active_select, h_stack, text_el,
-    trunc_text, v_flex, v_stack,
+    ModalFooter, Select, SelectAlign, SelectOption, Selectable, SettingGroup, StyledExt,
+    TextAreaView, TextInputEvent, TextInputView, UiSize, UiTone, dismiss_active_select, h_stack,
+    text_el, trunc_text, v_flex, v_stack,
 };
 use uuid::Uuid;
 
-use crate::views::settings_helpers::{
-    SETTINGS_SELECT_PRIORITY, rounded_text_input, section_block, settings_textarea,
-};
+use crate::views::settings_helpers::SETTINGS_SELECT_PRIORITY;
 use crate::views::settings_providers::helpers::{
     note_box, push_provider_error_async, quick_add_env_presets,
 };
@@ -128,17 +126,16 @@ impl ProvidersSettingsPanel {
         let sensitive = entry.sensitive && !unset;
         let value_placeholder = env_value_placeholder(unset, redacted, cx);
 
-        let name_input = rounded_text_input(
-            tr!(cx, "providers_page.env_name_placeholder"),
-            &entry.name,
-            cx,
-        );
+        let name_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "providers_page.env_name_placeholder"),
+                &entry.name,
+                cx,
+            )
+        });
 
         let value_input = cx.new(|cx| {
-            TextInputView::new(cx)
-                .rounded_rect()
-                .placeholder(value_placeholder)
-                .value(&entry.value)
+            TextInputView::with_rounded(value_placeholder, &entry.value, cx)
                 .masked(sensitive)
                 .disabled(unset)
         });
@@ -526,8 +523,9 @@ impl ProvidersSettingsPanel {
     }
 
     pub(super) fn open_paste_env_modal(&mut self, target: EnvEditorTarget, cx: &mut Context<Self>) {
-        let textarea =
-            settings_textarea(6, 12, tr!(cx, "providers_page.paste_env_placeholder"), cx);
+        let textarea = cx.new(|cx| {
+            TextAreaView::with_lines(6, 12, tr!(cx, "providers_page.paste_env_placeholder"), cx)
+        });
 
         let sub = cx.subscribe(&textarea, |this, _area, event, cx| {
             if let TextInputEvent::Changed(text) = event {
@@ -1072,15 +1070,16 @@ impl ProvidersSettingsPanel {
             list_el.into_any_element()
         };
 
-        section_block(
-            tr!(cx, "providers_page.section_env"),
-            Some(header_actions),
-            v_stack(8.0)
-                .w_full()
-                .when_some(presets_row, |el, row| el.child(row))
-                .child(table),
-            theme,
-        )
+        SettingGroup::new()
+            .title(tr!(cx, "providers_page.section_env"))
+            .header_action(header_actions)
+            .body(
+                v_stack(8.0)
+                    .w_full()
+                    .when_some(presets_row, |el, row| el.child(row))
+                    .child(table),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_paste_env_modal(

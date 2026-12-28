@@ -13,8 +13,8 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window, px,
+    App, AppContext, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString,
+    Subscription, WeakEntity, Window, px,
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, point};
@@ -45,7 +45,7 @@ use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
     OverlayToastExt, observe_section_entity_revisions, observe_section_revisions, pick_single_path,
-    probe_provider_and_warm_models, rounded_text_input, search_text_input,
+    probe_provider_and_warm_models,
 };
 
 const PROVIDERS_SUBMODAL_PRIORITY: usize = OVERLAY_PRIORITY_SUBMODAL;
@@ -365,9 +365,11 @@ impl ProvidersSettingsPanel {
             _ => DEFAULT_CUSTOM_CACHE_TTL_MINUTES.to_string(),
         };
 
-        let cache_minutes_input = rounded_text_input("15", cache_minutes_text, cx);
+        let cache_minutes_input =
+            cx.new(|cx| TextInputView::with_rounded("15", cache_minutes_text, cx));
 
-        let model_search_input = search_text_input(tr!(cx, "providers_page.search_models"), cx);
+        let model_search_input =
+            cx.new(|cx| TextInputView::with_search(tr!(cx, "providers_page.search_models"), cx));
 
         let mut subs = Vec::with_capacity(8);
 

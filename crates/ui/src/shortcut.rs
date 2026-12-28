@@ -1,7 +1,26 @@
 //! OS-aware keyboard shortcut normalization, human-readable display formatting,
 //! and captured GPUI `Keystroke` serialization.
 
-use gpui::{Keystroke, OperatingSystem};
+use gpui::{Keystroke, Modifiers, OperatingSystem, SharedString};
+
+/// Returns `true` when `os`'s primary shortcut modifier is held
+/// (`Cmd` / `platform` on macOS, `Ctrl` on Windows and Linux).
+pub const fn is_primary_modifier(mods: Modifiers, os: OperatingSystem) -> bool {
+    if matches!(os, OperatingSystem::Mac) {
+        mods.platform
+    } else {
+        mods.control
+    }
+}
+
+/// Formats a primary-modifier shortcut label for `os` (`⌘C` on macOS, `Ctrl+C` elsewhere).
+pub fn primary_shortcut_label(key: &str, os: OperatingSystem) -> SharedString {
+    if matches!(os, OperatingSystem::Mac) {
+        SharedString::from(format!("⌘{key}"))
+    } else {
+        SharedString::from(format!("Ctrl+{key}"))
+    }
+}
 
 /// Normalizes persisted shortcuts (`mod+shift+o`, `secondary-k`, `mod+-`) to GPUI's syntax.
 pub fn normalize_shortcut_spec(raw: &str) -> String {

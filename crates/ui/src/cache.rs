@@ -475,6 +475,45 @@ where
     }
 }
 
+/// Key-checked single-slot cache for derived dashboard and popover view models.
+#[derive(Debug)]
+pub struct Memoized<K, V> {
+    slot: Option<(K, V)>,
+}
+
+impl<K, V> Default for Memoized<K, V> {
+    fn default() -> Self {
+        Self { slot: None }
+    }
+}
+
+impl<K, V> Memoized<K, V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn value(&self) -> Option<&V> {
+        self.slot.as_ref().map(|(_, value)| value)
+    }
+
+    pub fn get_or_insert_with(&mut self, key: K, build: impl FnOnce() -> V) -> &V
+    where
+        K: PartialEq,
+    {
+        let hit = self
+            .slot
+            .as_ref()
+            .is_some_and(|(cached_key, _)| *cached_key == key);
+
+        if !hit {
+            let value = build();
+            self.slot = Some((key, value));
+        }
+
+        &self.slot.as_ref().expect("memoized slot populated above").1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +599,26 @@ mod tests {
         assert_eq!(cache.peek(&2), None);
         assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
         assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));
+    }
+
+    #[test]
+    fn memoized_recomputes_only_when_key_changes() {
+        let mut cache = Memoized::new();
+        let mut builds = 0usize;
+
+        let first = *cache.get_or_insert_with((1u64, "a"), || {
+            builds += 1;
+            42
+        });
+        let second = *cache.get_or_insert_with((1u64, "a"), || {
+            builds += 1;
+            99
+        });
+        let third = *cache.get_or_insert_with((2u64, "a"), || {
+            builds += 1;
+            7
+        });
+
+        assert_eq!((first, second, third, builds), (42, 42, 7, 2));
     }
 }

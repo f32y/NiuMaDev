@@ -6,11 +6,11 @@ use gpui::{
     Styled, Window, deferred, div, point, px, relative,
 };
 
-use crate::card::SurfaceRim;
 use crate::overlay_host::OverlayLayer;
 use crate::overlay_transition::{
     OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
+use crate::surface::SurfaceRim;
 use crate::theme::ActiveTheme;
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;

@@ -15,6 +15,8 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_storage::preferences::BusySubmitBehavior;
 use nmd_ui::SelectOption;
 #[cfg(windows)]
+use nmd_ui::SeqGuard;
+#[cfg(windows)]
 use tracing::warn;
 
 #[cfg(windows)]
@@ -27,7 +29,7 @@ use crate::views::settings_helpers::{
     send_shortcut_row, settings_group,
 };
 #[cfg(windows)]
-use crate::views::settings_helpers::{OverlayToastExt, RowOpts, SeqGuard, toggle_setting_row};
+use crate::views::settings_helpers::{OverlayToastExt, RowOpts, toggle_setting_row};
 
 pub(crate) struct GeneralSettingsPanel {
     store: Entity<AppState>,
@@ -81,7 +83,7 @@ impl GeneralSettingsPanel {
             return;
         }
 
-        let seq = self.windows_context_menu_seq.next();
+        let seq = self.windows_context_menu_seq.advance();
 
         cx.spawn(async move |this, cx| {
             let registered = cx
@@ -109,7 +111,7 @@ impl GeneralSettingsPanel {
         }
 
         self.windows_context_menu_busy = true;
-        let seq = self.windows_context_menu_seq.next();
+        let seq = self.windows_context_menu_seq.advance();
         cx.notify();
 
         cx.spawn(async move |this, cx| {

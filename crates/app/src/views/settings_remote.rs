@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div, fill, hsla,
-    point, px, size,
+    App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div,
+    fill, hsla, point, px, size,
 };
 use gpui_tokio::Tokio;
 use nmd_base::FieldPatch;
@@ -31,8 +31,8 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    OverlayToastExt, PrefsBinder, copy_to_clipboard_toast, masked_text_input,
-    observe_settings_section, rounded_text_input, settings_group, spawn_active_interval_poll,
+    OverlayToastExt, PrefsBinder, copy_to_clipboard_toast, observe_settings_section,
+    settings_group, spawn_active_interval_poll,
 };
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
@@ -93,23 +93,32 @@ impl RemoteSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let device_name_input = rounded_text_input("", "", cx);
-        let lan_port_input = rounded_text_input("", "", cx);
-        let lan_wss_input =
-            rounded_text_input(tr!(cx, "settings.remote_lan_wss_urls_placeholder"), "", cx);
-        let web_app_url_input =
-            rounded_text_input(tr!(cx, "settings.remote_web_app_url_placeholder"), "", cx);
-        let relay_url_input =
-            rounded_text_input(tr!(cx, "settings.remote_relay_url_placeholder"), "", cx);
+        let device_name_input = cx.new(|cx| TextInputView::with_rounded("", "", cx));
+        let lan_port_input = cx.new(|cx| TextInputView::with_rounded("", "", cx));
 
-        let relay_fallback_url_input = rounded_text_input(
-            tr!(cx, "settings.remote_relay_fallback_url_placeholder"),
-            "",
-            cx,
-        );
+        let lan_wss_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "settings.remote_lan_wss_urls_placeholder"), "", cx)
+        });
 
-        let relay_key_input =
-            masked_text_input(tr!(cx, "settings.remote_relay_key_placeholder"), "", cx);
+        let web_app_url_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "settings.remote_web_app_url_placeholder"), "", cx)
+        });
+
+        let relay_url_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "settings.remote_relay_url_placeholder"), "", cx)
+        });
+
+        let relay_fallback_url_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "settings.remote_relay_fallback_url_placeholder"),
+                "",
+                cx,
+            )
+        });
+
+        let relay_key_input = cx.new(|cx| {
+            TextInputView::with_masked(tr!(cx, "settings.remote_relay_key_placeholder"), "", cx)
+        });
 
         let subscriptions = observe_settings_section(
             &store,

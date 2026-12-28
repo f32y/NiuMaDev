@@ -2,9 +2,9 @@
 //! top summary toolbar, left workspace + global-defaults rail, and right detail editor.
 
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, point,
-    px,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window,
+    div, point, px,
 };
 use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ProviderId, WorkspaceId};
@@ -13,9 +13,9 @@ use nmd_protocol::trust::WorkspaceTrustPolicy;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, MasterDetailLayout, RailItem,
-    RailSectionLabel, SelectOption, SettingGroup, SettingRow, StyledExt, TextInputEvent,
-    TextInputView, UiSize, UiTone, dismiss_active_select, h_between_gap, h_stack, text_el,
-    tooltip_text, trunc_text, v_stack,
+    RailSection, RailSectionLabel, SegmentedControl, SelectOption, SettingGroup, SettingRow,
+    StyledExt, TextInputEvent, TextInputView, UiSize, UiTone, dismiss_active_select, h_between_gap,
+    h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -23,9 +23,8 @@ use crate::views::ShellOverlayState;
 use crate::views::app_actions::AppActions;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, append_shared_rail_section,
-    default_workspace_id, enum_segmented_control, observe_settings_section, pick_single_path,
-    rounded_text_input, value_select,
+    AUTO_PRE_TRUST_PREF, OverlayToastExt, PrefsBinder, RowOpts, default_workspace_id,
+    observe_settings_section, pick_single_path, value_select,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +60,8 @@ impl WorkspacesSettingsPanel {
             (selection, !store_ref.workspaces().is_empty())
         };
 
-        let rename_input = rounded_text_input(tr!(cx, "workspace.name_placeholder"), "", cx);
+        let rename_input =
+            cx.new(|cx| TextInputView::with_rounded(tr!(cx, "workspace.name_placeholder"), "", cx));
 
         let rename_sub = cx.subscribe(&rename_input, |this, _input, event, cx| match event {
             TextInputEvent::Submit(_) => this.commit_rename(cx),
@@ -332,19 +332,11 @@ impl WorkspacesSettingsPanel {
                         move || format!("workspace-rail-row:{}", id.as_str())
                     })
                     .selected(selected)
-                    .leading(
-                        Icon::new(if ws.temporary {
-                            IconName::FolderClock
-                        } else {
-                            IconName::Folder
-                        })
-                        .size(px(15.0))
-                        .color(if selected {
-                            theme.fg_primary
-                        } else {
-                            theme.fg_muted
-                        }),
-                    )
+                    .leading_icon(if ws.temporary {
+                        IconName::FolderClock
+                    } else {
+                        IconName::Folder
+                    })
                     .subtitle(trunc_text(11.0, theme.fg_muted, ws.root_path.clone()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.select_workspace(ws_id_select.clone(), cx);
@@ -368,18 +360,20 @@ impl WorkspacesSettingsPanel {
 
         let global_selected = self.selection == WorkspaceRailSelection::GlobalDefaults;
 
-        append_shared_rail_section(
-            list,
-            tr!(cx, "settings.workspaces_rail_shared"),
-            "workspace-rail-global",
-            tr!(cx, "settings.workspace_global_defaults"),
-            IconName::Shield,
-            global_selected,
-            None,
-            cx,
-            cx.listener(|this, _event, _window, cx| {
-                this.select_global_defaults(cx);
-            }),
+        list.child(
+            RailSection::new(tr!(cx, "settings.workspaces_rail_shared")).child(
+                RailItem::new(
+                    "workspace-rail-global",
+                    tr!(cx, "settings.workspace_global_defaults"),
+                )
+                .debug_selector(|| "workspace-rail-global".to_string())
+                .selected(global_selected)
+                .muted(!global_selected)
+                .leading_icon(IconName::Shield)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.select_global_defaults(cx);
+                })),
+            ),
         )
         .into_any_element()
     }
@@ -663,7 +657,7 @@ impl WorkspacesSettingsPanel {
             .row(
                 SettingRow::new(tr!(cx, "settings.workspace_trust_policy"))
                     .description(tr!(cx, "settings.workspace_trust_policy_desc"))
-                    .control(enum_segmented_control(
+                    .control(SegmentedControl::for_value(
                         "settings-ws-trust-policy",
                         &[
                             (

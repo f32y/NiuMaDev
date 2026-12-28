@@ -141,3 +141,137 @@ impl RenderCounter {
         self.count.set(0);
     }
 }
+
+/// Monotonic generation guard for dropping stale async results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeqGuard(u64);
+
+impl SeqGuard {
+    pub fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    pub fn current(&self) -> u64 {
+        self.0
+    }
+
+    pub fn is_current(&self, seq: u64) -> bool {
+        self.0 == seq
+    }
+}
+
+/// Splits a raw UI filter query into ASCII-lowercased whitespace-separated tokens.
+///
+/// Kept separate from `nmd_storage::search_extract::tokenize_query_terms` (which uses Unicode
+/// lowercasing and deduplication for full-text transcript search) because `nmd_ui` does not depend
+/// on `nmd_storage` and UI filter caches pre-lowercase searchable fields with `to_ascii_lowercase`.
+pub fn tokenize_search_query(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Returns whether every lowercase search token appears in at least one pre-lowercased field.
+pub fn tokens_match_any(fields: &[&str], tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .all(|tok| fields.iter().any(|field| field.contains(tok.as_str())))
+}
+
+/// Revision- and query-keyed cache of filtered row indices plus caller-defined summary payload `M`.
+pub struct IndexedFilterCache<K: PartialEq, M = ()> {
+    key: Option<(K, String)>,
+    indices: Vec<usize>,
+    meta: M,
+}
+
+impl<K: PartialEq, M: Default> Default for IndexedFilterCache<K, M> {
+    fn default() -> Self {
+        Self {
+            key: None,
+            indices: Vec::new(),
+            meta: M::default(),
+        }
+    }
+}
+
+impl<K: PartialEq, M: Default> IndexedFilterCache<K, M> {
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+
+    pub fn get_or_compute(
+        &mut self,
+        key: K,
+        query: &str,
+        compute: impl FnOnce(&[String]) -> (Vec<usize>, M),
+    ) -> (&[usize], &M) {
+        let hit = self
+            .key
+            .as_ref()
+            .is_some_and(|(cached_key, cached_query)| *cached_key == key && cached_query == query);
+
+        if !hit {
+            let tokens = tokenize_search_query(query);
+            let (indices, meta) = compute(&tokens);
+            self.indices = indices;
+            self.meta = meta;
+            self.key = Some((key, query.to_string()));
+        }
+
+        (&self.indices, &self.meta)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IndexedFilterCache, SeqGuard, tokenize_search_query, tokens_match_any};
+
+    #[test]
+    fn seq_guard_tracks_latest_generation() {
+        let mut guard = SeqGuard::default();
+        assert_eq!(guard.current(), 0);
+        let first = guard.advance();
+        assert!(guard.is_current(first));
+        let second = guard.advance();
+        assert!(!guard.is_current(first));
+        assert!(guard.is_current(second));
+    }
+
+    #[test]
+    fn indexed_filter_cache_reuses_hits_and_recomputes_on_change() {
+        let mut cache: IndexedFilterCache<u64, usize> = IndexedFilterCache::default();
+        let mut builds = 0usize;
+
+        let (idx_a, count_a) = cache.get_or_compute(1, "Alpha Beta", |tokens| {
+            builds += 1;
+            assert_eq!(tokens, &["alpha", "beta"]);
+            assert!(tokens_match_any(&["alpha item", "beta tag"], tokens));
+            assert!(!tokens_match_any(&["alpha only"], tokens));
+            (vec![0, 2], 2)
+        });
+        assert_eq!((idx_a, *count_a, builds), (&[0, 2][..], 2, 1));
+
+        let (idx_b, count_b) = cache.get_or_compute(1, "Alpha Beta", |_| {
+            builds += 1;
+            (vec![9], 9)
+        });
+        assert_eq!((idx_b, *count_b, builds), (&[0, 2][..], 2, 1));
+
+        let (idx_c, count_c) = cache.get_or_compute(2, "gamma", |tokens| {
+            builds += 1;
+            assert_eq!(tokens, tokenize_search_query("  GAMMA  "));
+            (vec![1], 1)
+        });
+        assert_eq!((idx_c, *count_c, builds), (&[1][..], 1, 2));
+
+        cache.invalidate();
+        let (_, _) = cache.get_or_compute(2, "gamma", |_| {
+            builds += 1;
+            (vec![1], 1)
+        });
+        assert_eq!(builds, 3);
+    }
+}

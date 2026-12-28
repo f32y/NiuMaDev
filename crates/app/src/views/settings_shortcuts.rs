@@ -4,15 +4,15 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, OperatingSystem, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
 use nmd_ui::{
-    ActiveTheme, Badge, Banner, Button, Disableable, EmptyState, IconButton, IconName, Kbd,
-    SettingGroup, StyledExt, TextInputEvent, TextInputView, UiSize, UiTone, h_between_gap, h_stack,
-    text_el, v_stack,
+    ActiveTheme, Badge, Banner, Button, Disableable, EmptyState, IconButton, IconName,
+    IndexedFilterCache, Kbd, SegmentedControl, SettingGroup, StyledExt, TextInputEvent,
+    TextInputView, UiSize, UiTone, h_between_gap, h_stack, text_el, tokens_match_any, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -24,8 +24,7 @@ use crate::shortcuts::{
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    IndexedFilterCache, PrefsBinder, enum_segmented_control, observe_section_revisions_with_locale,
-    search_text_input, send_shortcut_row, tokens_match_any,
+    PrefsBinder, observe_section_revisions_with_locale, send_shortcut_row,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,7 +111,8 @@ impl ShortcutsSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = search_text_input(tr!(cx, "shortcuts.search_placeholder"), cx);
+        let search_input =
+            cx.new(|cx| TextInputView::with_search(tr!(cx, "shortcuts.search_placeholder"), cx));
 
         let search_sub = cx.subscribe(&search_input, |_this, _input, event, cx| {
             if matches!(event, TextInputEvent::Changed(_)) {
@@ -417,7 +417,7 @@ impl Render for ShortcutsSettingsPanel {
             )
             .child(
                 h_stack(8.0)
-                    .child(enum_segmented_control(
+                    .child(SegmentedControl::for_value(
                         "shortcuts-filter",
                         &[
                             (ShortcutFilter::All, tr!(cx, "shortcuts.filter_all")),

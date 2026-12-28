@@ -9,18 +9,17 @@ use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderStatus};
 use nmd_storage::provider::{HarnessSettingKind, PromptCacheTtl};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, ConfirmDialog, IconButton, IconName, ProviderIcon, ProviderLogo,
-    RailItem, RailSectionLabel, SecretInputField, SelectOption, SettingGroup, SettingRow,
-    StatusDot, StyledExt, ToggleSwitch, UiSize, UiTone, h_stack, h_wrap, text_el, trunc_text,
-    v_stack,
+    ActiveTheme, Badge, Button, ConfirmDialog, IconButton, IconChoiceChip, IconName, ProviderIcon,
+    ProviderLogo, RailItem, RailSection, RailSectionLabel, SecretInputField, SegmentedControl,
+    SelectOption, Selectable, SettingGroup, SettingRow, StatusDot, StyledExt, ToggleSwitch, UiSize,
+    UiTone, h_stack, h_wrap, text_el, trunc_text, v_stack,
 };
 
 use crate::app_runtime::now_ms;
 use crate::app_state::format_relative_time;
 use crate::utils::resolve_provider_config_logo;
 use crate::views::settings_helpers::{
-    RowOpts, append_shared_rail_section, copy_to_clipboard_toast, enum_segmented_control,
-    icon_choice_chip, section_block, toggle_setting_row, value_select,
+    RowOpts, copy_to_clipboard_toast, toggle_setting_row, value_select,
 };
 use crate::views::settings_providers::env_editor::EnvEditorTarget;
 use crate::views::settings_providers::helpers::{
@@ -196,18 +195,21 @@ impl ProvidersSettingsPanel {
                 .into_any_element()
         });
 
-        append_shared_rail_section(
-            list,
-            tr!(cx, "providers_page.rail_shared"),
-            "provider-rail-global-env",
-            tr!(cx, "providers_page.global_env"),
-            IconName::KeyRound,
-            global_selected,
-            global_badge,
-            cx,
-            cx.listener(|this, _event, _window, cx| {
-                this.select_global_env(cx);
-            }),
+        list.child(
+            RailSection::new(tr!(cx, "providers_page.rail_shared")).child(
+                RailItem::new(
+                    "provider-rail-global-env",
+                    tr!(cx, "providers_page.global_env"),
+                )
+                .debug_selector(|| "provider-rail-global-env".to_string())
+                .selected(global_selected)
+                .muted(!global_selected)
+                .leading_icon(IconName::KeyRound)
+                .optional_trailing(global_badge)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.select_global_env(cx);
+                })),
+            ),
         )
         .into_any_element()
     }
@@ -369,20 +371,21 @@ impl ProvidersSettingsPanel {
                 let key = logo.icon_key();
                 let selected = ProviderLogo::from_icon_key(&draft.base.icon) == Some(logo);
 
-                icon_row = icon_row.child(icon_choice_chip(
-                    ("acp-icon-choice", index),
-                    selected,
-                    ProviderIcon::new(Some(logo)).size(px(15.0)),
-                    theme,
-                    cx.listener(move |this, _event, _window, cx| {
+                icon_row = icon_row.child(
+                    IconChoiceChip::new(
+                        ("acp-icon-choice", index),
+                        ProviderIcon::new(Some(logo)).size(px(15.0)),
+                    )
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
                         if let Some(draft) = &mut this.provider_draft
                             && draft.base.icon != key
                         {
                             draft.base.icon = key.to_string();
                             this.save_discrete_provider_change(cx);
                         }
-                    }),
-                ));
+                    })),
+                );
             }
 
             group = group.row(
@@ -598,12 +601,9 @@ impl ProvidersSettingsPanel {
                 ),
         );
 
-        section_block(
-            tr!(cx, "providers_page.section_identity"),
-            None,
-            group,
-            theme,
-        )
+        group
+            .title(tr!(cx, "providers_page.section_identity"))
+            .into_any_element()
     }
 
     pub(super) fn render_prompt_cache_section(
@@ -611,8 +611,6 @@ impl ProvidersSettingsPanel {
         draft: &ProviderDraft,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-
         let ttl_index = match draft.base.prompt_cache_ttl {
             None | Some(PromptCacheTtl::Off) => 0,
             Some(PromptCacheTtl::FiveMinutes) => 1,
@@ -622,23 +620,25 @@ impl ProvidersSettingsPanel {
 
         let panel = cx.entity().clone();
 
-        let mut group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "providers_page.cache_ttl_label")).control(
-                enum_segmented_control(
-                    "provider-cache-ttl",
-                    &[
-                        (0usize, tr!(cx, "providers_page.cache_off")),
-                        (1, tr!(cx, "providers_page.cache_5m")),
-                        (2, tr!(cx, "providers_page.cache_1h")),
-                        (3, tr!(cx, "providers_page.cache_custom")),
-                    ],
-                    ttl_index,
-                    move |index, _window, cx| {
-                        panel.update(cx, |this, cx| this.select_cache_ttl(index, cx));
-                    },
+        let mut group = SettingGroup::new()
+            .title(tr!(cx, "providers_page.section_cache"))
+            .row(
+                SettingRow::new(tr!(cx, "providers_page.cache_ttl_label")).control(
+                    SegmentedControl::for_value(
+                        "provider-cache-ttl",
+                        &[
+                            (0usize, tr!(cx, "providers_page.cache_off")),
+                            (1, tr!(cx, "providers_page.cache_5m")),
+                            (2, tr!(cx, "providers_page.cache_1h")),
+                            (3, tr!(cx, "providers_page.cache_custom")),
+                        ],
+                        ttl_index,
+                        move |index, _window, cx| {
+                            panel.update(cx, |this, cx| this.select_cache_ttl(index, cx));
+                        },
+                    ),
                 ),
-            ),
-        );
+            );
 
         if ttl_index == 3 {
             group = group.row(
@@ -647,7 +647,7 @@ impl ProvidersSettingsPanel {
             );
         }
 
-        section_block(tr!(cx, "providers_page.section_cache"), None, group, theme)
+        group.into_any_element()
     }
 
     pub(super) fn render_submodal(&self, cx: &Context<Self>) -> Option<AnyElement> {

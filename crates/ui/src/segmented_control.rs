@@ -3,19 +3,19 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AlignItems, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Corners, Display, Edges,
-    Element, ElementId, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, ParentElement, Pixels, RenderOnce, SharedString, Size, SpringConfig,
-    SpringState, StatefulInteractiveElement, Style, Styled, Window, div, point, px,
+    AlignItems, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Corners, CursorStyle, Display,
+    Edges, Element, ElementId, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, RenderOnce, SharedString,
+    Size, SpringState, StatefulInteractiveElement, Style, Styled, Window, div, point, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
-use crate::styled_ext::center_box;
+use crate::motion::SEGMENT_SPRING;
+use crate::styled_ext::{DISABLED_OPACITY, Disableable, center_box};
 use crate::theme::ActiveTheme;
 use crate::tooltip::tooltip_text;
 
-const SEGMENT_SPRING: SpringConfig = SpringConfig::new(760.0, 52.0, 1.0);
 const SEGMENT_EPSILON_PX: f32 = 0.25;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -65,6 +65,7 @@ pub struct SegmentedControl {
     options: Vec<SegmentOption>,
     selected_index: usize,
     compact: bool,
+    disabled: bool,
     on_select: Option<SelectHandler>,
 }
 
@@ -79,8 +80,37 @@ impl SegmentedControl {
             options,
             selected_index,
             compact: false,
+            disabled: false,
             on_select: None,
         }
+    }
+
+    /// Builds a `SegmentedControl` backed by a slice of `(value, label)` pairs without manual
+    /// forward/reverse index matching at each call site.
+    pub fn for_value<T: Copy + PartialEq + 'static>(
+        id: impl Into<SharedString>,
+        items: &[(T, SharedString)],
+        current: T,
+        on_change: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let selected = items
+            .iter()
+            .position(|(value, _)| *value == current)
+            .unwrap_or(0);
+
+        let options: Vec<SegmentOption> = items
+            .iter()
+            .map(|(_, label)| SegmentOption::text(label.clone()))
+            .collect();
+        let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
+
+        Self::new(id, options, selected).on_select(move |&index, window, cx| {
+            if let Some(&value) = values.get(index)
+                && value != current
+            {
+                on_change(value, window, cx);
+            }
+        })
     }
 
     pub fn compact(mut self, compact: bool) -> Self {
@@ -90,6 +120,13 @@ impl SegmentedControl {
 
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Disableable for SegmentedControl {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -137,14 +174,19 @@ impl RenderOnce for SegmentedControl {
                 .border_color(Hsla::transparent_black())
                 .text_size(font_size)
                 .whitespace_nowrap()
-                .text_color(fg)
-                .cursor_pointer();
+                .text_color(fg);
+
+            if self.disabled {
+                item = item.cursor(CursorStyle::OperationNotAllowed);
+            } else {
+                item = item.cursor_pointer();
+                if !is_selected {
+                    item = item.hover(move |s| s.text_color(hover_fg));
+                }
+            }
 
             if let Some(tip) = option.tooltip {
                 item = item.tooltip(tooltip_text(tip));
-            }
-            if !is_selected {
-                item = item.hover(move |s| s.text_color(hover_fg));
             }
             if let Some(icon) = option.icon {
                 item = item.child(Icon::new(icon).size(icon_size).color(fg));
@@ -185,7 +227,9 @@ impl RenderOnce for SegmentedControl {
                 }
             }
 
-            if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
+            if !self.disabled
+                && let Some(handler) = self.on_select.as_ref().map(Rc::clone)
+            {
                 item = item.on_click(move |_event, window, cx| {
                     cx.stop_propagation();
                     handler(&index, window, cx);
@@ -197,7 +241,7 @@ impl RenderOnce for SegmentedControl {
 
         let debug_id = self.id.clone();
 
-        SegmentedTrackElement {
+        let track = SegmentedTrackElement {
             id: ElementId::from(self.id),
             debug_id,
             selected_index: self.selected_index,
@@ -207,6 +251,15 @@ impl RenderOnce for SegmentedControl {
             pill_border: theme.border_strong,
             pill_shadow: theme.shadow_pill.clone(),
             children,
+        };
+
+        if self.disabled {
+            div()
+                .opacity(DISABLED_OPACITY)
+                .child(track)
+                .into_any_element()
+        } else {
+            track.into_any_element()
         }
     }
 }

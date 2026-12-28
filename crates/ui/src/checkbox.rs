@@ -3,15 +3,15 @@ use std::f32::consts::PI;
 use gpui::{
     AnimationExt, AnimationPhase, App, Bounds, ElementId, InteractiveElement, IntoElement, LineCap,
     LineJoin, ParentElement, Path, PathBuilder, PathStyle, Pixels, Point, RenderOnce, SharedString,
-    SpringAnimation, SpringConfig, StatefulInteractiveElement, StrokeOptions, Styled, Window,
-    canvas, div, point, px,
+    SpringAnimation, StatefulInteractiveElement, StrokeOptions, Styled, Window, canvas, div, point,
+    px,
 };
 
+use crate::motion::CHECKBOX_SPRING;
 use crate::overlay_transition::TransformSurface;
-use crate::styled_ext::{Disableable, StyledExt, h_stack, text_el};
+use crate::styled_ext::{DISABLED_OPACITY, Disableable, StyledExt, h_stack, text_el};
 use crate::theme::{ActiveTheme, blend_hsla};
 
-const CHECKBOX_SPRING: SpringConfig = SpringConfig::new(680.0, 42.0, 1.0);
 const CHECKBOX_SIZE_PX: f32 = 16.0;
 const CHECK_STROKE_WIDTH_PX: f32 = 1.85;
 const CHECK_FIRST_LEG_FRACTION: f32 = 0.33;
@@ -137,7 +137,7 @@ impl RenderOnce for Checkbox {
         }
 
         if self.disabled {
-            container = container.opacity(0.45);
+            container = container.opacity(DISABLED_OPACITY);
         } else {
             let next_checked = !self.checked;
             container = container.cursor_pointer();

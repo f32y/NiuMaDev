@@ -24,8 +24,9 @@ use nmd_protocol::chat_recap::{
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_ui::{
     ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, ProviderLogo, SelectAlign, SelectOption, StyledExt, UiSize, UiTone, h_between,
-    h_between_gap, h_stack, h_wrap, v_stack,
+    LoadingCard, Memoized, ProviderLogo, SegmentedControl, SelectAlign, SelectOption, SeqGuard,
+    StyledExt, UiSize, UiTone, equal_width_row, h_between, h_between_gap, h_stack, h_wrap, v_stack,
+    weighted_split_row,
 };
 
 use self::breakdowns::{
@@ -42,9 +43,8 @@ use self::helpers::{
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_helpers::{
-    SeqGuard, copy_to_clipboard_toast, enum_segmented_control, equal_width_row, loading_card,
-    observe_active_theme_locale_with, open_or_reopen_chat_and_dismiss, value_select,
-    weighted_split_row,
+    copy_to_clipboard_toast, observe_active_theme_locale_with, open_or_reopen_chat_and_dismiss,
+    value_select,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +132,7 @@ impl ChatRecapSettingsPanel {
     pub(crate) fn on_deactivated(&mut self) {
         self.active = false;
         self.backfill_poll_task = None;
-        self.request_seq.next();
+        self.request_seq.advance();
     }
 
     #[cfg(test)]
@@ -173,7 +173,7 @@ impl ChatRecapSettingsPanel {
             top_sessions_limit: CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT,
         };
 
-        let seq = self.request_seq.next();
+        let seq = self.request_seq.advance();
         let db = self.store.read(cx).runtime().db().clone();
         self.backfill_poll_task = None;
 
@@ -349,7 +349,7 @@ impl Render for ChatRecapSettingsPanel {
         // 1. Period granularity + calendar navigation bar.
         let panel_for_granularity = cx.entity().clone();
 
-        let granularity_control = enum_segmented_control(
+        let granularity_control = SegmentedControl::for_value(
             "chat-recap-granularity",
             &[
                 (RecapGranularity::Day, tr!(cx, "chat_recap.granularity_day")),
@@ -606,12 +606,7 @@ impl Render for ChatRecapSettingsPanel {
 
         let Some(snapshot) = self.snapshot.as_ref() else {
             if self.loading {
-                root = root.child(loading_card(
-                    tr!(cx, "chat_recap.loading"),
-                    None,
-                    28.0,
-                    &theme,
-                ));
+                root = root.child(LoadingCard::new(tr!(cx, "chat_recap.loading")).padding(28.0));
             }
 
             return root;

@@ -14,14 +14,15 @@ use nmd_chat_ui::{
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
+#[cfg(test)]
+use nmd_ui::tokenize_search_query;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Icon, IconButton, IconName, SearchablePickerBody, StyledExt,
-    TextInputEvent, TextInputView, Theme, UiSize, UiTone, h_between, h_between_gap, h_stack,
-    shrink0_text, step_selectable_index, tooltip_text, trunc_text, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, IndexedFilterCache,
+    SearchablePickerBody, SegmentedControl, StyledExt, TextInputEvent, TextInputView, Theme,
+    UiSize, UiTone, h_between, h_between_gap, h_stack, shrink0_text, step_selectable_index,
+    tokens_match_any, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
-#[cfg(test)]
-use super::settings_helpers::tokenize_search_query;
 use crate::app_runtime::now_ms;
 use crate::app_state::{AppState, display_chat_title, format_relative_time};
 use crate::views::ShellOverlayState;
@@ -30,9 +31,7 @@ use crate::views::picker_helpers::{
     provider_leading_icon, reset_and_focus_search_input, resolve_chat_provider_meta,
     resolve_workspace_name,
 };
-use crate::views::settings_helpers::{
-    IndexedFilterCache, enum_segmented_control, reopen_chat_and_dismiss, tokens_match_any,
-};
+use crate::views::settings_helpers::reopen_chat_and_dismiss;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryDialogMode {
@@ -838,7 +837,7 @@ impl Render for WorkspaceHistoryDialog {
                 let is_open = self.overlays.read(cx).is_project_history_open();
                 let entity = cx.entity().downgrade();
 
-                let filter_bar = enum_segmented_control(
+                let filter_bar = SegmentedControl::for_value(
                     "project-history-filter",
                     &[
                         (HistoryFilter::All, tr!(cx, "history.filter_all")),

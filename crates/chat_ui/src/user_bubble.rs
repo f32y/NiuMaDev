@@ -240,8 +240,8 @@ pub fn render_user_bubble(
                             IconName::RotateCcw,
                             rewind_tooltip.clone(),
                         )
-                        .with_debug_selector(format!("user-rewind:turn-{turn}"))
-                        .with_on_click(move |_event, window, cx| handler(turn, window, cx)),
+                        .debug_selector(format!("user-rewind:turn-{turn}"))
+                        .on_click(move |_event, window, cx| handler(turn, window, cx)),
                     );
                 }
 
@@ -254,7 +254,7 @@ pub fn render_user_bubble(
 
                     if let Some(handler) = on_copy.as_ref().map(Rc::clone) {
                         let copy_text = copy_text.clone();
-                        copy_item = copy_item.with_on_click(move |_event, window, cx| {
+                        copy_item = copy_item.on_click(move |_event, window, cx| {
                             handler(copy_text.clone(), window, cx);
                         });
                     }

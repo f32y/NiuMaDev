@@ -1,12 +1,12 @@
 use gpui::{
     AnimationExt, AnimationPhase, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Window, div, px,
+    RenderOnce, SpringAnimation, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::styled_ext::{Disableable, h_flex};
-use crate::theme::{ActiveTheme, blend_hsla, hex_hsla};
+use crate::motion::TOGGLE_SPRING;
+use crate::styled_ext::{DISABLED_OPACITY, Disableable, h_flex};
+use crate::theme::{ActiveTheme, blend_hsla};
 
-const TOGGLE_SPRING: SpringConfig = SpringConfig::new(500.0, 40.0, 1.0);
 const THUMB_TRAVEL_PX: f32 = 16.0;
 
 type ToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -54,6 +54,7 @@ impl RenderOnce for ToggleSwitch {
             if theme.is_dark() { 0.22 } else { 0.16 },
         );
 
+        let thumb_bg = theme.toggle_thumb;
         let thumb_shadow = theme.shadow_pill.clone();
         let spring_id = (self.id.clone(), "spring");
 
@@ -66,7 +67,7 @@ impl RenderOnce for ToggleSwitch {
             .flex_shrink_0();
 
         if self.disabled {
-            track = track.opacity(0.45);
+            track = track.opacity(DISABLED_OPACITY);
         } else {
             let next_checked = !self.checked;
             track = track.cursor_pointer();
@@ -90,7 +91,7 @@ impl RenderOnce for ToggleSwitch {
                         .ml(thumb_offset)
                         .size(px(16.0))
                         .rounded_full()
-                        .bg(hex_hsla(0xffffff))
+                        .bg(thumb_bg)
                         .shadow(thumb_shadow),
                 )
             },

@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::scrollbar::{SCROLLBAR_TRACK_WIDTH, Scrollbar};
-use crate::styled_ext::StyledExt;
+use crate::styled_ext::{DISABLED_OPACITY, StyledExt};
 use crate::text_buffer::{
     CmdEnterKey, CmdShiftEnterKey, Down, EditableTextView, EnterKey, PageDown, PageUp, SelectDown,
     SelectUp, ShiftEnterKey, SubmitShortcut, TabKey, TextBufferSnapshot, TextEditorCore,
@@ -153,6 +153,19 @@ impl TextAreaView {
             pending_ime_sync: false,
             pending_scroll_cursor_into_view: false,
         }
+    }
+
+    /// Creates a multiline `TextAreaView` configured with line bounds and placeholder text.
+    pub fn with_lines(
+        min_lines: usize,
+        max_lines: usize,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(cx)
+            .min_lines(min_lines)
+            .max_lines(max_lines)
+            .placeholder(placeholder)
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -1159,7 +1172,7 @@ impl Render for TextAreaView {
         }
 
         if self.core.disabled {
-            container = container.opacity(0.5);
+            container = container.opacity(DISABLED_OPACITY);
         }
 
         let padding = self.resolved_padding();

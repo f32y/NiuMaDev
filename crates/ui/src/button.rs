@@ -5,9 +5,9 @@ use gpui::{
 };
 
 use crate::assets::IconName;
-use crate::card::SurfaceRim;
 use crate::icon::{Icon, Spinner};
-use crate::styled_ext::{Disableable, Selectable, UiSize, center_box, h_stack};
+use crate::styled_ext::{DISABLED_OPACITY, Disableable, Selectable, UiSize, center_box, h_stack};
+use crate::surface::SurfaceRim;
 use crate::theme::{ActiveTheme, Theme};
 use crate::tooltip::tooltip_text;
 
@@ -485,7 +485,7 @@ fn apply_button_chrome(
     }
 
     if inactive {
-        element = element.opacity(0.5);
+        element = element.opacity(DISABLED_OPACITY);
     } else {
         let hover_bg = style.hover_bg;
         let hover_fg = style.hover_fg;

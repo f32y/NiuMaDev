@@ -8,12 +8,12 @@ use nmd_i18n::{ResolvedLocale, tr};
 use nmd_protocol::chat_recap::{RecapBucketPoint, RecapCoreSummary, RecapGranularity};
 use nmd_ui::{
     ActiveTheme, HeatmapCell, IntensityHeatmapCard, ProportionBarCard, ProportionLegendLayout,
-    ProportionSegment, StackedBarChartCard, StackedBarColumn, StructuredTooltipData,
-    StructuredTooltipFooterRow, StructuredTooltipRow, compute_heatmap_intensity, h_stack, h_wrap,
+    ProportionSegment, SegmentedControl, StackedBarChartCard, StackedBarColumn,
+    StructuredTooltipData, StructuredTooltipFooterRow, StructuredTooltipRow,
+    compute_heatmap_intensity, h_stack, h_wrap,
 };
 
 use crate::views::settings_chat_recap::helpers::format_peak_bucket_label;
-use crate::views::settings_helpers::enum_segmented_control;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RecapChartMode {
@@ -149,7 +149,7 @@ pub(super) fn render_activity_chart(
         })
         .collect();
 
-    let mode_control = enum_segmented_control(
+    let mode_control = SegmentedControl::for_value(
         "chat-recap-chart-mode",
         &[
             (

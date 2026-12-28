@@ -93,9 +93,9 @@ impl RenderOnce for MetricCard {
 
         if let Some((delta_text, direction)) = self.delta {
             let (bg, fg) = if direction > 0 {
-                (theme.ok.opacity(0.14), theme.ok)
+                (theme.ok_soft, theme.ok)
             } else if direction < 0 {
-                (theme.warn.opacity(0.14), theme.warn)
+                (theme.warn_soft, theme.warn)
             } else {
                 (theme.bg_control, theme.fg_muted)
             };

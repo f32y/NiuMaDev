@@ -19,8 +19,9 @@ use nmd_protocol::token_usage::{
     TOKEN_USAGE_DEFAULT_RANGE_DAYS, TokenUsageStatus, format_compact_token_count,
 };
 use nmd_ui::{
-    ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, Memoized,
-    SelectOption, StyledExt, UiSize, UiTone, h_between_gap, h_stack, h_wrap, v_stack,
+    ActiveTheme, Banner, Button, Card, Disableable, EmptyState, Icon, IconName, LoadingCard,
+    Memoized, SegmentedControl, SelectOption, SettingGroup, StyledExt, UiSize, UiTone,
+    equal_width_row, h_between_gap, h_stack, h_wrap, v_stack, weighted_split_row,
 };
 
 use self::breakdown_sessions::{
@@ -34,10 +35,7 @@ use crate::app_runtime::now_ms;
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
-use crate::views::settings_helpers::{
-    enum_segmented_control, equal_width_row, loading_card, observe_section_revisions,
-    section_header_block, value_select, weighted_split_row,
-};
+use crate::views::settings_helpers::{observe_section_revisions, value_select};
 use crate::views::token_stats_helpers::{
     TokenStatsViewModel, build_token_stats_view_model, format_usd_cost,
 };
@@ -185,7 +183,7 @@ impl Render for TokenStatsSettingsPanel {
 
         let panel_for_range = cx.entity().clone();
 
-        let range_control = enum_segmented_control(
+        let range_control = SegmentedControl::for_value(
             "token-stats-range-control",
             &range_items,
             self.range_days,
@@ -336,12 +334,11 @@ impl Render for TokenStatsSettingsPanel {
             return root;
         }
         if is_fetching && !has_any_snapshot_data {
-            root = root.child(loading_card(
-                tr!(cx, "token_usage.loading_title"),
-                Some(tr!(cx, "token_usage.loading_desc")),
-                28.0,
-                &theme,
-            ));
+            root = root.child(
+                LoadingCard::new(tr!(cx, "token_usage.loading_title"))
+                    .description(tr!(cx, "token_usage.loading_desc"))
+                    .padding(28.0),
+            );
 
             return root;
         }
@@ -496,17 +493,6 @@ impl Render for TokenStatsSettingsPanel {
                     .into_any_element()
             });
 
-            let section_header = section_header_block(
-                tr!(cx, "token_usage.providers_section_title"),
-                Some(tr!(
-                    cx,
-                    "token_usage.providers_summary",
-                    count = view_model.agent_rows.len()
-                )),
-                sessions_badge,
-                &theme,
-            );
-
             let mut cards_grid = v_stack(10.0);
 
             for (pair_idx, pair) in view_model.agent_rows.chunks(2).enumerate() {
@@ -537,7 +523,17 @@ impl Render for TokenStatsSettingsPanel {
                 cards_grid = cards_grid.child(pair_row);
             }
 
-            root = root.child(v_stack(10.0).child(section_header).child(cards_grid));
+            root = root.child(
+                SettingGroup::new()
+                    .title(tr!(cx, "token_usage.providers_section_title"))
+                    .subtitle(tr!(
+                        cx,
+                        "token_usage.providers_summary",
+                        count = view_model.agent_rows.len()
+                    ))
+                    .optional_header_action(sessions_badge)
+                    .body(cards_grid),
+            );
         }
 
         // Model breakdown Top 8.

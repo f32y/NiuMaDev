@@ -1,8 +1,9 @@
 //! Model configuration and thought-level policy edit modal.
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, div, px,
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    div, px,
 };
 use nmd_i18n::tr;
 use nmd_protocol::provider::ModelOptionDescriptor;
@@ -12,11 +13,11 @@ use nmd_storage::provider::{
 };
 use nmd_ui::{
     ActiveTheme, Button, Disableable, Divider, FormField, IconButton, IconName, ModalFooter,
-    OVERLAY_PRIORITY_SUBMODAL_SELECT, SelectAlign, SelectOption, StyledExt, TextInputEvent,
-    TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
+    OVERLAY_PRIORITY_SUBMODAL_SELECT, SegmentedControl, SelectAlign, SelectOption, StyledExt,
+    TextInputEvent, TextInputView, UiSize, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
-use crate::views::settings_helpers::{enum_segmented_control, rounded_text_input, value_select};
+use crate::views::settings_helpers::value_select;
 use crate::views::settings_providers::helpers::{
     extract_discovered_thought_levels, note_box, replace_slug_in_vec,
 };
@@ -100,22 +101,29 @@ impl ProvidersSettingsPanel {
             None => (ModelThoughtPolicyMode::Inherit, Vec::new(), None),
         };
 
-        let name_input =
-            rounded_text_input(tr!(cx, "providers_page.custom_model_name"), name_val, cx);
-        let slug_input =
-            rounded_text_input(tr!(cx, "providers_page.custom_model_slug"), slug_val, cx);
+        let name_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "providers_page.custom_model_name"), name_val, cx)
+        });
 
-        let custom_value_input = rounded_text_input(
-            tr!(cx, "providers_page.thought_custom_value_placeholder"),
-            "",
-            cx,
-        );
+        let slug_input = cx.new(|cx| {
+            TextInputView::with_rounded(tr!(cx, "providers_page.custom_model_slug"), slug_val, cx)
+        });
 
-        let custom_label_input = rounded_text_input(
-            tr!(cx, "providers_page.thought_custom_label_placeholder"),
-            "",
-            cx,
-        );
+        let custom_value_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "providers_page.thought_custom_value_placeholder"),
+                "",
+                cx,
+            )
+        });
+
+        let custom_label_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                tr!(cx, "providers_page.thought_custom_label_placeholder"),
+                "",
+                cx,
+            )
+        });
 
         let mut subs = Vec::with_capacity(4);
 
@@ -322,7 +330,7 @@ impl ProvidersSettingsPanel {
 
         let panel_for_policy = cx.entity().clone();
 
-        let policy_control = enum_segmented_control(
+        let policy_control = SegmentedControl::for_value(
             "edit-model-thought-policy",
             &[
                 (
