@@ -2944,6 +2944,120 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn host_summary_changed_none_preserves_unpersisted_chat_while_closed_removes_tab(
+        cx: &mut TestAppContext,
+    ) {
+        use nmd_chat::host_events::HostEvent;
+        use tokio::time::sleep;
+
+        cx.background_executor.allow_parking();
+        cx.update(init_tokio);
+        let (dir, bridge, store) = open_test_store(cx);
+        let rt = Arc::clone(bridge.chat_runtime_ref());
+
+        let (ws_id, sibling, reset_chat) = store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+            let sibling = s
+                .create_chat(Some(ws.id.clone()), None, Some("Sibling".into()), cx)
+                .unwrap();
+            let initial = s
+                .create_chat(Some(ws.id.clone()), None, Some("Initial".into()), cx)
+                .unwrap();
+            let reset = s.reset_chat(&initial.chat_id, cx).unwrap();
+            s.rename_chat(&reset.chat_id, Some("Renamed Unpersisted"), cx)
+                .unwrap();
+
+            (ws.id, sibling, reset)
+        });
+
+        // Simulate `ChatSummaryChanged` arriving before the reset chat has any SQLite row.
+        store.update(cx, |s, cx| {
+            s.handle_host_event(
+                HostEvent::ChatSummaryChanged {
+                    chat_id: reset_chat.chat_id.clone(),
+                },
+                cx,
+            );
+        });
+
+        let rt_flush = Arc::clone(&rt);
+
+        run_tokio(cx, async move {
+            rt_flush.db().flush().await?;
+            sleep(Duration::from_millis(25)).await;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+
+        cx.run_until_parked();
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.active_chat_id(), Some(&reset_chat.chat_id));
+
+            let active = s
+                .chats()
+                .iter()
+                .find(|c| c.chat_id == reset_chat.chat_id)
+                .expect("unpersisted chat must stay open after ChatSummaryChanged(None)");
+
+            assert_eq!(active.title, "Renamed Unpersisted");
+            assert!(!active.persisted);
+        });
+
+        // A persisted chat whose SQLite lifecycle becomes Closed must still be removed on
+        // `ChatSummaryChanged`.
+        store.update(cx, |s, _| {
+            assert!(s.ensure_chat_persisted(&sibling.chat_id));
+        });
+
+        let sibling_id = sibling.chat_id.clone();
+        let rt_close = Arc::clone(&rt);
+
+        let closed = run_tokio(cx, async move {
+            rt_close.db().flush().await?;
+            rt_close
+                .db()
+                .write(move |db| db.close_chat_tab(&sibling_id, 1_000))
+                .await
+        })
+        .await;
+        assert!(closed.is_some(), "persisted sibling chat must close in DB");
+
+        store.update(cx, |s, cx| {
+            s.handle_host_event(
+                HostEvent::ChatSummaryChanged {
+                    chat_id: sibling.chat_id.clone(),
+                },
+                cx,
+            );
+        });
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+
+            if store.read_with(cx, |s, _| {
+                !s.chats().iter().any(|c| c.chat_id == sibling.chat_id)
+            }) {
+                break;
+            }
+
+            run_tokio(cx, async {
+                sleep(Duration::from_millis(10)).await;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(s.workspaces().iter().any(|w| w.id == ws_id));
+            assert!(!s.chats().iter().any(|c| c.chat_id == sibling.chat_id));
+            assert_eq!(s.active_chat_id(), Some(&reset_chat.chat_id));
+        });
+    }
+
+    #[gpui::test]
     async fn host_events_deduplicate_turn_notifications_and_ignore_cancelled(
         cx: &mut TestAppContext,
     ) {

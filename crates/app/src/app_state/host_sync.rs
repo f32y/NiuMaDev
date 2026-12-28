@@ -183,7 +183,7 @@ impl AppState {
             HostEvent::ProviderStatus(snapshot) => self.apply_provider_status(*snapshot, cx),
             HostEvent::ChatSummaryChanged { chat_id } => {
                 let target = chat_id.clone();
-                let fut = self.runtime.call_runtime(cx, move |rt| async move {
+                let fut = self.runtime.call_runtime_flushed(cx, move |rt| async move {
                     rt.db().read(move |rx| rx.get_chat(&target)).await
                 });
                 Self::spawn_reconcile(fut, cx, move |s, rec, cx| {
@@ -486,10 +486,17 @@ impl AppState {
         record: Option<ChatRecord>,
         cx: &mut Context<Self>,
     ) {
-        let Some(record) = record.filter(|rec| rec.lifecycle == ChatLifecycle::Open) else {
-            self.reconcile_chat_deleted(chat_id, cx);
+        let Some(record) = record else {
+            // Missing rows on `ChatSummaryChanged` occur for unpersisted local chats
+            // (such as renaming right after `/new`); real deletions arrive via
+            // `HostEvent::ChatDeleted`.
             return;
         };
+
+        if record.lifecycle != ChatLifecycle::Open {
+            self.reconcile_chat_deleted(chat_id, cx);
+            return;
+        }
 
         match record.chat_type {
             ChatType::Main => {
