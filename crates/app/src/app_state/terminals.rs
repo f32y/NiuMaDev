@@ -144,9 +144,9 @@ impl AppState {
             .db_write_detached(move |db| db.upsert_terminal(&record_for_db));
 
         let summary = TerminalSummary::from(record);
-        self.terminals.insert(0, summary.clone());
+        self.terminals.push(summary.clone());
         self.uncollapse_workspace(&workspace.id);
-        self.prepend_workspace_tab_key(&workspace.id, terminal_tab_order_key(&summary.id));
+        self.append_workspace_tab_key(&workspace.id, terminal_tab_order_key(&summary.id));
 
         self.activate_selection(
             ActiveTarget::Terminal(workspace.id, summary.id.clone()),
@@ -483,7 +483,7 @@ impl AppState {
         self.terminals[pos].created_at_ms = now;
         self.terminals[pos].updated_at_ms = now;
         self.uncollapse_workspace(&workspace_id);
-        self.prepend_workspace_tab_key(&workspace_id, terminal_tab_order_key(terminal_id));
+        self.append_workspace_tab_key(&workspace_id, terminal_tab_order_key(terminal_id));
 
         self.activate_selection(
             ActiveTarget::Terminal(workspace_id, terminal_id.clone()),

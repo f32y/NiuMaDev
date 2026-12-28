@@ -454,7 +454,6 @@ impl ChatRuntime {
         };
 
         record.external_chat_id = session_start.external_chat_id;
-        record.tab_order = 0;
         record.backend_meta.bot_session = request.bot_session;
 
         let record_for_write = record.clone();

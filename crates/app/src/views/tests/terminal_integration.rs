@@ -255,30 +255,31 @@ async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestA
         assert_eq!(
             store.workspace_tabs(&ws_id),
             vec![
-                WorkspaceTabRef::Terminal(term_id.clone()),
                 WorkspaceTabRef::Chat(chat_id.clone()),
+                WorkspaceTabRef::Terminal(term_id.clone()),
             ]
         );
 
         store.reorder_workspace_tab(
             &ws_id,
-            &WorkspaceTabRef::Chat(chat_id.clone()),
             &WorkspaceTabRef::Terminal(term_id.clone()),
+            &WorkspaceTabRef::Chat(chat_id.clone()),
             cx,
         );
 
         assert_eq!(
             store.workspace_tabs(&ws_id),
             vec![
-                WorkspaceTabRef::Chat(chat_id.clone()),
                 WorkspaceTabRef::Terminal(term_id.clone()),
+                WorkspaceTabRef::Chat(chat_id.clone()),
             ]
         );
 
         store.select_workspace_tab_index(1, cx);
-        assert_eq!(store.active_chat_id(), Some(&chat_id));
-        store.cycle_workspace_tab(1, cx);
         assert_eq!(store.active_terminal_id(), Some(&term_id));
+        store.cycle_workspace_tab(1, cx);
+        assert_eq!(store.active_chat_id(), Some(&chat_id));
+        store.select_terminal(&term_id, cx);
         store
             .rename_terminal(&term_id, Some("Build Server"), cx)
             .expect("rename");

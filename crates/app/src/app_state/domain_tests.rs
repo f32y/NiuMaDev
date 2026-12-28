@@ -9,13 +9,13 @@ use nmd_i18n::{ActiveLocale, ResolvedLocale};
 use nmd_protocol::chat::{ChatPhase, TurnOutcome};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::preferences::{AppPreferencesPatch, LocalePreference};
-use nmd_storage::records::WorkspaceConfig;
+use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::{
     ActiveSurface, AppState, ChatActivitySummary, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    detect_os_system_locale, parse_locale_tag,
+    WorkspaceTabRef, detect_os_system_locale, parse_locale_tag,
 };
 use crate::app_runtime::AppRuntime;
 use crate::notifications::{DesktopNotification, DesktopNotificationType};
@@ -831,7 +831,16 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         store.ensure_chat_persisted(&chat_2.chat_id);
         store.ensure_chat_persisted(&chat_3.chat_id);
 
-        // Initial order in ws_1 is newest-first: [chat_3, chat_2, chat_1].
+        // Initial order in ws_1 is creation order (append-to-tail): [chat_1, chat_2, chat_3].
+        assert_eq!(
+            store.workspace_tabs(&ws_1.id),
+            vec![
+                WorkspaceTabRef::Chat(chat_1.chat_id.clone()),
+                WorkspaceTabRef::Chat(chat_2.chat_id.clone()),
+                WorkspaceTabRef::Chat(chat_3.chat_id.clone()),
+            ]
+        );
+
         store
             .reorder_workspace(&ws_2.id, &ws_1.id, cx)
             .expect("reorder workspaces");
@@ -845,9 +854,9 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
     let expected_ws = vec![ws_2.id.clone(), ws_1.id.clone()];
 
     let expected_chats = vec![
-        chat_1.chat_id.clone(),
-        chat_3.chat_id.clone(),
         chat_2.chat_id.clone(),
+        chat_3.chat_id.clone(),
+        chat_1.chat_id.clone(),
     ];
 
     let assert_orders = |s: &AppState| {
@@ -874,4 +883,136 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
         cx.new(|cx| AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx))
     });
     rehydrated_store.read_with(cx, |store, _| assert_orders(store));
+}
+
+#[gpui::test]
+async fn new_workspace_tabs_append_to_tail_across_tab_types_and_missing_saved_order(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, runtime, store) = open_store(cx, false);
+
+    let (ws_id, expected_tabs) = store.update(cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumadev-tail-tabs".to_string(),
+                Some("Tail".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_1 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat 1".to_string()), cx)
+            .expect("chat_1");
+        let chat_2 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat 2".to_string()), cx)
+            .expect("chat_2");
+        let term_1 = store
+            .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+            .expect("term_1");
+        let chat_3 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat 3".to_string()), cx)
+            .expect("chat_3");
+
+        assert_eq!(
+            store.workspace_tabs(&ws.id),
+            vec![
+                WorkspaceTabRef::Chat(chat_1.chat_id.clone()),
+                WorkspaceTabRef::Chat(chat_2.chat_id.clone()),
+                WorkspaceTabRef::Terminal(term_1.id.clone()),
+                WorkspaceTabRef::Chat(chat_3.chat_id.clone()),
+            ]
+        );
+
+        // Pin chat_2, then verify new chat and promoted terminal drawer both append to the tail.
+        assert!(store.set_chat_pinned(&chat_2.chat_id, true, cx).unwrap());
+        let chat_4 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat 4".to_string()), cx)
+            .expect("chat_4");
+        let drawer = store
+            .open_or_create_chat_drawer(&chat_1.chat_id, cx)
+            .expect("open drawer");
+
+        assert!(
+            store
+                .promote_terminal_drawer_to_tab(&drawer.id, cx)
+                .expect("promote drawer")
+        );
+
+        assert_eq!(
+            store.workspace_tabs(&ws.id),
+            vec![
+                WorkspaceTabRef::Chat(chat_2.chat_id.clone()),
+                WorkspaceTabRef::Chat(chat_1.chat_id.clone()),
+                WorkspaceTabRef::Terminal(term_1.id.clone()),
+                WorkspaceTabRef::Chat(chat_3.chat_id.clone()),
+                WorkspaceTabRef::Chat(chat_4.chat_id.clone()),
+                WorkspaceTabRef::Terminal(drawer.id.clone()),
+            ]
+        );
+
+        // Simulate missing persisted `tab_order` for this workspace (legacy/fresh hydration):
+        // creating a new chat must still append after all existing chats AND terminals.
+        store.layout.tab_order.remove(&ws.id);
+        let before_missing_order = store.workspace_tabs(&ws.id);
+        let chat_5 = store
+            .create_chat(Some(ws.id.clone()), None, Some("Chat 5".to_string()), cx)
+            .expect("chat_5");
+
+        let mut expected_after_chat_5 = before_missing_order;
+        expected_after_chat_5.push(WorkspaceTabRef::Chat(chat_5.chat_id.clone()));
+        assert_eq!(store.workspace_tabs(&ws.id), expected_after_chat_5);
+
+        // Importing open external chats also appends them to the tail in order.
+        let default_pid = store.default_provider().map(|p| p.id.as_str().to_string());
+
+        let mut imp_1 = ChatRecord::test(
+            "imported-1",
+            ws.id.clone(),
+            default_pid.as_deref(),
+            ws.root_path.clone(),
+        );
+        imp_1.title = "Imported 1".to_string();
+
+        let mut imp_2 = ChatRecord::test(
+            "imported-2",
+            ws.id.clone(),
+            default_pid.as_deref(),
+            ws.root_path.clone(),
+        );
+        imp_2.title = "Imported 2".to_string();
+        store.integrate_imported_chats(vec![imp_1.clone(), imp_2.clone()], None, cx);
+
+        let mut expected_tabs = expected_after_chat_5;
+        expected_tabs.push(WorkspaceTabRef::Chat(imp_1.chat_id.clone()));
+        expected_tabs.push(WorkspaceTabRef::Chat(imp_2.chat_id.clone()));
+        assert_eq!(store.workspace_tabs(&ws.id), expected_tabs);
+
+        for chat_id in [
+            &chat_1.chat_id,
+            &chat_2.chat_id,
+            &chat_3.chat_id,
+            &chat_4.chat_id,
+            &chat_5.chat_id,
+        ] {
+            store.ensure_chat_persisted(chat_id);
+        }
+
+        store.runtime.persist_local_chat(imp_1);
+        store.runtime.persist_local_chat(imp_2);
+
+        (ws.id, expected_tabs)
+    });
+
+    cx.run_until_parked();
+
+    let hydrated = runtime
+        .rehydrate_state_for_test()
+        .await
+        .expect("rehydrate shell state");
+    let rehydrated_store = cx.update(|cx| {
+        cx.new(|cx| AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx))
+    });
+    rehydrated_store.read_with(cx, |store, _| {
+        assert_eq!(store.workspace_tabs(&ws_id), expected_tabs);
+    });
 }

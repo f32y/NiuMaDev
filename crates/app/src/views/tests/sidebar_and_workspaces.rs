@@ -1794,7 +1794,7 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
         // Cross-partition reorder (unpinned chat_3 -> pinned chat_2) is ignored.
         store.reorder_chat_in_workspace(&ws_1.id, &chat_3.chat_id, &chat_2.chat_id, cx);
 
-        // Creating a new chat inserts it right after the pinned chats, not at index 0.
+        // Creating a new chat appends it to the tail of the workspace tab list (below pinned and existing chats).
         let chat_4 = store
             .create_chat(Some(ws_1.id.clone()), None, Some("Four".to_string()), cx)
             .expect("chat_4");
@@ -1821,8 +1821,8 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
             vec![
                 chat_2.chat_id.clone(),
                 chat_1.chat_id.clone(),
-                chat_4.chat_id.clone(),
                 chat_3.chat_id.clone(),
+                chat_4.chat_id.clone(),
             ]
         );
     });
@@ -1868,8 +1868,8 @@ async fn sidebar_pin_workspaces_and_chats_partition_reorder_close_all_and_archiv
             vec![
                 (chat_2.chat_id.clone(), true),
                 (chat_1.chat_id.clone(), true),
-                (chat_4.chat_id.clone(), false),
                 (chat_3.chat_id.clone(), false),
+                (chat_4.chat_id.clone(), false),
             ]
         );
     });

@@ -21,7 +21,7 @@ use nmd_storage::records::{ChatRecord, WorkspaceConfig};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app_state::models::{
-    ActiveSurface, ChatSummary, display_chat_title, partition_pinned_first,
+    ActiveSurface, ChatSummary, chat_tab_order_key, display_chat_title, partition_pinned_first,
 };
 use crate::app_state::right_panel::{AuxTabId, SideChatEntry};
 use crate::app_state::{AppState, ChatTeardown, StateChange, UnreadClear};
@@ -510,7 +510,14 @@ impl AppState {
                         incoming.activity.has_unread = true;
                     }
 
+                    let workspace_id = incoming.workspace_id.clone();
+                    let tab_key = chat_tab_order_key(&incoming.chat_id);
                     self.chats.push(incoming);
+
+                    if self.workspaces.iter().any(|ws| ws.id == workspace_id) {
+                        self.append_workspace_tab_key(&workspace_id, tab_key);
+                    }
+
                     true
                 };
 

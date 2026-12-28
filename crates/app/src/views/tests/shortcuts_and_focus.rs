@@ -1212,7 +1212,7 @@ async fn desktop_consensus_shortcuts_zoom_tabs_focus_model_picker_archive_and_st
 
         assert_eq!(
             remaining,
-            vec![chat_2.chat_id.clone(), chat_1.chat_id.clone()],
+            vec![chat_1.chat_id.clone(), chat_2.chat_id.clone()],
             "archive shortcut must not archive an empty chat tab"
         );
     });

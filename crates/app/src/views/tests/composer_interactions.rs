@@ -1021,12 +1021,12 @@ async fn resume_command_replaces_empty_tab_in_place_and_keeps_non_empty_tab(
     }
 
     // Create 3 open tabs: [tab_top, empty_mid, tab_bottom].
+    let tab_top = h.create_chat(&ws.id, None, Some("Top Open Chat"));
+    let empty_mid = h.create_chat(&ws.id, None, None);
     let tab_bottom = h.create_chat(&ws.id, None, Some("Bottom Open Chat"));
     store.update(h.visual_cx, |store, _| {
         store.ensure_chat_persisted(&tab_bottom.chat_id);
     });
-    let empty_mid = h.create_chat(&ws.id, None, None);
-    let tab_top = h.create_chat(&ws.id, None, Some("Top Open Chat"));
     h.select_chat(&empty_mid.chat_id);
 
     assert_eq!(
@@ -2771,9 +2771,9 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
         "closing QuickSearch after selecting a chat tab must focus composer"
     );
 
-    // 7. Cmd/Ctrl+2 targets the already-active Chat B tab (index 1 after newest Terminal tab)
-    //    and restores composer focus when focus was away; Ctrl+Tab switches to Chat A and focuses
-    //    composer too.
+    // 7. Cmd/Ctrl+2 targets the already-active Chat B tab (index 1 between Chat A and the
+    //    appended Terminal tab) and restores composer focus when focus was away; Ctrl+Shift+Tab
+    //    switches to Chat A and focuses composer too.
     h.visual_cx.update(|w, cx| w.focus(&root_handle, cx));
     h.park();
     assert!(!h.visual_cx.update(|w, _| composer_handle.is_focused(w)));
@@ -2789,11 +2789,11 @@ async fn switching_to_chat_tab_always_focuses_composer_across_entries(cx: &mut T
     h.park();
     assert!(!h.visual_cx.update(|w, _| composer_handle.is_focused(w)));
 
-    h.keystrokes("ctrl-tab");
+    h.keystrokes("ctrl-shift-tab");
     assert_eq!(h.active_chat_id(), Some(chat_a.chat_id.clone()));
     assert!(
         h.visual_cx.update(|w, _| composer_handle.is_focused(w)),
-        "Ctrl+Tab switching to another chat tab must focus composer"
+        "Ctrl+Shift+Tab switching to another chat tab must focus composer"
     );
 }
 

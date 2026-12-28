@@ -293,9 +293,9 @@ impl AppState {
         summary: ChatSummary,
         cx: &mut Context<Self>,
     ) -> ChatSummary {
-        self.chats.insert(0, summary.clone());
+        self.chats.push(summary.clone());
         self.uncollapse_workspace(&summary.workspace_id);
-        self.prepend_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
+        self.append_workspace_tab_key(&summary.workspace_id, chat_tab_order_key(&summary.chat_id));
 
         self.activate_selection(
             ActiveTarget::Chat(summary.workspace_id.clone(), summary.chat_id.clone()),
@@ -665,7 +665,7 @@ impl AppState {
         if let Some(pos) = self.chats.iter().position(|c| &c.chat_id == chat_id) {
             self.chats[pos] = summary.clone();
         } else {
-            self.chats.insert(0, summary.clone());
+            self.chats.push(summary.clone());
         }
 
         self.teardown_chat_shell_state(chat_id, ChatTeardown::ReplaceWith(&summary.chat_id), cx);
@@ -1235,7 +1235,8 @@ impl AppState {
 
         for record in open_records {
             let summary = ChatSummary::from(record);
-            affected_workspaces.insert(summary.workspace_id.clone());
+            let workspace_id = summary.workspace_id.clone();
+            affected_workspaces.insert(workspace_id.clone());
             self.external_sync_statuses.remove(&summary.chat_id);
 
             if let Some(existing) = self.chat_mut(&summary.chat_id) {
@@ -1249,8 +1250,10 @@ impl AppState {
                 existing.updated_at_ms = summary.updated_at_ms;
                 existing.last_activity_at_ms = summary.last_activity_at_ms;
             } else {
-                self.uncollapse_workspace(&summary.workspace_id);
-                self.chats.insert(0, summary);
+                let tab_key = chat_tab_order_key(&summary.chat_id);
+                self.uncollapse_workspace(&workspace_id);
+                self.chats.push(summary);
+                self.append_workspace_tab_key(&workspace_id, tab_key);
             }
         }
 
@@ -1334,14 +1337,16 @@ impl AppState {
         }
     }
 
-    pub(super) fn prepend_workspace_tab_key(&mut self, workspace_id: &WorkspaceId, key: String) {
+    pub(super) fn append_workspace_tab_key(&mut self, workspace_id: &WorkspaceId, key: String) {
+        self.sync_workspace_tab_order_for(workspace_id);
+
         let entry = self
             .layout
             .tab_order
             .entry(workspace_id.clone())
             .or_default();
         entry.retain(|item| item != &key);
-        entry.insert(0, key);
+        entry.push(key);
         self.sync_workspace_tab_order_for(workspace_id);
     }
 
