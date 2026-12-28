@@ -3,6 +3,7 @@
 pub use nmd_app_core::PersistedWindowBounds;
 
 use std::env;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
@@ -11,6 +12,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use nmd_ui::Theme;
+use tracing::error;
 
 use crate::app_runtime::{AppRuntime, GlobalAppRuntime, HydratedShellState};
 use crate::views::MainView;
@@ -142,7 +144,11 @@ pub fn main_window_options_with_saved_bounds(
 
 /// Opens the primary application window without blocking the main thread on Keychain/SQLite
 /// initialization. Reuses the running `GlobalAppRuntime` on macOS `on_reopen`.
-pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<WindowHandle<MainView>>> {
+pub fn open_main_window(
+    started_at: Instant,
+    data_dir: PathBuf,
+    cx: &mut App,
+) -> Task<Result<WindowHandle<MainView>>> {
     if !cx.has_global::<GlobalAppRuntime>() {
         cx.set_global(GlobalAppRuntime::default());
     }
@@ -176,7 +182,11 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<Window
         } else {
             let bridge = cx
                 .background_spawn(async move {
-                    AppRuntime::open_default().unwrap_or_else(|_| {
+                    AppRuntime::open_at(data_dir).unwrap_or_else(|err| {
+                        error!(
+                            ?err,
+                            "failed to open persistent app runtime; falling back to in-memory storage"
+                        );
                         let fallback = env::temp_dir().join("niumadev-fallback");
                         AppRuntime::open_in_memory(&fallback)
                             .expect("in-memory fallback storage should open")

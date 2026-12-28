@@ -34,16 +34,17 @@ use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance,
 use gpui_platform::application;
 use mimalloc::MiMalloc;
 use nmd_chat::mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
+use nmd_platform::ipc::SingleInstanceSpec;
 use nmd_profiling::allocation::ProfilingAllocator;
 use nmd_ui::{ProviderAssets, UiAssets};
 use nmd_updater::{cleanup_startup_update, wait_for_startup_predecessor};
 use tokio::runtime::Builder;
 use tracing::{error, warn};
 
-use crate::app_identity::AWAIT_EXIT_FLAG;
+use crate::app_identity::{AWAIT_EXIT_FLAG, single_instance_spec};
 use crate::app_runtime::resolve_data_dir;
 use crate::app_state::detect_os_system_locale;
-use crate::cli::{CliAction, parse_startup_cli_action};
+use crate::cli::{CliAction, parse_startup_cli_args};
 use crate::ipc::{enqueue_cli_action, forward_cli_action_to_primary, try_become_primary_instance};
 use crate::logging::init_logging;
 use crate::window::open_main_window;
@@ -94,23 +95,29 @@ fn main() -> ExitCode {
     // so an updated build does not forward to the outgoing process and terminate.
     wait_for_startup_predecessor(env::args().skip(1), AWAIT_EXIT_FLAG);
 
-    let (argv_action, argv_error) = match parse_startup_cli_action(env::args().skip(1)) {
-        Ok(action) => (action, None),
-        Err(error) => (Some(CliAction::Activate), Some(error)),
+    let startup_args = parse_startup_cli_args(env::args().skip(1));
+    let argv_error = startup_args.action_error;
+
+    let argv_action = if argv_error.is_some() {
+        Some(CliAction::Activate)
+    } else {
+        startup_args.action
     };
+
+    let single_instance_spec = single_instance_spec(startup_args.testing);
 
     let mut pipe_error = None;
 
-    if !try_become_primary_instance() {
+    if !try_become_primary_instance(&single_instance_spec) {
         let action = argv_action.clone().unwrap_or(CliAction::Activate);
 
-        match forward_cli_action_to_primary(&action) {
+        match forward_cli_action_to_primary(&single_instance_spec, &action) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(error) => pipe_error = Some(error),
         }
     }
 
-    let data_dir = resolve_data_dir();
+    let data_dir = resolve_data_dir(startup_args.testing);
     let _log_guard = init_logging(&data_dir);
 
     if let Some(error) = argv_error {
@@ -128,7 +135,7 @@ fn main() -> ExitCode {
         enqueue_cli_action(action);
     }
 
-    run_application(started_at, data_dir);
+    run_application(started_at, data_dir, single_instance_spec);
 
     ExitCode::SUCCESS
 }
@@ -152,7 +159,11 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
 }
 
 /// Boots the GPUI desktop event loop, Tokio executor bridge, and main window.
-fn run_application(started_at: Instant, data_dir: PathBuf) {
+fn run_application(
+    started_at: Instant,
+    data_dir: PathBuf,
+    single_instance_spec: SingleInstanceSpec,
+) {
     // Set the Windows AppUserModelID before GPUI creates any window so taskbar grouping and
     // native Toast notifications share the NiuMaDev identity and embedded icon.
     notifications::init_os_notifications();
@@ -163,10 +174,11 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
     }
 
     let app = application().with_assets(AppAssets);
+    let reopen_data_dir = data_dir.clone();
 
-    app.on_reopen(|cx| {
+    app.on_reopen(move |cx| {
         if cx.windows().is_empty() {
-            let task = open_main_window(Instant::now(), cx);
+            let task = open_main_window(Instant::now(), reopen_data_dir.clone(), cx);
 
             cx.spawn(async move |cx| {
                 if let Err(err) = task.await {
@@ -191,7 +203,7 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         gpui_tokio::init(cx);
         install_desktop_blocking_pool(cx);
         notifications::warm_os_notification_identity(cx);
-        ipc::spawn_ipc_server(cx);
+        ipc::spawn_ipc_server(single_instance_spec, cx);
         nmd_ui::init(cx, WindowAppearance::Light);
         app_state::probe_platform_default_fonts_async(cx);
         nmd_i18n::UiLocale::set(cx, detect_os_system_locale());
@@ -217,7 +229,7 @@ fn run_application(started_at: Instant, data_dir: PathBuf) {
         .detach();
 
         cx.set_smooth_wheel_scrolling(true);
-        let task = open_main_window(started_at, cx);
+        let task = open_main_window(started_at, data_dir, cx);
 
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {

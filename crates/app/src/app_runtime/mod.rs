@@ -534,11 +534,6 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    /// Opens persistent desktop storage at the default platform data directory (or `NMD_DATA_DIR`).
-    pub fn open_default() -> Result<Self> {
-        Self::open_at(resolve_data_dir())
-    }
-
     /// Opens persistent SQLite, blob, and HTML render storage inside `data_dir`.
     pub fn open_at(data_dir: PathBuf) -> Result<Self> {
         Self::open_at_with_factory(data_dir, None)
@@ -1569,7 +1564,20 @@ impl AppRuntime {
     }
 }
 
+/// Subdirectory under the base user-data directory used when launched with `--testing`.
+pub const TESTING_DATA_DIR_NAME: &str = "testing";
+
 /// Resolves the platform user-data directory, respecting `NMD_DATA_DIR` for isolated profiles.
-pub fn resolve_data_dir() -> PathBuf {
-    dirs::resolve_data_dir("NMD_DATA_DIR", "NiuMaDev")
+///
+/// When `testing` is `true` (`--testing`), resolves to `<data_dir>/testing`.
+pub fn resolve_data_dir(testing: bool) -> PathBuf {
+    resolve_data_dir_for_mode(dirs::resolve_data_dir("NMD_DATA_DIR", "NiuMaDev"), testing)
+}
+
+pub(crate) fn resolve_data_dir_for_mode(base_dir: PathBuf, testing: bool) -> PathBuf {
+    if testing {
+        base_dir.join(TESTING_DATA_DIR_NAME)
+    } else {
+        base_dir
+    }
 }

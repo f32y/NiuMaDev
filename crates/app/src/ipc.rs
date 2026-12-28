@@ -5,17 +5,16 @@ use std::sync::OnceLock;
 
 use gpui::App;
 use gpui_tokio::Tokio;
-use nmd_platform::ipc;
+use nmd_platform::ipc::{self, SingleInstanceSpec};
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tracing::warn;
 
-use crate::app_identity::APP_SINGLE_INSTANCE_SPEC;
 use crate::cli::{CliAction, format_action_url, parse_action_url};
 
-/// Attempts to claim the process-wide single-instance lock for NiuMaDev.
-pub fn try_become_primary_instance() -> bool {
-    ipc::try_become_primary_instance(&APP_SINGLE_INSTANCE_SPEC)
+/// Attempts to claim the process-wide single-instance lock for `spec`.
+pub fn try_become_primary_instance(spec: &SingleInstanceSpec) -> bool {
+    ipc::try_become_primary_instance(spec)
 }
 
 struct IpcChannelState {
@@ -64,20 +63,21 @@ pub fn subscribe_cli_actions() -> UnboundedReceiver<CliAction> {
 }
 
 /// Sends one action to the running primary instance over the platform IPC transport.
-pub fn forward_cli_action_to_primary(action: &CliAction) -> io::Result<()> {
+pub fn forward_cli_action_to_primary(
+    spec: &SingleInstanceSpec,
+    action: &CliAction,
+) -> io::Result<()> {
     let line = format_action_url(action);
-    ipc::send_ipc_line(&APP_SINGLE_INSTANCE_SPEC, &line)
+    ipc::send_ipc_line(spec, &line)
 }
 
 /// Starts the background platform IPC server on the shared Tokio runtime.
-pub fn spawn_ipc_server(cx: &App) {
+pub fn spawn_ipc_server(spec: SingleInstanceSpec, cx: &App) {
     Tokio::spawn(
         cx,
-        ipc::serve_ipc_lines(APP_SINGLE_INSTANCE_SPEC, |line| {
-            match parse_action_url(&line) {
-                Ok(action) => enqueue_cli_action(action),
-                Err(error) => warn!(error, "ignoring invalid IPC message"),
-            }
+        ipc::serve_ipc_lines(spec, |line| match parse_action_url(&line) {
+            Ok(action) => enqueue_cli_action(action),
+            Err(error) => warn!(error, "ignoring invalid IPC message"),
         }),
     )
     .detach();

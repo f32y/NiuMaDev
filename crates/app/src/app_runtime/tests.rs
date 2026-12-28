@@ -1199,3 +1199,14 @@ fn provider_option_template_cache_reuses_arc_on_equal_options_and_replaces_on_ch
     assert!(!Arc::ptr_eq(&first, &third));
     assert_eq!(third[0].current_value, "auto");
 }
+
+#[test]
+fn resolve_data_dir_for_mode_appends_testing_subdir_only_when_testing() {
+    let base = PathBuf::from("/tmp/niumadev-data");
+
+    assert_eq!(resolve_data_dir_for_mode(base.clone(), false), base);
+    assert_eq!(
+        resolve_data_dir_for_mode(base.clone(), true),
+        base.join(TESTING_DATA_DIR_NAME)
+    );
+}

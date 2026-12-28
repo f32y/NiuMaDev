@@ -43,6 +43,19 @@ pub const APP_SINGLE_INSTANCE_SPEC: SingleInstanceSpec = SingleInstanceSpec {
     pipe_name: r"\\.\pipe\NiuMaDev.Ipc",
 };
 
+pub const APP_TESTING_SINGLE_INSTANCE_SPEC: SingleInstanceSpec = SingleInstanceSpec {
+    mutex_name: r"Local\NiuMaDev.Testing.SingleInstance",
+    pipe_name: r"\\.\pipe\NiuMaDev.Testing.Ipc",
+};
+
+pub const fn single_instance_spec(testing: bool) -> SingleInstanceSpec {
+    if testing {
+        APP_TESTING_SINGLE_INSTANCE_SPEC
+    } else {
+        APP_SINGLE_INSTANCE_SPEC
+    }
+}
+
 #[cfg(windows)]
 pub const APP_SHELL_INTEGRATION_SPEC: ShellIntegrationSpec = ShellIntegrationSpec {
     dll_name: WINDOWS_SHELL_EXTENSION_DLL,
@@ -74,3 +87,22 @@ pub const APP_WINDOWS_PACKAGE_LAYOUT: WindowsPackageLayout = WindowsPackageLayou
     executable_name: WINDOWS_EXECUTABLE_NAME,
     version_checked_companions: &[WINDOWS_SHELL_EXTENSION_DLL],
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_SINGLE_INSTANCE_SPEC, APP_TESTING_SINGLE_INSTANCE_SPEC, single_instance_spec};
+
+    #[test]
+    fn testing_mode_uses_isolated_single_instance_spec() {
+        assert_eq!(single_instance_spec(false), APP_SINGLE_INSTANCE_SPEC);
+        assert_eq!(single_instance_spec(true), APP_TESTING_SINGLE_INSTANCE_SPEC);
+        assert_ne!(
+            APP_SINGLE_INSTANCE_SPEC.mutex_name,
+            APP_TESTING_SINGLE_INSTANCE_SPEC.mutex_name
+        );
+        assert_ne!(
+            APP_SINGLE_INSTANCE_SPEC.pipe_name,
+            APP_TESTING_SINGLE_INSTANCE_SPEC.pipe_name
+        );
+    }
+}
