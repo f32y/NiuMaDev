@@ -9,18 +9,18 @@ use gpui::{
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px, relative,
 };
-use nmd_base::format::truncate_chars;
+use nmd_base::format::{collapse_whitespace_truncated, truncate_chars};
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatFeedBucket;
 use nmd_ui::{
     ActiveTheme, Button, CardShell, DotPulseSpinner, Icon, IconBadge, IconName, ProgressBar,
     ProviderIcon, ProviderLogo, ShimmerText, StyledExt, Theme, UiSize, UiTone, center_box,
-    h_between, h_between_gap, h_stack, shrink0_text, text_el, trunc_text, v_stack,
+    h_between, h_between_gap, h_stack, shrink0_text, text_el, trunc_text, v_flex, v_stack,
 };
 
 use crate::agent_status::{AgentStatusIcon, AgentVisualStatus};
-use crate::utils::{on_stop_click, stop_prop_button};
+use crate::utils::{card_icon_action_btn, on_stop_click, stop_prop_button};
 
 pub type FeedCardAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -107,11 +107,23 @@ pub struct FeedCardData {
     pub completing_remaining: Option<f32>,
 }
 
+/// Presentation density for [`FeedTaskCard`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeedCardLayout {
+    /// Rich card with full preview, nested plan/blocker sub-cards, and footer action bar.
+    #[default]
+    Expanded,
+    /// Compact fixed-proportion tile (`<= 1/3` width) for the unified `Working / Unread / Done`
+    /// multi-column grid, maintaining uniform row heights across mixed statuses.
+    Compact,
+}
+
 /// Stateless Onyx Feed Task Card used in `FeedView` and the `UI Gallery`.
 #[derive(IntoElement)]
 pub struct FeedTaskCard {
     id: ElementId,
     data: FeedCardData,
+    layout: FeedCardLayout,
     on_open: Option<FeedCardAction>,
     on_view_plan: Option<FeedCardAction>,
     on_approve_proceed: Option<FeedCardAction>,
@@ -126,6 +138,7 @@ impl FeedTaskCard {
         Self {
             id: id.into(),
             data,
+            layout: FeedCardLayout::Expanded,
             on_open: None,
             on_view_plan: None,
             on_approve_proceed: None,
@@ -134,6 +147,11 @@ impl FeedTaskCard {
             on_mark_done: None,
             on_undo_done: None,
         }
+    }
+
+    pub fn layout(mut self, layout: FeedCardLayout) -> Self {
+        self.layout = layout;
+        self
     }
 
     pub fn on_open(mut self, handler: Option<FeedCardAction>) -> Self {
@@ -412,20 +430,82 @@ impl FeedTaskCard {
 
         box_el.into_any_element()
     }
-}
 
-impl RenderOnce for FeedTaskCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn build_compact_secondary_meta(&self, cx: &App) -> Option<String> {
+        let mut parts = Vec::new();
+
+        if self.data.active_subagents > 0 {
+            parts.push(
+                tr!(
+                    cx,
+                    "feed.meta_subagents",
+                    count = self.data.active_subagents
+                )
+                .to_string(),
+            );
+        }
+
+        if self.data.active_background_tasks > 0 {
+            parts.push(
+                tr!(
+                    cx,
+                    "feed.meta_tasks",
+                    count = self.data.active_background_tasks
+                )
+                .to_string(),
+            );
+        }
+
+        if self.data.changed_files > 0 {
+            parts.push(tr!(cx, "feed.meta_files", count = self.data.changed_files).to_string());
+        }
+
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    fn render_top_accent_bar(&self, theme: &Theme) -> Option<AnyElement> {
+        if let Some(remaining) = self.data.completing_remaining {
+            return Some(
+                div()
+                    .w_full()
+                    .h(px(3.0))
+                    .bg(theme.bg_control)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(remaining.clamp(0.0, 1.0)))
+                            .bg(theme.ok),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let bar_color = match self.data.status {
+            FeedCardStatus::NeedsYou => Some(theme.warn.opacity(0.80)),
+            FeedCardStatus::Working => Some(theme.accent.opacity(0.82)),
+            FeedCardStatus::Unread => Some(theme.accent.opacity(0.42)),
+            FeedCardStatus::Done => None,
+        }?;
+
+        Some(div().w_full().h(px(2.5)).bg(bar_color).into_any_element())
+    }
+
+    fn render_expanded(self, cx: &mut App) -> AnyElement {
         let theme = cx.theme();
 
         let border_color = match self.data.status {
-            FeedCardStatus::NeedsYou => theme.warn.opacity(0.45),
+            FeedCardStatus::NeedsYou => theme.warn.opacity(0.42),
             FeedCardStatus::Working => theme.accent_border,
             FeedCardStatus::Unread => theme.accent.opacity(0.30),
             FeedCardStatus::Done => theme.border_subtle,
         };
 
-        let hover_border = theme.border_strong;
+        let hover_border = match self.data.status {
+            FeedCardStatus::NeedsYou => theme.warn.opacity(0.70),
+            FeedCardStatus::Working => theme.accent.opacity(0.68),
+            FeedCardStatus::Unread | FeedCardStatus::Done => theme.border_strong,
+        };
+
         let meta_line = self.build_meta_line(cx);
 
         let header = div()
@@ -460,7 +540,7 @@ impl RenderOnce for FeedTaskCard {
             )
             .child(render_feed_status_pill(&self.id, self.data.status, cx));
 
-        let mut inner = v_stack(10.0).w_full().p(px(14.0)).child(header);
+        let mut inner = v_stack(10.0).flex_1().w_full().p(px(14.0)).child(header);
 
         if let Some(preview) = self
             .data
@@ -470,7 +550,7 @@ impl RenderOnce for FeedTaskCard {
             .filter(|s| !s.is_empty())
         {
             inner = inner.child(
-                text_el(12.5, theme.fg_secondary, truncate_chars(preview, 180))
+                text_el(12.5, theme.fg_secondary, truncate_chars(preview, 150))
                     .line_height(px(18.0)),
             );
         }
@@ -486,7 +566,7 @@ impl RenderOnce for FeedTaskCard {
         }
 
         if self.data.completing_remaining.is_some() {
-            let mut undo_row = h_between_gap(8.0).pt(px(2.0)).child(text_el(
+            let mut undo_row = h_between_gap(8.0).mt_auto().pt(px(2.0)).child(text_el(
                 12.0,
                 theme.fg_muted,
                 tr!(cx, "feed.completing_hint"),
@@ -551,25 +631,20 @@ impl RenderOnce for FeedTaskCard {
 
             inner = inner.child(
                 h_between_gap(8.0)
+                    .mt_auto()
                     .pt(px(2.0))
                     .child(footer_left)
                     .child(footer_right),
             );
         }
 
+        let top_bar = self.render_top_accent_bar(theme);
         let chat_dbg = self.data.chat_id.clone();
 
-        let mut content = div().id(self.id).w_full();
+        let mut content = v_flex().id(self.id).flex_1().w_full();
 
-        if let Some(remaining) = self.data.completing_remaining {
-            content = content.child(
-                div().w_full().h(px(3.0)).bg(theme.bg_control).child(
-                    div()
-                        .h_full()
-                        .w(relative(remaining.clamp(0.0, 1.0)))
-                        .bg(theme.ok),
-                ),
-            );
+        if let Some(bar) = top_bar {
+            content = content.child(bar);
         }
 
         content = content.child(inner);
@@ -581,12 +656,326 @@ impl RenderOnce for FeedTaskCard {
         }
 
         CardShell::elevated()
-            .radius(px(16.0))
+            .radius(px(14.0))
             .border_color(border_color)
             .hover_border_color(hover_border)
             .debug_selector(move || format!("feed-task-card:{}", chat_dbg.as_str()))
             .child(content)
             .into_any_element()
+    }
+
+    fn render_compact(self, cx: &mut App) -> AnyElement {
+        let theme = cx.theme();
+        let is_done = self.data.status == FeedCardStatus::Done;
+
+        let border_color = match self.data.status {
+            FeedCardStatus::NeedsYou => theme.warn.opacity(0.42),
+            FeedCardStatus::Working => theme.accent_border,
+            FeedCardStatus::Unread => theme.accent.opacity(0.32),
+            FeedCardStatus::Done => theme.border_subtle,
+        };
+
+        let hover_border = match self.data.status {
+            FeedCardStatus::NeedsYou => theme.warn.opacity(0.70),
+            FeedCardStatus::Working | FeedCardStatus::Unread => theme.accent.opacity(0.65),
+            FeedCardStatus::Done => theme.border_strong,
+        };
+
+        // Compact status badge on top-right: Working shows a concise animated pill,
+        // Unread shows the accent dot, Done shows a quiet check icon (reclaiming width).
+        let status_indicator: AnyElement = match self.data.status {
+            FeedCardStatus::Working => h_stack(4.0)
+                .pad_xy(6.0, 2.0)
+                .rounded_full()
+                .bg(theme.accent_soft)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .flex_shrink_0()
+                .child(
+                    DotPulseSpinner::new((self.id.clone(), "compact-working"))
+                        .size(px(9.5))
+                        .color(theme.accent),
+                )
+                .child(tr!(cx, "feed.status_working"))
+                .into_any_element(),
+            FeedCardStatus::Unread => AgentStatusIcon::new(
+                (self.id.clone(), "compact-unread"),
+                self.data.status.visual_status(),
+            )
+            .size(px(13.0))
+            .color(theme.accent)
+            .into_any_element(),
+            FeedCardStatus::Done => Icon::new(IconName::CircleCheck)
+                .size(px(13.5))
+                .color(theme.ok.opacity(0.72))
+                .into_any_element(),
+            FeedCardStatus::NeedsYou => AgentStatusIcon::new(
+                (self.id.clone(), "compact-needs-you"),
+                self.data.status.visual_status(),
+            )
+            .size(px(13.0))
+            .color(theme.warn)
+            .into_any_element(),
+        };
+
+        let header = h_between_gap(8.0)
+            .w_full()
+            .child(
+                h_stack(7.0)
+                    .flex_min_w_0()
+                    .child(
+                        center_box()
+                            .size(px(22.0))
+                            .surface(6.0, theme.border_subtle, theme.bg_control)
+                            .flex_shrink_0()
+                            .child(
+                                ProviderIcon::new(self.data.provider_logo)
+                                    .size(px(12.0))
+                                    .color(theme.fg_primary),
+                            ),
+                    )
+                    .child(
+                        trunc_text(12.5, theme.fg_primary, self.data.title.clone())
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(status_indicator);
+
+        // Uniform-height 36px body slot so mixed Working / Unread / Done cards stay aligned.
+        let body: AnyElement = if self.data.completing_remaining.is_some() {
+            let mut undo_row = h_between_gap(6.0).h(px(36.0)).w_full().child(trunc_text(
+                11.5,
+                theme.fg_muted,
+                tr!(cx, "feed.completing_hint"),
+            ));
+
+            if let Some(on_undo) = self.on_undo_done.clone() {
+                undo_row = undo_row.child(
+                    self.action_btn("undo-done", tr!(cx, "feed.action_undo"), on_undo)
+                        .outline()
+                        .icon(IconName::RotateCcw),
+                );
+            }
+
+            undo_row.into_any_element()
+        } else if let Some(working) = &self.data.working {
+            let mut working_col = v_stack(5.0).h(px(36.0)).justify_center().w_full().min_w_0();
+
+            if working.total > 0 {
+                let ratio = (working.completed as f32 / working.total as f32).clamp(0.0, 1.0);
+
+                working_col = working_col.child(
+                    h_stack(7.0)
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(ProgressBar::new(ratio).height(4.0).tone(UiTone::Accent)),
+                        )
+                        .child(
+                            shrink0_text(
+                                10.5,
+                                theme.fg_muted,
+                                format!("{}/{}", working.completed, working.total),
+                            )
+                            .font_weight(FontWeight::MEDIUM),
+                        ),
+                );
+            } else if let Some(preview) = self
+                .data
+                .latest_preview
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let line = collapse_whitespace_truncated(preview, 80);
+                working_col = working_col.child(trunc_text(11.5, theme.fg_secondary, line));
+            }
+
+            working_col
+                .child(
+                    h_stack(5.0)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            DotPulseSpinner::new((self.id.clone(), "compact-step-spinner"))
+                                .size(px(10.0))
+                                .color(theme.accent),
+                        )
+                        .child(
+                            div().flex_min_w_0().overflow_hidden().child(
+                                ShimmerText::new(
+                                    (self.id.clone(), "compact-step-shimmer"),
+                                    working.current_step.clone(),
+                                )
+                                .active(true)
+                                .truncate()
+                                .font_size(px(11.5))
+                                .colors(theme.fg_secondary, theme.fg_primary),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        } else if let Some(preview) = self
+            .data
+            .latest_preview
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let compact_preview = if preview.contains(['\n', '\r']) {
+                truncate_chars(&collapse_whitespace_truncated(preview, 93), 92)
+            } else {
+                truncate_chars(preview, 92)
+            };
+
+            div()
+                .h(px(36.0))
+                .w_full()
+                .overflow_hidden()
+                .child(text_el(11.5, theme.fg_muted, compact_preview).line_height(px(17.5)))
+                .into_any_element()
+        } else if let Some(plan) = &self.data.plan {
+            h_stack(6.0)
+                .h(px(36.0))
+                .w_full()
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::FileText)
+                        .size(px(12.0))
+                        .color(theme.fg_muted),
+                )
+                .child(trunc_text(11.5, theme.fg_muted, plan.title.clone()))
+                .into_any_element()
+        } else {
+            div().h(px(36.0)).w_full().into_any_element()
+        };
+
+        // Compact footer: workspace chip + optional count on left, time + subtle icon actions on right.
+        let mut footer_left = h_stack(6.0).flex_min_w_0();
+
+        if !self.data.workspace_name.is_empty() {
+            footer_left = footer_left.child(
+                div()
+                    .pad_xy(6.0, 1.5)
+                    .rounded(px(5.0))
+                    .bg(theme.bg_control)
+                    .max_w(px(130.0))
+                    .overflow_hidden()
+                    .child(
+                        trunc_text(10.5, theme.fg_secondary, self.data.workspace_name.clone())
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            );
+        }
+
+        if let Some(meta) = self.build_compact_secondary_meta(cx) {
+            footer_left = footer_left.child(trunc_text(10.5, theme.fg_muted, meta));
+        }
+
+        let mut footer_right = h_stack(4.0).flex_shrink_0();
+
+        if !self.data.relative_time.is_empty() {
+            footer_right = footer_right.child(shrink0_text(
+                10.5,
+                theme.fg_muted,
+                self.data.relative_time.clone(),
+            ));
+        }
+
+        if self.data.completing_remaining.is_none() {
+            if self.data.status == FeedCardStatus::Working
+                && let Some(on_pause) = self.on_pause.clone()
+            {
+                footer_right = footer_right.child(card_icon_action_btn(
+                    (self.id.clone(), "compact-pause"),
+                    None,
+                    20.0,
+                    5.0,
+                    IconName::Square,
+                    10.0,
+                    theme.fg_muted,
+                    theme.bg_control_hover,
+                    tr!(cx, "feed.action_pause"),
+                    move |_ev, window, cx| on_pause(window, cx),
+                ));
+            }
+
+            if !is_done && let Some(on_done) = self.on_mark_done.clone() {
+                footer_right = footer_right.child(card_icon_action_btn(
+                    (self.id.clone(), "compact-mark-done"),
+                    None,
+                    20.0,
+                    5.0,
+                    IconName::Check,
+                    11.5,
+                    theme.fg_muted,
+                    theme.bg_control_hover,
+                    tr!(cx, "feed.action_mark_done"),
+                    move |_ev, window, cx| on_done(window, cx),
+                ));
+            }
+        }
+
+        let footer = h_between_gap(6.0)
+            .mt_auto()
+            .pt(px(2.0))
+            .w_full()
+            .child(footer_left)
+            .child(footer_right);
+
+        let inner = v_stack(7.0)
+            .flex_1()
+            .w_full()
+            .pad_xy(12.0, 10.5)
+            .child(header)
+            .child(body)
+            .child(footer);
+
+        let top_bar = self.render_top_accent_bar(theme);
+        let chat_dbg = self.data.chat_id.clone();
+
+        let mut content = v_flex().id(self.id).flex_1().w_full();
+
+        if let Some(bar) = top_bar {
+            content = content.child(bar);
+        }
+
+        content = content.child(inner);
+
+        if let Some(on_open) = self.on_open {
+            content = content
+                .cursor_pointer()
+                .on_click(move |_ev: &ClickEvent, window, cx| on_open(window, cx));
+        }
+
+        let shell = if is_done {
+            CardShell::panel()
+                .radius(px(12.0))
+                .bg(theme.bg_control.opacity(0.28))
+                .border_color(border_color)
+                .hover_border_color(hover_border)
+        } else {
+            CardShell::elevated()
+                .radius(px(12.0))
+                .border_color(border_color)
+                .hover_border_color(hover_border)
+        };
+
+        shell
+            .debug_selector(move || format!("feed-task-card:{}", chat_dbg.as_str()))
+            .child(content)
+            .into_any_element()
+    }
+}
+
+impl RenderOnce for FeedTaskCard {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self.layout {
+            FeedCardLayout::Expanded => self.render_expanded(cx),
+            FeedCardLayout::Compact => self.render_compact(cx),
+        }
     }
 }
 

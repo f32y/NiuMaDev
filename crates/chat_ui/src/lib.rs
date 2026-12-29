@@ -50,8 +50,8 @@ pub use crate::external_sync_banner::{
     render_external_sync_banner,
 };
 pub use crate::feed_card::{
-    FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
-    FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
+    FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardLayout,
+    FeedCardStatus, FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
 pub use crate::grouper::{
     ForkBannerInfo, GrouperUpdate, PreparedRow, PreparsedChatSnapshot, PreparsedHistoryItems,
