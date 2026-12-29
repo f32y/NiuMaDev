@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use nmd_agent_core::normalize_common::{command_output_header_prefix, parse_exit_code_from_text};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_protocol::chat::{BackgroundTaskStatus, ToolCallStatus};
@@ -27,13 +28,6 @@ const CODE_LINE_PREFIXES: &[&str] = &[
 ];
 
 const TASK_LOG_PATH_MARKERS: &[&str] = &[".system_generated/tasks/", ".system_generated\\tasks\\"];
-
-const EXIT_CODE_MARKERS: &[&str] = &[
-    "command exited with code ",
-    "command exited with status ",
-    "process exited with code ",
-    "exit code: ",
-];
 
 const TERMINAL_STATUS_WORDS: &[&str] = &[
     "finished",
@@ -80,12 +74,12 @@ const SETTLEMENT_VERBS: &[(&str, Option<BackgroundTaskStatus>)] = &[
     ("timed out", Some(BackgroundTaskStatus::Failed)),
 ];
 
-pub(super) struct ParsedTaskSettlement {
-    pub(super) task_id: String,
-    pub(super) status: BackgroundTaskStatus,
-    pub(super) exit_code: Option<i32>,
-    pub(super) output_preview: Option<String>,
-    pub(super) log_file_name: Option<String>,
+pub(crate) struct ParsedTaskSettlement {
+    pub(crate) task_id: String,
+    pub(crate) status: BackgroundTaskStatus,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) output_preview: Option<String>,
+    pub(crate) log_file_name: Option<String>,
 }
 
 pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
@@ -94,17 +88,40 @@ pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> b
         .contains(&needle.to_ascii_lowercase())
 }
 
-pub(super) fn announcement_prefix(text: &str) -> &str {
+pub(crate) fn announcement_prefix(text: &str) -> &str {
+    command_output_header_prefix(text)
+}
+
+/// Extracts only substantive command output from a background-task launch message, stripping
+/// pure Antigravity launch boilerplate (`"Tool is running as a background task..."` /
+/// `"Task logs are available at: ..."`).
+pub(super) fn clean_launch_output_preview(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
 
-    if lower.starts_with("command output:") {
-        return "";
-    }
-    if let Some(idx) = lower.find("\ncommand output:") {
-        return &text[..idx];
+    if let Some(rest) = lower
+        .starts_with("command output:")
+        .then(|| &text["command output:".len()..])
+        .or_else(|| {
+            lower
+                .find("\ncommand output:")
+                .map(|idx| &text[idx + "\ncommand output:".len()..])
+        })
+    {
+        let trimmed = rest.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
 
-    text
+    let prefix = announcement_prefix(text);
+
+    if has_background_announcement_phrase(prefix)
+        || contains_ascii_case_insensitive(prefix, "task logs are available at")
+        || extract_validated_log_name(prefix).is_some()
+    {
+        return None;
+    }
+
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 // Real harness announcements begin with prose lines near the top of tool output,
@@ -186,7 +203,7 @@ fn line_has_unquoted_phrase(trimmed: &str, phrase: &str) -> bool {
     false
 }
 
-pub(super) fn has_background_announcement_phrase(text: &str) -> bool {
+pub(crate) fn has_background_announcement_phrase(text: &str) -> bool {
     announcement_prose_lines(text).any(|trimmed| {
         BG_ANNOUNCEMENT_PHRASES
             .iter()
@@ -210,7 +227,7 @@ fn take_task_id(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn extract_task_id_from_text(text: &str) -> Option<String> {
+pub(crate) fn extract_task_id_from_text(text: &str) -> Option<String> {
     for trimmed in announcement_prose_lines(text) {
         let lower = trimmed.to_ascii_lowercase();
         let bytes = lower.as_bytes();
@@ -304,26 +321,7 @@ pub(super) fn extract_validated_log_name(text: &str) -> Option<String> {
 }
 
 pub(super) fn parse_sync_exit_code(text: &str) -> Option<i32> {
-    let prefix = announcement_prefix(text);
-    let lower = prefix.to_ascii_lowercase();
-
-    for marker in EXIT_CODE_MARKERS {
-        if let Some(idx) = lower.find(marker) {
-            let digits: String = prefix[idx + marker.len()..]
-                .trim_start()
-                .chars()
-                .enumerate()
-                .take_while(|(i, ch)| ch.is_ascii_digit() || (*i == 0 && *ch == '-'))
-                .map(|(_, ch)| ch)
-                .collect();
-
-            if let Ok(code) = digits.parse::<i32>() {
-                return Some(code);
-            }
-        }
-    }
-
-    None
+    parse_exit_code_from_text(text)
 }
 
 pub(super) fn map_tool_status_to_task_status(
@@ -491,7 +489,7 @@ pub(super) fn is_still_running_notice(text: &str) -> bool {
     contains_ascii_case_insensitive(text, "still running")
 }
 
-pub(super) fn extract_log_name_anywhere(text: &str) -> Option<String> {
+pub(crate) fn extract_log_name_anywhere(text: &str) -> Option<String> {
     text.lines().find_map(extract_log_name_from_path)
 }
 
@@ -541,7 +539,7 @@ fn slice_until_message_boundary(text: &str) -> &str {
     &text[..end]
 }
 
-pub(super) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskSettlement> {
+pub(crate) fn parse_task_settlement_notifications(text: &str) -> Vec<ParsedTaskSettlement> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut results = Vec::new();

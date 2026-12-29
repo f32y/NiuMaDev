@@ -271,7 +271,7 @@ fn decode_claude_user(
         return;
     };
 
-    let tool_use_result = (detail == DecodeDetail::Full && mode == ClaudeLogMode::Subagent)
+    let tool_use_result = (detail == DecodeDetail::Full)
         .then(|| {
             record
                 .get("toolUseResult")
@@ -351,73 +351,50 @@ fn decode_claude_tool_result(
         ToolCallStatus::Completed
     });
 
-    if mode == ClaudeLogMode::Subagent {
-        let tool_name = state
-            .tool_names_by_id
-            .remove(call_id)
-            .unwrap_or_else(|| "tool".to_string());
+    let tool_name = state.tool_names_by_id.remove(call_id);
 
-        if is_claude_subagent_tool_name(&tool_name) {
-            return;
-        }
-
-        let extracted =
-            extract_claude_tool_output(&tool_name, block.get("content"), tool_use_result);
-
-        out.push(LogRecord::ToolResult(Box::new(LogToolResult {
-            call_id: call_id.to_string(),
-            name: Some(tool_name),
-            status,
-            output_text: extracted.output_text,
-            diffs: extracted.diffs,
-            images: extracted.images,
-            exit_code: extracted.exit_code,
-            timestamp_ms,
-        })));
-
+    if mode == ClaudeLogMode::Subagent
+        && tool_name
+            .as_deref()
+            .is_some_and(is_claude_subagent_tool_name)
+    {
         return;
     }
 
-    let mut text_parts = Vec::new();
-    let mut images = Vec::new();
+    let effective_name = tool_name.as_deref().unwrap_or("tool");
+    let mut extracted =
+        extract_claude_tool_output(effective_name, block.get("content"), tool_use_result);
 
-    if let Some(content) = block.get("content") {
-        if let Some(raw) = content.as_str() {
-            if !raw.trim().is_empty() {
-                text_parts.push(raw.to_string());
-            }
-        } else if let Some(parts) = content.as_array() {
-            for part in parts {
-                let Some(part_dto) = js::parse_value_ref::<ClaudeBlockDto>(part) else {
-                    continue;
-                };
+    if mode == ClaudeLogMode::MainSession
+        && extracted.images.is_empty()
+        && let Some(parts) = block.get("content").and_then(Value::as_array)
+    {
+        for part in parts {
+            let Some(part_dto) = js::parse_value_ref::<ClaudeBlockDto>(part) else {
+                continue;
+            };
 
-                match part_dto.block_type.as_deref() {
-                    Some("text") => {
-                        if let Some(raw) = part_dto.text
-                            && !raw.trim().is_empty()
-                        {
-                            text_parts.push(raw);
-                        }
-                    }
-                    Some("image") => {
-                        if let Some(img) = extract_claude_log_image(part, mode) {
-                            images.push(img);
-                        }
-                    }
-                    _ => {}
-                }
+            if part_dto.block_type.as_deref() == Some("image")
+                && let Some(img) = extract_claude_log_image(part, mode)
+            {
+                extracted.images.push(img);
             }
         }
     }
 
     out.push(LogRecord::ToolResult(Box::new(LogToolResult {
         call_id: call_id.to_string(),
+        name: if mode == ClaudeLogMode::Subagent {
+            Some(effective_name.to_string())
+        } else {
+            tool_name
+        },
         status,
-        output_text: (!text_parts.is_empty()).then(|| text_parts.join("\n")),
-        images,
+        output_text: extracted.output_text,
+        diffs: extracted.diffs,
+        images: extracted.images,
+        exit_code: extracted.exit_code,
         timestamp_ms,
-        ..LogToolResult::default()
     })));
 }
 
@@ -503,7 +480,7 @@ fn decode_claude_assistant(
 
                 let input = block.get("input");
 
-                if !is_main {
+                if !call_id.is_empty() {
                     state.tool_names_by_id.insert(call_id.clone(), name.clone());
                 }
 

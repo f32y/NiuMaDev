@@ -347,7 +347,7 @@ impl ClaudeSubagentTracker {
         let Some(msg) = message.as_object() else {
             return TaskSystemDecision::Ignore;
         };
-        let Some(task_id) = extract_str_ref_any(msg, &["task_id"]) else {
+        let Some(task_id) = extract_str_ref_any(msg, &["task_id", "taskId"]) else {
             return TaskSystemDecision::Ignore;
         };
 

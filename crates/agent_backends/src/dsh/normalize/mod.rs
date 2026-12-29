@@ -21,7 +21,10 @@ use nmd_agent_core::json_serde::{
     default_on_error, lenient_opt_f64, lenient_opt_u64, lenient_u64, non_empty_trimmed,
     parse_value_ref,
 };
-use nmd_agent_core::normalize_common::{contains_any_ascii_ci, json_u64, normalize_plan_steps};
+use nmd_agent_core::normalize_common::{
+    contains_any_ascii_ci, join_non_empty_streams, json_u64, normalize_plan_steps,
+};
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::BackgroundTaskId;
 use nmd_base::utils::normalize_supported_image_media_type;
 use nmd_protocol::chat::{
@@ -317,10 +320,111 @@ struct DshSessionTitleDto {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
-struct DshJobOutputDto {
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct DshJobOutputObjectDto {
     #[serde(deserialize_with = "lenient_u64")]
-    total: u64,
+    pub(crate) total: u64,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) text: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) preview: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) tail: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) content: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) stdout: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    pub(crate) stderr: Option<String>,
+    #[serde(
+        alias = "output_file",
+        alias = "path",
+        alias = "file",
+        deserialize_with = "non_empty_trimmed"
+    )]
+    pub(crate) output_file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DshJobOutputFieldDto {
+    Text(String),
+    Object(DshJobOutputObjectDto),
+}
+
+pub(crate) struct ExtractedDshJobOutput {
+    pub(crate) preview: Option<String>,
+    pub(crate) output_file: Option<String>,
+    pub(crate) has_bytes: bool,
+}
+
+pub(crate) fn extract_dsh_job_output(
+    direct_preview: Option<String>,
+    direct_file: Option<String>,
+    output_field: Option<DshJobOutputFieldDto>,
+) -> ExtractedDshJobOutput {
+    let mut preview = direct_preview.filter(|s| !s.trim().is_empty());
+    let mut output_file = direct_file.filter(|s| !s.trim().is_empty());
+    let mut has_bytes = false;
+
+    match output_field {
+        Some(DshJobOutputFieldDto::Text(text)) => {
+            if !text.trim().is_empty() {
+                has_bytes = true;
+                if preview.is_none() {
+                    preview = Some(text);
+                }
+            }
+        }
+        Some(DshJobOutputFieldDto::Object(obj)) => {
+            has_bytes = obj.total > 0;
+
+            if output_file.is_none() {
+                output_file = obj.output_file;
+            }
+
+            if preview.is_none() {
+                preview = obj
+                    .text
+                    .or(obj.preview)
+                    .or(obj.tail)
+                    .or(obj.content)
+                    .or_else(|| {
+                        join_non_empty_streams(obj.stdout.as_deref(), obj.stderr.as_deref())
+                    });
+            }
+        }
+        None => {}
+    }
+
+    let preview = preview.map(|raw| truncate_chars_plain(&raw, 4096));
+
+    ExtractedDshJobOutput {
+        has_bytes: has_bytes || preview.is_some() || output_file.is_some(),
+        preview,
+        output_file,
+    }
+}
+
+pub(crate) fn map_dsh_job_task_type(kind: Option<&str>) -> BackgroundTaskType {
+    let kind_str = kind.unwrap_or("").to_ascii_lowercase();
+
+    if kind_str.contains("bash")
+        || kind_str.contains("shell")
+        || kind_str.contains("command")
+        || kind_str.contains("exec")
+    {
+        BackgroundTaskType::Command
+    } else if kind_str.contains("workflow") {
+        BackgroundTaskType::Workflow
+    } else if kind_str.contains("monitor")
+        || kind_str.contains("watch")
+        || kind_str.contains("cron")
+    {
+        BackgroundTaskType::Monitor
+    } else {
+        BackgroundTaskType::Unknown
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -335,13 +439,25 @@ struct DshJobViewDto {
     #[serde(deserialize_with = "non_empty_trimmed")]
     label: Option<String>,
     #[serde(deserialize_with = "non_empty_trimmed")]
+    command: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
     progress: Option<String>,
     #[serde(deserialize_with = "lenient_u64")]
     started_at: u64,
     #[serde(deserialize_with = "lenient_opt_u64")]
     finished_at: Option<u64>,
+    #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    #[serde(alias = "output_preview", deserialize_with = "non_empty_trimmed")]
+    output_preview: Option<String>,
+    #[serde(alias = "output_file", deserialize_with = "non_empty_trimmed")]
+    output_file: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    error: Option<String>,
     #[serde(deserialize_with = "default_on_error")]
-    output: Option<DshJobOutputDto>,
+    output: Option<DshJobOutputFieldDto>,
 }
 
 /// Normalizes DSH's whole-session `tokenUsage` projection in a single pass into both
@@ -672,24 +788,7 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<Transcr
 pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
     let dto: DshJobViewDto = parse_value_ref(raw)?;
     let task_id = dto.id?;
-    let kind_str = dto.kind.as_deref().unwrap_or("").to_ascii_lowercase();
-
-    let ty = if kind_str.contains("bash")
-        || kind_str.contains("shell")
-        || kind_str.contains("command")
-        || kind_str.contains("exec")
-    {
-        BackgroundTaskType::Command
-    } else if kind_str.contains("workflow") {
-        BackgroundTaskType::Workflow
-    } else if kind_str.contains("monitor")
-        || kind_str.contains("watch")
-        || kind_str.contains("cron")
-    {
-        BackgroundTaskType::Monitor
-    } else {
-        BackgroundTaskType::Unknown
-    };
+    let ty = map_dsh_job_task_type(dto.kind.as_deref());
 
     let status = match dto.status.as_deref() {
         Some("running") => BackgroundTaskStatus::Running,
@@ -706,24 +805,34 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
     );
 
     let (summary, error) = if status == BackgroundTaskStatus::Failed {
-        (None, dto.detail)
+        (None, dto.error.or(dto.detail))
     } else {
-        (dto.detail, None)
+        (dto.detail, dto.error)
     };
+
+    let extracted = extract_dsh_job_output(dto.output_preview, dto.output_file, dto.output);
 
     Some(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
         task_type: ty,
-        label: dto.label.unwrap_or_else(|| "Background job".to_string()),
+        label: dto
+            .label
+            .or_else(|| dto.command.clone())
+            .unwrap_or_else(|| "Background job".to_string()),
+        command: dto.command,
+        cwd: dto.cwd,
         status,
         started_at_ms: dto.started_at,
         settled_at_ms: dto.finished_at,
+        exit_code: dto.exit_code,
         progress: dto.progress,
         summary,
         error,
+        output_preview: extracted.preview,
+        output_file: extracted.output_file,
         can_stop: Some(is_active),
-        has_output: Some(is_active || dto.output.is_some_and(|out| out.total > 0)),
+        has_output: Some(is_active || extracted.has_bytes),
         ..BackgroundTask::default()
     })
 }

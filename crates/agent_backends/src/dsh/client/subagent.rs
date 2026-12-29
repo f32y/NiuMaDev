@@ -1148,4 +1148,114 @@ mod subagent_tests {
             } if name == "bash"
         ));
     }
+
+    #[test]
+    fn dsh_job_output_extraction_forwarding_and_string_tool_results() {
+        use nmd_protocol::chat::ToolCallType;
+
+        use super::super::events::handle_session_event;
+        use crate::dsh::normalize::{
+            extract_dsh_tool_result_patch, normalize_dsh_job_view, normalize_dsh_tool_call,
+        };
+
+        // 1. `normalize_dsh_job_view` extracts command, cwd, exit_code, output preview, and file.
+        let view_task = normalize_dsh_job_view(&json!({
+            "id": "job-7",
+            "kind": "bash",
+            "status": "completed",
+            "label": "Run tests",
+            "command": "cargo test",
+            "cwd": "/repo",
+            "exitCode": 0,
+            "startedAt": 1000,
+            "finishedAt": 2500,
+            "output": { "total": 128, "tail": "test result: ok.", "outputFile": "/tmp/job-7.log" }
+        }))
+        .expect("normalized job view");
+
+        assert_eq!(view_task.command.as_deref(), Some("cargo test"));
+        assert_eq!(view_task.exit_code, Some(0));
+        assert_eq!(
+            view_task.output_preview.as_deref(),
+            Some("test result: ok.")
+        );
+        assert_eq!(view_task.output_file.as_deref(), Some("/tmp/job-7.log"));
+
+        // 2. `job_output` classifies as Other (expandable) and forwards output to known jobs.
+        let parsed_job_out =
+            normalize_dsh_tool_call("call-jo-1", "job_output", "{\"jobId\":\"job-7\"}");
+        assert_eq!(parsed_job_out.tool_type, ToolCallType::Other);
+        assert_eq!(parsed_job_out.target_job_id.as_deref(), Some("job-7"));
+
+        let state = Arc::new(Mutex::new(DshClientState::new_for_test()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let registered = json!({
+            "type": "job/registered",
+            "data": { "jobId": "job-7", "label": "Run tests", "startedAt": 1000 }
+        });
+        handle_session_event(&state, &tx, registered.as_object().unwrap());
+        assert!(matches!(
+            rx.try_recv().expect("job registered"),
+            ClientEvent::BackgroundTaskUpserted(task) if task.task_id.as_str() == "job-7"
+        ));
+
+        let jo_call = json!({
+            "type": "tool/call",
+            "data": {
+                "callId": "call-jo-1",
+                "name": "job_output",
+                "arguments": "{\"jobId\":\"job-7\"}"
+            }
+        });
+        handle_session_event(&state, &tx, jo_call.as_object().unwrap());
+        let _ = rx.try_recv().expect("job_output started");
+
+        // String `content` inside `tool-result` plus forwarding to background task.
+        let jo_res = json!({
+            "type": "tool/result",
+            "data": {
+                "message": {
+                    "toolCallId": "call-jo-1",
+                    "content": [{
+                        "type": "tool-result",
+                        "toolCallId": "call-jo-1",
+                        "content": "live stdout from job-7"
+                    }]
+                }
+            }
+        });
+        handle_session_event(&state, &tx, jo_res.as_object().unwrap());
+
+        assert!(matches!(
+            rx.try_recv().expect("forwarded bg output"),
+            ClientEvent::BackgroundTaskUpserted(task)
+                if task.task_id.as_str() == "job-7"
+                    && task.output_preview.as_deref() == Some("live stdout from job-7")
+        ));
+        assert!(matches!(
+            rx.try_recv().expect("job_output tool update"),
+            ClientEvent::Transcript {
+                event: TranscriptEvent::ToolCallUpdated(update),
+                ..
+            } if update.output_text.as_deref() == Some("live stdout from job-7")
+        ));
+
+        // 3. `extract_dsh_tool_result_patch` handles `{ output: { type: "text", value } }` and error text.
+        let patch = extract_dsh_tool_result_patch(
+            &json!({
+                "message": {
+                    "toolCallId": "call-alt",
+                    "content": [{
+                        "type": "tool-result",
+                        "toolCallId": "call-alt",
+                        "output": { "type": "text", "value": "alt output text" }
+                    }]
+                }
+            }),
+            Some("bash"),
+        )
+        .expect("alt patch");
+        assert_eq!(patch.output_text.as_deref(), Some("alt output text"));
+    }
 }

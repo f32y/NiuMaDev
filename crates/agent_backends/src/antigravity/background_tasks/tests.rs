@@ -305,3 +305,71 @@ fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
         .collect();
     assert!(second_pass.is_empty());
 }
+
+#[test]
+fn antigravity_launch_strips_boilerplate_and_diagnostics_resolves_bare_task_id() {
+    use std::collections::BTreeMap;
+
+    use nmd_agent_core::harness::HarnessDiagnostics;
+    use nmd_base::id::BackgroundTaskId;
+    use nmd_protocol::chat::BackgroundTask;
+
+    use crate::antigravity::diagnostics::AntigravityDiagnostics;
+
+    let mut h = ObserverHarness::for_session("conv-diag");
+    let start_ev = h.start_bg("tc-bg-1", "cargo test", "conv-diag/task-318");
+    assert_eq!(start_ev.len(), 1);
+
+    match &start_ev[0] {
+        ClientEvent::BackgroundTaskUpserted(task) => {
+            assert_eq!(
+                task.output_preview, None,
+                "pure launch boilerplate must not pollute output_preview"
+            );
+        }
+        _ => panic!("expected BackgroundTaskUpserted"),
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let tasks_dir = dir
+        .path()
+        .join("brain")
+        .join("conv-diag")
+        .join(".system_generated")
+        .join("tasks");
+    fs::create_dir_all(&tasks_dir).expect("create tasks dir");
+    let log_path = tasks_dir.join("task-318.log");
+    fs::write(&log_path, "compiled ok\n").expect("write log");
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "ANTIGRAVITY_HOME".to_string(),
+        dir.path().to_string_lossy().into_owned(),
+    );
+
+    // 1. Bare single-segment task_id resolves via external_chat_id.
+    let bare_task = BackgroundTask {
+        task_id: BackgroundTaskId::from("task-318"),
+        ..BackgroundTask::default()
+    };
+    let resolved_bare = AntigravityDiagnostics
+        .resolve_background_task_log_blocking(&bare_task, Some("conv-diag"), &env)
+        .expect("bare task_id resolves log");
+    assert_eq!(resolved_bare, log_path);
+
+    // 2. Full path output_file containing `.system_generated/tasks/...` also resolves cleanly.
+    let path_task = BackgroundTask {
+        task_id: BackgroundTaskId::from("opaque-id"),
+        output_file: Some(
+            "C:\\Projects\\Demo\\brain\\conv-diag\\.system_generated\\tasks\\task-318.log"
+                .to_string(),
+        ),
+        ..BackgroundTask::default()
+    };
+
+    let resolved_path = AntigravityDiagnostics
+        .resolve_background_task_log_blocking(&path_task, Some("conv-diag"), &env)
+        .expect("full path output_file resolves log");
+    assert_eq!(resolved_path, log_path);
+}

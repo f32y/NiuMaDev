@@ -473,8 +473,8 @@ pub fn discover_antigravity_brain_subagents(
 }
 
 /// Loads an Antigravity subagent's transcript from
-/// `<ag_root>/brain/<subagentId>/.system_generated/logs/transcript.jsonl`
-/// (with fallback to `transcript_full.jsonl`) and merges descriptor metadata.
+/// `<ag_root>/brain/<subagentId>/.system_generated/logs/transcript_full.jsonl`
+/// (with fallback to `transcript.jsonl`) and merges descriptor metadata.
 pub fn load_antigravity_subagent_history(
     roots: &[PathBuf],
     parent_session_id: &str,
@@ -487,7 +487,7 @@ pub fn load_antigravity_subagent_history(
     }
 
     let descriptor = find_antigravity_descriptor(roots, parent_session_id, sid);
-    let log_path = find_antigravity_brain_log(roots, sid);
+    let log_path = find_antigravity_brain_log(roots, sid, true);
     let mut decode_state = AgDecodeState::default();
     let mut sink = SubagentHistorySink::default();
     let mut records = Vec::new();
@@ -529,7 +529,17 @@ pub fn load_antigravity_subagent_history(
     sink.into_loaded_history(subagent_id, Some(base_descriptor), MAX_PREVIEW_CHARS, true)
 }
 
-pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+pub(crate) fn find_antigravity_brain_log(
+    roots: &[PathBuf],
+    id: &str,
+    prefer_full: bool,
+) -> Option<PathBuf> {
+    let filenames = if prefer_full {
+        ["transcript_full.jsonl", "transcript.jsonl"]
+    } else {
+        ["transcript.jsonl", "transcript_full.jsonl"]
+    };
+
     for root in roots {
         let logs_dir = root
             .join("brain")
@@ -537,7 +547,7 @@ pub(crate) fn find_antigravity_brain_log(roots: &[PathBuf], id: &str) -> Option<
             .join(".system_generated")
             .join("logs");
 
-        for filename in ["transcript.jsonl", "transcript_full.jsonl"] {
+        for filename in filenames {
             let candidate = logs_dir.join(filename);
             if candidate.is_file() {
                 return Some(candidate);
@@ -666,7 +676,7 @@ fn parse_antigravity_descriptor(
 }
 
 fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &mut SubagentDelta) {
-    let Some(log_path) = find_antigravity_brain_log(roots, subagent_id) else {
+    let Some(log_path) = find_antigravity_brain_log(roots, subagent_id, false) else {
         return;
     };
 
@@ -1104,5 +1114,153 @@ mod tests {
                 .observe_session_update(swarm_status.as_object().unwrap())
                 .suppress_tool_call
         );
+    }
+
+    #[test]
+    fn antigravity_subagent_and_main_logs_decode_full_outputs_errors_and_task_settlements() {
+        use nmd_protocol::chat::ToolCallStatus;
+
+        use crate::antigravity::session_log::{
+            AgDecodeState, AgLogMode, decode_antigravity_record,
+        };
+        use crate::shared::session_log::{DecodeDetail, LogRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+
+        let logs_dir = root
+            .join("brain")
+            .join("child-full-1")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        // Compact log omits full output; `load_antigravity_subagent_history` must prefer `transcript_full.jsonl`.
+        fs::write(
+            logs_dir.join("transcript.jsonl"),
+            json!({
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "compact only"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let full_jsonl = [
+            json!({
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nRun checks.\n</USER_REQUEST>"
+            })
+            .to_string(),
+            json!({
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "run_command", "args": { "CommandLine": "cargo test" } },
+                    { "name": "read_file", "args": { "Path": "missing.rs" } }
+                ]
+            })
+            .to_string(),
+            json!({
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: child-full-1/task-9\nTask logs are available at: /tmp/.system_generated/tasks/task-9.log"
+            })
+            .to_string(),
+            json!({
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "ERROR",
+                "error": "file not found: missing.rs"
+            })
+            .to_string(),
+            json!({
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\nTask id \"child-full-1/task-9\" finished with result:\nCommand exited with code 1.\nCommand output:\nfailing assertion at line 42\n</SYSTEM_MESSAGE>"
+            })
+            .to_string(),
+        ]
+        .join("\n");
+        fs::write(logs_dir.join("transcript_full.jsonl"), &full_jsonl).unwrap();
+
+        let history = load_antigravity_subagent_history(
+            slice::from_ref(&root),
+            "parent-1",
+            &SubagentId::from("child-full-1"),
+        )
+        .expect("load full subagent history");
+
+        // Must have loaded from `transcript_full.jsonl` and matched `<SYSTEM_MESSAGE>` settlement
+        // onto `run_command` instead of emitting a spurious second UserMessage.
+        assert_eq!(
+            history
+                .events
+                .iter()
+                .filter(|ev| matches!(ev, TranscriptEvent::UserMessage { .. }))
+                .count(),
+            1
+        );
+
+        assert!(history.events.iter().any(|ev| matches!(
+            ev,
+            TranscriptEvent::ToolCallUpdated(update)
+                if update.name.as_deref() == Some("read_file")
+                    && update.status == Some(ToolCallStatus::Failed)
+                    && update.output_text.as_deref() == Some("file not found: missing.rs")
+        )));
+
+        assert!(history.events.iter().any(|ev| matches!(
+            ev,
+            TranscriptEvent::ToolCallUpdated(update)
+                if update.name.as_deref() == Some("run_command")
+                    && update.status == Some(ToolCallStatus::Failed)
+                    && update.exit_code == Some(1)
+                    && update
+                        .output_text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("failing assertion at line 42"))
+        )));
+
+        // MainSession decoder must also pair `PLANNER_RESPONSE` tool_calls with `GENERIC` results
+        // and settle background tasks via `<SYSTEM_MESSAGE>`.
+        let mut main_state = AgDecodeState::default();
+        let mut main_records = Vec::new();
+
+        for line in full_jsonl.lines() {
+            let val: serde_json::Value = serde_json::from_str(line).unwrap();
+
+            decode_antigravity_record(
+                &val,
+                AgLogMode::MainSession,
+                DecodeDetail::Full,
+                &mut main_state,
+                &mut main_records,
+            );
+        }
+
+        assert!(main_records.iter().any(|rec| matches!(
+            rec,
+            LogRecord::ToolResult(res)
+                if res.name.as_deref() == Some("read_file")
+                    && res.status == Some(ToolCallStatus::Failed)
+                    && res.output_text.as_deref() == Some("file not found: missing.rs")
+        )));
+        assert!(main_records.iter().any(|rec| matches!(
+            rec,
+            LogRecord::ToolResult(res)
+                if res.name.as_deref() == Some("run_command")
+                    && res.status == Some(ToolCallStatus::Failed)
+                    && res.exit_code == Some(1)
+                    && res
+                        .output_text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("failing assertion at line 42"))
+        )));
     }
 }

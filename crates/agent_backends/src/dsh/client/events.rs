@@ -17,6 +17,7 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, ContextUsage, SubagentStatus,
@@ -34,14 +35,14 @@ use crate::dsh::client::subagent::{
 };
 use crate::dsh::client::{DshClientState, MAX_STREAMED_MESSAGE_SEQS, fetch_and_cache_dsh_commands};
 use crate::dsh::normalize::{
-    DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
+    DshJobOutputFieldDto, DshNormalizedWaterfall, ParsedDshToolCall, build_dsh_approval_outcome,
     build_dsh_config_options, build_dsh_user_question_outcome,
     extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
-    extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
-    is_dsh_auth_error, normalize_dsh_context_composition, normalize_dsh_context_pressure,
-    normalize_dsh_job_view, normalize_dsh_session_stats, normalize_dsh_todos_to_plan,
-    normalize_dsh_token_usage, normalize_dsh_tool_call, normalize_dsh_waterfall_request,
-    resolve_effective_dsh_mode_id,
+    extract_dsh_job_output, extract_dsh_session_title, extract_dsh_tool_result_call_id,
+    extract_dsh_tool_result_patch, is_dsh_auth_error, map_dsh_job_task_type,
+    normalize_dsh_context_composition, normalize_dsh_context_pressure, normalize_dsh_job_view,
+    normalize_dsh_session_stats, normalize_dsh_todos_to_plan, normalize_dsh_token_usage,
+    normalize_dsh_tool_call, normalize_dsh_waterfall_request, resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::DshRpcError;
@@ -205,8 +206,18 @@ pub(super) fn spawn_server_message_pump(
                     }
                 }
                 DshServerMessage::JobsUpdated { jobs } => {
-                    for job in &jobs {
-                        if let Some(task) = normalize_dsh_job_view(job) {
+                    let tasks: Vec<BackgroundTask> =
+                        jobs.iter().filter_map(normalize_dsh_job_view).collect();
+
+                    if !tasks.is_empty() {
+                        {
+                            let mut guard = state.lock();
+                            for task in &tasks {
+                                guard.record_known_job_id(task.task_id.as_str());
+                            }
+                        }
+
+                        for task in tasks {
                             let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));
                         }
                     }
@@ -487,8 +498,21 @@ pub(super) fn apply_follow_snapshot(
         emit_dsh_stream_updates(events_tx, &TranscriptTarget::Main, updates);
     }
 
-    for job in server.get_session_jobs(session_id) {
-        if let Some(task) = normalize_dsh_job_view(&job) {
+    let snapshot_tasks: Vec<BackgroundTask> = server
+        .get_session_jobs(session_id)
+        .iter()
+        .filter_map(normalize_dsh_job_view)
+        .collect();
+
+    if !snapshot_tasks.is_empty() {
+        {
+            let mut guard = state.lock();
+            for task in &snapshot_tasks {
+                guard.record_known_job_id(task.task_id.as_str());
+            }
+        }
+
+        for task in snapshot_tasks {
             let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));
         }
     }
@@ -580,14 +604,32 @@ struct DshToolCallDataDto {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct DshJobEventDto {
+    #[serde(alias = "job_id", deserialize_with = "non_empty_trimmed")]
     job_id: Option<String>,
+    kind: Option<String>,
     status: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
     label: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    command: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    cwd: Option<String>,
     #[serde(deserialize_with = "lenient_u64")]
     started_at: u64,
     #[serde(deserialize_with = "lenient_opt_u64")]
     finished_at: Option<u64>,
+    #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
     detail: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    error: Option<String>,
+    #[serde(alias = "output_preview", deserialize_with = "non_empty_trimmed")]
+    output_preview: Option<String>,
+    #[serde(alias = "output_file", deserialize_with = "non_empty_trimmed")]
+    output_file: Option<String>,
+    #[serde(deserialize_with = "default_on_error")]
+    output: Option<DshJobOutputFieldDto>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1071,13 +1113,26 @@ pub(super) fn handle_session_event(
 
             let call_id = data.and_then(extract_dsh_tool_result_call_id);
 
-            let cached_name = call_id.as_deref().and_then(|cid| {
-                state
-                    .lock()
-                    .tool_calls_by_id
-                    .get(cid)
-                    .map(|tc| tc.name.clone())
-            });
+            let (cached_name, forward_job_id) = call_id
+                .as_deref()
+                .and_then(|cid| {
+                    let guard = state.lock();
+                    let tc = guard.tool_calls_by_id.get(cid)?;
+
+                    let known_job = tc
+                        .name
+                        .eq_ignore_ascii_case("job_output")
+                        .then(|| {
+                            tc.target_job_id
+                                .as_ref()
+                                .filter(|id| guard.known_job_ids.contains(id.as_str()))
+                                .cloned()
+                        })
+                        .flatten();
+
+                    Some((tc.name.clone(), known_job))
+                })
+                .map_or((None, None), |(name, job_id)| (Some(name), job_id));
 
             let is_subagent_tool = cached_name
                 .as_deref()
@@ -1109,6 +1164,25 @@ pub(super) fn handle_session_event(
                     return true;
                 }
 
+                // Forward `job_output` stdout/stderr onto the matching background task so inline
+                // background task disclosures display captured output without creating ghost rows.
+                if let Some(job_id) = forward_job_id
+                    && let TranscriptEvent::ToolCallUpdated(ref update) = ev
+                    && let Some(output_text) = update
+                        .output_text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                {
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+                        task_id: BackgroundTaskId::from(job_id),
+                        status: BackgroundTaskStatus::Unknown,
+                        output_preview: Some(truncate_chars_plain(output_text, 4096)),
+                        has_output: Some(true),
+                        ..BackgroundTask::default()
+                    }));
+                }
+
                 emit_transcript_event(events_tx, &TranscriptTarget::Main, ev);
             } else if is_subagent_tool {
                 return true;
@@ -1124,6 +1198,8 @@ pub(super) fn handle_session_event(
             if let Some(dto) = data.and_then(parse_value_ref::<DshJobEventDto>)
                 && let Some(job_id) = dto.job_id.filter(|v| !v.trim().is_empty())
             {
+                state.lock().record_known_job_id(&job_id);
+
                 let status = if event_type == "job/registered" {
                     BackgroundTaskStatus::Running
                 } else {
@@ -1138,23 +1214,41 @@ pub(super) fn handle_session_event(
                 let is_active = status == BackgroundTaskStatus::Running;
 
                 let (summary, error) = if status == BackgroundTaskStatus::Failed {
-                    (None, dto.detail)
+                    (None, dto.error.or(dto.detail))
                 } else {
-                    (dto.detail, None)
+                    (dto.detail, dto.error)
                 };
+
+                let task_type = match map_dsh_job_task_type(dto.kind.as_deref()) {
+                    BackgroundTaskType::Unknown if event_type == "job/registered" => {
+                        BackgroundTaskType::Command
+                    }
+                    other => other,
+                };
+
+                let extracted =
+                    extract_dsh_job_output(dto.output_preview, dto.output_file, dto.output);
 
                 let task = BackgroundTask {
                     task_id: BackgroundTaskId::from(job_id),
                     group_id: "default".to_string(),
-                    task_type: BackgroundTaskType::Command,
-                    label: dto.label.unwrap_or_else(|| "Background job".to_string()),
+                    task_type,
+                    label: dto
+                        .label
+                        .or_else(|| dto.command.clone())
+                        .unwrap_or_else(|| "Background job".to_string()),
+                    command: dto.command,
+                    cwd: dto.cwd,
                     status,
                     started_at_ms: dto.started_at,
                     settled_at_ms: dto.finished_at,
+                    exit_code: dto.exit_code,
                     summary,
                     error,
+                    output_preview: extracted.preview,
+                    output_file: extracted.output_file,
                     can_stop: Some(is_active),
-                    has_output: Some(true),
+                    has_output: Some(is_active || extracted.has_bytes),
                     ..BackgroundTask::default()
                 };
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));

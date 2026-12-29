@@ -2,6 +2,11 @@
 
 pub use self::session_log::read_antigravity_session_notification_texts;
 
+pub(crate) use self::parser::{
+    announcement_prefix, extract_log_name_anywhere, extract_task_id_from_text,
+    has_background_announcement_phrase, parse_task_settlement_notifications,
+};
+
 mod classify;
 mod parser;
 mod session_log;
@@ -27,13 +32,11 @@ use self::classify::{
     is_non_background_tool_kind, resolve_task_kind, stringify_payload_text,
 };
 use self::parser::{
-    announcement_prefix, contains_ascii_case_insensitive, extract_log_name_anywhere,
-    extract_log_name_from_obj, extract_task_id_from_text, extract_validated_log_name,
-    format_schedule_summary, has_background_announcement_phrase, has_daemon_announcement_phrase,
+    clean_launch_output_preview, contains_ascii_case_insensitive, extract_log_name_from_obj,
+    extract_validated_log_name, format_schedule_summary, has_daemon_announcement_phrase,
     has_terminal_status_word, is_one_shot_schedule_input, is_still_running_notice,
     map_tool_status_to_task_status, parse_completion_from_snippet,
     parse_running_task_ids_from_list, parse_sender_message_notifications, parse_sync_exit_code,
-    parse_task_settlement_notifications,
 };
 
 const MAX_TRACKED_BG_TOOLS: usize = 128;
@@ -612,12 +615,18 @@ impl AntigravityBackgroundTaskObserver {
 
         let settled_at_ms = (!next_status.is_active()).then_some(now_ms());
 
+        let preview = if next_status.is_active() {
+            output_text.as_deref().and_then(clean_launch_output_preview)
+        } else {
+            output_text.filter(|text| !text.trim().is_empty())
+        };
+
         let task = tracked.to_background_task(
             task_id.clone(),
             next_status,
             settled_at_ms,
             exit_code,
-            output_text,
+            preview,
         );
 
         let mut events = Vec::new();

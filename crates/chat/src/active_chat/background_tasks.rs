@@ -200,20 +200,31 @@ pub(super) fn build_background_task_item(
 
 pub(super) fn upsert_background_task(sup: &mut SessionSupervisor, task: BackgroundTask, now: u64) {
     let task_id = task.task_id.clone();
-    let is_settled = !task.status.is_active();
-    let current_turn = task.turn.max(sup.publisher.turn_counter());
     let start_id = TranscriptItemId::from(format!("bgtask-{}", task_id.as_str()));
 
-    let (start_index_opt, settled_index_opt) = {
+    let (task, start_index_opt, settled_index_opt) = {
         let slot = sup
             .subagent
             .background_tasks
             .entry(task_id.clone())
             .or_default();
-        slot.task = Some(task.clone());
 
-        (slot.start_index, slot.settled_index)
+        let mut merged = match slot.task.take() {
+            Some(prev) => task.merge_with_previous(prev),
+            None => task,
+        };
+
+        if merged.started_at_ms == 0 {
+            merged.started_at_ms = now;
+        }
+
+        slot.task = Some(merged.clone());
+
+        (merged, slot.start_index, slot.settled_index)
     };
+
+    let is_settled = !task.status.is_active();
+    let current_turn = task.turn.max(sup.publisher.turn_counter());
 
     if let Some(start_seq) = start_index_opt {
         let (orig_turn, orig_created) = match sup.publisher.get_abs(start_seq) {

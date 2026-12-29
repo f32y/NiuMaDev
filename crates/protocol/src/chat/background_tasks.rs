@@ -139,6 +139,106 @@ impl BackgroundTask {
     pub fn is_active_awaited(&self) -> bool {
         self.is_daemon != Some(true) && self.status.is_active()
     }
+
+    /// Merges an incoming incremental update (`self`) with a previously stored snapshot (`prev`),
+    /// retaining metadata that follow-up settlement or output-only events often omit (such as
+    /// `command`, `cwd`, `output_file`, `started_at_ms`, and `parent_tool_call_id`).
+    pub fn merge_with_previous(mut self, prev: Self) -> Self {
+        if self.group_id.trim().is_empty() {
+            self.group_id = prev.group_id;
+        }
+        if self.turn == 0 {
+            self.turn = prev.turn;
+        }
+        if self.task_type == BackgroundTaskType::Unknown {
+            self.task_type = prev.task_type;
+        }
+
+        let incoming_label = self.label.trim();
+        let prev_label = prev.label.trim();
+
+        if incoming_label.is_empty()
+            || (is_generic_background_label(incoming_label)
+                && !prev_label.is_empty()
+                && !is_generic_background_label(prev_label))
+        {
+            self.label = prev.label;
+        }
+
+        if self.status == BackgroundTaskStatus::Unknown {
+            self.status = prev.status;
+        }
+
+        self.started_at_ms = match (prev.started_at_ms, self.started_at_ms) {
+            (0, incoming) => incoming,
+            (existing, 0) => existing,
+            (existing, incoming) => existing.min(incoming),
+        };
+
+        self.command = non_empty_opt(self.command).or(prev.command);
+        self.cwd = non_empty_opt(self.cwd).or(prev.cwd);
+        self.exit_code = self.exit_code.or(prev.exit_code);
+        self.progress = non_empty_opt(self.progress).or(prev.progress);
+        self.summary = non_empty_opt(self.summary).or(prev.summary);
+        self.error = non_empty_opt(self.error).or(prev.error);
+        self.output_preview = non_empty_opt(self.output_preview).or(prev.output_preview);
+        self.output_file = non_empty_opt(self.output_file).or(prev.output_file);
+
+        if self.resource_links.as_ref().is_none_or(Vec::is_empty) {
+            self.resource_links = prev.resource_links;
+        }
+
+        self.parent_tool_call_id = self.parent_tool_call_id.or(prev.parent_tool_call_id);
+        self.parent_subagent_id = self.parent_subagent_id.or(prev.parent_subagent_id);
+        self.settled_at_ms = self.settled_at_ms.or(prev.settled_at_ms);
+
+        self.duration_ms = self.duration_ms.or(prev.duration_ms).or_else(|| {
+            self.settled_at_ms
+                .filter(|&end| self.started_at_ms > 0 && end >= self.started_at_ms)
+                .map(|end| end - self.started_at_ms)
+        });
+
+        self.is_daemon = self.is_daemon.or(prev.is_daemon);
+
+        self.can_stop = if !self.status.is_active() && self.can_stop.is_none() {
+            if prev.can_stop == Some(true) {
+                Some(false)
+            } else {
+                prev.can_stop
+            }
+        } else {
+            self.can_stop.or(prev.can_stop)
+        };
+
+        let derived_has_output = self.output_file.is_some()
+            || self
+                .output_preview
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || self
+                .summary
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || self.error.as_deref().is_some_and(|s| !s.trim().is_empty());
+
+        self.has_output =
+            if derived_has_output || self.has_output == Some(true) || prev.has_output == Some(true)
+            {
+                Some(true)
+            } else {
+                self.has_output.or(prev.has_output)
+            };
+
+        self
+    }
+}
+
+fn non_empty_opt(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
+fn is_generic_background_label(label: &str) -> bool {
+    label.eq_ignore_ascii_case("background task") || label.eq_ignore_ascii_case("background job")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

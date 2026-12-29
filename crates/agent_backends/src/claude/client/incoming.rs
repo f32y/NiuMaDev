@@ -9,10 +9,12 @@ use nmd_agent_core::agent_client::{
 };
 use nmd_agent_core::error::ChatError;
 use nmd_agent_core::json_serde::{
-    lenient_bool, lenient_opt_u64, lossy_vec, non_empty_trimmed, parse_value_ref,
+    default_on_error, lenient_bool, lenient_opt_u64, lossy_vec, non_empty_trimmed, parse_value_ref,
 };
 use nmd_agent_core::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use nmd_agent_core::normalize_common::join_non_empty_streams;
 use nmd_agent_core::time::now_ms;
+use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, ToolCallId};
 use nmd_chat_core::extract_tool_input_summary;
 use nmd_protocol::chat::{
@@ -67,13 +69,48 @@ struct ClaudeSystemInitDto {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ClaudeTaskSystemEventDto {
+    #[serde(alias = "taskId", deserialize_with = "non_empty_trimmed")]
     task_id: Option<String>,
     status: Option<String>,
     #[serde(deserialize_with = "non_empty_trimmed")]
     description: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
     summary: Option<String>,
+    #[serde(alias = "outputFile", deserialize_with = "non_empty_trimmed")]
     output_file: Option<String>,
+    #[serde(alias = "toolUseId", deserialize_with = "non_empty_trimmed")]
     tool_use_id: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    command: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    cwd: Option<String>,
+    #[serde(alias = "exitCode", deserialize_with = "default_on_error")]
+    exit_code: Option<i32>,
+    #[serde(alias = "outputPreview", deserialize_with = "non_empty_trimmed")]
+    output_preview: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    output: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    result: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    stdout: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    stderr: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    error: Option<String>,
+}
+
+impl ClaudeTaskSystemEventDto {
+    fn resolve_output_preview(&self) -> Option<String> {
+        let raw = self
+            .output_preview
+            .clone()
+            .or_else(|| self.output.clone())
+            .or_else(|| self.result.clone())
+            .or_else(|| join_non_empty_streams(self.stdout.as_deref(), self.stderr.as_deref()))?;
+
+        Some(truncate_chars_plain(&raw, 4096))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -411,10 +448,10 @@ pub(super) fn handle_task_system_event(
         TaskSystemDecision::BackgroundTask => {}
     }
 
-    let Some(dto) = parse_value_ref::<ClaudeTaskSystemEventDto>(message) else {
+    let Some(mut dto) = parse_value_ref::<ClaudeTaskSystemEventDto>(message) else {
         return;
     };
-    let Some(task_id) = dto.task_id.filter(|id| !id.is_empty()) else {
+    let Some(task_id) = dto.task_id.take().filter(|id| !id.is_empty()) else {
         return;
     };
 
@@ -438,6 +475,21 @@ pub(super) fn handle_task_system_event(
         _ => BackgroundTaskStatus::Running,
     };
 
+    let output_preview = dto.resolve_output_preview();
+
+    let is_settled = matches!(
+        status,
+        BackgroundTaskStatus::Completed
+            | BackgroundTaskStatus::Failed
+            | BackgroundTaskStatus::Stopped
+    );
+
+    let error = dto.error.or_else(|| {
+        (status == BackgroundTaskStatus::Failed)
+            .then(|| dto.summary.clone())
+            .flatten()
+    });
+
     let label = dto
         .description
         .or_else(|| {
@@ -446,28 +498,35 @@ pub(super) fn handle_task_system_event(
                 .filter(|val| !val.trim().is_empty())
                 .map(str::to_string)
         })
+        .or_else(|| dto.command.clone())
         .unwrap_or_else(|| "Background task".to_string());
+
+    let has_output = dto.output_file.is_some()
+        || output_preview.is_some()
+        || dto.summary.is_some()
+        || error.is_some();
 
     let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
         group_id: "default".to_string(),
         task_type: BackgroundTaskType::Command,
         label,
+        command: dto.command,
+        cwd: dto.cwd,
         status,
-        started_at_ms: now,
-        settled_at_ms: matches!(
-            status,
-            BackgroundTaskStatus::Completed
-                | BackgroundTaskStatus::Failed
-                | BackgroundTaskStatus::Stopped
-        )
-        .then_some(now),
+        // Leave `started_at_ms` zero on follow-up updates so `merge_with_previous` retains the
+        // original start timestamp (and fills `now` if no prior `task_started` was seen).
+        started_at_ms: if subtype == "task_started" { now } else { 0 },
+        settled_at_ms: is_settled.then_some(now),
+        exit_code: dto.exit_code,
         progress: dto.summary.clone(),
         summary: dto.summary,
+        error,
+        output_preview,
         output_file: dto.output_file,
         parent_tool_call_id: dto.tool_use_id.map(ToolCallId::from),
         can_stop: Some(status == BackgroundTaskStatus::Running),
-        has_output: Some(message.get("output_file").is_some()),
+        has_output: Some(has_output),
         ..BackgroundTask::default()
     }));
 }
@@ -1635,5 +1694,123 @@ mod error_dedup_tests {
             }
             _ => panic!("expected PermissionRequested"),
         }
+    }
+
+    #[test]
+    fn claude_background_task_events_and_main_session_log_preserve_outputs() {
+        use crate::claude::session_log::{ClaudeDecodeState, ClaudeLogMode, decode_claude_record};
+        use crate::shared::session_log::{DecodeDetail, LogRecord};
+
+        let core = test_core("claude-bg-output");
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_started",
+            &json!({
+                "taskId": "bg-camel-1",
+                "task_type": "local_bash",
+                "description": "Build release",
+                "command": "cargo build --release",
+                "cwd": "/repo",
+                "outputFile": "/tmp/bg-camel-1.log"
+            }),
+        );
+
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_notification",
+            &json!({
+                "taskId": "bg-camel-1",
+                "status": "completed",
+                "exitCode": 0,
+                "stdout": "Finished release target"
+            }),
+        );
+
+        let started = match events_rx.try_recv().expect("started bg task") {
+            ClientEvent::BackgroundTaskUpserted(task) => task,
+            _ => panic!("expected BackgroundTaskUpserted"),
+        };
+
+        assert_eq!(started.task_id.as_str(), "bg-camel-1");
+        assert_eq!(started.command.as_deref(), Some("cargo build --release"));
+        assert_eq!(started.output_file.as_deref(), Some("/tmp/bg-camel-1.log"));
+        assert_eq!(started.has_output, Some(true));
+        assert!(started.started_at_ms > 0);
+
+        let finished = match events_rx.try_recv().expect("settled bg task") {
+            ClientEvent::BackgroundTaskUpserted(task) => task,
+            _ => panic!("expected BackgroundTaskUpserted"),
+        };
+
+        assert_eq!(finished.started_at_ms, 0);
+        assert_eq!(finished.exit_code, Some(0));
+        assert_eq!(
+            finished.output_preview.as_deref(),
+            Some("Finished release target")
+        );
+
+        let merged = finished.merge_with_previous(started);
+        assert_eq!(merged.label, "Build release");
+        assert_eq!(merged.output_file.as_deref(), Some("/tmp/bg-camel-1.log"));
+        assert_eq!(
+            merged.output_preview.as_deref(),
+            Some("Finished release target")
+        );
+
+        // MainSession decoder must extract `toolUseResult` stdout/stderr and exit_code.
+        let mut state = ClaudeDecodeState::default();
+        let mut out = Vec::new();
+
+        decode_claude_record(
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "toolu_bash_1",
+                        "name": "Bash",
+                        "input": { "command": "echo hi" }
+                    }]
+                }
+            }),
+            ClaudeLogMode::MainSession,
+            DecodeDetail::Full,
+            &mut state,
+            &mut out,
+        );
+
+        decode_claude_record(
+            &json!({
+                "type": "user",
+                "toolUseResult": {
+                    "stdout": "hi from toolUseResult",
+                    "stderr": "warn line",
+                    "exitCode": 0
+                },
+                "message": {
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_bash_1",
+                        "content": ""
+                    }]
+                }
+            }),
+            ClaudeLogMode::MainSession,
+            DecodeDetail::Full,
+            &mut state,
+            &mut out,
+        );
+
+        assert!(out.iter().any(|rec| matches!(
+            rec,
+            LogRecord::ToolResult(res)
+                if res.call_id == "toolu_bash_1"
+                    && res.exit_code == Some(0)
+                    && res.output_text.as_deref() == Some("hi from toolUseResult\nwarn line")
+        )));
     }
 }

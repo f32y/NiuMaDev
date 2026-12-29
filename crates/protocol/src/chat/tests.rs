@@ -135,3 +135,63 @@ fn precomputed_tool_diff_content_hash_serializes_as_js_safe_string_and_accepts_l
         serde_json::from_str(legacy_js_float).expect("deserialize legacy float contentHash");
     assert_eq!(decoded_float.content_hash, u64::MAX);
 }
+
+#[test]
+fn background_task_merge_with_previous_preserves_metadata_and_derives_duration() {
+    use nmd_base::id::{BackgroundTaskId, ToolCallId};
+
+    use super::{BackgroundTask, BackgroundTaskStatus, BackgroundTaskType};
+
+    let started = BackgroundTask {
+        task_id: BackgroundTaskId::from("task-1"),
+        group_id: "default".to_string(),
+        turn: 2,
+        task_type: BackgroundTaskType::Command,
+        label: "Run cargo test".to_string(),
+        command: Some("cargo test".to_string()),
+        cwd: Some("/repo".to_string()),
+        status: BackgroundTaskStatus::Running,
+        started_at_ms: 1_000,
+        output_file: Some("/tmp/task-1.log".to_string()),
+        parent_tool_call_id: Some(ToolCallId::from("tc-1")),
+        can_stop: Some(true),
+        has_output: Some(true),
+        ..BackgroundTask::default()
+    };
+
+    // Follow-up settlement omits command, cwd, output_file, and uses generic placeholder label.
+    let settled = BackgroundTask {
+        task_id: BackgroundTaskId::from("task-1"),
+        group_id: String::new(),
+        turn: 0,
+        task_type: BackgroundTaskType::Unknown,
+        label: "Background task".to_string(),
+        status: BackgroundTaskStatus::Completed,
+        started_at_ms: 0,
+        settled_at_ms: Some(4_500),
+        exit_code: Some(0),
+        output_preview: Some("ok. 12 passed".to_string()),
+        ..BackgroundTask::default()
+    };
+
+    let merged = settled.merge_with_previous(started);
+
+    assert_eq!(merged.group_id, "default");
+    assert_eq!(merged.turn, 2);
+    assert_eq!(merged.task_type, BackgroundTaskType::Command);
+    assert_eq!(merged.label, "Run cargo test");
+    assert_eq!(merged.command.as_deref(), Some("cargo test"));
+    assert_eq!(merged.cwd.as_deref(), Some("/repo"));
+    assert_eq!(merged.output_file.as_deref(), Some("/tmp/task-1.log"));
+    assert_eq!(merged.output_preview.as_deref(), Some("ok. 12 passed"));
+    assert_eq!(merged.started_at_ms, 1_000);
+    assert_eq!(merged.settled_at_ms, Some(4_500));
+    assert_eq!(merged.duration_ms, Some(3_500));
+    assert_eq!(merged.exit_code, Some(0));
+    assert_eq!(merged.can_stop, Some(false));
+    assert_eq!(merged.has_output, Some(true));
+    assert_eq!(
+        merged.parent_tool_call_id.as_ref().map(ToolCallId::as_str),
+        Some("tc-1")
+    );
+}

@@ -79,6 +79,24 @@ pub fn classify_common_tool_name(lower: &str) -> Option<ToolCallType> {
     }
 }
 
+/// Returns whether a raw tool name corresponds to a shell or command execution tool.
+pub fn is_common_command_tool_name(name: &str) -> bool {
+    classify_common_tool_name(&name.trim().to_ascii_lowercase()) == Some(ToolCallType::Execute)
+}
+
+/// Joins optional non-empty `stdout` and `stderr` stream captures with a newline.
+pub fn join_non_empty_streams(stdout: Option<&str>, stderr: Option<&str>) -> Option<String> {
+    match (
+        stdout.filter(|val| !val.is_empty()),
+        stderr.filter(|val| !val.is_empty()),
+    ) {
+        (Some(out), Some(err)) => Some(format!("{out}\n{err}")),
+        (Some(out), None) => Some(out.to_string()),
+        (None, Some(err)) => Some(err.to_string()),
+        (None, None) => None,
+    }
+}
+
 /// Extracts deduplicated file paths and optional positive line numbers from a structured tool
 /// input JSON object.
 pub fn extract_tool_locations_from_object(
@@ -138,6 +156,76 @@ pub fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let start = text.find(&open)? + open.len();
     let end = text[start..].find(&close)?;
     Some(&text[start..start + end])
+}
+
+/// Returns the harness header slice preceding any `Command output:` body so metadata parsers
+/// do not match phrases printed inside a command's stdout.
+pub fn command_output_header_prefix(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+
+    if lower.starts_with("command output:") {
+        return "";
+    }
+    if let Some(idx) = lower.find("\ncommand output:") {
+        return &text[..idx];
+    }
+
+    text
+}
+
+const TEXT_EXIT_CODE_MARKERS: &[&str] = &[
+    "command exited with code ",
+    "command exited with status ",
+    "process exited with code ",
+    "exit code: ",
+];
+
+/// Parses an integer exit code from standard command-wrapper status text (for example
+/// `"Command exited with code 1."`), ignoring any lines after a `Command output:` marker.
+pub fn parse_exit_code_from_text(text: &str) -> Option<i32> {
+    let prefix = command_output_header_prefix(text);
+    let lower = prefix.to_ascii_lowercase();
+
+    for marker in TEXT_EXIT_CODE_MARKERS {
+        if let Some(idx) = lower.find(marker) {
+            let digits: String = prefix[idx + marker.len()..]
+                .trim_start()
+                .chars()
+                .enumerate()
+                .take_while(|(i, ch)| ch.is_ascii_digit() || (*i == 0 && *ch == '-'))
+                .map(|(_, ch)| ch)
+                .collect();
+
+            if let Ok(code) = digits.parse::<i32>() {
+                return Some(code);
+            }
+        }
+    }
+
+    None
+}
+
+/// Parses an integer exit code only when one of the leading header lines (preceding any
+/// `Command output:` body) starts with a command exit marker, preventing false positives on
+/// arbitrary tool output such as source file contents.
+pub fn parse_header_exit_code_from_text(text: &str, include_exit_code_label: bool) -> Option<i32> {
+    let prefix = command_output_header_prefix(text);
+
+    for line in prefix.lines().take(6) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        let matches_prefix = lower.starts_with("command exited with code ")
+            || lower.starts_with("command exited with status ")
+            || lower.starts_with("process exited with code ")
+            || (include_exit_code_label && lower.starts_with("exit code:"));
+
+        if matches_prefix {
+            return parse_exit_code_from_text(trimmed);
+        }
+    }
+
+    None
 }
 
 /// Converts a static `(value, name, description)` preset slice into `ConfigSelectOption`s,

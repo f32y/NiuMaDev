@@ -237,3 +237,69 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
     assert_eq!(locs[0].path, "c:/Projects/My Repo/src/lib.rs");
     assert_eq!(locs[0].line, Some(42));
 }
+
+#[test]
+fn acp_extract_tool_output_merges_raw_output_skips_metadata_only_and_parses_exit_code() {
+    // 1. Short content summary plus structured rawOutput stdout merges both without losing stdout.
+    let update_merged = json!({
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-cmd-1",
+            "kind": "execute",
+            "status": "completed",
+            "content": [{ "type": "text", "text": "Command exited with code 0." }],
+            "rawOutput": { "stdout": "all 42 tests passed\n", "exitCode": 0 }
+        }
+    });
+    let events_merged = normalize_session_update_params(&update_merged);
+
+    assert!(matches!(
+        events_merged.as_slice(),
+        [ClientEvent::Transcript {
+            event: TranscriptEvent::ToolCallUpdated(update),
+            ..
+        }] if update.exit_code == Some(0)
+            && update.output_text.as_deref().is_some_and(|t| t.contains("all 42 tests passed"))
+    ));
+
+    // 2. Metadata-only completion frame (`{"exitCode": 0}`) must yield `output_text: None`
+    //    so it never overwrites previously streamed command output in the reducer.
+    let update_meta_only = json!({
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-cmd-1",
+            "kind": "execute",
+            "status": "completed",
+            "rawOutput": { "exitCode": 0, "durationMs": 120 }
+        }
+    });
+    let events_meta = normalize_session_update_params(&update_meta_only);
+
+    assert!(matches!(
+        events_meta.as_slice(),
+        [ClientEvent::Transcript {
+            event: TranscriptEvent::ToolCallUpdated(update),
+            ..
+        }] if update.exit_code == Some(0) && update.output_text.is_none()
+    ));
+
+    // 3. String content and text-embedded exit code fallback extract output and exit code.
+    let update_text_exit = json!({
+        "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-cmd-2",
+            "status": "failed",
+            "content": "Command exited with code 2.\nCommand output:\npermission denied"
+        }
+    });
+    let events_text_exit = normalize_session_update_params(&update_text_exit);
+
+    assert!(matches!(
+        events_text_exit.as_slice(),
+        [ClientEvent::Transcript {
+            event: TranscriptEvent::ToolCallUpdated(update),
+            ..
+        }] if update.exit_code == Some(2)
+            && update.output_text.as_deref().is_some_and(|t| t.contains("permission denied"))
+    ));
+}

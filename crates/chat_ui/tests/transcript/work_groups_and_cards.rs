@@ -126,3 +126,284 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
         );
     });
 }
+
+#[gpui::test]
+async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_on_patch(
+    cx: &mut TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::SharedString;
+    use nmd_base::id::{BackgroundTaskId, ToolCallId, TranscriptItemId};
+    use nmd_chat_ui::{ChatViewEvent, PreformattedInlineOutput};
+    use nmd_protocol::chat::{
+        BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, ToolCallItem, ToolCallType,
+        ToolLocation, TranscriptItem, ViewOp,
+    };
+
+    let mut h = ChatViewHarness::mount(cx, "chat-tools-and-bg", "NiuMaDev");
+    let load_requests: Rc<RefCell<Vec<BackgroundTaskId>>> = Rc::new(RefCell::new(Vec::new()));
+    let load_requests_sub = Rc::clone(&load_requests);
+
+    h.subscribe(move |ev| {
+        if let ChatViewEvent::LoadBackgroundTaskOutput { task_id, .. } = ev {
+            load_requests_sub.borrow_mut().push(task_id.clone());
+        }
+    });
+
+    let failed_mcp = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from("t-mcp-fail"),
+        turn: 1,
+        tool_call_id: ToolCallId::from("t-mcp-fail"),
+        title: "fastsh/run".to_string(),
+        name: "fastsh/run".to_string(),
+        tool_type: ToolCallType::Other,
+        status: ToolCallStatus::Failed,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render: None,
+        input_text: Some("rg foo".to_string()),
+        output_text: Some("command failed: bad flag".to_string()),
+        exit_code: None,
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
+        created_at_ms: 1_100,
+    }));
+
+    let failed_read = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from("t-read-fail"),
+        turn: 1,
+        tool_call_id: ToolCallId::from("t-read-fail"),
+        title: "Read secret.txt".to_string(),
+        name: "read_file".to_string(),
+        tool_type: ToolCallType::Read,
+        status: ToolCallStatus::Failed,
+        locations: vec![ToolLocation {
+            path: "secret.txt".to_string(),
+            line: None,
+        }],
+        diffs: None,
+        images: None,
+        html_render: None,
+        input_text: None,
+        output_text: Some("EACCES: permission denied".to_string()),
+        exit_code: None,
+        input_summary: None,
+        local_image_paths: None,
+        mcp_target: None,
+        is_internal_progress: false,
+        focus_label: None,
+        created_at_ms: 1_150,
+    }));
+
+    let make_bg = |status: BackgroundTaskStatus, preview: Option<&str>| {
+        TranscriptItem::BackgroundTask(Box::new(BackgroundTaskItem {
+            id: TranscriptItemId::from("bgtask-task-1"),
+            turn: 1,
+            task_id: BackgroundTaskId::from("task-1"),
+            group_id: "default".to_string(),
+            task_type: BackgroundTaskType::Command,
+            label: "Run tests".to_string(),
+            command: Some("cargo test".to_string()),
+            cwd: Some("/repo".to_string()),
+            status,
+            started_at_ms: 1_200,
+            settled_at_ms: (!status.is_active()).then_some(2_000),
+            duration_ms: (!status.is_active()).then_some(800),
+            exit_code: (!status.is_active()).then_some(0),
+            progress: None,
+            summary: None,
+            error: None,
+            output_preview: preview.map(str::to_string),
+            output_file: Some("task-1.log".to_string()),
+            resource_links: None,
+            parent_tool_call_id: None,
+            parent_subagent_id: None,
+            can_stop: Some(status.is_active()),
+            has_output: Some(true),
+            created_at_ms: 1_200,
+        }))
+    };
+
+    h.apply_items(
+        vec![
+            user_item("u1", 1, "Run tools", 1_000),
+            failed_mcp,
+            failed_read,
+            make_bg(BackgroundTaskStatus::Running, None),
+        ],
+        ChatPhase::Prompting,
+    );
+
+    // 1. Expand the work group and its semantic groups; both failed generic MCP tool and
+    //    failed Read tool must expand on click.
+    let pump = |visual_cx: &mut gpui::VisualTestContext| {
+        for _ in 0..8 {
+            visual_cx
+                .background_executor
+                .advance_clock(Duration::from_millis(40));
+            visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+            visual_cx.run_until_parked();
+        }
+    };
+
+    h.click("work-group-header:work-1-t-mcp-fail");
+    h.update(|pane, cx| {
+        pane.toggle_semantic_group(SharedString::from("work-1-t-mcp-fail-sg-0"), cx);
+        pane.toggle_semantic_group(SharedString::from("work-1-t-mcp-fail-sg-1"), cx);
+    });
+    pump(h.visual_cx);
+
+    const MCP_STEP_ID: &str = "work-1-t-mcp-fail-tool-t-mcp-fail";
+    const READ_STEP_ID: &str = "work-1-t-mcp-fail-tool-t-read-fail";
+
+    assert!(
+        h.bounds(&format!("tool-step-reveal:{MCP_STEP_ID}"))
+            .is_none()
+    );
+    h.click(&format!("tool-step-row:{MCP_STEP_ID}"));
+    pump(h.visual_cx);
+
+    assert!(
+        h.bounds(&format!("tool-step-reveal:{MCP_STEP_ID}"))
+            .is_some(),
+        "failed generic tool with output must expand when clicked"
+    );
+
+    assert!(
+        h.bounds(&format!("tool-step-reveal:{READ_STEP_ID}"))
+            .is_none()
+    );
+    h.click(&format!("tool-step-row:{READ_STEP_ID}"));
+    pump(h.visual_cx);
+
+    assert!(
+        h.bounds(&format!("tool-step-reveal:{READ_STEP_ID}"))
+            .is_some(),
+        "failed Read tool with error output must expand when clicked"
+    );
+
+    // 2. Expanding running background task triggers initial load.
+    assert!(load_requests.borrow().is_empty());
+    h.click("bg-task-row:task-1");
+    pump(h.visual_cx);
+    assert_eq!(load_requests.borrow().len(), 1);
+    assert!(h.bounds("bg-task-reveal:task-1").is_some());
+
+    // Simulate partial output arriving while running.
+    h.update(|pane, cx| {
+        pane.set_background_task_output(
+            BackgroundTaskId::from("task-1"),
+            Some(PreformattedInlineOutput::from_text(SharedString::from(
+                "running line 1",
+            ))),
+            cx,
+        );
+    });
+
+    h.visual_cx.run_until_parked();
+
+    // 3. Patch settling the open background task invalidates stale cache and auto-reloads once.
+    h.apply_ops(vec![ViewOp::SpliceItems {
+        from_index: 3,
+        delete_count: 1,
+        items: vec![make_bg(
+            BackgroundTaskStatus::Completed,
+            Some("all tests passed"),
+        )],
+    }]);
+
+    assert_eq!(
+        load_requests.borrow().len(),
+        2,
+        "settling an open background task must invalidate stale output and re-trigger lazy load"
+    );
+
+    h.update(|pane, cx| {
+        pane.set_background_task_output(
+            BackgroundTaskId::from("task-1"),
+            Some(PreformattedInlineOutput::from_text(SharedString::from(
+                "full final log",
+            ))),
+            cx,
+        );
+    });
+
+    h.visual_cx.run_until_parked();
+
+    // 4. Close the disclosure (waiting for exit unmount remeasure), then patch again:
+    //    must invalidate silently with zero reload events.
+    h.click("bg-task-row:task-1");
+    pump(h.visual_cx);
+    assert!(
+        h.bounds("bg-task-reveal:task-1").is_none(),
+        "closing background task row must unmount its reveal box"
+    );
+
+    h.apply_ops(vec![ViewOp::SpliceItems {
+        from_index: 3,
+        delete_count: 1,
+        items: vec![make_bg(
+            BackgroundTaskStatus::Completed,
+            Some("updated preview"),
+        )],
+    }]);
+
+    assert_eq!(
+        load_requests.borrow().len(),
+        2,
+        "updating a closed background task must invalidate silently without emitting loads"
+    );
+
+    // Re-opening after closed invalidation fetches fresh output.
+    h.click("bg-task-row:task-1");
+
+    assert_eq!(
+        load_requests.borrow().len(),
+        3,
+        "re-opening a background task invalidated while closed must trigger a fresh load"
+    );
+
+    // 5. While window is hidden, patching an open task invalidates cache without emitting loads;
+    //    becoming visible again triggers a single fresh load.
+    h.update(|pane, cx| {
+        pane.set_background_task_output(
+            BackgroundTaskId::from("task-1"),
+            Some(PreformattedInlineOutput::from_text(SharedString::from(
+                "loaded before hide",
+            ))),
+            cx,
+        );
+
+        pane.set_window_visible(false, cx);
+    });
+
+    h.apply_ops(vec![ViewOp::SpliceItems {
+        from_index: 3,
+        delete_count: 1,
+        items: vec![make_bg(
+            BackgroundTaskStatus::Completed,
+            Some("updated while hidden"),
+        )],
+    }]);
+
+    assert_eq!(
+        load_requests.borrow().len(),
+        3,
+        "hidden window must defer background task reload until visible"
+    );
+
+    h.update(|pane, cx| pane.set_window_visible(true, cx));
+    h.visual_cx.run_until_parked();
+
+    assert_eq!(
+        load_requests.borrow().len(),
+        4,
+        "restoring window visibility must reload invalidated open background task"
+    );
+}

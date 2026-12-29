@@ -22,7 +22,6 @@ use nmd_ui::StreamFadeItemState;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use crate::background_task_card::BackgroundTaskOutputState;
 use crate::chat_view::{
     ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
     PendingAssistantParse, PreparsedHistoryPage, defer_weak_update, now_ms,
@@ -60,6 +59,8 @@ struct PatchBatchEffects {
     queued_answers_changed: bool,
     minimap_turns_dirty: bool,
     items_truncated: bool,
+    reset_bg_task_outputs: bool,
+    updated_bg_task_ids: SmallVec<[BackgroundTaskId; 2]>,
     batch_activity_at_ms: Option<u64>,
     batch_tail_streaming_only: bool,
     touched_tail_streaming: bool,
@@ -78,6 +79,8 @@ impl PatchBatchEffects {
             queued_answers_changed: false,
             minimap_turns_dirty: false,
             items_truncated: false,
+            reset_bg_task_outputs: false,
+            updated_bg_task_ids: SmallVec::new(),
             batch_activity_at_ms: None,
             batch_tail_streaming_only: tail_streaming_only,
             touched_tail_streaming: false,
@@ -998,22 +1001,7 @@ impl ChatView {
         self.row_cache.active_action_target = None;
         self.viewport.loading_older_history_epoch = None;
 
-        if !self.disclosures.bg_task_outputs.is_empty() {
-            let live_bg_ids: FxHashSet<&BackgroundTaskId> = self
-                .transcript
-                .window
-                .items()
-                .iter()
-                .filter_map(|item| match item {
-                    TranscriptItem::BackgroundTask(task) => Some(&task.task_id),
-                    _ => None,
-                })
-                .collect();
-
-            self.disclosures.bg_task_outputs.retain(|id, state| {
-                matches!(state, BackgroundTaskOutputState::Loaded(_)) && live_bg_ids.contains(id)
-            });
-        }
+        self.refresh_background_task_outputs(None, cx);
 
         self.stream.clear_deferred_flush(true);
         self.stream.assistant_parse_epoch = self.stream.assistant_parse_epoch.wrapping_add(1);
@@ -1312,6 +1300,11 @@ impl ChatView {
                         effects.media_may_have_changed = true;
                     }
                 }
+                TranscriptItem::BackgroundTask(task)
+                    if !effects.updated_bg_task_ids.contains(&task.task_id) =>
+                {
+                    effects.updated_bg_task_ids.push(task.task_id.clone());
+                }
                 _ => {}
             }
         }
@@ -1357,6 +1350,7 @@ impl ChatView {
         effects.items_truncated = true;
         effects.minimap_turns_dirty = true;
         effects.media_may_have_changed = true;
+        effects.reset_bg_task_outputs = true;
 
         self.rebuild_item_tracking();
         self.viewport.minimap_preview_cache.clear();
@@ -1780,6 +1774,12 @@ impl ChatView {
 
         if effects.media_may_have_changed {
             self.bump_local_media_epoch();
+        }
+
+        if effects.reset_bg_task_outputs {
+            self.refresh_background_task_outputs(None, cx);
+        } else if !effects.updated_bg_task_ids.is_empty() {
+            self.refresh_background_task_outputs(Some(&effects.updated_bg_task_ids), cx);
         }
 
         let mut activity_at_changed = false;

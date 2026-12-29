@@ -601,3 +601,72 @@ fn subagent_groups_bridge_invisible_gaps_and_legacy_spawn_tools_without_empty_wo
         2
     );
 }
+
+#[test]
+fn failed_read_tool_with_output_uses_expandable_generic_step() {
+    use nmd_base::id::ToolCallId;
+    use nmd_protocol::chat::{ToolCallItem, ToolLocation};
+
+    use crate::grouper::WorkStep;
+
+    let make_read = |id: &str, status: ToolCallStatus, output: Option<&str>| {
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from(id),
+            turn: 1,
+            tool_call_id: ToolCallId::from(id),
+            title: "Read src/lib.rs".to_string(),
+            name: "read_file".to_string(),
+            tool_type: ToolCallType::Read,
+            status,
+            locations: vec![ToolLocation {
+                path: "src/lib.rs".to_string(),
+                line: None,
+            }],
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: None,
+            output_text: output.map(str::to_string),
+            exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: 1_000,
+        }))
+    };
+
+    let items = vec![
+        user_item("u1", 1, "Read files", 900),
+        make_read("t-ok", ToolCallStatus::Completed, Some("fn main() {}")),
+        make_read("t-fail", ToolCallStatus::Failed, Some("permission denied")),
+    ];
+
+    let mut grouper = TranscriptGrouper::new();
+    grouper.reconcile(&items, &[], false);
+
+    let steps: Vec<&WorkStep> = grouper
+        .rows()
+        .iter()
+        .filter_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(group) => {
+                Some(group.semantic_groups.iter().flat_map(|sg| sg.steps.iter()))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+
+    assert_eq!(steps.len(), 2);
+    assert!(matches!(steps[0], WorkStep::Read { .. }));
+    assert!(matches!(
+        steps[1],
+        WorkStep::GenericTool {
+            ty: ToolCallType::Read,
+            status: ToolCallStatus::Failed,
+            output: Some(out),
+            ..
+        } if out.as_ref() == "permission denied"
+    ));
+}

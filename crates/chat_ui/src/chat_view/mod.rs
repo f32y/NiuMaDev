@@ -1305,6 +1305,7 @@ impl ChatView {
         }
 
         self.sync_elapsed_ticker(cx);
+        self.reload_open_background_task_outputs(None, cx);
 
         if self.stream.has_deferred_updates() {
             self.flush_deferred_stream_updates(cx);

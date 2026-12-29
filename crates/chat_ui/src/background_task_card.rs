@@ -97,6 +97,15 @@ pub struct BackgroundTaskCardRenderContext<'a> {
     pub on_copy_text: Option<BackgroundTaskCopyHandler>,
 }
 
+/// Returns whether expanding a background task entry should fetch full log output from disk
+/// or the backend instead of relying solely on its inline `output_preview`.
+pub(crate) fn background_task_needs_lazy_load(
+    output_file: Option<&str>,
+    output_preview: Option<&str>,
+) -> bool {
+    output_file.is_some() || output_preview.map(str::trim).is_none_or(str::is_empty)
+}
+
 /// Returns whether a background task status represents active in-progress work.
 pub fn is_background_task_active(status: BackgroundTaskStatus) -> bool {
     status.is_active()
@@ -323,12 +332,10 @@ fn render_inline_background_task_row(
         let row_key = group_key.clone();
         let task_id = entry.task_id.clone();
 
-        let needs_lazy_load = entry.output_file.is_some()
-            || entry
-                .output_preview
-                .as_deref()
-                .map(str::trim)
-                .is_none_or(str::is_empty);
+        let needs_lazy_load = background_task_needs_lazy_load(
+            entry.output_file.as_deref(),
+            entry.output_preview.as_deref(),
+        );
 
         header = on_stop_click(header, false, move |_ev, window, cx| {
             on_toggle(

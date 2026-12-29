@@ -5,8 +5,12 @@ use std::mem::size_of;
 
 use gpui::{Context, SharedString, Window};
 use nmd_base::id::BackgroundTaskId;
+use nmd_protocol::chat::TranscriptItem;
+use rustc_hash::FxHashSet;
 
-use crate::background_task_card::{BackgroundTaskOutputState, PreformattedInlineOutput};
+use crate::background_task_card::{
+    BackgroundTaskOutputState, PreformattedInlineOutput, background_task_needs_lazy_load,
+};
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::diff_card::diff_body_toggle_key;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
@@ -191,10 +195,131 @@ impl ChatView {
             .animated
             .is_kind_open(DisclosureKind::BackgroundTask, entry_key.as_ref());
 
+        self.row_cache.bump_rows_generation();
         self.toggle_animated_disclosure(DisclosureKind::BackgroundTask, entry_key.as_ref(), cx);
         self.remeasure_row_by_key(row_key.as_ref());
 
-        if opening && needs_lazy_load && !self.disclosures.bg_task_outputs.contains_key(&task_id) {
+        if opening && needs_lazy_load {
+            let is_active = self
+                .transcript
+                .window
+                .items()
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    TranscriptItem::BackgroundTask(task) if task.task_id == task_id => {
+                        Some(task.status.is_active())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+
+            // Re-opening a running task evicts any previous snapshot so fresh log tail loads.
+            if is_active
+                && matches!(
+                    self.disclosures.bg_task_outputs.get(&task_id),
+                    Some(BackgroundTaskOutputState::Loaded(_))
+                )
+            {
+                self.disclosures.bg_task_outputs.remove(&task_id);
+            }
+
+            if !self.disclosures.bg_task_outputs.contains_key(&task_id) {
+                self.disclosures
+                    .bg_task_outputs
+                    .insert(task_id.clone(), BackgroundTaskOutputState::Loading);
+                cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
+                    chat_id: self.chat_id.clone(),
+                    task_id,
+                });
+            }
+        }
+
+        cx.notify();
+    }
+
+    /// Invalidates cached inline output for updated background tasks (or all tasks on snapshot
+    /// replacement) and immediately re-triggers lazy loading for any currently expanded task while
+    /// the window is visible. When the window is hidden, eviction still occurs so returning to the
+    /// window triggers a single fresh load without background I/O while hidden.
+    pub(super) fn refresh_background_task_outputs(
+        &mut self,
+        updated_ids: Option<&[BackgroundTaskId]>,
+        cx: &mut Context<Self>,
+    ) {
+        match updated_ids {
+            Some([]) => return,
+            Some(ids) => {
+                for task_id in ids {
+                    self.disclosures.bg_task_outputs.remove(task_id);
+                }
+            }
+            None => {
+                self.disclosures.bg_task_outputs.clear();
+            }
+        }
+
+        if self.stream.window_visible {
+            self.reload_open_background_task_outputs(updated_ids, cx);
+        }
+    }
+
+    /// Re-triggers lazy loading for any currently expanded background task whose cached output
+    /// is missing (for example after invalidation while hidden or on snapshot replacement).
+    pub(super) fn reload_open_background_task_outputs(
+        &mut self,
+        filter_ids: Option<&[BackgroundTaskId]>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disclosures.animated.is_empty() {
+            return;
+        }
+
+        let bt_prefix = DisclosureKind::BackgroundTask.prefix();
+        let mut open_item_ids: FxHashSet<&str> = FxHashSet::default();
+
+        for encoded in self.disclosures.animated.open_keys() {
+            if let Some(raw_key) = encoded.strip_prefix(bt_prefix)
+                && let Some((_, item_id)) = raw_key.rsplit_once("::")
+            {
+                open_item_ids.insert(item_id);
+            }
+        }
+
+        if open_item_ids.is_empty() {
+            return;
+        }
+
+        let mut reload_ids: Vec<BackgroundTaskId> = Vec::new();
+
+        for item in self.transcript.window.items() {
+            let TranscriptItem::BackgroundTask(task) = item else {
+                continue;
+            };
+
+            if !open_item_ids.contains(task.id.as_str()) {
+                continue;
+            }
+            if let Some(ids) = filter_ids
+                && !ids.contains(&task.task_id)
+            {
+                continue;
+            }
+            if self.disclosures.bg_task_outputs.contains_key(&task.task_id) {
+                continue;
+            }
+            if !background_task_needs_lazy_load(
+                task.output_file.as_deref(),
+                task.output_preview.as_deref(),
+            ) {
+                continue;
+            }
+            if !reload_ids.contains(&task.task_id) {
+                reload_ids.push(task.task_id.clone());
+            }
+        }
+
+        for task_id in reload_ids {
             self.disclosures
                 .bg_task_outputs
                 .insert(task_id.clone(), BackgroundTaskOutputState::Loading);
@@ -203,8 +328,6 @@ impl ChatView {
                 task_id,
             });
         }
-
-        cx.notify();
     }
 
     pub(super) fn bg_task_output_entry_bytes(state: &BackgroundTaskOutputState) -> usize {
@@ -225,26 +348,44 @@ impl ChatView {
     ) {
         let outputs = &mut self.disclosures.bg_task_outputs;
 
-        if let Some(preformatted) = output {
-            const MAX_BG_TASK_OUTPUT_CACHE: usize = 64;
+        let changed = if let Some(preformatted) = output {
+            if matches!(
+                outputs.get(&task_id),
+                Some(BackgroundTaskOutputState::Loaded(existing)) if existing == &preformatted
+            ) {
+                false
+            } else {
+                const MAX_BG_TASK_OUTPUT_CACHE: usize = 64;
 
-            if !outputs.contains_key(&task_id)
-                && outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
-                && let Some(evict_id) = outputs.keys().next().cloned()
-            {
-                outputs.remove(&evict_id);
+                if !outputs.contains_key(&task_id)
+                    && outputs.len() >= MAX_BG_TASK_OUTPUT_CACHE
+                    && let Some(evict_id) = outputs.keys().next().cloned()
+                {
+                    outputs.remove(&evict_id);
+                }
+
+                outputs.insert(
+                    task_id.clone(),
+                    BackgroundTaskOutputState::Loaded(preformatted),
+                );
+
+                true
             }
-
-            outputs.insert(
-                task_id.clone(),
-                BackgroundTaskOutputState::Loaded(preformatted),
-            );
         } else if matches!(
             outputs.get(&task_id),
             Some(BackgroundTaskOutputState::Loading)
         ) {
             outputs.remove(&task_id);
+            true
+        } else {
+            false
+        };
+
+        if !changed {
+            return;
         }
+
+        self.row_cache.bump_rows_generation();
 
         let affected_keys: Vec<SharedString> = self
             .transcript
@@ -473,7 +614,9 @@ impl ChatView {
 
     pub(super) fn remeasure_row_by_prefix(&self, derived_key: &str) {
         let fast_base = derived_key
-            .strip_suffix("-user-expand")
+            .rsplit_once("::")
+            .map(|(base, _)| base)
+            .or_else(|| derived_key.strip_suffix("-user-expand"))
             .or_else(|| derived_key.rsplit_once("-code-").map(|(base, _)| base))
             .or_else(|| derived_key.rsplit_once("-table-").map(|(base, _)| base))
             .or_else(|| {
@@ -491,7 +634,7 @@ impl ChatView {
                     derived_key == row_key
                         || derived_key
                             .strip_prefix(row_key)
-                            .is_some_and(|rest| rest.starts_with('-'))
+                            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with("::"))
                 })
             })
         {

@@ -30,30 +30,6 @@ fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTas
     })
 }
 
-fn merge_background_task(prev: BackgroundTask, incoming: &BackgroundTask) -> BackgroundTask {
-    let mut merged = incoming.clone();
-    merged.command = merged.command.or(prev.command);
-    merged.cwd = merged.cwd.or(prev.cwd);
-    merged.exit_code = merged.exit_code.or(prev.exit_code);
-    merged.progress = merged.progress.or(prev.progress);
-    merged.summary = merged.summary.or(prev.summary);
-    merged.error = merged.error.or(prev.error);
-    merged.output_preview = merged.output_preview.or(prev.output_preview);
-    merged.output_file = merged.output_file.or(prev.output_file);
-
-    if merged.resource_links.as_ref().is_none_or(Vec::is_empty) {
-        merged.resource_links = prev.resource_links;
-    }
-
-    merged.parent_tool_call_id = merged.parent_tool_call_id.or(prev.parent_tool_call_id);
-    merged.parent_subagent_id = merged.parent_subagent_id.or(prev.parent_subagent_id);
-    merged.settled_at_ms = merged.settled_at_ms.or(prev.settled_at_ms);
-    merged.duration_ms = merged.duration_ms.or(prev.duration_ms);
-    merged.is_daemon = merged.is_daemon.or(prev.is_daemon);
-
-    merged
-}
-
 impl DbRead<'_> {
     pub fn list_chat_background_tasks(
         &self,
@@ -92,7 +68,7 @@ impl DbWrite<'_> {
             .optional()?;
 
         let merged = match existing_json.and_then(|raw| serde_json::from_str(&raw).ok()) {
-            Some(prev) => merge_background_task(prev, summary),
+            Some(prev) => summary.clone().merge_with_previous(prev),
             None => summary.clone(),
         };
 

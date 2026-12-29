@@ -860,9 +860,22 @@ impl SubagentCoordinator {
         sync_stream_slots(stream, &entry.summary);
         let view = stream.reducer.snapshot(page_size);
         let is_empty = stream.reducer.total_items() == 0;
+
+        // `seed_initial_prompt_if_empty` inserts a single `UserMessage` before any driver
+        // history is loaded; treat that seeded-only stream as unloaded so completed subagents
+        // still fetch their full transcript on first open.
+        let only_seeded_prompt = entry.initial_prompt_seeded
+            && stream.reducer.total_items() == 1
+            && matches!(
+                stream.reducer.items().first(),
+                Some(TranscriptItem::UserMessage(_))
+            );
+
+        // Trigger `refresh_on_reopen` even after the subagent reaches a terminal status so a
+        // subagent opened mid-run refreshes once with its final tool outputs and assistant reply.
         let needs_history_load = entry.summary.has_transcript
-            && ((!entry.history_loaded && is_empty)
-                || (entry.refresh_on_reopen && !entry.summary.status.is_terminal())
+            && ((!entry.history_loaded && (is_empty || only_seeded_prompt))
+                || entry.refresh_on_reopen
                 || (force_refresh_unsettled && !entry.summary.status.is_terminal()));
 
         let snapshot = SubagentViewSnapshot {
@@ -920,7 +933,8 @@ impl SubagentCoordinator {
 
         if let Some(entry) = self.entries.get_mut(subagent_id) {
             entry.history_loaded = true;
-            entry.refresh_on_reopen = history.refresh_on_reopen;
+            entry.refresh_on_reopen =
+                history.refresh_on_reopen && !entry.summary.status.is_terminal();
 
             if !history.events.is_empty()
                 && let Some(stream) = entry.stream.as_mut()
@@ -2438,5 +2452,127 @@ mod tests {
             // Keep db parameter used so test exercises real SQLite setup too.
             let _ = db.read().list_chat_subagents(&chat_id).expect("list");
         });
+    }
+
+    #[test]
+    fn open_stream_loads_seeded_completed_subagent_and_refreshes_settled_reopen_once() {
+        let chat_id = ChatId::from("chat-sub-open-refresh");
+
+        let mut main = TranscriptReducer::new(
+            TranscriptStreamKey::Main(chat_id.clone()),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        let mut coord = SubagentCoordinator::new(chat_id);
+
+        // 1. Non-streaming subagent completes before first open with only its seeded initial prompt.
+        let sub_seeded = SubagentId::from("sub-seeded-done");
+        let mut start_delta = SubagentDelta::new(sub_seeded.clone());
+        start_delta.label = Some("Code Auditor".to_string());
+        start_delta.status = Some(SubagentStatus::Running);
+        start_delta.initial_prompt = Some("Audit tools".to_string());
+        start_delta.has_transcript = Some(true);
+
+        coord.upsert(
+            start_delta,
+            1,
+            1_000,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        let mut finish_delta = SubagentDelta::new(sub_seeded.clone());
+        finish_delta.status = Some(SubagentStatus::Completed);
+        finish_delta.settled_at_ms = Some(2_000);
+
+        coord.upsert(
+            finish_delta,
+            1,
+            2_000,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        let (snap, _handle, needs_load) = coord
+            .open_stream(&sub_seeded, None, false, SubagentWindowReload::NotNeeded)
+            .expect("open seeded completed subagent");
+        assert_eq!(snap.view.items.len(), 1);
+        assert!(
+            needs_load,
+            "completed subagent with only seeded prompt must trigger history load on first open"
+        );
+
+        // 2. Subagent opened mid-run gets `refresh_on_reopen = true`, then settles while closed.
+        let sub_settled = SubagentId::from("sub-reopen-settled");
+        let mut live_delta = SubagentDelta::new(sub_settled.clone());
+        live_delta.label = Some("Live Worker".to_string());
+        live_delta.status = Some(SubagentStatus::Running);
+        live_delta.has_transcript = Some(true);
+
+        coord.upsert(
+            live_delta,
+            1,
+            3_000,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        coord.apply_loaded_history(
+            &sub_settled,
+            LoadedSubagentHistory {
+                events: vec![TranscriptEvent::AssistantTextDelta("partial".to_string())],
+                summary_patch: None,
+                refresh_on_reopen: true,
+            },
+            vec![Vec::new()],
+            1,
+            3_100,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        let mut done_delta = SubagentDelta::new(sub_settled.clone());
+        done_delta.status = Some(SubagentStatus::Completed);
+        done_delta.settled_at_ms = Some(4_000);
+
+        coord.upsert(
+            done_delta,
+            1,
+            4_000,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        let (_snap2, _handle2, needs_refresh) = coord
+            .open_stream(&sub_settled, None, false, SubagentWindowReload::NotNeeded)
+            .expect("reopen settled subagent");
+        assert!(
+            needs_refresh,
+            "subagent opened mid-run must refresh once after transitioning to terminal status"
+        );
+
+        // After loading final history on a terminal subagent, refresh_on_reopen clears.
+        coord.apply_loaded_history(
+            &sub_settled,
+            LoadedSubagentHistory {
+                events: vec![TranscriptEvent::AssistantTextDelta("final".to_string())],
+                summary_patch: None,
+                refresh_on_reopen: true,
+            },
+            vec![Vec::new()],
+            1,
+            4_100,
+            &mut main,
+            SubagentWindowReload::NotNeeded,
+        );
+
+        let (_snap3, _handle3, needs_refresh_again) = coord
+            .open_stream(&sub_settled, None, false, SubagentWindowReload::NotNeeded)
+            .expect("reopen settled subagent after final refresh");
+        assert!(
+            !needs_refresh_again,
+            "terminal subagent must not re-fetch after its final history refresh completes"
+        );
     }
 }

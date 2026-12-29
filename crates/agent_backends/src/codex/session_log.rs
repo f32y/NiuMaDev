@@ -3,11 +3,12 @@
 use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
+use nmd_agent_core::normalize_common::{join_non_empty_streams, parse_header_exit_code_from_text};
 use nmd_agent_core::utils::extract_str_any;
 use nmd_base::format::collapse_whitespace_truncated;
-use nmd_protocol::chat::AsyncQuestionAttachment;
+use nmd_protocol::chat::{AsyncQuestionAttachment, ToolCallStatus};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::codex::normalize::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
@@ -270,16 +271,48 @@ fn decode_codex_response_item(
                 timestamp_ms,
             ));
         }
-        "function_call_output" | "custom_tool_call_output" if detail == DecodeDetail::Full => {
-            if let Some(call_id) = dto.call_id {
-                let raw_output = payload.get("output").map(|val| match val {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                });
+        "local_shell_call" if detail == DecodeDetail::Full => {
+            let call_id = dto.call_id.or(dto.id).unwrap_or_default();
+            let action = payload.get("action").and_then(Value::as_object);
+
+            let command = action.and_then(|obj| match obj.get("command") {
+                Some(Value::String(cmd)) if !cmd.trim().is_empty() => Some(cmd.trim().to_string()),
+                Some(Value::Array(parts)) => {
+                    let joined: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                    (!joined.is_empty()).then(|| joined.join(" "))
+                }
+                _ => None,
+            });
+
+            let cwd = action
+                .and_then(|obj| extract_str_any(obj, &["working_directory", "workdir", "cwd"]));
+
+            let args = match (command, cwd) {
+                (Some(cmd), Some(dir)) => Some(json!({ "command": cmd, "cwd": dir })),
+                (Some(cmd), None) => Some(json!({ "command": cmd })),
+                (None, Some(dir)) => Some(json!({ "cwd": dir })),
+                (None, None) => action.cloned().map(Value::Object),
+            };
+
+            out.push(LogRecord::inferred_tool_call(
+                call_id,
+                "shell".to_string(),
+                args.as_ref(),
+                timestamp_ms,
+            ));
+        }
+        "function_call_output" | "custom_tool_call_output" | "local_shell_call_output"
+            if detail == DecodeDetail::Full =>
+        {
+            if let Some(call_id) = dto.call_id.or(dto.id) {
+                let (output_text, exit_code, status) =
+                    decode_codex_tool_output_value(payload.get("output"));
 
                 out.push(LogRecord::ToolResult(Box::new(LogToolResult {
                     call_id,
-                    output_text: raw_output,
+                    status,
+                    output_text,
+                    exit_code,
                     timestamp_ms,
                     ..LogToolResult::default()
                 })));
@@ -287,6 +320,74 @@ fn decode_codex_response_item(
         }
         _ => {}
     }
+}
+
+fn decode_codex_tool_output_object(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<(Option<String>, Option<i32>)> {
+    let exit_code = obj
+        .get("metadata")
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("exit_code").or_else(|| meta.get("exitCode")))
+        .or_else(|| obj.get("exit_code").or_else(|| obj.get("exitCode")))
+        .and_then(Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok());
+
+    let output = obj
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            join_non_empty_streams(
+                obj.get("stdout").and_then(Value::as_str),
+                obj.get("stderr").and_then(Value::as_str),
+            )
+        });
+
+    (output.is_some() || exit_code.is_some()).then_some((output, exit_code))
+}
+
+fn decode_codex_tool_output_value(
+    raw: Option<&Value>,
+) -> (Option<String>, Option<i32>, Option<ToolCallStatus>) {
+    let Some(val) = raw else {
+        return (None, None, None);
+    };
+
+    let (output_text, mut exit_code) = match val {
+        Value::String(text) => {
+            let trimmed = text.trim();
+
+            if trimmed.starts_with('{')
+                && trimmed.ends_with('}')
+                && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed)
+                && let Some(unwrapped) = decode_codex_tool_output_object(&obj)
+            {
+                unwrapped
+            } else {
+                ((!text.is_empty()).then(|| text.clone()), None)
+            }
+        }
+        Value::Object(obj) => {
+            decode_codex_tool_output_object(obj).unwrap_or_else(|| (Some(val.to_string()), None))
+        }
+        Value::Null => (None, None),
+        other => (Some(other.to_string()), None),
+    };
+
+    if exit_code.is_none()
+        && let Some(ref text) = output_text
+    {
+        exit_code = parse_header_exit_code_from_text(text, true);
+    }
+
+    let status = match exit_code {
+        Some(code) if code != 0 => Some(ToolCallStatus::Failed),
+        Some(_) => Some(ToolCallStatus::Completed),
+        None => None,
+    };
+
+    (output_text, exit_code, status)
 }
 
 fn decode_codex_event_msg(

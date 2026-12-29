@@ -6,19 +6,26 @@ use std::collections::{HashMap, VecDeque};
 use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_agent_core::json_serde as js;
 use nmd_agent_core::jsonl::contains_bytes;
-use nmd_agent_core::normalize_common::extract_xml_tag;
+use nmd_agent_core::normalize_common::{
+    extract_xml_tag, is_common_command_tool_name, parse_exit_code_from_text,
+};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
 use nmd_base::format::truncate_chars_plain;
-use nmd_protocol::chat::ToolCallStatus;
+use nmd_protocol::chat::{BackgroundTaskStatus, ToolCallStatus};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::antigravity::background_tasks::{
+    announcement_prefix, extract_task_id_from_text, has_background_announcement_phrase,
+    parse_task_settlement_notifications,
+};
 use crate::shared::session_log::{
     DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, PlannerTailState,
     TokenUsageDto,
 };
 
 const MAX_SUBAGENT_TOOL_OUTPUT_CHARS: usize = 8_000;
+const MAX_MAIN_TOOL_OUTPUT_CHARS: usize = 32_000;
 
 /// Selects between main external session logs and subagent brain logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,11 +34,12 @@ pub enum AgLogMode {
     Subagent,
 }
 
-/// Cross-line FIFO tool-pairing state for Antigravity subagent logs.
+/// Cross-line FIFO tool-pairing and background-task correlation state for Antigravity logs.
 #[derive(Default)]
 pub struct AgDecodeState {
     pending_fifo_tools: VecDeque<(String, String)>,
     tool_names_by_id: HashMap<String, String>,
+    bg_task_call_by_id: HashMap<String, (String, String)>,
     synthetic_tool_seq: u64,
 }
 
@@ -66,6 +74,10 @@ struct AgRecordHeaderDto {
     id: Option<String>,
     #[serde(alias = "isError", deserialize_with = "js::lenient_bool")]
     is_error: bool,
+    #[serde(alias = "exitCode", deserialize_with = "js::default_on_error")]
+    exit_code: Option<i32>,
+    #[serde(deserialize_with = "js::non_empty_trimmed")]
+    error: Option<String>,
 }
 
 impl AgRecordHeaderDto {
@@ -191,7 +203,7 @@ pub fn decode_antigravity_record(
     if is_subagent {
         decode_subagent_body(record, &header, detail, timestamp_ms, state, &mut meta, out);
     } else {
-        decode_main_body(record, &header, detail, timestamp_ms, out);
+        decode_main_body(record, &header, detail, timestamp_ms, state, out);
     }
 
     if meta.model.is_some()
@@ -203,17 +215,212 @@ pub fn decode_antigravity_record(
     }
 }
 
+fn resolve_ag_tool_result_status(
+    header: &AgRecordHeaderDto,
+    exit_code: Option<i32>,
+) -> ToolCallStatus {
+    match header
+        .status
+        .as_deref()
+        .map(str::to_ascii_uppercase)
+        .as_deref()
+    {
+        Some("ERROR" | "FAILED") => ToolCallStatus::Failed,
+        Some("CANCELLED" | "CANCELED" | "STOPPED" | "ABORTED") => ToolCallStatus::Cancelled,
+        Some("RUNNING" | "IN_PROGRESS" | "PENDING") => ToolCallStatus::InProgress,
+        _ if header.is_error || header.error.is_some() => ToolCallStatus::Failed,
+        _ if exit_code.is_some_and(|code| code != 0) => ToolCallStatus::Failed,
+        _ => ToolCallStatus::Completed,
+    }
+}
+
+fn lookup_bg_task_call(state: &mut AgDecodeState, task_id: &str) -> Option<(String, String)> {
+    if let Some(found) = state.bg_task_call_by_id.remove(task_id) {
+        return Some(found);
+    }
+
+    let suffix = task_id.split_once('/').map_or(task_id, |(_, tail)| tail);
+    let matched_key = state.bg_task_call_by_id.keys().find(|key| {
+        let key_suffix = key.split_once('/').map_or(key.as_str(), |(_, tail)| tail);
+        key_suffix == suffix
+    })?;
+    let owned_key = matched_key.clone();
+    state.bg_task_call_by_id.remove(&owned_key)
+}
+
+fn try_decode_ag_task_settlement(
+    record: &Value,
+    timestamp_ms: Option<u64>,
+    max_output_chars: usize,
+    state: &mut AgDecodeState,
+    out: &mut Vec<LogRecord>,
+) -> bool {
+    if state.bg_task_call_by_id.is_empty() {
+        return false;
+    }
+
+    let Some(raw) = record
+        .as_object()
+        .and_then(|obj| extract_str_any(obj, &["content", "text"]))
+    else {
+        return false;
+    };
+
+    let settlements = parse_task_settlement_notifications(&raw);
+
+    if settlements.is_empty() {
+        return false;
+    }
+
+    let mut matched_any = false;
+
+    for settlement in settlements {
+        let Some((call_id, name)) = lookup_bg_task_call(state, &settlement.task_id) else {
+            continue;
+        };
+
+        matched_any = true;
+
+        let status = match settlement.status {
+            BackgroundTaskStatus::Failed => ToolCallStatus::Failed,
+            BackgroundTaskStatus::Stopped => ToolCallStatus::Cancelled,
+            _ => ToolCallStatus::Completed,
+        };
+
+        let output_text = settlement
+            .output_preview
+            .map(|text| truncate_chars_plain(&text, max_output_chars));
+
+        out.push(LogRecord::ToolResult(Box::new(LogToolResult {
+            call_id,
+            name: Some(name),
+            status: Some(status),
+            output_text,
+            exit_code: settlement.exit_code,
+            timestamp_ms,
+            ..LogToolResult::default()
+        })));
+    }
+
+    matched_any
+}
+
+fn decode_ag_generic_tool_result(
+    record: &Value,
+    header: &AgRecordHeaderDto,
+    timestamp_ms: Option<u64>,
+    max_output_chars: usize,
+    state: &mut AgDecodeState,
+    out: &mut Vec<LogRecord>,
+) {
+    let paired = header
+        .tool_call_id
+        .as_deref()
+        .or(header.id.as_deref())
+        .and_then(|id| {
+            let name = state.tool_names_by_id.get(id)?.clone();
+            state.pending_fifo_tools.retain(|(pid, _)| pid != id);
+            Some((id.to_string(), name))
+        })
+        .or_else(|| state.pending_fifo_tools.pop_front());
+
+    let Some((call_id, name)) = paired else {
+        return;
+    };
+
+    let raw_output = extract_ag_generic_output(record).or_else(|| header.error.clone());
+
+    let metadata_exit = record
+        .get("metadata")
+        .and_then(|meta| meta.get("exitCode").or_else(|| meta.get("exit_code")))
+        .and_then(Value::as_i64)
+        .and_then(|val| i32::try_from(val).ok());
+
+    let preliminary_status =
+        resolve_ag_tool_result_status(header, header.exit_code.or(metadata_exit));
+
+    let text_exit = if preliminary_status != ToolCallStatus::InProgress
+        && header.exit_code.is_none()
+        && metadata_exit.is_none()
+        && is_common_command_tool_name(&name)
+    {
+        raw_output.as_deref().and_then(parse_exit_code_from_text)
+    } else {
+        None
+    };
+
+    let exit_code = header.exit_code.or(metadata_exit).or(text_exit);
+    let status = resolve_ag_tool_result_status(header, exit_code);
+
+    if let Some(ref text) = raw_output {
+        let prefix = announcement_prefix(text);
+
+        if (status == ToolCallStatus::InProgress || has_background_announcement_phrase(prefix))
+            && let Some(task_id) = extract_task_id_from_text(prefix)
+        {
+            state
+                .bg_task_call_by_id
+                .insert(task_id, (call_id.clone(), name.clone()));
+        }
+    }
+
+    let output_text = raw_output.map(|val| truncate_chars_plain(&val, max_output_chars));
+
+    out.push(LogRecord::ToolResult(Box::new(LogToolResult {
+        call_id,
+        name: Some(name),
+        status: Some(status),
+        output_text,
+        exit_code,
+        timestamp_ms,
+        ..LogToolResult::default()
+    })));
+}
+
 fn decode_main_body(
     record: &Value,
     header: &AgRecordHeaderDto,
     detail: DecodeDetail,
     timestamp_ms: Option<u64>,
+    state: &mut AgDecodeState,
     out: &mut Vec<LogRecord>,
 ) {
     let step_type = header.record_type.as_deref().unwrap_or_default();
     let role = header.source.as_deref().unwrap_or_default();
+    let is_tool_result = matches!(step_type, "GENERIC" | "TOOL_RESULT")
+        || matches!(role, "GENERIC" | "TOOL" | "tool");
+    let is_system = step_type == "SYSTEM_MESSAGE" || role == "SYSTEM";
     let is_user = matches!(role, "USER_EXPLICIT" | "USER" | "user");
     let is_model = matches!(role, "MODEL" | "ASSISTANT" | "model" | "assistant");
+
+    if is_tool_result {
+        if detail == DecodeDetail::Full {
+            decode_ag_generic_tool_result(
+                record,
+                header,
+                timestamp_ms,
+                MAX_MAIN_TOOL_OUTPUT_CHARS,
+                state,
+                out,
+            );
+        }
+
+        return;
+    }
+
+    if is_system {
+        if detail == DecodeDetail::Full {
+            try_decode_ag_task_settlement(
+                record,
+                timestamp_ms,
+                MAX_MAIN_TOOL_OUTPUT_CHARS,
+                state,
+                out,
+            );
+        }
+
+        return;
+    }
 
     if is_user
         && (step_type.is_empty() || matches!(step_type, "USER_INPUT" | "REQUEST" | "user_input"))
@@ -240,7 +447,19 @@ fn decode_main_body(
             out.push(LogRecord::thought(thought, timestamp_ms));
         }
 
-        for (call_id, name, args) in collect_tool_calls(record, true) {
+        for (raw_id, name, args) in collect_tool_calls(record, true) {
+            let call_id = if !raw_id.is_empty() {
+                raw_id
+            } else {
+                state.synthetic_tool_seq += 1;
+                format!("ag-tool-{}", state.synthetic_tool_seq)
+            };
+
+            state.tool_names_by_id.insert(call_id.clone(), name.clone());
+            state
+                .pending_fifo_tools
+                .push_back((call_id.clone(), name.clone()));
+
             let normalized_args = args.map(|val| normalize_ag_tool_args(&val));
 
             out.push(LogRecord::inferred_tool_call(
@@ -252,6 +471,8 @@ fn decode_main_body(
         }
 
         for (call_id, output, is_error) in collect_tool_results(record) {
+            state.pending_fifo_tools.retain(|(pid, _)| pid != &call_id);
+
             out.push(LogRecord::ToolResult(Box::new(LogToolResult {
                 call_id,
                 status: is_error.then_some(ToolCallStatus::Failed),
@@ -305,35 +526,31 @@ fn decode_subagent_body(
             return;
         }
 
-        let paired = header
-            .tool_call_id
-            .as_deref()
-            .or(header.id.as_deref())
-            .and_then(|id| {
-                let name = state.tool_names_by_id.get(id)?.clone();
-                state.pending_fifo_tools.retain(|(pid, _)| pid != id);
-                Some((id.to_string(), name))
-            })
-            .or_else(|| state.pending_fifo_tools.pop_front());
-
-        if let Some((call_id, name)) = paired {
-            let output_text = extract_ag_generic_output(record)
-                .map(|val| truncate_chars_plain(&val, MAX_SUBAGENT_TOOL_OUTPUT_CHARS));
-
-            out.push(LogRecord::ToolResult(Box::new(LogToolResult {
-                call_id,
-                name: Some(name),
-                status: Some(if header.is_error {
-                    ToolCallStatus::Failed
-                } else {
-                    ToolCallStatus::Completed
-                }),
-                output_text,
-                timestamp_ms,
-                ..LogToolResult::default()
-            })));
-        }
+        decode_ag_generic_tool_result(
+            record,
+            header,
+            timestamp_ms,
+            MAX_SUBAGENT_TOOL_OUTPUT_CHARS,
+            state,
+            out,
+        );
     } else if is_user_or_system {
+        let is_system = record_type == "SYSTEM_MESSAGE" || source == "SYSTEM";
+
+        if detail == DecodeDetail::Full
+            && is_system
+            && try_decode_ag_task_settlement(
+                record,
+                timestamp_ms,
+                MAX_SUBAGENT_TOOL_OUTPUT_CHARS,
+                state,
+                out,
+            )
+        {
+            meta.planner_tail = Some(PlannerTailState::Reset);
+            return;
+        }
+
         if let Some(text) = extract_user_text(record, true) {
             out.push(LogRecord::user_text(text, timestamp_ms));
         }

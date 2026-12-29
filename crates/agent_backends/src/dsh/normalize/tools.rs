@@ -13,6 +13,7 @@ use nmd_agent_core::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
 use nmd_agent_core::normalize_common::{classify_common_tool_name, normalize_text_diff_entry};
+use nmd_agent_core::utils::extract_str_any;
 use nmd_base::format::{collapse_whitespace, collapse_whitespace_truncated};
 use nmd_chat_core::extract_tool_input_summary;
 use nmd_protocol::chat::{ToolCallStatus, ToolCallType, ToolDiff, ToolLocation};
@@ -30,6 +31,7 @@ pub struct ParsedDshToolCall {
     pub tool_type: ToolCallType,
     pub locations: Vec<ToolLocation>,
     pub input_text: Option<String>,
+    pub target_job_id: Option<String>,
     pub normalized: ToolCallNormalizedMeta,
 }
 
@@ -150,6 +152,14 @@ pub fn normalize_dsh_tool_call(
 
     let input_summary = extract_tool_input_summary(args_val.as_ref(), tool_kind);
 
+    let target_job_id = (lower == "job_output")
+        .then(|| {
+            args.as_ref().and_then(|obj| {
+                extract_str_any(obj, &["jobId", "job_id", "taskId", "task_id", "id"])
+            })
+        })
+        .flatten();
+
     ParsedDshToolCall {
         call_id: call_id.to_string(),
         name: name.to_string(),
@@ -157,6 +167,7 @@ pub fn normalize_dsh_tool_call(
         tool_type: tool_kind,
         locations,
         input_text,
+        target_job_id,
         normalized: ToolCallNormalizedMeta {
             input_summary,
             local_image_paths,
@@ -189,6 +200,93 @@ pub fn extract_dsh_tool_result_call_id(data: &Value) -> Option<String> {
     })
 }
 
+fn extract_dsh_value_output(
+    value: &Value,
+    text_parts: &mut Vec<String>,
+    images: &mut Vec<InlineImageSource>,
+) {
+    match value {
+        Value::String(text) => {
+            if !text.is_empty() {
+                text_parts.push(text.clone());
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                extract_dsh_value_output(item, text_parts, images);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(image) = extract_inline_image_from_block(Some(value)) {
+                images.push(image);
+                return;
+            }
+
+            match obj.get("type").and_then(Value::as_str) {
+                Some("text" | "error-text") => {
+                    if let Some(text) = obj
+                        .get("text")
+                        .or_else(|| obj.get("value"))
+                        .and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        text_parts.push(text.to_string());
+                    }
+
+                    return;
+                }
+                Some("json" | "error-json") => {
+                    if let Some(inner) = obj.get("value")
+                        && !inner.is_null()
+                    {
+                        match inner {
+                            Value::String(text) if !text.is_empty() => {
+                                text_parts.push(text.clone());
+                            }
+                            other => {
+                                if let Ok(serialized) = serde_json::to_string(other)
+                                    && serialized != "{}"
+                                {
+                                    text_parts.push(serialized);
+                                }
+                            }
+                        }
+                    }
+
+                    return;
+                }
+                _ => {}
+            }
+
+            let before = text_parts.len();
+
+            for key in ["stdout", "stderr"] {
+                if let Some(text) = obj.get(key).and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    text_parts.push(text.to_string());
+                }
+            }
+
+            if text_parts.len() == before
+                && let Some(text) = ["text", "value", "output", "result", "message", "error"]
+                    .into_iter()
+                    .find_map(|key| obj.get(key).and_then(Value::as_str))
+                && !text.is_empty()
+            {
+                text_parts.push(text.to_string());
+            }
+
+            if text_parts.len() == before
+                && let Some(inner) = obj.get("content")
+            {
+                extract_dsh_value_output(inner, text_parts, images);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn extract_dsh_tool_result_patch(
     data: &Value,
     tool_name: Option<&str>,
@@ -208,52 +306,71 @@ pub fn extract_dsh_tool_result_patch(
     let mut text_parts = Vec::new();
     let mut images = Vec::new();
 
-    if let Some(blocks) = message
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    {
-        for raw_block in blocks {
-            let Some(block) = parse_value_ref::<DshToolResultBlockDto>(raw_block) else {
-                continue;
-            };
+    if let Some(raw_content) = message.and_then(|m| m.get("content")) {
+        if let Some(blocks) = raw_content.as_array() {
+            for raw_block in blocks {
+                let Some(block) = parse_value_ref::<DshToolResultBlockDto>(raw_block) else {
+                    continue;
+                };
 
-            match block.block_type.as_deref() {
-                Some("tool-result") => {
-                    if tool_call_id.is_empty()
-                        && let Some(id) = block.tool_call_id
-                    {
-                        tool_call_id = id;
+                match block.block_type.as_deref() {
+                    Some("tool-result") => {
+                        if tool_call_id.is_empty()
+                            && let Some(id) = block.tool_call_id
+                        {
+                            tool_call_id = id;
+                        }
+
+                        if block.is_error {
+                            is_error = true;
+                        }
+
+                        let before_text = text_parts.len();
+                        let before_images = images.len();
+
+                        if let Some(inner) = raw_block.get("content") {
+                            extract_dsh_value_output(inner, &mut text_parts, &mut images);
+                        }
+
+                        if text_parts.len() == before_text
+                            && images.len() == before_images
+                            && let Some(fallback) =
+                                raw_block.get("output").or_else(|| raw_block.get("result"))
+                        {
+                            extract_dsh_value_output(fallback, &mut text_parts, &mut images);
+                        }
                     }
-
-                    if block.is_error {
-                        is_error = true;
+                    Some("text") => {
+                        if let Some(text) = block.text
+                            && !text.is_empty()
+                        {
+                            text_parts.push(text);
+                        }
                     }
-
-                    if let Some(inner) = raw_block.get("content").and_then(Value::as_array) {
-                        for child in inner {
-                            if let Some(image) = extract_inline_image_from_block(Some(child)) {
-                                images.push(image);
-                            } else if let Some(child_dto) =
-                                parse_value_ref::<DshToolResultBlockDto>(child)
-                                && child_dto.block_type.as_deref() == Some("text")
-                                && let Some(text) = child_dto.text
-                            {
-                                text_parts.push(text);
-                            }
+                    _ => {
+                        if let Some(image) = extract_inline_image_from_block(Some(raw_block)) {
+                            images.push(image);
                         }
                     }
                 }
-                Some("text") => {
-                    if let Some(text) = block.text {
-                        text_parts.push(text);
-                    }
-                }
-                _ => {
-                    if let Some(image) = extract_inline_image_from_block(Some(raw_block)) {
-                        images.push(image);
-                    }
-                }
             }
+        } else if let Some(text) = raw_content.as_str()
+            && !text.is_empty()
+        {
+            text_parts.push(text.to_string());
+        }
+    }
+
+    if text_parts.is_empty() && images.is_empty() {
+        if let Some(fallback) = record.get("output").or_else(|| record.get("result")) {
+            extract_dsh_value_output(fallback, &mut text_parts, &mut images);
+        }
+
+        if text_parts.is_empty()
+            && is_error
+            && let Some(err_val) = record.get("error")
+        {
+            extract_dsh_value_output(err_val, &mut text_parts, &mut images);
         }
     }
 
@@ -326,7 +443,6 @@ pub(super) fn classify_dsh_tool_kind(lower: &str) -> ToolCallType {
         | "schedule_list"
         | "schedule_view"
         | "job_list"
-        | "job_output"
         | "list_subagent_models" => ToolCallType::Read,
         "create_goal" | "update_goal" | "schedule_create" | "schedule_edit" | "office_convert"
         | "office_recalculate" | "plugin_manager" | "plugin_market" => ToolCallType::Edit,

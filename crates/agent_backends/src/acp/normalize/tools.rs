@@ -11,7 +11,10 @@ use nmd_agent_core::mcp_approvals::{
     MCP_WRAPPER_TOOLS, extract_mcp_input_summary_and_text, extract_mcp_server_and_tool_from_object,
     extract_shell_command_input, format_mcp_tool_display, parse_mcp_tool_name,
 };
-use nmd_agent_core::normalize_common::normalize_text_diff_entry;
+use nmd_agent_core::normalize_common::{
+    is_common_command_tool_name, normalize_text_diff_entry, parse_exit_code_from_text,
+    parse_header_exit_code_from_text,
+};
 use nmd_agent_core::utils::extract_str_any;
 use nmd_base::format::{collapse_whitespace, truncate_chars_bounded, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
@@ -207,6 +210,13 @@ struct AcpRawToolOutputDto {
     exit_code: Option<i32>,
     stdout: Option<String>,
     stderr: Option<String>,
+    output: Option<String>,
+    #[serde(alias = "command_output")]
+    command_output: Option<String>,
+    result: Option<String>,
+    text: Option<String>,
+    error: Option<String>,
+    message: Option<String>,
 }
 
 pub fn normalize_tool_locations(raw: Option<&Value>) -> Vec<ToolLocation> {
@@ -335,7 +345,13 @@ pub(super) fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<Cl
         },
     )];
 
-    let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
+    let extracted = extract_tool_output(
+        update.get("content"),
+        update.get("rawOutput"),
+        Some(tool_kind),
+        Some(name.as_str()),
+    );
+
     let detected_artifact =
         extract_artifact_from_tool_call(&name, update.get("rawInput"), &locations);
 
@@ -378,13 +394,19 @@ pub(super) fn normalize_tool_call_update(
 ) -> Option<ToolCallUpdateData> {
     let dto: AcpToolCallUpdateDto = parse_map_ref(update)?;
     let tool_call_id = dto.tool_call_id.as_deref().filter(|id| !id.is_empty())?;
-    let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
-
     let name = dto.resolve_name();
     let tool_kind = dto
         .kind
         .as_deref()
         .map(|raw| normalize_tool_kind(Some(raw)));
+
+    let extracted = extract_tool_output(
+        update.get("content"),
+        update.get("rawOutput"),
+        tool_kind,
+        name.as_deref(),
+    );
+
     let (title, input_text) =
         resolve_acp_tool_title_and_input(update, name.as_deref(), dto.title.as_deref(), tool_kind);
 
@@ -519,13 +541,8 @@ pub(super) fn resolve_acp_tool_title_and_input(
         return (Some(title), input_text);
     }
 
-    let is_execute = tool_kind == Some(ToolCallType::Execute)
-        || name.is_some_and(|n| {
-            matches!(
-                n.to_ascii_lowercase().as_str(),
-                "run_command" | "bash" | "shell" | "pwsh" | "exec"
-            )
-        });
+    let is_execute =
+        tool_kind == Some(ToolCallType::Execute) || name.is_some_and(is_common_command_tool_name);
 
     if is_execute && let Some(cmd) = extract_shell_command_input(raw_input) {
         let title = match raw_title {
@@ -554,56 +571,134 @@ pub(super) struct ExtractedToolOutput {
     exit_code: Option<i32>,
 }
 
+fn is_metadata_only_raw_output(obj: &Map<String, Value>) -> bool {
+    !obj.is_empty()
+        && obj.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "exitCode"
+                    | "exit_code"
+                    | "status"
+                    | "durationMs"
+                    | "duration_ms"
+                    | "taskId"
+                    | "task_id"
+                    | "ok"
+                    | "success"
+                    | "isError"
+                    | "is_error"
+                    | "killed"
+                    | "timedOut"
+                    | "timed_out"
+                    | "signal"
+                    | "pid"
+                    | "truncated"
+            )
+        })
+}
+
+fn extract_acp_content_entry(
+    entry: &Value,
+    parts: &mut Vec<String>,
+    diffs: &mut Vec<ToolDiff>,
+    images: &mut Vec<InlineImageSource>,
+) {
+    if let Some(text) = entry.as_str() {
+        if !text.is_empty() {
+            parts.push(text.to_string());
+        }
+        return;
+    }
+
+    let Some(obj) = entry.as_object() else {
+        return;
+    };
+
+    match obj.get("type").and_then(Value::as_str) {
+        Some("diff") => {
+            if let Some(diff) = normalize_diff_entry(obj) {
+                diffs.push(diff);
+            }
+        }
+        Some("content") => {
+            if let Some(image) = extract_inline_image_from_block(obj.get("content")) {
+                images.push(image);
+            } else {
+                let text = extract_content_block_text(obj.get("content"));
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+        }
+        Some("text") => {
+            if let Some(text) = obj.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                parts.push(text.to_string());
+            }
+        }
+        _ => {
+            if let Some(image) = extract_inline_image_from_block(Some(entry)) {
+                images.push(image);
+            } else {
+                let text = extract_content_block_text(Some(entry));
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+        }
+    }
+}
+
+fn extract_acp_content_value(
+    value: &Value,
+    parts: &mut Vec<String>,
+    diffs: &mut Vec<ToolDiff>,
+    images: &mut Vec<InlineImageSource>,
+) {
+    match value {
+        Value::Array(entries) => {
+            for entry in entries {
+                extract_acp_content_entry(entry, parts, diffs, images);
+            }
+        }
+        Value::Object(_) | Value::String(_) => {
+            extract_acp_content_entry(value, parts, diffs, images);
+        }
+        _ => {}
+    }
+}
+
+fn merge_unique_output_part(parts: &mut Vec<String>, candidate: String) {
+    let trimmed = candidate.trim();
+
+    if trimmed.is_empty() {
+        return;
+    }
+    if parts.iter().any(|existing| existing.contains(trimmed)) {
+        return;
+    }
+    if parts.len() == 1 && trimmed.contains(parts[0].trim()) {
+        parts[0] = candidate;
+        return;
+    }
+
+    parts.push(candidate);
+}
+
 pub(super) fn extract_tool_output(
     content: Option<&Value>,
     raw_output: Option<&Value>,
+    tool_kind: Option<ToolCallType>,
+    tool_name: Option<&str>,
 ) -> ExtractedToolOutput {
     let mut parts = Vec::new();
     let mut diffs = Vec::new();
     let mut images = Vec::new();
     let mut exit_code: Option<i32> = None;
 
-    if let Some(entries) = content.and_then(Value::as_array) {
-        for entry in entries {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-
-            match obj.get("type").and_then(Value::as_str) {
-                Some("diff") => {
-                    if let Some(diff) = normalize_diff_entry(obj) {
-                        diffs.push(diff);
-                    }
-                }
-                Some("content") => {
-                    if let Some(image) = extract_inline_image_from_block(obj.get("content")) {
-                        images.push(image);
-                    } else {
-                        let text = extract_content_block_text(obj.get("content"));
-                        if !text.is_empty() {
-                            parts.push(text);
-                        }
-                    }
-                }
-                Some("text") => {
-                    if let Some(text) = obj.get("text").and_then(Value::as_str)
-                        && !text.is_empty()
-                    {
-                        parts.push(text.to_string());
-                    }
-                }
-                _ => {
-                    if let Some(image) = extract_inline_image_from_block(Some(entry)) {
-                        images.push(image);
-                    } else {
-                        let text = extract_content_block_text(Some(entry));
-                        if !text.is_empty() {
-                            parts.push(text);
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(content_val) = content {
+        extract_acp_content_value(content_val, &mut parts, &mut diffs, &mut images);
     }
 
     if let Some(raw) = raw_output {
@@ -615,32 +710,98 @@ pub(super) fn extract_tool_output(
             }
         }
 
-        if let Some(dto) = parse_value_ref::<AcpRawToolOutputDto>(raw) {
-            if dto.exit_code.is_some() {
-                exit_code = dto.exit_code;
-            }
+        let mut raw_parts = Vec::new();
 
-            if parts.is_empty() {
+        if let Some(obj) = raw.as_object() {
+            if let Some(dto) = parse_value_ref::<AcpRawToolOutputDto>(raw) {
+                if dto.exit_code.is_some() {
+                    exit_code = dto.exit_code;
+                }
+
                 if let Some(stdout) = dto.stdout.filter(|val| !val.is_empty()) {
-                    parts.push(stdout);
+                    raw_parts.push(stdout);
                 }
                 if let Some(stderr) = dto.stderr.filter(|val| !val.is_empty()) {
-                    parts.push(stderr);
+                    raw_parts.push(stderr);
                 }
 
-                if parts.is_empty()
-                    && let Ok(serialized) = serde_json::to_string(raw)
-                    && serialized != "{}"
-                {
-                    parts.push(serialized);
+                if raw_parts.is_empty() {
+                    for candidate in [
+                        dto.output,
+                        dto.command_output,
+                        dto.result,
+                        dto.text,
+                        dto.error,
+                        dto.message,
+                    ] {
+                        if let Some(text) = candidate.filter(|val| !val.is_empty()) {
+                            raw_parts.push(text);
+                            break;
+                        }
+                    }
                 }
             }
-        } else if parts.is_empty() {
-            match raw {
-                Value::String(text) if !text.is_empty() => parts.push(text.clone()),
-                Value::Null => {}
-                other => parts.push(other.to_string()),
+
+            if raw_parts.is_empty()
+                && let Some(nested_content) = obj.get("content")
+            {
+                let mut nested_diffs = Vec::new();
+                let mut nested_images = Vec::new();
+
+                extract_acp_content_value(
+                    nested_content,
+                    &mut raw_parts,
+                    &mut nested_diffs,
+                    &mut nested_images,
+                );
+
+                if diffs.is_empty() {
+                    diffs.extend(nested_diffs);
+                }
+                if images.is_empty() {
+                    images.extend(nested_images);
+                }
             }
+
+            // Never stringify metadata-only completion payloads such as `{"exitCode": 0}` so
+            // they do not overwrite command output streamed in earlier frames.
+            if parts.is_empty()
+                && raw_parts.is_empty()
+                && !is_metadata_only_raw_output(obj)
+                && let Ok(serialized) = serde_json::to_string(raw)
+                && serialized != "{}"
+            {
+                raw_parts.push(serialized);
+            }
+        } else {
+            match raw {
+                Value::String(text) if !text.is_empty() => raw_parts.push(text.clone()),
+                Value::Array(_) => {
+                    let mut nested_diffs = Vec::new();
+                    let mut nested_images = Vec::new();
+
+                    extract_acp_content_value(
+                        raw,
+                        &mut raw_parts,
+                        &mut nested_diffs,
+                        &mut nested_images,
+                    );
+
+                    if diffs.is_empty() {
+                        diffs.extend(nested_diffs);
+                    }
+                    if images.is_empty() {
+                        images.extend(nested_images);
+                    }
+                }
+                Value::Null => {}
+                other if parts.is_empty() => raw_parts.push(other.to_string()),
+                _ => {}
+            }
+        }
+
+        for part in raw_parts {
+            merge_unique_output_part(&mut parts, part);
         }
     }
 
@@ -652,6 +813,19 @@ pub(super) fn extract_tool_output(
             MAX_TOOL_OUTPUT_CHARS,
         ))
     };
+
+    if exit_code.is_none()
+        && let Some(ref text) = output_text
+    {
+        let is_execute = tool_kind == Some(ToolCallType::Execute)
+            || tool_name.is_some_and(is_common_command_tool_name);
+
+        if is_execute {
+            exit_code = parse_exit_code_from_text(text);
+        } else if tool_kind.is_none() {
+            exit_code = parse_header_exit_code_from_text(text, false);
+        }
+    }
 
     ExtractedToolOutput {
         output_text,

@@ -336,9 +336,19 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
 
     let has_images = tool.images.as_deref().is_some_and(|imgs| !imgs.is_empty());
 
+    let has_failed_output = tool.status.is_failed()
+        && tool
+            .output_text
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+
     // Return before cloning or formatting input/output previews because non-image `Read` steps
-    // render only file paths, line hints, and status.
-    if tool.tool_type == ToolCallType::Read && !tool.locations.is_empty() && !has_images {
+    // render only file paths, line hints, and status, unless the read failed with diagnostic output.
+    if tool.tool_type == ToolCallType::Read
+        && !tool.locations.is_empty()
+        && !has_images
+        && !has_failed_output
+    {
         for (idx, loc) in tool.locations.iter().enumerate() {
             out.push(WorkStep::Read {
                 id: SharedString::from(format!("{base_id}-read-{idx}")),

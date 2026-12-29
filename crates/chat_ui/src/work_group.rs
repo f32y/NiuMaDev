@@ -996,15 +996,20 @@ fn render_generic_tool_step(
         _ => tr!(env.cx, "chat.called_tool"),
     };
 
+    let step_dbg = id.clone();
+
     let mut row = h_stack(6.0)
         .id(SharedString::from(format!("{id}-gen-row")))
+        .debug_selector(move || format!("tool-step-row:{step_dbg}"))
         .min_h(px(24.0))
         .child(step_verb_el(verb, env))
         .child(step_target_el(label.clone(), env));
 
     if let Some(icon_el) = step_active_or_error_icon(id, "tool-dots", status, env.theme) {
         row = row.child(icon_el);
-    } else if has_detail {
+    }
+
+    if has_detail {
         if !gallery_items.is_empty() {
             row = row.child(step_image_count_badge(gallery_items.len(), env));
         }

@@ -21,7 +21,8 @@ use nmd_agent_core::json_serde::{
 };
 use nmd_agent_core::mcp_approvals::format_mcp_tool_display;
 use nmd_agent_core::normalize_common::{
-    DEFAULT_FULL_ACCESS_MODE_ID, contains_any_ascii_ci, normalize_plan_steps,
+    DEFAULT_FULL_ACCESS_MODE_ID, contains_any_ascii_ci, join_non_empty_streams,
+    normalize_plan_steps,
 };
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
 use nmd_base::id::ToolCallId;
@@ -158,9 +159,13 @@ struct CodexItemDto {
     tool: Option<String>,
     query: Option<String>,
     path: Option<String>,
-    #[serde(deserialize_with = "default_on_error")]
+    #[serde(alias = "exit_code", deserialize_with = "default_on_error")]
     exit_code: Option<i32>,
+    #[serde(alias = "aggregated_output")]
     aggregated_output: Option<String>,
+    output: Option<String>,
+    stdout: Option<String>,
+    stderr: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -397,10 +402,14 @@ pub fn normalize_codex_item_completed_event(
 
     match item_type.as_str() {
         "commandExecution" => {
-            let output = dto
+            let structured_output = dto
                 .aggregated_output
-                .as_deref()
                 .filter(|val| !val.is_empty())
+                .or_else(|| dto.output.filter(|val| !val.is_empty()))
+                .or_else(|| join_non_empty_streams(dto.stdout.as_deref(), dto.stderr.as_deref()));
+
+            let output = structured_output
+                .as_deref()
                 .map(|val| truncate_chars_plain(val, MAX_TOOL_OUTPUT_CHARS))
                 .or(buffered_command_output);
 
@@ -900,5 +909,77 @@ mod tests {
 
         assert_eq!(not_found_deltas[0].status, Some(SubagentStatus::Unknown));
         assert_eq!(not_found_deltas[0].can_stop, Some(false));
+    }
+
+    #[test]
+    fn codex_item_aliases_and_session_log_local_shell_unwrap_outputs() {
+        use nmd_agent_core::agent_client::TranscriptEvent;
+        use nmd_protocol::chat::ToolCallStatus;
+
+        use super::normalize_codex_item_completed_event;
+        use crate::codex::session_log::decode_codex_record;
+        use crate::shared::session_log::{DecodeDetail, LogRecord};
+
+        let snake_cmd = json!({
+            "id": "cmd-snake-1",
+            "type": "commandExecution",
+            "status": "completed",
+            "exit_code": 0,
+            "aggregated_output": "hello snake_case"
+        });
+        let ev = normalize_codex_item_completed_event(snake_cmd.as_object().unwrap(), None)
+            .expect("commandExecution normalized");
+
+        assert!(matches!(
+            ev,
+            TranscriptEvent::ToolCallUpdated(update)
+                if update.exit_code == Some(0)
+                    && update.output_text.as_deref() == Some("hello snake_case")
+        ));
+
+        let mut records = Vec::new();
+
+        decode_codex_record(
+            &json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "local_shell_call",
+                    "call_id": "shell-1",
+                    "action": {
+                        "type": "exec",
+                        "command": ["git", "status"],
+                        "working_directory": "/repo"
+                    }
+                }
+            }),
+            DecodeDetail::Full,
+            &mut records,
+        );
+
+        decode_codex_record(
+            &json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "local_shell_call_output",
+                    "call_id": "shell-1",
+                    "output": "{\"output\":\"fatal: not a git repo\",\"metadata\":{\"exit_code\":128}}"
+                }
+            }),
+            DecodeDetail::Full,
+            &mut records,
+        );
+
+        assert!(records.iter().any(|rec| matches!(
+            rec,
+            LogRecord::ToolCall { call_id, name, .. } if call_id == "shell-1" && name == "shell"
+        )));
+        assert!(records.iter().any(|rec| matches!(
+            rec,
+            LogRecord::ToolResult(res)
+                if res.call_id == "shell-1"
+                    && res.exit_code == Some(128)
+                    && res.status == Some(ToolCallStatus::Failed)
+                    && res.output_text.as_deref() == Some("fatal: not a git repo")
+        )));
     }
 }

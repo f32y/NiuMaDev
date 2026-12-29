@@ -81,6 +81,7 @@ struct DshClientState {
     cumulative_usage: Option<TokenUsageBreakdown>,
     stream_tracker: DshAssistantStreamTracker,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
+    known_job_ids: HashSet<String>,
     child_sessions: HashMap<String, ChildSessionState>,
     discovery_task: Option<JoinHandle<()>>,
 }
@@ -107,6 +108,7 @@ impl DshClientState {
             cumulative_usage: None,
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
+            known_job_ids: HashSet::new(),
             child_sessions: HashMap::new(),
             discovery_task: None,
         }
@@ -131,6 +133,13 @@ impl DshClientState {
             self.tool_calls_by_id.clear();
         }
         self.tool_calls_by_id.insert(parsed.call_id.clone(), parsed);
+    }
+
+    fn record_known_job_id(&mut self, job_id: &str) {
+        if self.known_job_ids.len() >= MAX_TOOL_CALL_CACHE {
+            self.known_job_ids.clear();
+        }
+        self.known_job_ids.insert(job_id.to_string());
     }
 
     fn apply_projection_key(&mut self, key: &str, value: &Value) -> bool {
@@ -211,6 +220,7 @@ impl DshClient {
             cumulative_usage: None,
             stream_tracker: DshAssistantStreamTracker::default(),
             tool_calls_by_id: HashMap::new(),
+            known_job_ids: HashSet::new(),
             child_sessions: HashMap::new(),
             discovery_task: None,
         }));

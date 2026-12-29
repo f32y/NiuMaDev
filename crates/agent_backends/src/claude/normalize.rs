@@ -18,9 +18,9 @@ use nmd_agent_core::normalize_common::{
     build_standard_config_options, classify_common_tool_name, contains_any_ascii_ci,
     discovered_models_from_normalized, effort_options_from_levels,
     encode_mcp_elicitation_question_response, encode_mcp_elicitation_url_response,
-    extract_tool_locations_from_object, iter_enabled_mcp_servers, mcp_transport_to_json_object,
-    normalize_plan_steps, options_from_presets, parse_labeled_question_options,
-    standard_permission_options,
+    extract_tool_locations_from_object, iter_enabled_mcp_servers, join_non_empty_streams,
+    mcp_transport_to_json_object, normalize_plan_steps, options_from_presets,
+    parse_labeled_question_options, standard_permission_options,
 };
 use nmd_agent_core::provider_env::{apply_env_overrides_and_unsets, set_env_key};
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_plain};
@@ -468,6 +468,14 @@ struct ClaudeToolUseResultDto {
     stdout: Option<String>,
     #[serde(deserialize_with = "non_empty_trimmed")]
     stderr: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    output: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    result: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    text: Option<String>,
+    #[serde(deserialize_with = "non_empty_trimmed")]
+    error: Option<String>,
 }
 
 pub fn extract_claude_plan_steps(
@@ -499,21 +507,31 @@ pub fn extract_claude_tool_output(
     if let Some(structured) = tool_use_result.and_then(parse_value_ref::<ClaudeToolUseResultDto>) {
         exit_code = structured.exit_code;
 
-        let parts: Vec<&str> = [structured.stdout.as_deref(), structured.stderr.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
-
-        if !parts.is_empty() {
-            output_text = Some(truncate_chars_plain(
-                &parts.join("\n"),
-                MAX_TOOL_OUTPUT_CHARS,
-            ));
+        if let Some(joined) =
+            join_non_empty_streams(structured.stdout.as_deref(), structured.stderr.as_deref())
+        {
+            output_text = Some(truncate_chars_plain(&joined, MAX_TOOL_OUTPUT_CHARS));
+        } else if let Some(fallback) = structured
+            .output
+            .or(structured.result)
+            .or(structured.text)
+            .or(structured.error)
+        {
+            output_text = Some(truncate_chars_plain(&fallback, MAX_TOOL_OUTPUT_CHARS));
         }
     }
 
     if output_text.is_none() {
         output_text = extract_text_from_tool_result_content(tool_result_content);
+    }
+
+    if output_text.is_none()
+        && let Some(raw) = tool_use_result
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    {
+        output_text = Some(truncate_chars_plain(raw, MAX_TOOL_OUTPUT_CHARS));
     }
 
     let mut images = extract_inline_images_from_value(tool_result_content);

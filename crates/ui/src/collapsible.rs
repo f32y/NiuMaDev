@@ -127,6 +127,13 @@ impl AnimatedDisclosureSet {
         self.entries.is_empty()
     }
 
+    /// Iterates over explicit keys whose logical state is currently open.
+    pub fn open_keys(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| entry.open.then_some(key.as_ref()))
+    }
+
     /// Returns the logical open state (`true` immediately on open, `false` immediately on close).
     pub fn is_open(&self, key: &str) -> bool {
         self.entries
