@@ -190,17 +190,6 @@ impl ProviderHealthStore {
         })
     }
 
-    #[cfg(test)]
-    pub fn set_model_notice(
-        &mut self,
-        provider_id: ProviderId,
-        notice: Option<ProviderModelNotice>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let changed = self.apply_notice_slot(&provider_id, notice);
-        self.notify_if(changed, cx)
-    }
-
     pub fn complete_models_refresh(
         &mut self,
         provider_id: &ProviderId,

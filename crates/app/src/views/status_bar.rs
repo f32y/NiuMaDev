@@ -106,24 +106,6 @@ impl StatusBar {
         self.render_count.get()
     }
 
-    #[cfg(test)]
-    pub(crate) fn metrics_for_test(&self) -> Option<&ChatTurnMetrics> {
-        self.metrics.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn item_displays_for_test(
-        &self,
-        cx: &App,
-    ) -> Vec<(StatusBarItemId, StatusBarItemDisplayModel)> {
-        self.prefs
-            .items
-            .iter()
-            .filter(|item| item.visible)
-            .map(|item| (item.id, self.format_item_display(item.id, cx)))
-            .collect()
-    }
-
     pub fn set_has_workspace(&mut self, has_workspace: bool, cx: &mut Context<Self>) {
         if self.has_workspace == has_workspace {
             return;

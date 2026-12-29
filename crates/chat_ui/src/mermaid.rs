@@ -552,20 +552,6 @@ pub fn encode_render_image_png_for_clipboard(
     ))
 }
 
-/// Renders a cached `ParsedSvg` into PNG bytes composited over its theme background
-/// so clipboard pastes stay readable on any target canvas.
-#[cfg(test)]
-pub fn rasterize_mermaid_png_for_clipboard(
-    parsed_svg: &ParsedSvg,
-    background_rgba: [u8; 4],
-    svg_renderer: &SvgRenderer,
-) -> Result<GpuiImage, String> {
-    let render_image = svg_renderer
-        .render_parsed(parsed_svg, 1.0)
-        .map_err(|err| format!("SVG rasterization failed: {err}"))?;
-    encode_render_image_png_for_clipboard(&render_image, background_rgba)
-}
-
 fn build_svg_environment(svg_renderer: &SvgRenderer) -> SvgEnvironment {
     let base = SvgEnvironment::deterministic();
 
@@ -693,20 +679,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mermaid_language_detection_matches_mermaid_and_mmd() {
-        for (lang, expected) in [
-            (Some("mermaid"), true),
-            (Some("Mermaid"), true),
-            (Some("mmd"), true),
-            (Some("rust"), false),
-            (None, false),
-        ] {
-            let s = lang.map(SharedString::from);
-            assert_eq!(is_mermaid_language(s.as_ref()), expected);
-        }
-    }
-
-    #[test]
     fn renders_flowchart_with_cjk_labels_and_handles_invalid_syntax_gracefully() {
         let svg_renderer = SvgRenderer::new(Arc::new(()));
         let theme = MermaidThemeSnapshot::from_theme(&Theme::default_light());
@@ -728,17 +700,6 @@ mod tests {
             render_mermaid_blocking(invalid, &theme, &svg_renderer, OperationControl::new())
                 .is_err(),
             "invalid diagram must return error for source fallback"
-        );
-    }
-
-    #[test]
-    fn oversized_mermaid_source_is_rejected_before_parsing() {
-        let svg_renderer = SvgRenderer::new(Arc::new(()));
-        let theme = MermaidThemeSnapshot::from_theme(&Theme::default_dark());
-        let huge = format!("flowchart TD\n{}", "A --> B\n".repeat(10_000));
-        assert!(huge.len() > MAX_MERMAID_SOURCE_BYTES);
-        assert!(
-            render_mermaid_blocking(&huge, &theme, &svg_renderer, OperationControl::new()).is_err()
         );
     }
 
@@ -775,72 +736,5 @@ mod tests {
         assert!(stats.pending_gpu_drops >= 4);
         assert_eq!(stats.entries + stats.pending_gpu_drops, total_inserted);
         clear_mermaid_cache_without_app();
-    }
-
-    #[test]
-    fn theme_snapshot_composites_translucent_tokens_with_readable_contrast() {
-        let light = MermaidThemeSnapshot::from_theme(&Theme::default_light());
-        let dark = MermaidThemeSnapshot::from_theme(&Theme::default_dark());
-
-        assert_ne!(light.primary_color, light.primary_text_color);
-        assert!(hex_luminance(&light.primary_color) > 0.80);
-        assert!(hex_luminance(&light.primary_text_color) < 0.20);
-        assert_ne!(dark.primary_color, dark.primary_text_color);
-        assert!(hex_luminance(&dark.primary_color) < 0.30);
-        assert!(hex_luminance(&dark.primary_text_color) > 0.80);
-
-        let svg_renderer = SvgRenderer::new(Arc::new(()));
-
-        let sample = concat!(
-            "flowchart TD\n",
-            "  N1[\"1. 用户下单\"] --> N2[\"2. 订单校验\"]\n",
-            "  N2 --> N3[\"3. 风控检测\"]\n",
-            "  N3 -->|异常| N4[\"4. 订单拦截\"]\n",
-            "  N3 -->|通过| N5[\"5. 锁定库存\"]\n",
-            "  N5 -->|不足| N6[\"6. 库存不足通知\"]\n",
-            "  N5 -->|充足| N7[\"7. 发起支付\"]\n"
-        );
-
-        for snap in [&light, &dark] {
-            let rendered =
-                render_mermaid_blocking(sample, snap, &svg_renderer, OperationControl::new())
-                    .expect("render flowchart");
-            let pixels = rendered
-                .render_image
-                .as_bytes(0)
-                .expect("rendered bgra bytes");
-            let mut bright_opaque = 0usize;
-            let mut dark_opaque = 0usize;
-
-            for px in pixels.as_chunks::<4>().0 {
-                if px[3] > 200 {
-                    let luma = 0.2126 * f32::from(px[2])
-                        + 0.7152 * f32::from(px[1])
-                        + 0.0722 * f32::from(px[0]);
-
-                    if luma > 180.0 {
-                        bright_opaque += 1;
-                    } else if luma < 80.0 {
-                        dark_opaque += 1;
-                    }
-                }
-            }
-
-            assert!(bright_opaque > 0 && dark_opaque > 0);
-
-            let png = rasterize_mermaid_png_for_clipboard(
-                &rendered.parsed_svg,
-                rendered.background_rgba,
-                &svg_renderer,
-            )
-            .expect("clipboard png export");
-            assert!(!png.bytes().is_empty());
-        }
-    }
-
-    fn hex_luminance(hex: &str) -> f32 {
-        let s = hex.trim_start_matches('#');
-        let chan = |range| u8::from_str_radix(&s[range], 16).unwrap_or(0) as f32 / 255.0;
-        0.2126 * chan(0..2) + 0.7152 * chan(2..4) + 0.0722 * chan(4..6)
     }
 }

@@ -66,15 +66,6 @@ pub(super) fn mount_text_input(
     init_light_view(cx, |_window, cx| build(cx))
 }
 
-pub(super) fn mount_focused_text_input(
-    cx: &mut TestAppContext,
-    build: impl FnOnce(&mut Context<TextInputView>) -> TextInputView,
-) -> (Entity<TextInputView>, &mut VisualTestContext) {
-    let (view, visual_cx) = mount_text_input(cx, build);
-    focus_entity(&view, visual_cx);
-    (view, visual_cx)
-}
-
 pub(super) fn mount_focused_text_area(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Context<TextAreaView>) -> TextAreaView,
@@ -136,14 +127,6 @@ pub(super) fn require_bounds(
     visual_cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
-}
-
-pub(super) fn bounds_x(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
-    f32::from(require_bounds(visual_cx, selector).origin.x)
-}
-
-pub(super) fn bounds_h(visual_cx: &mut VisualTestContext, selector: &'static str) -> f32 {
-    f32::from(require_bounds(visual_cx, selector).size.height)
 }
 
 pub(super) fn click_point(

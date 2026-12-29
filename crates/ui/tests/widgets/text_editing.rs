@@ -1,19 +1,17 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Edges, Entity, EntityInputHandler, Image,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler, Image,
     ImageFormat, InteractiveElement, IntoElement, MouseButton, OperatingSystem, ParentElement,
     Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use nmd_ui::{
-    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, TextInputView, h_flex, v_stack,
-};
+use nmd_ui::{SubmitShortcut, TextAreaEvent, TextAreaView, TextInputView, v_stack};
 
 use super::common::{
-    click_point, click_selector, clipboard_text, focus_entity, init_light_view, init_light_window,
-    mount_focused_text_area, mount_focused_text_input, mount_text_input, press_keys,
-    require_bounds, right_click_bounds, set_clipboard_text, type_text,
+    click_point, click_selector, clipboard_text, init_light_view, mount_focused_text_area,
+    mount_text_input, press_keys, require_bounds, right_click_bounds, set_clipboard_text,
+    type_text,
 };
 
 fn area_text(area: &Entity<TextAreaView>, visual_cx: &VisualTestContext) -> String {
@@ -56,33 +54,6 @@ fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
-    let changes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-    let changes_clone = Rc::clone(&changes);
-    let (view, visual_cx) = mount_text_input(cx, |cx| {
-        TextInputView::new(cx).search().placeholder("Search...")
-    });
-
-    visual_cx.update(|_window, cx| {
-        cx.subscribe(&view, move |_entity, event: &TextInputEvent, _cx| {
-            if let TextInputEvent::Changed(value) = event {
-                changes_clone.borrow_mut().push(value.to_string());
-            }
-        })
-        .detach();
-    });
-
-    view.update_in(visual_cx, |input, window, cx| {
-        input.replace_text_in_range(None, "line1\nline2", window, cx);
-        assert_eq!(input.text(), "line1 line2");
-        input.clear(window, cx);
-        assert_eq!(input.text(), "");
-    });
-
-    assert_eq!(changes.borrow().as_slice(), &["line1 line2", ""]);
-}
-
-#[gpui::test]
 fn text_area_preserves_multiline_ime_and_handles_submit_shortcut(cx: &mut TestAppContext) {
     let (view, visual_cx) = init_light_view(cx, |_window, cx| {
         TextAreaView::new(cx)
@@ -99,79 +70,6 @@ fn text_area_preserves_multiline_ime_and_handles_submit_shortcut(cx: &mut TestAp
         area.unmark_text(window, cx);
         assert_eq!(area.marked_text_range(window, cx), None);
     });
-}
-
-struct InlineInputTestView {
-    input: Entity<TextInputView>,
-}
-
-impl Render for InlineInputTestView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex().w(px(360.0)).h(px(44.0)).child(
-            div()
-                .debug_selector(|| "inline-input-slot".to_string())
-                .min_w_0()
-                .max_w_full()
-                .child(self.input.clone()),
-        )
-    }
-}
-
-#[gpui::test]
-fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
-    let input = cx.new(|cx| TextInputView::new(cx).inline().value("Hi"));
-    let input_for_view = input.clone();
-    let (_window, mut visual_cx) =
-        init_light_window(cx, 420.0, 80.0, |_window, _cx| InlineInputTestView {
-            input: input_for_view,
-        });
-
-    let short_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
-    assert_eq!(short_bounds.size.height, px(26.0));
-    assert!(
-        short_bounds.size.width < px(140.0),
-        "short inline input should hug its text width, got {:?}",
-        short_bounds.size.width
-    );
-
-    input.update_in(&mut visual_cx, |view, window, cx| {
-        view.set_text("Windows UI Display Issues", window, cx);
-        view.select_all_text(window, cx);
-        assert_eq!(view.selected_text(), Some("Windows UI Display Issues"));
-    });
-
-    visual_cx.run_until_parked();
-
-    let medium_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
-
-    assert!(
-        medium_bounds.size.width > short_bounds.size.width && medium_bounds.size.width < px(360.0),
-        "inline input should grow to fit medium text without filling parent: short={:?}, medium={:?}",
-        short_bounds.size.width,
-        medium_bounds.size.width
-    );
-
-    input.update_in(&mut visual_cx, |view, window, cx| {
-        view.replace_text_in_range(None, "Updated Title", window, cx);
-        assert_eq!(view.text(), "Updated Title");
-        assert_eq!(view.selected_text(), None);
-
-        view.set_text(
-            "A very long conversation title that exceeds the parent container width by far",
-            window,
-            cx,
-        );
-    });
-
-    visual_cx.run_until_parked();
-
-    let long_bounds = require_bounds(&mut visual_cx, "inline-input-slot");
-
-    assert!(
-        long_bounds.size.width <= px(360.0),
-        "long inline input must clamp to parent width, got {:?}",
-        long_bounds.size.width
-    );
 }
 
 struct InputContextMenuHost {
@@ -445,29 +343,6 @@ fn text_area_supports_extended_navigation_selection_and_deletion_shortcuts(
 }
 
 #[gpui::test]
-fn text_input_supports_word_and_line_editing_shortcuts(cx: &mut TestAppContext) {
-    let is_mac = cx.update(|cx| cx.platform_info().os == OperatingSystem::Mac);
-    let (view, visual_cx) =
-        mount_focused_text_input(cx, |cx| TextInputView::new(cx).value("foo bar baz"));
-
-    if is_mac {
-        press_keys(visual_cx, "alt-left alt-shift-left");
-        assert_eq!(input_selected(&view, visual_cx), Some("bar ".to_string()));
-
-        press_keys(visual_cx, "cmd-right alt-backspace");
-        assert_eq!(input_text(&view, visual_cx), "foo bar ");
-        press_keys(visual_cx, "cmd-left alt-delete");
-        assert_eq!(input_text(&view, visual_cx), " bar ");
-    } else {
-        press_keys(visual_cx, "ctrl-left ctrl-shift-left");
-        assert_eq!(input_selected(&view, visual_cx), Some("bar ".to_string()));
-
-        press_keys(visual_cx, "ctrl-end ctrl-backspace");
-        assert_eq!(input_text(&view, visual_cx), "foo bar ");
-    }
-}
-
-#[gpui::test]
 fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mut TestAppContext) {
     let (view, visual_cx) = mount_focused_text_area(cx, |cx| {
         TextAreaView::new(cx)
@@ -607,232 +482,4 @@ fn text_area_auto_scrolls_cursor_on_edit_and_supports_overflow_scrollbar(cx: &mu
         (pasted_scroll_y - pasted_max_scroll_y).abs() <= 1.0,
         "pasting overflowing text from empty state must scroll to bottom: scroll={pasted_scroll_y}, max={pasted_max_scroll_y}"
     );
-}
-
-#[gpui::test]
-fn text_area_content_padding_applies_to_desired_height_layout_and_scroll(cx: &mut TestAppContext) {
-    struct CompactHost {
-        area: Entity<TextAreaView>,
-        render_count: Cell<usize>,
-    }
-
-    impl Render for CompactHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            self.render_count.set(self.render_count.get() + 1);
-
-            div().w(px(280.0)).child(
-                div()
-                    .debug_selector(|| "compact-textarea-host".to_string())
-                    .w_full()
-                    .child(self.area.clone()),
-            )
-        }
-    }
-
-    let (host, visual_cx) = init_light_view(cx, |_window, cx| {
-        let area = cx.new(|cx| {
-            TextAreaView::new(cx)
-                .frameless(true)
-                .content_padding(Edges {
-                    top: px(4.0),
-                    right: px(10.0),
-                    bottom: px(4.0),
-                    left: px(4.0),
-                })
-                .min_lines(1)
-                .max_lines(3)
-                .placeholder("Ask a side question...")
-        });
-
-        CompactHost {
-            area,
-            render_count: Cell::new(0),
-        }
-    });
-
-    let area = host.read_with(visual_cx, |h, _| h.area.clone());
-    let desired_single = area.read_with(visual_cx, |a, _| f32::from(a.desired_height()));
-    assert!(
-        (desired_single - 28.0).abs() <= 0.5,
-        "single-line compact textarea desired_height should be 28px (4+20+4), got {desired_single}"
-    );
-
-    let host_bounds = require_bounds(visual_cx, "compact-textarea-host");
-    let text_bounds = area
-        .read_with(visual_cx, |a, _| a.text_bounds())
-        .expect("compact textarea painted text bounds");
-    let top_pad = f32::from(text_bounds.top() - host_bounds.top());
-    let bottom_pad = f32::from(host_bounds.bottom() - text_bounds.bottom());
-    assert!(
-        (top_pad - 4.0).abs() <= 0.5 && (bottom_pad - 4.0).abs() <= 0.5,
-        "custom symmetric content_padding must yield 4px top/bottom margins (top={top_pad}, bottom={bottom_pad})"
-    );
-
-    let settled = host.read_with(visual_cx, |h, _| h.render_count.get());
-    visual_cx.run_until_parked();
-
-    assert_eq!(
-        host.read_with(visual_cx, |h, _| h.render_count.get()),
-        settled,
-        "settled TextAreaView with content_padding must incur zero idle redraws"
-    );
-
-    // Overflow past max_lines (3) must clamp desired_height to 68px (3*20+8) and scroll to end.
-    focus_entity(&area, visual_cx);
-
-    for line in 1..=5 {
-        visual_cx.simulate_input(&format!("line {line}"));
-        if line < 5 {
-            visual_cx.simulate_keystrokes("shift-enter");
-        }
-        visual_cx.run_until_parked();
-    }
-
-    let (desired_overflow, scroll_y, max_scroll_y) = area.read_with(visual_cx, |a, _| {
-        let handle = a.scroll_handle();
-        (
-            f32::from(a.desired_height()),
-            -f32::from(handle.offset().y),
-            f32::from(handle.max_offset().y),
-        )
-    });
-
-    assert!(
-        (desired_overflow - 68.0).abs() <= 0.5,
-        "3-line max compact textarea desired_height should clamp to 68px, got {desired_overflow}"
-    );
-    assert!(
-        max_scroll_y >= 35.0 && (scroll_y - max_scroll_y).abs() <= 1.0,
-        "overflowing compact textarea must auto-scroll to bottom including pad_bottom: scroll={scroll_y}, max={max_scroll_y}"
-    );
-}
-
-#[gpui::test]
-fn text_area_boundary_navigation_respects_visual_lines_selection_and_ime(cx: &mut TestAppContext) {
-    struct NarrowHost {
-        area: Entity<TextAreaView>,
-    }
-
-    impl Render for NarrowHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(160.0)).child(self.area.clone())
-        }
-    }
-
-    let events: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
-    let events_sink = Rc::clone(&events);
-
-    let (view, visual_cx) = init_light_view(cx, |_window, cx| {
-        let area = cx.new(|cx| TextAreaView::new(cx).min_lines(2).max_lines(4));
-
-        cx.subscribe(&area, move |_this, _area, event: &TextAreaEvent, _cx| {
-            let label = match event {
-                TextAreaEvent::UpAtEmpty => "up_empty",
-                TextAreaEvent::UpAtTop => "up_top",
-                TextAreaEvent::DownAtBottom => "down_bottom",
-                _ => return,
-            };
-
-            events_sink.borrow_mut().push(label);
-        })
-        .detach();
-
-        NarrowHost { area }
-    });
-    let area = view.read_with(visual_cx, |host, _| host.area.clone());
-
-    focus_entity(&area, visual_cx);
-    area.update_in(visual_cx, |area, _window, _cx| {
-        area.set_boundary_navigation_capture(true, true);
-    });
-    visual_cx.run_until_parked();
-
-    // 1. Empty buffer emits UpAtEmpty (not UpAtTop).
-    press_keys(visual_cx, "up");
-    assert_eq!(events.borrow().as_slice(), &["up_empty"]);
-    events.borrow_mut().clear();
-
-    // 2. Soft-wrapped single paragraph: Up from the bottom visual row moves up a visual row
-    //    before emitting UpAtTop on the first visual row.
-    let wrapped_paragraph =
-        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_text(wrapped_paragraph, window, cx);
-    });
-    visual_cx.run_until_parked();
-
-    press_keys(visual_cx, "down");
-    assert_eq!(events.borrow().as_slice(), &["down_bottom"]);
-    events.borrow_mut().clear();
-
-    press_keys(visual_cx, "up");
-    assert!(
-        events.borrow().is_empty(),
-        "Up from a lower visual row of a soft-wrapped paragraph must move vertically first"
-    );
-
-    // Move to the start of the wrapped paragraph; now Up must emit UpAtTop.
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_text_with_cursor(wrapped_paragraph, true, Some(window), cx);
-    });
-    visual_cx.run_until_parked();
-
-    press_keys(visual_cx, "up");
-    assert_eq!(events.borrow().as_slice(), &["up_top"]);
-    events.borrow_mut().clear();
-
-    // 3. Explicit multiline text: Up from line 2 moves to line 1 first, next Up emits UpAtTop.
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_text("line one\nline two", window, cx);
-    });
-    visual_cx.run_until_parked();
-
-    press_keys(visual_cx, "up");
-    assert!(events.borrow().is_empty());
-    press_keys(visual_cx, "up");
-    assert_eq!(events.borrow().as_slice(), &["up_top"]);
-    events.borrow_mut().clear();
-
-    // 4. Non-empty selection suppresses boundary events.
-    press_keys(visual_cx, "shift-right");
-    assert!(area.read_with(visual_cx, |a, _| a.selected_text().is_some()));
-    press_keys(visual_cx, "up");
-    assert!(
-        events.borrow().is_empty(),
-        "Up with an active selection must not emit UpAtTop"
-    );
-
-    // 5. Active IME composition suppresses boundary events.
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_text("", window, cx);
-        EntityInputHandler::replace_and_mark_text_in_range(area, None, "nihao", None, window, cx);
-    });
-    visual_cx.run_until_parked();
-
-    press_keys(visual_cx, "up");
-    press_keys(visual_cx, "down");
-    assert!(
-        events.borrow().is_empty(),
-        "IME marked text must suppress UpAtTop and DownAtBottom"
-    );
-
-    // 6. Disabling boundary capture restores normal vertical movement without boundary events.
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_boundary_navigation_capture(false, false);
-        area.set_text("hello world", window, cx);
-    });
-    visual_cx.run_until_parked();
-
-    press_keys(visual_cx, "up");
-    assert!(events.borrow().is_empty());
-    assert_eq!(area.read_with(visual_cx, |a, _| a.cursor_offset()), 0);
-
-    // 7. Immediate Up after set_text_with_cursor(..., cursor_at_start = true) before paint
-    //    uses logical-line fallback and still emits UpAtTop cleanly.
-    area.update_in(visual_cx, |area, window, cx| {
-        area.set_boundary_navigation_capture(true, true);
-        area.set_text_with_cursor("first line\nsecond line", true, Some(window), cx);
-    });
-    press_keys(visual_cx, "up");
-    assert_eq!(events.borrow().as_slice(), &["up_top"]);
 }

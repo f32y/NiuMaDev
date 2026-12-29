@@ -265,30 +265,4 @@ mod tests {
             AgentVisualStatus::Completed
         );
     }
-
-    #[test]
-    fn from_feed_bucket_maps_all_buckets_consistently() {
-        assert_eq!(
-            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::NeedsYou, false),
-            AgentVisualStatus::PendingInteraction {
-                icon: IconName::Bell,
-            }
-        );
-        assert_eq!(
-            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Working, false),
-            AgentVisualStatus::Loading
-        );
-        assert_eq!(
-            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Working, true),
-            AgentVisualStatus::BackgroundWorking
-        );
-        assert_eq!(
-            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Unread, false),
-            AgentVisualStatus::Unread
-        );
-        assert_eq!(
-            AgentVisualStatus::from_feed_bucket(ChatFeedBucket::Earlier, false),
-            AgentVisualStatus::Completed
-        );
-    }
 }

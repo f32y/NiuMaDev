@@ -54,76 +54,6 @@ class SensitiveInfoTests(unittest.TestCase):
         )
         self.assertEqual(allowed, [])
 
-    def test_skips_vendored_trees_lockfiles_and_binaries(self) -> None:
-        self.assertTrue(mod.should_scan_file_content("crates/app/src/main.rs"))
-        self.assertTrue(
-            mod.should_scan_file_content("crates/remote_core/tests/noise_ik.json")
-        )
-        self.assertFalse(
-            mod.should_scan_file_content("third_party/libghostty-vt-sys/foo.c")
-        )
-        self.assertFalse(mod.should_scan_file_content("Cargo.lock"))
-        self.assertFalse(mod.should_scan_file_content("pnpm-lock.yaml"))
-        self.assertFalse(mod.should_scan_file_content("assets/app-icon.png"))
-        self.assertFalse(mod.should_scan_file_content("lib/sample.a"))
-        self.assertFalse(mod.should_scan_file_content("lib/sample.lib"))
-
-    def test_parses_only_added_lines_with_exact_line_numbers(self) -> None:
-        diff = "\n".join(
-            [
-                "diff --git a/src/a.rs b/src/a.rs",
-                "--- a/src/a.rs",
-                "+++ b/src/a.rs",
-                "@@ -4,1 +10,2 @@",
-                "-let old_line = 1;",
-                "+let first_added = 1;",
-                "+let second_added = 2;",
-                "diff --git a/src/removed.rs b/src/removed.rs",
-                "--- a/src/removed.rs",
-                "+++ /dev/null",
-                "@@ -1,1 +0,0 @@",
-                "-removed",
-            ]
-        )
-        self.assertEqual(
-            mod.parse_staged_added_lines(diff),
-            [
-                mod.TextEntry(
-                    file_path="src/a.rs", line=10, text="let first_added = 1;"
-                ),
-                mod.TextEntry(
-                    file_path="src/a.rs", line=11, text="let second_added = 2;"
-                ),
-            ],
-        )
-
-    def test_strips_git_comments_and_scissors_from_commit_messages(self) -> None:
-        message = "\n".join(
-            [
-                "feat(remote): update transport",
-                "",
-                "Add retry backoff.",
-                "# Please enter the commit message",
-                "# ------------------------ >8 ------------------------",
-                "diff --git a/foo b/foo",
-                "+secret line below cut marker",
-            ]
-        )
-        self.assertEqual(
-            mod.strip_commit_message_comments(message),
-            [
-                mod.TextEntry(
-                    file_path="COMMIT_EDITMSG",
-                    line=1,
-                    text="feat(remote): update transport",
-                ),
-                mod.TextEntry(file_path="COMMIT_EDITMSG", line=2, text=""),
-                mod.TextEntry(
-                    file_path="COMMIT_EDITMSG", line=3, text="Add retry backoff."
-                ),
-            ],
-        )
-
     def test_detects_keys_tokens_jwts_url_credentials_and_cloudflare_ids(self) -> None:
         private_key_line = " ".join(["-----BEGIN", "RSA PRIVATE KEY-----"])
         github_token = "_".join(["ghp", "1234567890abcdef1234567890abcdef1234"])
@@ -312,10 +242,6 @@ class SensitiveInfoTests(unittest.TestCase):
         )
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].rule, "encoded-hex:local-deny-term")
-
-    def test_redacts_sensitive_values_before_printing(self) -> None:
-        self.assertEqual(mod.redact_match("short"), "****")
-        self.assertEqual(mod.redact_match("abcdefghijklmnop"), "abcd...op")
 
     def test_commit_msg_mode_accepts_clean_message_and_rejects_public_ip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

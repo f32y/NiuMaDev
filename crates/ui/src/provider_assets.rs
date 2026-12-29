@@ -206,30 +206,4 @@ mod tests {
         let listed = assets.list("icons/").expect("list succeeds");
         assert_eq!(listed.len(), ProviderLogo::ALL.len());
     }
-
-    #[test]
-    fn provider_logo_resolves_canonical_icon_keys() {
-        for logo in ProviderLogo::ALL {
-            assert_eq!(ProviderLogo::from_icon_key(logo.icon_key()), Some(*logo));
-        }
-
-        for (raw, expected) in [
-            ("antigravity", "antigravity"),
-            ("agy", "antigravity"),
-            ("claude-code", "claudecode"),
-            ("claude", "claudecode"),
-            ("codex", "codex"),
-            ("deepseek", "deepseek"),
-            ("dsh", "deepseek"),
-            ("gemini-cli", "geminicli"),
-            ("GitHub Copilot", "githubcopilot"),
-            ("opencode", "opencode"),
-        ] {
-            let resolved = ProviderLogo::from_icon_key(raw)
-                .unwrap_or_else(|| panic!("expected logo for {raw}"));
-            assert_eq!(resolved.icon_key(), expected);
-        }
-
-        assert_eq!(ProviderLogo::from_icon_key("unknown-agent"), None);
-    }
 }

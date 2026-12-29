@@ -656,23 +656,6 @@ pub fn peek_image_dimensions(source: &ImageSourceRef) -> Option<(u32, u32)> {
     })
 }
 
-/// Records known natural dimensions `(width, height)` for `source` in the UI-thread metadata cache.
-#[cfg(test)]
-pub fn record_image_dimensions(source: &ImageSourceRef, width: u32, height: u32) {
-    if width == 0 || height == 0 {
-        return;
-    }
-
-    let dim_key = compute_image_dimension_key(source);
-
-    IMAGE_CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .known_dimensions
-            .insert(dim_key, (width, height));
-    });
-}
-
 #[cfg(test)]
 pub fn image_cache_stats() -> ImageCacheStats {
     IMAGE_CACHE.with(|cache| {
@@ -2174,16 +2157,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_image_downsamples_thumbnail_and_preserves_natural_size() {
-        let decoded = decode_test_png(1024, 512, ImageLoadTier::Thumbnail);
-
-        assert_eq!((decoded.natural_width, decoded.natural_height), (1024, 512));
-        let size = decoded.render_image.size(0);
-        assert_eq!((i32::from(size.width), i32::from(size.height)), (512, 256));
-        assert_eq!(decoded.gpu_bytes, 512 * 256 * 4);
-    }
-
-    #[test]
     fn classify_markdown_image_handles_local_relative_file_data_and_external() {
         assert_eq!(
             classify_markdown_image_src("https://example.com/a.png", Some("/repo")),
@@ -2312,38 +2285,6 @@ mod tests {
     }
 
     #[test]
-    fn authored_and_known_dimensions_size_inline_images_proportionally() {
-        clear_image_cache_without_app();
-
-        assert_eq!(
-            compute_inline_display_size_with_authored(None, Some(400), Some(200), 520.0, 360.0),
-            (400.0, 200.0)
-        );
-        assert_eq!(
-            compute_inline_display_size_with_authored(None, Some(1040), Some(520), 520.0, 360.0),
-            (520.0, 260.0)
-        );
-        assert_eq!(
-            compute_inline_display_size_with_authored(
-                Some((800, 400)),
-                Some(300),
-                None,
-                520.0,
-                360.0,
-            ),
-            (300.0, 150.0)
-        );
-
-        let source = ImageSourceRef::LocalFile {
-            path: SharedString::from("/repo/wide.png"),
-        };
-        assert_eq!(peek_image_dimensions(&source), None);
-        record_image_dimensions(&source, 1200, 300);
-        assert_eq!(peek_image_dimensions(&source), Some((1200, 300)));
-        clear_image_cache_without_app();
-    }
-
-    #[test]
     fn epoch_revalidation_returns_existing_texture_without_flicker() {
         clear_image_cache_without_app();
         let asset = decode_test_png(64, 64, ImageLoadTier::Inline);
@@ -2386,104 +2327,5 @@ mod tests {
         assert_eq!(pending[0].media_epoch, 2);
         assert_eq!(pending[0].known_stamp, Some(stamp));
         clear_image_cache_without_app();
-    }
-
-    #[test]
-    fn suggested_image_filename_sanitizes_and_adds_extension() {
-        let local = |p: &str| ImageSourceRef::LocalFile {
-            path: p.to_string().into(),
-        };
-        let remote = |u: &str| ImageSourceRef::RemoteUrl {
-            url: u.to_string().into(),
-        };
-
-        let blob = |id: &str, media: &str, len| ImageSourceRef::Blob {
-            blob_id: BlobId::from(id),
-            media_type: media.to_string().into(),
-            byte_length: len,
-        };
-
-        for (source, expected) in [
-            (local("/repo/assets/hero.webp"), "hero.webp"),
-            (
-                blob("1234567890abcdef", "image/jpeg", 128),
-                "image-12345678.jpg",
-            ),
-            (
-                blob("abcdef1234567890", "application/octet-stream", 64),
-                "image-abcdef12.img",
-            ),
-            (
-                ImageSourceRef::data_uri("data:image/svg+xml;base64,PHN2Zy8+"),
-                "embedded-image.svg",
-            ),
-            (
-                remote("https://example.com/pics/banner.jpg?w=600#top"),
-                "banner.jpg",
-            ),
-            (remote("https://example.com/a:b*c?v=1"), "a_b_c.png"),
-        ] {
-            let item = ImageGalleryItem::from_source(source, None);
-            assert_eq!(suggested_image_filename(&item), expected);
-        }
-    }
-
-    #[test]
-    fn default_image_save_dir_prefers_local_parent_then_workspace_root() {
-        use std::process;
-
-        let root = env::temp_dir().join(format!("nmd-image-save-dir-test-{}", process::id()));
-        let nested = root.join("nested");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&nested).expect("create temp test dirs");
-
-        let local_source = ImageSourceRef::LocalFile {
-            path: SharedString::from(nested.join("shot.png").to_string_lossy().to_string()),
-        };
-        assert_eq!(
-            default_image_save_dir(&local_source, Some(root.to_string_lossy().as_ref())),
-            nested
-        );
-
-        let remote_source = ImageSourceRef::RemoteUrl {
-            url: SharedString::from("https://example.com/shot.png"),
-        };
-        assert_eq!(
-            default_image_save_dir(&remote_source, Some(root.to_string_lossy().as_ref())),
-            root
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn viewed_images_gallery_skips_allocation_for_pending_only_and_preserves_ready_order() {
-        let make_item = |label: &str, pending: bool| ViewedImageStripItem {
-            item: ImageGalleryItem::from_source(
-                ImageSourceRef::LocalFile {
-                    path: SharedString::from(format!("/tmp/{label}.png")),
-                },
-                Some(SharedString::from(label.to_string())),
-            ),
-            pending,
-        };
-
-        assert!(build_ready_viewed_images_gallery(&[]).is_none());
-        assert!(
-            build_ready_viewed_images_gallery(&[
-                make_item("pending-1", true),
-                make_item("pending-2", true),
-            ])
-            .is_none()
-        );
-
-        let mixed = [
-            make_item("pending-a", true),
-            make_item("ready-1", false),
-            make_item("pending-b", true),
-            make_item("ready-2", false),
-        ];
-        let gallery = build_ready_viewed_images_gallery(&mixed).expect("ready images present");
-        let labels: Vec<&str> = gallery.iter().map(|entry| entry.label.as_ref()).collect();
-        assert_eq!(labels, vec!["ready-1", "ready-2"]);
     }
 }

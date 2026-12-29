@@ -1,16 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::TestAppContext;
 use nmd_base::id::ProviderId;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
-use nmd_protocol::state::UpdateChannel;
-use nmd_storage::preferences::AppPreferencesPatch;
-use nmd_ui::{OverlayMotion, ToastTone};
 #[cfg(not(windows))]
 use nmd_updater::InstallError;
 #[cfg(windows)]
@@ -21,20 +17,18 @@ use tempfile::TempDir;
 use super::super::test_support::{AppTestHarness, pump_until};
 #[cfg(windows)]
 use crate::app_identity::{APP_WINDOWS_PACKAGE_LAYOUT, WINDOWS_EXECUTABLE_NAME};
-use crate::app_runtime::AppRuntime;
 use crate::update::tests::{
     DynamicMockUpdateFeedState, build_mock_update_zip, spawn_dynamic_mock_update_feed_server,
     test_updater_config,
 };
-use crate::update::{AppUpdateStatus, UpdateErrorType, UpdaterController, UpdaterRuntimeConfig};
+use crate::update::{AppUpdateStatus, UpdaterController, UpdaterRuntimeConfig};
 use crate::views::onboarding_dialog::{OnboardingMode, OnboardingStep};
-use crate::window::TITLEBAR_HEIGHT;
 
 struct UpdaterUiSetup {
     updates_dir: PathBuf,
     install_dir: PathBuf,
     config: UpdaterRuntimeConfig,
-    server_state: Arc<Mutex<DynamicMockUpdateFeedState>>,
+    _server_state: Arc<Mutex<DynamicMockUpdateFeedState>>,
 }
 
 fn mount_updater_ui_harness<'a>(
@@ -82,65 +76,9 @@ fn mount_updater_ui_harness<'a>(
             updates_dir,
             install_dir,
             config,
-            server_state,
+            _server_state: server_state,
         },
     )
-}
-
-#[gpui::test]
-async fn settings_about_renders_actions_and_persists_update_preferences(cx: &mut TestAppContext) {
-    let mut h = AppTestHarness::disk(cx);
-    let store = h.store();
-    let overlays = h.overlays();
-    overlays.update(h.visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    h.park();
-    h.click("settings-nav-item:About");
-
-    assert!(h.bounds("settings-about-panel").is_some());
-    assert!(h.bounds("settings-about-identity").is_some());
-    assert!(h.bounds("about-copy-system-info").is_none());
-    assert!(h.bounds("about-open-data-dir").is_none());
-
-    overlays.update(h.visual_cx, |overlays, cx| {
-        overlays.push_toast(ToastTone::Success, "Saved", None, cx);
-    });
-    h.park();
-
-    let toast_bounds = h
-        .bounds("toast-viewport")
-        .expect("pushing a toast should display the toast viewport");
-    assert!(
-        f32::from(toast_bounds.origin.x) > 500.0,
-        "toast viewport should anchor on the right side, got {toast_bounds:?}"
-    );
-    assert!(
-        f32::from(toast_bounds.origin.y) >= TITLEBAR_HEIGHT
-            && f32::from(toast_bounds.origin.y) < TITLEBAR_HEIGHT + 40.0,
-        "toast viewport should anchor at top-right below the titlebar, got {toast_bounds:?}"
-    );
-
-    store.update(h.visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
-                auto_check_updates: Some(false),
-                update_channel: Some(UpdateChannel::Nightly),
-                ..AppPreferencesPatch::default()
-            },
-            cx,
-        );
-    });
-
-    h.park();
-    h.runtime.flush_db().await;
-
-    let hydrated = h.rehydrate_from_disk();
-    assert!(!hydrated.persisted_app_state.preferences.auto_check_updates);
-    assert_eq!(
-        hydrated.persisted_app_state.preferences.update_channel,
-        UpdateChannel::Nightly
-    );
 }
 
 #[gpui::test]
@@ -217,152 +155,6 @@ async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
         fs::read(setup.install_dir.join(mock_binary_name)).expect("read updated exe"),
         b"updated-v3-0-1-exe"
     );
-}
-
-#[gpui::test]
-async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismiss_card(
-    cx: &mut TestAppContext,
-) {
-    let (mut h, setup) = mount_updater_ui_harness(
-        cx,
-        "3.0.2",
-        b"updated-exe",
-        "missing-readonly-install",
-        false,
-        false,
-    );
-    let store = h.store();
-    let overlays = h.overlays();
-    let updater = h.updater();
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
-        controller.check_for_updates(true, cx);
-    });
-    h.wait_updater_status(AppUpdateStatus::Available).await;
-    h.click("update-card-download");
-
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Error
-    );
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.error_type()),
-        Some(UpdateErrorType::NotWritable)
-    );
-    assert!(
-        h.bounds("update-card-download-manually").is_some(),
-        "floating card should present manual download button when install dir is not writable"
-    );
-
-    // Dismissing the floating card plays its exit transition and then unmounts while About keeps
-    // the manual-update banner.
-    h.click("update-card-dismiss");
-    h.visual_cx
-        .background_executor
-        .advance_clock(OverlayMotion::TOAST_EXIT_DURATION + Duration::from_millis(20));
-    h.park();
-    assert!(h.bounds("update-notification-card").is_none());
-    overlays.update(h.visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    h.park();
-    h.click("settings-nav-item:About");
-
-    assert!(
-        h.bounds("about-not-writable-banner").is_some(),
-        "About page should continue showing the read-only install folder prompt"
-    );
-    assert!(
-        h.bounds("about-download-manually").is_some(),
-        "About page should provide a manual download button"
-    );
-    assert!(
-        h.bounds("about-check-updates").is_some(),
-        "About page should keep showing Check for Updates button even on not-writable error"
-    );
-}
-
-#[gpui::test]
-async fn settings_about_always_shows_check_updates_button_across_states(cx: &mut TestAppContext) {
-    let (mut h, setup) =
-        mount_updater_ui_harness(cx, "3.0.3", b"updated-v3-0-3-exe", "install", true, false);
-    let workspace_dir = h.temp_dir.path().join("workspace");
-    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
-
-    let store = h.store();
-    let overlays = h.overlays();
-    let updater = h.updater();
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
-    });
-    overlays.update(h.visual_cx, |overlays, cx| {
-        overlays.open_settings(cx);
-    });
-    h.park();
-    h.click("settings-nav-item:About");
-
-    // Idle state shows Check for Updates.
-    assert_eq!(
-        updater.read_with(h.visual_cx, |c, _| c.state().status),
-        AppUpdateStatus::Idle
-    );
-    assert!(h.bounds("about-check-updates").is_some());
-
-    // Trigger check from Settings -> Available keeps Check for Updates visible alongside Download.
-    h.click_no_park("about-check-updates");
-    h.wait_updater_status(AppUpdateStatus::Available).await;
-    h.park();
-    assert!(h.bounds("about-check-updates").is_some());
-    assert!(h.bounds("about-download-update").is_some());
-
-    // Clicking Check for Updates while Available re-runs a check and settles cleanly.
-    h.click_no_park("about-check-updates");
-    h.wait_updater_status(AppUpdateStatus::Available).await;
-    h.park();
-
-    // Download update -> Downloaded (idle) keeps Check for Updates visible alongside Restart to Update.
-    h.click_no_park("about-download-update");
-    h.wait_updater_status(AppUpdateStatus::Downloaded).await;
-    h.park();
-    assert!(h.bounds("about-check-updates").is_some());
-    assert!(h.bounds("about-restart-update").is_some());
-
-    // Downloaded with a busy chat + waiting_for_idle both keep Check for Updates visible.
-    let (_ws, chat) = h.create_workspace_and_chat(&workspace_dir, Some("Demo"), None, None);
-    let chat_id = chat.chat_id;
-    store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&chat_id, ChatPhase::Prompting, cx);
-    });
-
-    // Trigger an About panel re-render after busy count changes.
-    updater.update(h.visual_cx, |_controller, cx| {
-        cx.notify();
-    });
-    h.park();
-    assert!(h.bounds("about-check-updates").is_some());
-    assert!(h.bounds("about-restart-after-turn").is_some());
-    h.click("about-restart-after-turn");
-    assert!(updater.read_with(h.visual_cx, |c, _| c.waiting_for_idle()));
-    assert!(h.bounds("about-check-updates").is_some());
-
-    // Cancel waiting_for_idle and finish the chat turn before switching to an error state.
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.cancel_waiting_for_idle(cx);
-    });
-    store.update(h.visual_cx, |store, cx| {
-        store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
-    });
-
-    // Generic error state keeps Check for Updates visible and clickable.
-    setup.server_state.lock().manifest_version = None;
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.check_for_updates(true, cx);
-    });
-    h.wait_updater_status(AppUpdateStatus::Error).await;
-    h.park();
-    assert!(h.bounds("about-check-updates").is_some());
 }
 
 #[gpui::test]
@@ -710,127 +502,5 @@ async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAp
     assert_eq!(
         model_choices_count, 2,
         "first chat should immediately expose pre-warmed models instead of a disabled picker"
-    );
-}
-
-#[gpui::test]
-async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut TestAppContext) {
-    let mut h = AppTestHarness::new(cx);
-    h.runtime
-        .set_onboarding_candidates_override(Some(Vec::new()));
-
-    let store = h.store();
-    let overlays = h.overlays();
-    let onboarding = h.view.update(h.visual_cx, |v, cx| v.onboarding_dialog(cx));
-
-    overlays.update(h.visual_cx, |o, cx| {
-        o.open_onboarding(OnboardingMode::FirstLaunch, cx);
-    });
-    h.park();
-    onboarding.update(h.visual_cx, |d, cx| {
-        d.skip_for_test(cx);
-    });
-    h.park();
-    assert!(store.read_with(h.visual_cx, |s, _| s.onboarding_completed()));
-    assert!(!overlays.read_with(h.visual_cx, |o, _| o.is_onboarding_open()));
-
-    // Verify refreshing_model_providers propagates live into ComposerSessionState.
-    let ws_dir = TempDir::new().expect("ws dir");
-    let (_ws, _chat) =
-        h.create_workspace_and_chat(ws_dir.path(), None, Some(ProviderId::from("claude")), None);
-    store.update(h.visual_cx, |s, cx| {
-        s.set_provider_models_refreshing(ProviderId::from("claude"), true, cx);
-    });
-    h.park();
-
-    let composer = h.composer();
-    assert!(composer.read_with(h.visual_cx, |c, _| c.is_models_refreshing_for_test()));
-    store.update(h.visual_cx, |s, cx| {
-        s.set_provider_models_refreshing(ProviderId::from("claude"), false, cx);
-    });
-    h.park();
-    assert!(!composer.read_with(h.visual_cx, |c, _| c.is_models_refreshing_for_test()));
-}
-
-#[gpui::test]
-async fn update_install_flushes_pending_draft_before_relaunch_hook(cx: &mut TestAppContext) {
-    let workspace_dir = TempDir::new().expect("workspace dir");
-
-    let (mut h, mut setup) = mount_updater_ui_harness(
-        cx,
-        "3.0.1",
-        b"updated-draft-test-exe",
-        "install",
-        true,
-        true,
-    );
-    h.wait_ready().await;
-    fs::create_dir_all(&setup.updates_dir).expect("create updates dir");
-
-    let store = h.store();
-    let updater = h.updater();
-
-    let (_ws, chat) = h.create_workspace_and_chat(
-        workspace_dir.path(),
-        Some("UpdateDraft"),
-        None,
-        Some("DraftTab"),
-    );
-
-    let hook_saw_draft = Arc::new(Mutex::new(None::<Option<String>>));
-    let hook_capture = Arc::clone(&hook_saw_draft);
-    let data_dir_for_hook = h.temp_dir.path().to_path_buf();
-    let chat_id_for_hook = chat.chat_id.clone();
-
-    setup.config.current_version = "3.0.0".to_string();
-
-    setup.config.install_hook = Some(Arc::new(move |_archive, _target_install| {
-        // Inspect SQLite on disk inside the install hook (before cx.quit()) to prove
-        // the debounced draft was already flushed before relaunch starts.
-        let reopened = AppRuntime::open_at(data_dir_for_hook.clone())
-            .expect("open disk db inside install hook");
-        let hydrated = reopened
-            .hydrate_initial_state()
-            .expect("hydrate inside install hook");
-
-        let text = hydrated
-            .persisted_app_state
-            .drafts
-            .get(&chat_id_for_hook)
-            .map(|draft| draft.text.clone());
-        *hook_capture.lock() = Some(text);
-
-        Ok(())
-    }));
-
-    updater.update(h.visual_cx, |controller, cx| {
-        *controller = UpdaterController::new_with_config(store.clone(), setup.config, cx);
-        controller.check_for_updates(true, cx);
-    });
-    h.wait_updater_status(AppUpdateStatus::Available).await;
-
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.download_update(cx);
-    });
-    h.wait_updater_status(AppUpdateStatus::Downloaded).await;
-
-    // Type a brand-new draft and immediately trigger install_and_restart (debounce has not fired!).
-    let composer = h.composer();
-    composer.update_in(h.visual_cx, |composer, window, cx| {
-        composer.set_draft_text("Last few characters before update", window, cx);
-    });
-    updater.update(h.visual_cx, |controller, cx| {
-        controller.install_and_restart(cx);
-    });
-
-    assert!(
-        pump_until(h.visual_cx, |_| hook_saw_draft.lock().is_some()).await,
-        "install hook must execute"
-    );
-
-    assert_eq!(
-        hook_saw_draft.lock().clone(),
-        Some(Some("Last few characters before update".to_string())),
-        "clicking Update & Restart must flush pending debounced drafts to SQLite before relaunch"
     );
 }

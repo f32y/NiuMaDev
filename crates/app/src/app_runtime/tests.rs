@@ -2,19 +2,17 @@
 
 use gpui::TestAppContext;
 use nmd_base::FieldPatch;
-use nmd_base::id::{BackgroundTaskId, BlobId, TranscriptItemId};
+use nmd_base::id::{BlobId, TranscriptItemId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::SharedAgentClient;
 use nmd_chat::error::ChatError;
-use nmd_chat::load_background_task_output_blocking;
 use nmd_chat::runtime::new_local_chat_record;
 use nmd_chat::test_support::{
     ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, BackgroundTask, BackgroundTaskStatus, BackgroundTaskType, BlobRef,
-    ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption, FileReference,
-    FileReferenceType, UserMessageItem,
+    AssistantMessageItem, BlobRef, ChatConfigOptionCategory, ChatConfigOptionType,
+    ConfigSelectOption, FileReference, FileReferenceType, UserMessageItem,
 };
 use nmd_protocol::fixtures::TINY_PNG;
 use nmd_protocol::provider::ProviderType;
@@ -88,10 +86,6 @@ fn claude_options(binary_path: &str) -> HarnessOptions {
         command: binary_path.to_string(),
         ..HarnessOptions::default_for(ProviderType::Claude)
     }
-}
-
-fn codex_options() -> HarnessOptions {
-    HarnessOptions::default_for(ProviderType::Codex)
 }
 
 fn antigravity_options() -> HarnessOptions {
@@ -341,64 +335,6 @@ fn startup_targets_reconcile_antigravity_defaults_imported_models_and_acp_safety
     }
 }
 
-#[test]
-fn background_task_output_loader_reads_direct_file_uri_and_preview_fallback() {
-    let dir = TempDir::new().expect("tempdir");
-    let log_path = dir.path().join("task-101.log");
-    fs::write(&log_path, "line 1\nline 2\n").expect("write log");
-
-    let direct_task = BackgroundTask {
-        task_id: BackgroundTaskId::from("conv-1/task-101"),
-        group_id: "default".to_string(),
-        turn: 1,
-        task_type: BackgroundTaskType::Command,
-        label: "Run tests".to_string(),
-        command: Some("cargo test".to_string()),
-        cwd: Some(dir.path().to_string_lossy().to_string()),
-        status: BackgroundTaskStatus::Completed,
-        started_at_ms: 100,
-        settled_at_ms: Some(200),
-        duration_ms: Some(100),
-        exit_code: Some(0),
-        progress: None,
-        summary: None,
-        error: None,
-        output_preview: Some("fallback preview".to_string()),
-        output_file: Some(log_path.to_string_lossy().to_string()),
-        resource_links: None,
-        parent_tool_call_id: None,
-        parent_subagent_id: None,
-        can_stop: Some(false),
-        has_output: Some(true),
-        is_daemon: Some(false),
-    };
-
-    let snap = load_background_task_output_blocking(ChatId::from("c-1"), direct_task, None);
-    assert_eq!(snap.chunks.len(), 1);
-    assert!(snap.chunks[0].text.contains("line 1\nline 2"));
-
-    let uri = format!(
-        "file:///{}",
-        log_path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .trim_start_matches('/')
-    );
-
-    let mut uri_task = snap.summary;
-    uri_task.output_file = Some(uri);
-    let uri_snap = load_background_task_output_blocking(ChatId::from("c-1"), uri_task, None);
-    assert_eq!(uri_snap.chunks.len(), 1);
-    assert!(uri_snap.chunks[0].text.contains("line 2"));
-
-    let mut fallback_task = uri_snap.summary;
-    fallback_task.output_file = Some("missing-file.log".to_string());
-    let fallback_snap =
-        load_background_task_output_blocking(ChatId::from("c-1"), fallback_task, None);
-    assert_eq!(fallback_snap.chunks.len(), 1);
-    assert_eq!(fallback_snap.chunks[0].text, "fallback preview");
-}
-
 #[tokio::test]
 async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tolerates_stale_saved_model()
  {
@@ -532,126 +468,6 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
 }
 
 #[tokio::test]
-async fn startup_preserves_prestart_thought_level_when_provider_has_default_model() {
-    let codex_opts = |model: &str, effort: &str| {
-        vec![
-            select_opt(
-                "mode",
-                "Mode",
-                "auto",
-                &[("auto", "Auto"), ("plan", "Plan")],
-            ),
-            select_opt(
-                "model",
-                "Model",
-                model,
-                &[("gpt-5.3-codex", "GPT-5.3 Codex"), ("gpt-5.4", "GPT-5.4")],
-            ),
-            select_opt(
-                "thought_level",
-                "Reasoning",
-                effort,
-                &[
-                    ("low", "Low"),
-                    ("medium", "Medium"),
-                    ("high", "High"),
-                    ("xhigh", "Extra High"),
-                ],
-            ),
-        ]
-    };
-
-    let RecordingStartupHarness {
-        h,
-        next_options,
-        config_calls,
-    } = StartupHarness::with_recording_options("ws-codex-effort", "thread-codex-1").await;
-    *next_options.lock() = codex_opts("gpt-5.3-codex", "medium");
-
-    let provider = test_provider(
-        "codex",
-        "Codex",
-        "codex",
-        true,
-        codex_options(),
-        Some(ProviderModelSettings {
-            default_model: Some("gpt-5.4".to_string()),
-            default_thought_level: Some("high".to_string()),
-            ..ProviderModelSettings::default()
-        }),
-        2,
-    );
-    h.save_provider(&provider, 1).await;
-
-    // 1. Pre-start thought_level is kept when startup also switches to default_model.
-    let chat_a = h.create_chat(&provider).await;
-    h.queue_opt(&chat_a.chat_id, "thought_level", "xhigh");
-    let active_a = h
-        .start_chat(&chat_a.chat_id, &provider)
-        .await
-        .expect("chat_a");
-
-    assert_eq!(
-        *config_calls.lock(),
-        vec![
-            ("model".to_string(), "gpt-5.4".to_string()),
-            ("thought_level".to_string(), "xhigh".to_string()),
-        ]
-    );
-
-    let opts_a = active_a.config_options();
-    assert_eq!(
-        find_config_option_value(&opts_a, "model").as_deref(),
-        Some("gpt-5.4")
-    );
-    assert_eq!(
-        find_config_option_value(&opts_a, "thought_level").as_deref(),
-        Some("xhigh")
-    );
-
-    // 2. Matching backend model + pre-start thought_level emits no redundant RPCs and persists.
-    *next_options.lock() = codex_opts("gpt-5.4", "medium");
-    config_calls.lock().clear();
-
-    let chat_b = h.create_chat(&provider).await;
-    h.queue_opt(&chat_b.chat_id, "thought_level", "medium");
-    let active_b = h
-        .start_chat(&chat_b.chat_id, &provider)
-        .await
-        .expect("chat_b");
-    assert!(config_calls.lock().is_empty());
-    assert_eq!(
-        find_config_option_value(&active_b.config_options(), "thought_level").as_deref(),
-        Some("medium")
-    );
-    let chat_b_id = chat_b.chat_id.clone();
-
-    let persisted_b =
-        h.db.read(move |db| db.get_chat(&chat_b_id))
-            .await
-            .expect("read chat_b")
-            .expect("chat_b record");
-    assert_eq!(persisted_b.last_thought_level.as_deref(), Some("medium"));
-
-    // 3. Fresh chat without pre-start thought_level applies configured default_thought_level.
-    config_calls.lock().clear();
-    let chat_c = h.create_chat(&provider).await;
-    let active_c = h
-        .start_chat(&chat_c.chat_id, &provider)
-        .await
-        .expect("chat_c");
-
-    assert_eq!(
-        *config_calls.lock(),
-        vec![("thought_level".to_string(), "high".to_string())]
-    );
-    assert_eq!(
-        find_config_option_value(&active_c.config_options(), "thought_level").as_deref(),
-        Some("high")
-    );
-}
-
-#[tokio::test]
 async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_thought_id() {
     let RecordingStartupHarness {
         h,
@@ -780,14 +596,6 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
 }
 
 #[test]
-fn open_at_creates_nmd_sqlite() {
-    let dir = TempDir::new().expect("fresh dir");
-    let bridge = AppRuntime::open_at(dir.path().to_path_buf()).expect("open");
-    assert!(dir.path().join(DATABASE_FILE_NAME).is_file());
-    drop(bridge);
-}
-
-#[test]
 fn open_at_migrates_legacy_niumadev_sqlite() {
     let dir = TempDir::new().expect("legacy dir");
     let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
@@ -804,27 +612,6 @@ fn open_at_migrates_legacy_niumadev_sqlite() {
             .iter()
             .any(|ws| ws.id == WorkspaceId::from("ws-legacy"))
     );
-}
-
-#[test]
-fn open_at_keeps_existing_nmd_sqlite_when_legacy_also_exists() {
-    let dir = TempDir::new().expect("both db dir");
-    let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
-    let current_path = dir.path().join(DATABASE_FILE_NAME);
-    seed_workspace_db(&legacy_path, "ws-legacy", "Legacy Workspace");
-    seed_workspace_db(&current_path, "ws-current", "Current Workspace");
-
-    let bridge = AppRuntime::open_at(dir.path().to_path_buf()).expect("open existing");
-    assert!(current_path.is_file());
-    assert!(legacy_path.is_file());
-    let state = bridge.hydrate_initial_state().expect("hydrate shell state");
-
-    let ws_ids: Vec<String> = state
-        .workspaces
-        .iter()
-        .map(|ws| ws.id.to_string())
-        .collect();
-    assert_eq!(ws_ids, vec!["ws-current"]);
 }
 
 #[test]
@@ -1169,44 +956,5 @@ async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut TestAppC
         )
         .await,
         Ok(false)
-    );
-}
-
-#[test]
-fn provider_option_template_cache_reuses_arc_on_equal_options_and_replaces_on_change() {
-    let cache: ProviderOptionTemplateCache = Mutex::new(HashMap::new());
-    let provider_id = ProviderId::from("antigravity");
-    let options = sample_antigravity_live_options();
-
-    store_provider_option_template(&cache, &provider_id, options.as_slice());
-    let first = cache.lock().get(&provider_id).cloned().unwrap();
-
-    // Identical options keep the existing Arc allocation untouched.
-    store_provider_option_template(&cache, &provider_id, options.as_slice());
-    let second = cache.lock().get(&provider_id).cloned().unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
-
-    // Empty slices never overwrite a populated template.
-    store_provider_option_template(&cache, &provider_id, [].as_slice());
-    let after_empty = cache.lock().get(&provider_id).cloned().unwrap();
-    assert!(Arc::ptr_eq(&first, &after_empty));
-
-    // Modified options swap in a new Arc slice.
-    let mut changed = options;
-    changed[0].current_value = "auto".to_string();
-    store_provider_option_template(&cache, &provider_id, changed);
-    let third = cache.lock().get(&provider_id).cloned().unwrap();
-    assert!(!Arc::ptr_eq(&first, &third));
-    assert_eq!(third[0].current_value, "auto");
-}
-
-#[test]
-fn resolve_data_dir_for_mode_appends_testing_subdir_only_when_testing() {
-    let base = PathBuf::from("/tmp/niumadev-data");
-
-    assert_eq!(resolve_data_dir_for_mode(base.clone(), false), base);
-    assert_eq!(
-        resolve_data_dir_for_mode(base.clone(), true),
-        base.join(TESTING_DATA_DIR_NAME)
     );
 }

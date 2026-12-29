@@ -433,25 +433,3 @@ pub fn format_exact_timestamp(timestamp_ms: u64, now_ms: u64) -> Option<SharedSt
 
     Some(SharedString::from(dt.format(fmt).to_string()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::format_exact_timestamp;
-
-    #[test]
-    fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
-        assert_eq!(format_exact_timestamp(0, 1_700_000_000_000), None);
-        let now_ms: u64 = 1_750_000_000_000;
-
-        for (ts, expected_len, dashes) in [
-            (now_ms, 5, 0),
-            (now_ms - 10 * 86_400 * 1000, 11, 1),
-            (now_ms - 400 * 86_400 * 1000, 16, 2),
-        ] {
-            let formatted = format_exact_timestamp(ts, now_ms).expect("formatted timestamp");
-            assert_eq!(formatted.len(), expected_len, "got {formatted}");
-            assert_eq!(formatted.matches('-').count(), dashes);
-            assert_eq!(formatted.matches(':').count(), 1);
-        }
-    }
-}

@@ -18,8 +18,6 @@ mod workspace_row;
 use std::cell::Cell;
 use std::rc::Rc;
 
-#[cfg(test)]
-use gpui::App;
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
@@ -470,26 +468,6 @@ impl SidebarView {
         });
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_workspaces_header_hovered(&self, cx: &App) -> bool {
-        self.workspaces_header.read(cx).is_hovered()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_bots_header_hovered(&self, cx: &App) -> bool {
-        self.bots_section.read(cx).is_header_hovered(cx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_bots_section_collapsed(&self, cx: &App) -> bool {
-        self.bots_section.read(cx).is_section_collapsed()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_bot_context_menu_open(&self, cx: &App) -> bool {
-        self.bots_section.read(cx).is_context_menu_open()
-    }
-
     /// Schedules a single wakeup at the earliest relative-time bucket rollover across visible
     /// sidebar rows so timestamps (`now -> 1m -> ... -> 1h`) stay current without polling.
     fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {
@@ -534,11 +512,6 @@ impl SidebarView {
     }
 
     #[cfg(test)]
-    pub(crate) fn scroll_offset_y(&self) -> f32 {
-        f32::from(self.scroll_handle.offset().y)
-    }
-
-    #[cfg(test)]
     pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
         self.inline_rename.input()
     }
@@ -557,31 +530,6 @@ impl SidebarView {
 
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {
         !self.disclosures.is_open(&WORKSPACES_SECTION_KEY)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_context_menu_open(&self) -> bool {
-        self.context_menu.is_open()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn context_menu_open_epoch(&self) -> u64 {
-        self.context_menu.open_epoch()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_open_chat_menu_id(&self) -> Option<ChatId> {
-        self.open_chat_menu_id().cloned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_open_workspace_menu_id(&self) -> Option<WorkspaceId> {
-        self.open_workspace_menu_id().cloned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_open_new_tab_menu_id(&self) -> Option<WorkspaceId> {
-        self.open_new_tab_menu_id().cloned()
     }
 }
 

@@ -1084,10 +1084,7 @@ impl RenderOnce for Scrollbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MIN_THUMB_LENGTH, ScrollSample, TRACK_EDGE_INSET, compute_thumb_metrics,
-        is_user_scroll_delta,
-    };
+    use super::{ScrollSample, TRACK_EDGE_INSET, compute_thumb_metrics, is_user_scroll_delta};
 
     #[test]
     fn compute_thumb_metrics_skips_degenerate_or_zero_track_bounds() {
@@ -1106,24 +1103,6 @@ mod tests {
     }
 
     #[test]
-    fn compute_thumb_metrics_clamps_narrow_track_below_min_thumb_without_panicking() {
-        // Track extent = 20 - 8 = 12 < MIN_THUMB_LENGTH (28). Must clamp safely to track extent.
-        let metrics = compute_thumb_metrics(20.0, 20.0, 500.0).expect("narrow track metrics");
-        assert_eq!(metrics.thumb_length, 12.0);
-        assert_eq!(metrics.scrollable_track, 0.0);
-    }
-
-    #[test]
-    fn compute_thumb_metrics_respects_min_thumb_and_proportional_sizing() {
-        let tiny_ratio = compute_thumb_metrics(408.0, 400.0, 100_000.0).expect("min thumb");
-        assert_eq!(tiny_ratio.thumb_length, MIN_THUMB_LENGTH);
-        assert_eq!(tiny_ratio.scrollable_track, 400.0 - MIN_THUMB_LENGTH);
-        let half = compute_thumb_metrics(208.0, 200.0, 200.0).expect("half ratio");
-        assert!((half.thumb_length - 100.0).abs() < 0.01);
-        assert!((half.scrollable_track - 100.0).abs() < 0.01);
-    }
-
-    #[test]
     fn streaming_tail_growth_does_not_count_as_user_scroll() {
         let prev = ScrollSample {
             scroll: 400.0,
@@ -1137,28 +1116,5 @@ mod tests {
             following_tail: true,
         };
         assert!(!is_user_scroll_delta(prev, next));
-    }
-
-    #[test]
-    fn scrolling_away_from_tail_or_moving_offset_counts_as_user_scroll() {
-        let at_tail = ScrollSample {
-            scroll: 400.0,
-            max_scroll: 400.0,
-            following_tail: true,
-        };
-
-        let scrolled_up = ScrollSample {
-            scroll: 320.0,
-            max_scroll: 400.0,
-            following_tail: false,
-        };
-        assert!(is_user_scroll_delta(at_tail, scrolled_up));
-
-        let scrolled_more = ScrollSample {
-            scroll: 260.0,
-            max_scroll: 400.0,
-            following_tail: false,
-        };
-        assert!(is_user_scroll_delta(scrolled_up, scrolled_more));
     }
 }

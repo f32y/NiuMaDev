@@ -1,9 +1,6 @@
 //! Floating composer card with frameless auto-growing IME textarea, `@` file mention and `/`
 //! slash command completion popups, image/file attachments, live selectors, and queued prompts.
 
-#[cfg(test)]
-pub(crate) use nmd_chat_ui::{filter_model_options, is_queued_item_expandable};
-
 pub(crate) use self::context_usage_popover::ContextUsagePopover;
 pub(crate) use self::layout::{compute_composer_height_with_prompt_state, map_submit_shortcut};
 
@@ -630,11 +627,6 @@ impl ComposerView {
         self.render_count.get()
     }
 
-    #[cfg(test)]
-    pub(crate) fn context_usage_popover_for_test(&self) -> Entity<ContextUsagePopover> {
-        self.context_usage.clone()
-    }
-
     pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.focus_handle(cx)
     }
@@ -685,27 +677,12 @@ impl ComposerView {
     }
 
     #[cfg(test)]
-    pub(crate) fn queued_panel(&self) -> &Entity<QueuedPromptsPanel> {
-        &self.queued_panel
-    }
-
-    #[cfg(test)]
-    pub(crate) fn editing_queued_id_for_test(&self) -> Option<&str> {
-        self.editing_queued_id.as_deref()
-    }
-
-    #[cfg(test)]
     pub(crate) fn is_cache_expired_banner_visible_for_test(&self) -> bool {
         self.is_cache_expired_banner_visible()
     }
 
     pub fn session_config_options(&self) -> &[ChatConfigOption] {
         &self.session.config_options
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_models_refreshing_for_test(&self) -> bool {
-        self.session.models_refreshing
     }
 
     pub fn is_live_session(&self) -> bool {

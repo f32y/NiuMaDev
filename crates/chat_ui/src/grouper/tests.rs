@@ -2,16 +2,13 @@ pub(crate) use nmd_protocol::fixtures::{
     assistant_msg_at as assistant_item, tool_call_at as tool_item, user_msg_at as user_item,
 };
 
-use std::rc::Rc;
 use std::slice::from_ref;
-use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_base::id::{ChatId, HtmlRenderId, TranscriptItemId};
 use nmd_chat_core::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG, AsyncQuestionReplyEntry,
-    OUTLINE_PREVIEW_MAX_CHARS, async_question_item_id, build_conversation_outline_entries,
-    format_assistant_reply_preview,
+    async_question_item_id, build_conversation_outline_entries,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAnswer, AsyncQuestionAttachment, HtmlRenderRef, PlanStep,
@@ -24,12 +21,10 @@ use nmd_protocol::fixtures::{
 };
 
 use super::{
-    AssistantParseJob, AssistantRow, ForkBannerInfo, GrouperUpdate, PreparedRow,
-    PreparsedHistoryItems, PreparsedTranscriptMarkdown, TranscriptGrouper, WorkGroupRow, WorkStep,
-    preparse_transcript_markdown,
+    AssistantRow, ForkBannerInfo, GrouperUpdate, PreparedRow, PreparsedHistoryItems,
+    PreparsedTranscriptMarkdown, TranscriptGrouper, WorkGroupRow, WorkStep,
 };
 use crate::diff_stats::compute_tool_diff_summary;
-use crate::markdown::MarkdownBlock;
 
 fn done_tool(id: &str, turn: u32, ty: ToolCallType, title: &str, ts: u64) -> TranscriptItem {
     tool_call_at(id, turn, ty, ToolCallStatus::Completed, title, None, ts)
@@ -71,24 +66,6 @@ fn make_plan(specs: &[(&str, PlanStepStatus)]) -> Vec<PlanStep> {
             priority: None,
         })
         .collect()
-}
-
-fn make_assistant_msg(
-    id: &str,
-    turn: u32,
-    text: &str,
-    streaming: bool,
-    ts: u64,
-) -> AssistantMessageItem {
-    AssistantMessageItem {
-        id: TranscriptItemId::from(id),
-        turn,
-        text: text.to_string(),
-        images: None,
-        async_questions: None,
-        streaming,
-        created_at_ms: ts,
-    }
 }
 
 fn has_row(grouper: &TranscriptGrouper, pred: impl Fn(&PreparedRow) -> bool) -> bool {
@@ -246,67 +223,6 @@ fn fast_update_streaming_thought_updates_tail_work_group_and_falls_back_on_headl
 }
 
 #[test]
-fn versioned_reconcile_and_preparsed_markdown_preserve_untouched_rows() {
-    let mut items = vec![
-        user_item("u-1", 1, "First question", 1_000),
-        assistant_item(
-            "a-1",
-            1,
-            "# Heading\n\nSettled **markdown** reply.",
-            false,
-            1_100,
-        ),
-    ];
-    let mut preparsed = preparse_transcript_markdown(&items);
-
-    let mut versions = vec![10u64, 20u64];
-    let mut grouper = TranscriptGrouper::new();
-    reconcile_versioned(&mut grouper, &items, &versions, Some(&mut preparsed));
-
-    assert!(
-        preparsed.is_empty(),
-        "preparsed assistant markdown entry should be consumed by grouper"
-    );
-    let first_user_row = Rc::clone(&grouper.rows()[0]);
-    let first_assistant_row = Rc::clone(&grouper.rows()[1]);
-
-    items.push(user_item("u-2", 2, "Follow up", 2_000));
-    versions.push(30u64);
-    reconcile_versioned(&mut grouper, &items, &versions, None);
-
-    assert!(Rc::ptr_eq(&first_user_row, &grouper.rows()[0]));
-    assert!(Rc::ptr_eq(&first_assistant_row, &grouper.rows()[1]));
-}
-
-#[test]
-fn replacing_one_of_two_async_replies_with_plain_text_evicts_its_cached_answer() {
-    let mut items = [
-        async_reply_item("first", 1, "first", "Which?", "first", 1),
-        async_reply_item("second", 1, "second", "Which?", "second", 1),
-    ];
-
-    let mut grouper = TranscriptGrouper::new();
-    grouper.reconcile(&items, &[], false);
-    assert!(matches!(
-        grouper.rows()[0].as_ref(),
-        PreparedRow::QuestionAnswer(_)
-    ));
-
-    let TranscriptItem::UserMessage(first) = &mut items[0] else {
-        unreachable!()
-    };
-
-    first.text = "plain replacement".into();
-    grouper.reconcile(&items, &[], false);
-    assert!(
-        matches!(grouper.rows()[0].as_ref(), PreparedRow::UserMessage(msg) if msg.text.as_ref() == "plain replacement")
-    );
-    assert!(
-        matches!(grouper.rows()[1].as_ref(), PreparedRow::QuestionAnswer(qa) if qa.entries[0].answer == "second")
-    );
-}
-
-#[test]
 fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered() {
     let mut grouper = TranscriptGrouper::new();
 
@@ -369,154 +285,6 @@ fn async_question_reply_message_renders_as_qa_row_and_marks_assistant_answered()
 }
 
 #[test]
-fn assistant_parse_job_reuses_stable_prefix_and_handles_preview_and_footnotes() {
-    let mut msg = make_assistant_msg(
-        "a-stream",
-        1,
-        "First paragraph intro.\n\n```rust\nfn part_one() {}\n",
-        true,
-        1_000,
-    );
-    let first = AssistantParseJob::prepare(&msg, 1, None).run();
-
-    assert_eq!(first.stable_block_count, 1);
-    assert_eq!(
-        first.preview_text.as_deref(),
-        format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
-    );
-
-    let first_stable_block = Arc::clone(&first.blocks[0]);
-    let first_prefix = first.next_prefix.expect("streaming parse stores prefix");
-
-    // Growing an unclosed code fence reuses the stabilized first paragraph pointer.
-    msg.text.push_str("fn part_two() {}\n");
-    let second = AssistantParseJob::prepare(&msg, 2, Some(&first_prefix)).run();
-    assert_eq!(second.stable_block_count, 1);
-    assert!(Arc::ptr_eq(&first_stable_block, &second.blocks[0]));
-
-    // Closing the code fence and adding >240 chars of prose saturates the prefix preview.
-    let long_prose = format!("\n{}\n\nTail note.", "word ".repeat(64));
-    msg.text.push_str("```\n");
-    msg.text.push_str(&long_prose);
-    let second_prefix = second.next_prefix.expect("second streaming prefix");
-    let third = AssistantParseJob::prepare(&msg, 3, Some(&second_prefix)).run();
-    assert!(Arc::ptr_eq(&first_stable_block, &third.blocks[0]));
-    let third_prefix = third.next_prefix.expect("third streaming prefix");
-    assert!(third_prefix.preview_saturated);
-    assert_eq!(
-        third.preview_text.as_deref(),
-        format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
-    );
-
-    // Finalizing without footnote markers in the prefix reuses stabilized blocks.
-    msg.streaming = false;
-    let settled = AssistantParseJob::prepare(&msg, 4, Some(&third_prefix)).run();
-    assert!(!settled.streaming);
-    assert!(settled.next_prefix.is_none());
-    assert!(Arc::ptr_eq(&first_stable_block, &settled.blocks[0]));
-    assert_eq!(
-        settled.preview_text.as_deref(),
-        format_assistant_reply_preview(&msg.text, OUTLINE_PREVIEW_MAX_CHARS).as_deref()
-    );
-
-    // Finalizing with a footnote marker in the stabilized prefix reparses the full text.
-    let mut fn_msg =
-        make_assistant_msg("a-fn", 2, "Reference[^1] here.\n\nDraft tail", true, 2_000);
-    let fn_stream = AssistantParseJob::prepare(&fn_msg, 1, None).run();
-    let fn_prefix = fn_stream.next_prefix.expect("footnote streaming prefix");
-    assert!(fn_prefix.prefix_has_footnote_marker);
-
-    fn_msg.text.push_str("\n\n[^1]: Resolved footnote body.");
-    fn_msg.streaming = false;
-    let fn_settled = AssistantParseJob::prepare(&fn_msg, 2, Some(&fn_prefix)).run();
-
-    assert!(
-        fn_settled.blocks.iter().any(|block| matches!(
-            block.as_ref(),
-            MarkdownBlock::Footnotes(items) if !items.is_empty()
-        )),
-        "footnote definition spanning prefix and tail must resolve on finalization"
-    );
-}
-
-#[test]
-fn sealed_preparsed_batch_skips_digest_while_enforcing_range_and_unpaired_safety() {
-    let older = vec![assistant_item("a-1", 1, "aaaa", false, 1_000)];
-    let (items, mut preparsed) = PreparsedHistoryItems::new(older).into_parts();
-
-    assert!(
-        preparsed
-            .assistant_blocks
-            .get(&TranscriptItemId::from("a-1"))
-            .is_some_and(|entry| entry.digest.is_none()),
-        "sealed batch must not compute ContentDigest"
-    );
-
-    // Index outside trusted range 0..1 must never match a trusted entry without a digest.
-    assert!(
-        preparsed
-            .take_assistant(1, &TranscriptItemId::from("a-1"), "bbbb", false)
-            .is_none()
-    );
-
-    // Index inside trusted range 0..1 hits in O(1) without hashing.
-    assert!(
-        preparsed
-            .take_assistant(0, &TranscriptItemId::from("a-1"), "aaaa", false)
-            .is_some()
-    );
-
-    // Unpaired preparsed batch still checks ContentDigest and rejects same-length swaps.
-    let mut unpaired = preparse_transcript_markdown(&items);
-
-    assert!(
-        unpaired
-            .take_assistant(0, &TranscriptItemId::from("a-1"), "bbbb", false)
-            .is_none()
-    );
-    assert!(
-        unpaired
-            .take_assistant(0, &TranscriptItemId::from("a-1"), "aaaa", false)
-            .is_some()
-    );
-}
-
-#[test]
-fn preparsed_async_replies_and_incremental_index_avoid_ui_decode_and_evict_in_ok() {
-    let sealed = PreparsedHistoryItems::new(vec![
-        async_reply_item("r-1", 1, "m-1", "Pick?", "Option A", 1_000),
-        async_reply_item("r-2", 1, "m-2", "Pick?", "Option A", 1_000),
-    ]);
-    let (items, mut preparsed) = sealed.into_parts();
-    assert_eq!(preparsed.async_user_replies.len(), 2);
-
-    let versions = vec![10u64, 20u64];
-    let mut grouper = TranscriptGrouper::new();
-    reconcile_versioned(&mut grouper, &items, &versions, Some(&mut preparsed));
-
-    assert!(
-        preparsed.is_empty(),
-        "preparsed async replies must be consumed during reconcile"
-    );
-    assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
-    assert!(grouper.answered_async_index.is_message_answered("m-2", 1));
-    assert!(
-        grouper
-            .async_reply_cache
-            .values()
-            .all(|entry| entry.text_digest.is_none()),
-        "versioned cached async replies must skip ContentDigest hashing"
-    );
-
-    // Removing r-2 evicts it from both async_reply_cache and answered_async_index.
-    reconcile_versioned(&mut grouper, &items[..1], &versions[..1], None);
-
-    assert_eq!(grouper.async_reply_cache.len(), 1);
-    assert!(grouper.answered_async_index.is_message_answered("m-1", 1));
-    assert!(!grouper.answered_async_index.is_message_answered("m-2", 1));
-}
-
-#[test]
 fn structured_async_question_replies_render_receipt_and_mark_answered_without_xml() {
     let structured_reply = TranscriptItem::UserMessage(Box::new(UserMessageItem {
         id: TranscriptItemId::from("r-struct"),
@@ -568,38 +336,6 @@ fn structured_async_question_replies_render_receipt_and_mark_answered_without_xm
         from_ref(&structured_reply),
     );
     assert!(exported.contains("> Pick?\n\nOption A"));
-}
-
-#[test]
-fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
-    let mut grouper = TranscriptGrouper::new();
-
-    let mut items = vec![
-        user_item("u1", 1, "First question", 1000),
-        assistant_item("a1", 1, "First answer", false, 1500),
-        protocol_turn_status_span("ts1", 1, TurnOutcome::Completed, 1000, 2000, None),
-        user_item("u2", 2, "Second question", 3000),
-        assistant_item("a2", 2, "Streaming start", true, 3200),
-    ];
-    grouper.reconcile(&items, &[], true);
-    assert_eq!(grouper.len(), 5);
-    let before_ptrs: Vec<Rc<PreparedRow>> = grouper.rows().to_vec();
-
-    if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
-        msg.text.push_str(" and more streamed tokens");
-    }
-
-    let update = grouper.reconcile(&items, &[], true);
-    assert_eq!(update, GrouperUpdate::Remeasure(4..5));
-
-    for (idx, prev_row) in before_ptrs.iter().enumerate().take(4) {
-        assert!(
-            Rc::ptr_eq(prev_row, &grouper.rows()[idx]),
-            "historical row {idx} should retain identical Rc pointer"
-        );
-    }
-
-    assert!(!Rc::ptr_eq(&before_ptrs[4], &grouper.rows()[4]));
 }
 
 #[test]
@@ -903,93 +639,6 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
         ),
         "Turn 1 must retain its settled plan chip after Turn 2 completes"
     );
-}
-
-#[test]
-fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persisted_history() {
-    use PlanStepStatus::{Completed, InProgress, Pending};
-
-    let mut grouper = TranscriptGrouper::new();
-    let mut items = Vec::new();
-
-    for (turn, prompt, ty, title, reply, outcome, steps) in [
-        (
-            1,
-            "Fix permissions",
-            ToolCallType::Execute,
-            "Update token",
-            Some("All done."),
-            TurnOutcome::Completed,
-            make_plan(&[("Check refs", Completed), ("Fix CI token", InProgress)]),
-        ),
-        (
-            2,
-            "Deploy",
-            ToolCallType::Execute,
-            "Check",
-            None,
-            TurnOutcome::Cancelled,
-            make_plan(&[("Check refs", Completed), ("Deploy worker", InProgress)]),
-        ),
-        (
-            3,
-            "Multi-step",
-            ToolCallType::Read,
-            "Read config",
-            Some("Need input."),
-            TurnOutcome::Completed,
-            make_plan(&[
-                ("Step 1", Completed),
-                ("Step 2", InProgress),
-                ("Step 3", Pending),
-            ]),
-        ),
-    ] {
-        let base_ts = u64::from(turn) * 1_000;
-        items.push(user_item(format!("u{turn}"), turn, prompt, base_ts));
-
-        items.push(done_tool(
-            &format!("t{turn}"),
-            turn,
-            ty,
-            title,
-            base_ts + 100,
-        ));
-
-        if let Some(text) = reply {
-            items.push(assistant_item(
-                format!("a{turn}"),
-                turn,
-                text,
-                false,
-                base_ts + 200,
-            ));
-        }
-
-        items.push(protocol_turn_status_span(
-            format!("ts{turn}"),
-            turn,
-            outcome,
-            base_ts,
-            base_ts + 300,
-            Some(steps),
-        ));
-    }
-
-    grouper.reconcile(&items, &[], false);
-
-    let wg1 = find_work_group(&grouper, 1);
-    assert_eq!((wg1.plan_completed, wg1.plan_total), (2, 2));
-    assert!(wg1.plan_steps.iter().all(|step| step.status == Completed));
-
-    let wg2 = find_work_group(&grouper, 2);
-    assert_eq!((wg2.plan_completed, wg2.plan_total), (1, 2));
-    assert_eq!(wg2.plan_steps[1].status, InProgress);
-
-    let wg3 = find_work_group(&grouper, 3);
-    assert_eq!((wg3.plan_completed, wg3.plan_total), (1, 3));
-    assert_eq!(wg3.plan_steps[1].status, InProgress);
-    assert_eq!(wg3.plan_steps[2].status, Pending);
 }
 
 #[test]

@@ -192,11 +192,6 @@ impl OnboardingDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn skip_for_test(&mut self, cx: &mut Context<Self>) {
-        self.skip_onboarding(cx);
-    }
-
-    #[cfg(test)]
     pub(crate) fn finish_for_test(&mut self, cx: &mut Context<Self>) {
         self.finish_onboarding(cx);
     }

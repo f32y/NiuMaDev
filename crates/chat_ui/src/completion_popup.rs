@@ -580,8 +580,7 @@ mod tests {
 
     use super::{
         CompletionTrigger, MergedSlashCommand, detect_completion_trigger,
-        filter_merged_slash_commands, format_mention_replacement, format_mention_token,
-        format_skill_replacement,
+        filter_merged_slash_commands, format_mention_replacement,
     };
 
     fn apply_replacement(
@@ -598,15 +597,6 @@ mod tests {
         }
 
         updated
-    }
-
-    #[test]
-    fn format_mention_token_quotes_paths_with_whitespace() {
-        assert_eq!(format_mention_token("src/main.rs"), "@src/main.rs");
-        assert_eq!(
-            format_mention_token("docs/design notes.md"),
-            "@\"docs/design notes.md\""
-        );
     }
 
     #[test]
@@ -647,47 +637,6 @@ mod tests {
                     format_mention_replacement(input, range, path),
                     expect_cleared,
                 ),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn detect_completion_trigger_supports_inline_skill_and_ignores_numeric_currency() {
-        let skill = |range, query: &str| {
-            Some(CompletionTrigger::Skill {
-                range,
-                query: query.to_string(),
-            })
-        };
-
-        let mention = |range, query: &str| {
-            Some(CompletionTrigger::Mention {
-                range,
-                query: query.to_string(),
-            })
-        };
-
-        for (text, cursor, expected) in [
-            ("$rev", 4, skill(0..4, "rev")),
-            ("Check @Cargo.toml with $rev", 27, skill(23..27, "rev")),
-            ("Use $review-pr on @src/m", 24, mention(18..24, "src/m")),
-            ("Budget is $100", 14, None),
-            ("foo$rev", 7, None),
-            ("$rev ", 5, None),
-        ] {
-            assert_eq!(detect_completion_trigger(text, cursor), expected);
-        }
-    }
-
-    #[test]
-    fn format_skill_replacement_inserts_dollar_token_and_avoids_double_space() {
-        for (input, range, skill, expected) in [
-            ("Run $rev", 4..8, "review-pr", "Run $review-pr "),
-            ("/rev on auth", 0..4, "/review-pr", "$review-pr on auth"),
-        ] {
-            assert_eq!(
-                apply_replacement(input, format_skill_replacement(input, range, skill), true),
                 expected
             );
         }

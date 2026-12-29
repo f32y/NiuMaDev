@@ -265,11 +265,6 @@ impl McpSettingsPanel {
         false
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_editor_open_for_test(&self) -> bool {
-        self.editor_open
-    }
-
     fn refresh_discovered(&mut self, cx: &mut Context<Self>) {
         let (active_ws, bridge) = {
             let store = self.store.read(cx);

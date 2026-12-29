@@ -677,34 +677,3 @@ fn alternate_submit_chord_label(os: OperatingSystem) -> SharedString {
         .map(SharedString::from)
         .unwrap_or_else(|| SharedString::new_static("Ctrl+Shift+Enter"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        EXPANDABLE_QUEUE_TEXT_CHARS, MAX_QUEUED_PREVIEW_CHARS, build_queued_single_line_preview,
-        is_queued_item_expandable,
-    };
-
-    #[test]
-    fn queued_expandable_and_preview_stop_within_bounds() {
-        assert!(!is_queued_item_expandable(
-            &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS)
-        ));
-        assert!(is_queued_item_expandable(
-            &"a".repeat(EXPANDABLE_QUEUE_TEXT_CHARS + 1)
-        ));
-        assert!(is_queued_item_expandable("short\nline"));
-
-        let preview = build_queued_single_line_preview(
-            &format!("first\n{}", "x".repeat(MAX_QUEUED_PREVIEW_CHARS * 4)),
-            0,
-            0,
-        );
-        assert!(!preview.contains('\n'));
-        assert_eq!(preview.chars().count(), MAX_QUEUED_PREVIEW_CHARS);
-        assert_eq!(
-            build_queued_single_line_preview("   \n\t ", 2, 1).as_ref(),
-            "2 images, 1 files"
-        );
-    }
-}

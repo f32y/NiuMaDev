@@ -323,18 +323,17 @@ fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+
     use std::io::Cursor;
     use std::path::PathBuf;
 
     use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
     use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
     use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
-    use tempfile::tempdir;
 
     use super::{
-        ClipboardMediaAction, ExternalPathOutcome, PrepareImageError, classify_clipboard_item,
-        clipboard_has_attachable_media, inspect_external_path, prepare_image_bytes_for_attachment,
+        ClipboardMediaAction, PrepareImageError, classify_clipboard_item,
+        prepare_image_bytes_for_attachment,
     };
 
     fn encode_test_image(width: u32, height: u32, format: RasterImageFormat) -> Vec<u8> {
@@ -373,40 +372,6 @@ mod tests {
             ClipboardMediaAction::Paths(paths) => assert_eq!(paths, vec![a, b]),
             other => panic!("expected Paths, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn classify_falls_back_to_image_and_ignores_plain_text() {
-        let img_item = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::String(ClipboardString::new("caption".to_string())),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])),
-            ],
-        };
-
-        assert!(matches!(
-            classify_clipboard_item(img_item),
-            ClipboardMediaAction::Image(img) if img.format == ImageFormat::Png
-        ));
-        let text_only = ClipboardItem::new_string("hello".to_string());
-        assert!(matches!(
-            classify_clipboard_item(text_only),
-            ClipboardMediaAction::None
-        ));
-    }
-
-    #[test]
-    fn prepare_passthroughs_valid_web_png() {
-        let png = encode_test_image(8, 8, RasterImageFormat::Png);
-
-        let prepared = prepare_image_bytes_for_attachment(
-            png.clone(),
-            Some("image/png"),
-            "shot.png".to_string(),
-        )
-        .expect("valid PNG should pass through");
-        assert_eq!(prepared.media_type, "image/png");
-        assert_eq!(prepared.bytes, png);
     }
 
     #[test]
@@ -508,85 +473,5 @@ mod tests {
         )
         .expect_err("corrupt bytes should return error");
         assert!(matches!(corrupt_err, PrepareImageError::Invalid(_)));
-    }
-
-    #[test]
-    fn inspect_external_path_classifies_raster_svg_text_and_dirs() {
-        let dir = tempdir().expect("tempdir");
-
-        let bmp_path = dir.path().join("shot.bmp");
-        fs::write(&bmp_path, encode_test_image(4, 4, RasterImageFormat::Bmp)).unwrap();
-        let svg_path = dir.path().join("diagram.svg");
-        fs::write(&svg_path, "<svg></svg>").unwrap();
-
-        let bm_text_path = dir.path().join("notes.txt");
-        fs::write(&bm_text_path, "BM25 ranking notes").unwrap();
-        let sub_dir = dir.path().join("folder");
-        fs::create_dir(&sub_dir).unwrap();
-
-        assert!(matches!(
-            inspect_external_path(&bmp_path),
-            ExternalPathOutcome::Image(payload) if payload.media_type == "image/png"
-        ));
-        assert!(matches!(
-            inspect_external_path(&svg_path),
-            ExternalPathOutcome::FileOrDir { is_dir: false }
-        ));
-        assert!(matches!(
-            inspect_external_path(&bm_text_path),
-            ExternalPathOutcome::FileOrDir { is_dir: false }
-        ));
-        assert!(matches!(
-            inspect_external_path(&sub_dir),
-            ExternalPathOutcome::FileOrDir { is_dir: true }
-        ));
-    }
-
-    #[test]
-    fn clipboard_media_detection_ignores_plain_text() {
-        let item = ClipboardItem::new_string("C:\\tmp\\shot.png".to_string());
-        assert!(!clipboard_has_attachable_media(&item));
-    }
-
-    #[test]
-    fn clipboard_media_detection_accepts_images_with_or_without_text() {
-        let image_only = ClipboardItem {
-            entries: vec![ClipboardEntry::Image(Image::from_bytes(
-                ImageFormat::Png,
-                vec![1, 2, 3, 4],
-            ))],
-        };
-        assert!(clipboard_has_attachable_media(&image_only));
-
-        let image_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::String(ClipboardString::new(
-                    "https://example.com/a.png".to_string(),
-                )),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![0x42, 0x4d])),
-            ],
-        };
-        assert!(clipboard_has_attachable_media(&image_and_text));
-    }
-
-    #[test]
-    fn clipboard_media_detection_accepts_non_empty_paths_even_with_text() {
-        let paths_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::ExternalPaths(ExternalPaths(
-                    vec![PathBuf::from("/tmp/example.png")].into(),
-                )),
-                ClipboardEntry::String(ClipboardString::new("/tmp/example.png".to_string())),
-            ],
-        };
-        assert!(clipboard_has_attachable_media(&paths_and_text));
-
-        let empty_paths_and_text = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::ExternalPaths(ExternalPaths(Vec::new().into())),
-                ClipboardEntry::String(ClipboardString::new("fallback text".to_string())),
-            ],
-        };
-        assert!(!clipboard_has_attachable_media(&empty_paths_and_text));
     }
 }

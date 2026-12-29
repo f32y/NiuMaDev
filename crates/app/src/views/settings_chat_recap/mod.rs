@@ -132,23 +132,6 @@ impl ChatRecapSettingsPanel {
         self.request_seq.advance();
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_granularity_for_test(
-        &mut self,
-        granularity: RecapGranularity,
-        cx: &mut Context<Self>,
-    ) {
-        if self.granularity != granularity {
-            self.granularity = granularity;
-            self.reload(cx);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn snapshot_for_test(&self) -> Option<&ChatRecapSnapshot> {
-        self.snapshot.as_ref()
-    }
-
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_inner(false, cx);
     }

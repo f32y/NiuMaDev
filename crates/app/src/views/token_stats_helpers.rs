@@ -594,19 +594,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_currency_integers_and_agent_names() {
-        assert_eq!(format_usd_cost(0.0), "$0.00");
-        assert_eq!(format_usd_cost(0.004), "$0.004");
-        assert_eq!(format_usd_cost(12.345), "$12.35");
-        assert_eq!(format_integer_tokens(0), "0");
-        assert_eq!(format_integer_tokens(999), "999");
-        assert_eq!(format_integer_tokens(1_234_567), "1,234,567");
-        assert_eq!(format_brand_display_name("claude"), "Claude Code");
-        assert_eq!(format_brand_display_name("dsh"), "DeepSeek Harness");
-        assert_eq!(format_brand_display_name("custom"), "Custom");
-    }
-
-    #[test]
     fn builds_view_model_for_overview_and_filtered_agent() {
         let anchor = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
 

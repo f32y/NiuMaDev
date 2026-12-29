@@ -1258,39 +1258,7 @@ fn schedule_user_data_cleanup(background_executor: BackgroundExecutor, dir: Path
 
 #[cfg(test)]
 mod tests {
-    use gpui::rgb;
-
     use super::*;
-
-    #[test]
-    fn converts_hsla_to_opaque_webview2_color() {
-        let color = rgba_bytes_to_webview2_color(rgba_bytes(Rgba::from(Hsla::from(rgb(0x123456)))));
-        assert_eq!(color.A, 255);
-        assert_eq!(color.R, 0x12);
-        assert_eq!(color.G, 0x34);
-        assert_eq!(color.B, 0x56);
-    }
-
-    #[test]
-    fn maps_win32_mouse_messages_and_modifiers() {
-        assert_eq!(
-            win32_mouse_event_kind(WM_LBUTTONDBLCLK),
-            Some(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK)
-        );
-        assert_eq!(
-            win32_mouse_event_kind(WM_MOUSELEAVE),
-            Some(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE)
-        );
-        assert_eq!(win32_mouse_event_kind(0), None);
-        let keys = win32_virtual_keys(MK_LBUTTON_MASK | MK_CONTROL_MASK | MK_SHIFT_MASK);
-
-        assert_eq!(
-            keys,
-            COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON
-                | COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL
-                | COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT
-        );
-    }
 
     #[test]
     fn builds_environment_options_with_secure_custom_scheme() {

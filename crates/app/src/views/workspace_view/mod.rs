@@ -820,11 +820,6 @@ impl WorkspaceView {
     }
 
     #[cfg(test)]
-    pub(crate) fn terminal_drawer_pane(&self) -> &Entity<TerminalDrawerPane> {
-        &self.terminal_drawer_pane
-    }
-
-    #[cfg(test)]
     pub(crate) fn right_sidebar(&self) -> &Entity<RightSidebarPane> {
         &self.right_sidebar
     }
@@ -879,11 +874,6 @@ impl WorkspaceView {
     #[cfg(test)]
     pub(crate) fn trigger_external_sync_check_for_test(&mut self, cx: &mut Context<Self>) {
         self.check_external_sync_in_background(true, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn minimap_view(&self) -> &Entity<MinimapView> {
-        &self.minimap
     }
 
     pub(super) fn active_subagent_sheet(

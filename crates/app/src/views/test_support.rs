@@ -88,11 +88,6 @@ pub(super) fn make_solid_image(
     bytes
 }
 
-/// Encodes a solid-color PNG image in memory for image attachment and gallery tests.
-pub(super) fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
-    make_solid_image(width, height, rgba, ImageFormat::Png)
-}
-
 /// Builds a standard test [`WorkspaceConfig`] with minimal boilerplate.
 #[allow(dead_code)]
 pub(super) fn test_workspace_config(
@@ -1112,24 +1107,6 @@ where
     Fut: Future<Output = Option<T>>,
 {
     poll_until_some(visual_cx, max_iters, step_ms, true, |_| fetch()).await
-}
-
-pub(super) async fn pump_until_async<F, Fut>(
-    visual_cx: &mut VisualTestContext,
-    max_iters: usize,
-    step_ms: u64,
-    mut predicate: F,
-) -> bool
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    poll_until_some(visual_cx, max_iters, step_ms, true, |_| {
-        let fut = predicate();
-        async move { fut.await.then_some(()) }
-    })
-    .await
-    .is_some()
 }
 
 pub(super) async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predicate: F) -> bool

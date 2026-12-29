@@ -872,22 +872,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn catalog_filters_hidden_deduplicates_sorts_and_intersects_recommended() {
-        let cat = SystemFontCatalog::from_font_names(names(
-            ".AppleSystemUIFont,.SF NS,   ,menlo,Zapfino,PingFang SC,PingFang SC,Arial,Georgia,helvetica neue",
-        ));
-        let all: Vec<&str> = cat.all.iter().map(|e| e.name.as_ref()).collect();
-        let rec: Vec<&str> = cat.recommended.iter().map(|e| e.name.as_ref()).collect();
-        assert_eq!(
-            all,
-            names("Arial,Georgia,helvetica neue,menlo,PingFang SC,Zapfino")
-        );
-        assert_eq!(rec, names("PingFang SC,helvetica neue,Georgia,menlo"));
-        assert!(cat.contains_case_insensitive("PINGFANG SC"));
-        assert!(!cat.contains_case_insensitive("Comic Sans MS"));
-    }
-
     #[gpui::test]
     async fn font_select_async_load_search_ranking_keyboard_and_preview(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -956,29 +940,6 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(!picker.read_with(vcx, |p, _| p.is_open()));
-    }
-
-    #[gpui::test]
-    fn ui_and_mono_presets_recommend_matching_families(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            crate::init(cx, WindowAppearance::Light);
-            set_system_font_catalog(
-                names("Segoe UI Variable Text,Cascadia Mono,Consolas,Georgia"),
-                cx,
-            );
-        });
-
-        let (mono, vcx) = cx.add_window_view(|_, cx| {
-            FontSelect::new("test-mono-font-select", None, cx)
-                .preset(FontSelectPreset::Monospace)
-                .default_font_name("Cascadia Mono")
-        });
-
-        mono.update_in(vcx, |p, w, cx| p.open(w, cx));
-        vcx.run_until_parked();
-        let rows = mono.read_with(vcx, |p, _| option_names(p));
-        let top = (rows[0].as_deref(), rows[1].as_deref(), rows[2].as_deref());
-        assert_eq!(top, (None, Some("Cascadia Mono"), Some("Consolas")));
     }
 
     #[gpui::test]

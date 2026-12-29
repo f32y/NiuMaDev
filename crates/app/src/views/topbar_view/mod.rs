@@ -17,8 +17,6 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, TerminalId};
 use nmd_i18n::tr;
-#[cfg(test)]
-use nmd_ui::TextInputView;
 use nmd_ui::{
     ActiveTheme, CollapsiblePaneMotion, IconButton, IconName, RenderCounter, ResizableSplit,
     StyledExt, UiSize, h_between_gap, h_stack,
@@ -285,11 +283,6 @@ impl TopbarView {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
-        self.inline_rename.input()
     }
 
     pub(crate) fn is_renaming(&self) -> bool {

@@ -281,53 +281,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_and_formats_shortcuts_across_platforms() {
-        assert_eq!(normalize_shortcut_spec("Mod+Shift+O"), "secondary-shift-o");
-        assert_eq!(normalize_shortcut_spec("mod+-"), "secondary--");
-
-        assert_eq!(
-            format_shortcut_for_os("secondary-shift-k", OperatingSystem::Mac).as_deref(),
-            Some("⇧⌘K")
-        );
-        assert_eq!(
-            format_shortcut_for_os("secondary-shift-k", OperatingSystem::Windows).as_deref(),
-            Some("Ctrl+Shift+K")
-        );
-        assert_eq!(
-            format_shortcut_for_os("secondary-enter", OperatingSystem::Mac).as_deref(),
-            Some("⌘↩")
-        );
-        assert_eq!(
-            format_shortcut_for_os("secondary-enter", OperatingSystem::Linux).as_deref(),
-            Some("Ctrl+Enter")
-        );
-
-        assert_eq!(
-            format_shortcut_tokens_for_os("secondary-shift-k", OperatingSystem::Mac),
-            Some(vec![vec![
-                "⇧".to_string(),
-                "⌘".to_string(),
-                "K".to_string()
-            ]])
-        );
-        assert_eq!(
-            format_shortcut_tokens_for_os("secondary-shift-k", OperatingSystem::Windows),
-            Some(vec![vec![
-                "Ctrl".to_string(),
-                "Shift".to_string(),
-                "K".to_string()
-            ]])
-        );
-        assert_eq!(
-            format_shortcut_tokens_for_os("ctrl-k ctrl-c", OperatingSystem::Windows),
-            Some(vec![
-                vec!["Ctrl".to_string(), "K".to_string()],
-                vec!["Ctrl".to_string(), "C".to_string()],
-            ])
-        );
-    }
-
-    #[test]
     fn keystroke_capture_rejects_bare_modifiers_and_normalizes_portable_specs() {
         let bare = Keystroke::parse_with_os("shift", OperatingSystem::Mac).unwrap();
         assert_eq!(

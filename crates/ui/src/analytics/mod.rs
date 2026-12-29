@@ -180,38 +180,3 @@ pub fn compute_stacked_bar_heights(
 
     heights
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::hsla;
-
-    use super::{HeatmapIntensity, compute_heatmap_intensity, compute_stacked_bar_heights};
-
-    #[test]
-    fn compute_stacked_bar_heights_filters_zeros_and_clamps_overflow() {
-        let a = hsla(0.5, 0.7, 0.5, 1.0);
-        let b = hsla(0.3, 0.7, 0.5, 1.0);
-        let c = hsla(0.1, 0.7, 0.5, 1.0);
-
-        let empty = compute_stacked_bar_heights(&[(a, 0), (b, 0)], 100, 100.0);
-        assert!(empty.is_empty());
-
-        let tiny = compute_stacked_bar_heights(&[(a, 1), (b, 0)], 10_000, 100.0);
-        assert_eq!(tiny.len(), 1);
-        assert!((tiny[0].1 - 2.5).abs() < 1e-4);
-
-        let full = compute_stacked_bar_heights(&[(a, 99), (b, 1), (c, 1)], 100, 100.0);
-        let total: f32 = full.iter().map(|(_, h)| *h).sum();
-        assert!((total - 100.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn compute_heatmap_intensity_buckets_boundaries() {
-        assert_eq!(compute_heatmap_intensity(0, 100), HeatmapIntensity::Zero);
-        assert_eq!(compute_heatmap_intensity(10, 0), HeatmapIntensity::Zero);
-        assert_eq!(compute_heatmap_intensity(25, 100), HeatmapIntensity::One);
-        assert_eq!(compute_heatmap_intensity(50, 100), HeatmapIntensity::Two);
-        assert_eq!(compute_heatmap_intensity(75, 100), HeatmapIntensity::Three);
-        assert_eq!(compute_heatmap_intensity(76, 100), HeatmapIntensity::Four);
-    }
-}

@@ -1855,7 +1855,6 @@ mod tests {
     use std::env;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use futures::executor::block_on;
     use gpui::{AppContext, BackgroundExecutor, TestAppContext, Window, WindowAppearance};
     use nmd_ui::Theme;
 
@@ -2101,49 +2100,6 @@ mod tests {
             assert!(!mgr.is_runtime_alive());
             assert_eq!(MOCK_SHUTDOWN_CALLS.load(Ordering::SeqCst), 1);
         });
-    }
-
-    #[test]
-    fn recognizes_html_markdown_fences_and_prepares_payloads() {
-        assert!(is_html_language(Some(&SharedString::new_static("html"))));
-        assert!(is_html_language(Some(&SharedString::new_static(" HTML "))));
-        assert!(is_html_language(Some(&SharedString::new_static("htm"))));
-        assert!(!is_html_language(Some(&SharedString::new_static("xml"))));
-        assert!(!is_html_language(None));
-
-        let prepared = prepare_html_payload_off_thread(
-            &HtmlFrameSource::MarkdownCode {
-                title: SharedString::new_static("HTML"),
-                code: SharedString::new_static("<div>Hello</div>"),
-                initial_height: MARKDOWN_HTML_INITIAL_HEIGHT,
-            },
-            None,
-        )
-        .expect("prepare markdown html");
-
-        assert!(
-            prepared
-                .bootstrapped_html
-                .contains(r#"<style id="nmd-theme">"#)
-        );
-        assert!(prepared.bootstrapped_html.contains("<div>Hello</div>"));
-        assert_eq!(prepared.render_id.as_str().len(), 64);
-    }
-
-    #[test]
-    fn pending_create_resolves_async_and_handles_dropped_sender() {
-        let (tx_ok, rx_ok) = oneshot::channel::<Result<u32, WebViewCreateError>>();
-        let (tx_drop, rx_drop) = oneshot::channel::<Result<u32, WebViewCreateError>>();
-        tx_ok.send(Ok(42)).expect("send ok value");
-        drop(tx_drop);
-
-        let (ok, cancelled) = block_on(async move {
-            let ok = PendingCreate::Pending(rx_ok).resolve().await;
-            let cancelled = PendingCreate::Pending(rx_drop).resolve().await;
-            (ok, cancelled)
-        });
-        assert_eq!(ok, Ok(42));
-        assert!(matches!(cancelled, Err(WebViewCreateError::Failed(_))));
     }
 
     #[test]

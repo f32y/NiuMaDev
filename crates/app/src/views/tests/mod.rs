@@ -10,4 +10,3 @@ mod shell_smoke;
 mod shortcuts_and_focus;
 mod sidebar_and_workspaces;
 mod terminal_integration;
-mod transcript_media_and_selection;

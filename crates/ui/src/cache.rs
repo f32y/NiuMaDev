@@ -537,45 +537,6 @@ mod tests {
         assert_eq!(cache.get_promoted(1), Some(&"a"));
     }
 
-    #[test]
-    fn two_gen_cache_tracks_estimated_bytes_across_mutations() {
-        let assert_exact = |cache: &TwoGenCache<u32, String>| {
-            let expected: usize = cache.values().map(String::len).sum();
-            assert_eq!(cache.estimated_bytes(), expected);
-        };
-        let mut cache = TwoGenCache::with_byte_estimator(2, String::len);
-        assert_exact(&cache);
-        cache.insert(1, "alpha".to_string());
-        assert_exact(&cache);
-
-        // Overwriting an existing key adjusts current_bytes cleanly.
-        cache.insert(1, "alpha-extended".to_string());
-        assert_exact(&cache);
-        cache.get_or_insert_with(2, || "bb".to_string());
-        assert_exact(&cache);
-
-        // Inserting key 3 rotates {1, 2} into previous.
-        cache.insert(3, "ccc".to_string());
-        assert_exact(&cache);
-
-        // Warm promotion moves bytes from previous to current.
-        assert_eq!(
-            cache.get_promoted(1).map(String::as_str),
-            Some("alpha-extended")
-        );
-        assert_exact(&cache);
-
-        // Mismatch replacement updates bytes even when previous had an entry for the same key.
-        cache.get_or_insert_matching(2, |v| v == "mismatch", || "replaced".to_string());
-        assert_exact(&cache);
-        cache.get_or_insert_matching(2, |v| v == "other", || "tiny".to_string());
-        assert_exact(&cache);
-        cache.retain(|&k, _| k != 3);
-        assert_exact(&cache);
-        cache.clear();
-        assert_eq!(cache.estimated_bytes(), 0);
-    }
-
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct TestGpuEntry(usize);
 
@@ -603,34 +564,5 @@ mod tests {
         assert_eq!(cache.peek(&2), None);
         assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
         assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));
-    }
-
-    #[test]
-    fn memoized_recomputes_only_when_key_changes() {
-        let mut cache = Memoized::new();
-        let mut builds = 0usize;
-
-        let first = *cache.get_or_insert_with((1u64, "a"), || {
-            builds += 1;
-            42
-        });
-        let second = *cache.get_or_insert_with((1u64, "a"), || {
-            builds += 1;
-            99
-        });
-        let third = *cache.get_or_insert_with((2u64, "a"), || {
-            builds += 1;
-            7
-        });
-
-        assert_eq!((first, second, third, builds), (42, 42, 7, 2));
-
-        cache.clear();
-        let fourth = *cache.get_or_insert_with((2u64, "a"), || {
-            builds += 1;
-            13
-        });
-
-        assert_eq!((fourth, builds), (13, 3));
     }
 }

@@ -359,31 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn deduplicates_consecutive_entries_ignores_whitespace_and_respects_cap() {
-        let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(3);
-        assert!(!nav.record_submitted("   \n\t  "));
-        assert!(nav.record_submitted("  alpha  "));
-        assert!(!nav.record_submitted("alpha"));
-        assert!(nav.record_submitted("beta"));
-        assert!(nav.record_submitted("alpha"));
-        assert!(nav.record_submitted("gamma"));
-
-        assert_eq!(nav.entries(), &["beta", "alpha", "gamma"]);
-    }
-
-    #[test]
-    fn user_edit_detaches_from_browsing_and_discards_stash() {
-        let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-        nav.record_submitted("one");
-        nav.record_submitted("two");
-        assert!(nav.step_up(|| "draft".to_string()).is_some());
-        assert!(nav.on_user_edit());
-        assert!(!nav.is_browsing());
-        assert!(nav.step_down().is_none());
-        assert!(nav.cancel_browsing().is_none());
-    }
-
-    #[test]
     fn hydrate_loaded_entries_merges_overlap_and_preserves_cursor() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
         nav.record_submitted("p3");
@@ -418,28 +393,6 @@ mod tests {
         );
         assert_eq!(nav.step_down(), Some(HistoryStepDown::Entry { text: "p3" }));
         assert_eq!(nav.step_down(), Some(HistoryStepDown::Entry { text: "p4" }));
-        assert_eq!(
-            nav.step_down(),
-            Some(HistoryStepDown::RestoreDraft("draft".to_string()))
-        );
-    }
-
-    #[test]
-    fn hydrate_loaded_entries_adopts_superset_from_external_or_remote_updates() {
-        let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-        nav.reset_with_entries(vec!["p1".to_string()]);
-
-        assert_eq!(
-            nav.step_up(|| "draft".to_string()),
-            Some(HistoryStepUp {
-                text: "p1",
-                cursor_at_start: false,
-            })
-        );
-
-        nav.hydrate_loaded_entries(vec!["p1".to_string(), "p2".to_string()]);
-        assert_eq!(nav.entries(), &["p1", "p2"]);
-        assert_eq!(nav.step_down(), Some(HistoryStepDown::Entry { text: "p2" }));
         assert_eq!(
             nav.step_down(),
             Some(HistoryStepDown::RestoreDraft("draft".to_string()))

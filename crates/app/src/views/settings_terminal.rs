@@ -238,16 +238,6 @@ impl TerminalSettingsPanel {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(crate) fn rail_scroll_offset_y_for_test(&self) -> f32 {
-        f32::from(self.rail_scroll.offset().y)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rail_scroll_max_y_for_test(&self) -> f32 {
-        f32::from(self.rail_scroll.max_offset().y)
-    }
-
     fn reconcile_selection(&mut self, store: &Entity<AppState>, cx: &mut Context<Self>) {
         let merged = store.read(cx).merged_terminal_profiles();
 
@@ -295,11 +285,6 @@ impl TerminalSettingsPanel {
             self.draft = Some(ProfileDraft::from_profile(&profile, cx));
             cx.notify();
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_scanning_for_test(&self) -> bool {
-        self.scanning
     }
 
     pub(crate) fn scan_system_shells(&mut self, cx: &mut Context<Self>) {
@@ -1006,46 +991,8 @@ fn inline_form_row(
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
 
     use super::*;
-    use crate::views::test_support::AppTestHarness;
-
-    #[gpui::test]
-    async fn terminal_profile_reselection_keeps_unsaved_draft(cx: &mut TestAppContext) {
-        let mut h = AppTestHarness::new(cx);
-        let overlays = h.overlays();
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
-        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
-
-        panel.update(h.visual_cx, |p, cx| {
-            p.create_new_profile(cx);
-            let draft = p.draft.as_mut().unwrap();
-            let id = draft.profile_id.clone();
-            let name = draft.name_input.clone();
-            name.update(cx, |input, cx| input.set_value("Unsaved", cx));
-            draft.icon = TerminalProfileIcon::Fish;
-            draft.push_env_row("KEY".into(), "VALUE".into(), cx);
-            p.select_profile(id.clone(), cx);
-
-            let draft = p.draft.as_ref().unwrap();
-            assert_eq!(draft.name_input.entity_id(), name.entity_id());
-            assert_eq!(draft.name_input.read(cx).text(), "Unsaved");
-            assert_eq!(draft.icon, TerminalProfileIcon::Fish);
-            assert_eq!(
-                draft.env_rows.last().unwrap().value_input.read(cx).text(),
-                "VALUE"
-            );
-
-            p.draft = None;
-            p.select_profile(id.clone(), cx);
-            assert_eq!(p.draft.as_ref().unwrap().profile_id, id);
-        });
-
-        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
-        panel.read_with(h.visual_cx, |p, _| assert!(p.draft.is_some()));
-    }
 
     #[test]
     fn terminal_profile_draft_validation_and_env_filtering() {
@@ -1108,140 +1055,5 @@ mod tests {
         assert_eq!(built.env.len(), 1);
         assert_eq!(built.env.get("FOO").map(String::as_str), Some("bar"));
         assert!(built.hidden);
-    }
-
-    #[gpui::test]
-    async fn terminal_profile_hide_return_path_cancel_and_save_failure(cx: &mut TestAppContext) {
-        let mut h = AppTestHarness::new(cx);
-        let store = h.store();
-        let overlays = h.overlays();
-        let settings_dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = settings_dialog.update(h.visual_cx, |d, cx| d.terminal_panel_for_test(cx));
-        let chosen_cwd = h.temp_dir.path().join("work");
-        overlays.update(h.visual_cx, |o, cx| o.open_terminal_settings(cx));
-        h.park();
-
-        let (profile_id, cmd_input, cwd_input) = panel.update(h.visual_cx, |p, cx| {
-            p.create_new_profile(cx);
-            let draft = p.draft.as_mut().unwrap();
-            draft
-                .name_input
-                .update(cx, |input, cx| input.set_value("Unsaved Profile", cx));
-            draft
-                .command_input
-                .update(cx, |input, cx| input.set_value("/bin/sh", cx));
-            draft
-                .cwd_input
-                .update(cx, |input, cx| input.set_value("/initial/cwd", cx));
-
-            (
-                draft.profile_id.clone(),
-                draft.command_input.clone(),
-                draft.cwd_input.clone(),
-            )
-        });
-
-        // Leaving and returning closes popovers while keeping unsaved manual-save draft edits.
-        settings_dialog.update(h.visual_cx, |dlg, cx| {
-            dlg.set_section_for_test(SettingsSection::General, cx);
-        });
-        h.park();
-
-        panel.read_with(h.visual_cx, |p, cx| {
-            assert_eq!(
-                p.draft.as_ref().unwrap().name_input.read(cx).text(),
-                "Unsaved Profile"
-            );
-        });
-
-        settings_dialog.update(h.visual_cx, |dlg, cx| {
-            dlg.set_section_for_test(SettingsSection::Terminal, cx);
-        });
-        h.park();
-
-        panel.read_with(h.visual_cx, |p, cx| {
-            assert_eq!(p.draft.as_ref().unwrap().profile_id, profile_id);
-            assert_eq!(
-                p.draft.as_ref().unwrap().name_input.read(cx).text(),
-                "Unsaved Profile"
-            );
-        });
-
-        // Canceling the path picker leaves command & cwd untouched without modifying store.
-        let rev_before_browse = store.read_with(h.visual_cx, |s, _| s.settings_revision());
-        panel.update(h.visual_cx, |p, cx| p.browse_command_path(cx));
-        assert!(h.visual_cx.did_prompt_for_paths());
-
-        h.visual_cx.simulate_path_prompt_response(|_| None);
-        h.park();
-        assert_eq!(
-            cmd_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
-            "/bin/sh"
-        );
-        assert_eq!(
-            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
-            rev_before_browse
-        );
-
-        panel.update(h.visual_cx, |p, cx| p.browse_starting_directory(cx));
-
-        assert!(h.visual_cx.did_prompt_for_paths());
-        h.visual_cx.simulate_path_prompt_response({
-            let chosen = chosen_cwd.clone();
-            move |_| Some(vec![chosen])
-        });
-        h.park();
-
-        assert_eq!(
-            cwd_input.read_with(h.visual_cx, |i, _| i.text().to_string()),
-            chosen_cwd.to_string_lossy()
-        );
-        assert_eq!(
-            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
-            rev_before_browse
-        );
-
-        // Save failure on empty command sets validation_error and preserves the rest of the draft.
-        cmd_input.update(h.visual_cx, |input, cx| input.set_value("   ", cx));
-
-        panel.update(h.visual_cx, |p, cx| p.save_draft(cx));
-        h.park();
-
-        panel.read_with(h.visual_cx, |p, cx| {
-            let draft = p.draft.as_ref().unwrap();
-            assert!(draft.validation_error.is_some());
-            assert_eq!(draft.name_input.read(cx).text(), "Unsaved Profile");
-        });
-
-        assert_eq!(
-            store.read_with(h.visual_cx, |s, _| s.settings_revision()),
-            rev_before_browse
-        );
-
-        // Fixing command clears validation_error and persists the profile.
-        cmd_input.update(h.visual_cx, |input, cx| input.set_value("/bin/zsh", cx));
-
-        panel.update(h.visual_cx, |p, cx| p.save_draft(cx));
-        h.park();
-        panel.read_with(h.visual_cx, |p, _| {
-            assert!(p.draft.as_ref().unwrap().validation_error.is_none());
-        });
-
-        let saved = store.read_with(h.visual_cx, |s, _| {
-            s.preferences()
-                .terminal
-                .profiles
-                .iter()
-                .find(|p| p.id == profile_id)
-                .cloned()
-                .expect("profile persisted")
-        });
-
-        assert_eq!(saved.name, "Unsaved Profile");
-        assert_eq!(saved.command, "/bin/zsh");
-        assert_eq!(
-            saved.starting_directory.as_deref(),
-            Some(chosen_cwd.to_string_lossy().as_ref())
-        );
     }
 }

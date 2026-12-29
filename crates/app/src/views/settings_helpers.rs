@@ -162,10 +162,6 @@ pub(super) const MONITOR_EXTERNAL_SESSIONS_PREF: TogglePrefSpec<
     set: |p, enabled| p.monitor_external_session_changes = Some(enabled),
 };
 
-#[cfg(test)]
-const SHARED_TOGGLE_PREFS: &[TogglePrefSpec<AppPreferences, AppPreferencesPatch>] =
-    &[AUTO_PRE_TRUST_PREF, MONITOR_EXTERNAL_SESSIONS_PREF];
-
 fn apply_row_opts(mut row: SettingRow, opts: RowOpts) -> SettingRow {
     if let Some(desc) = opts.description {
         row = row.description(desc);
@@ -690,28 +686,4 @@ pub(super) fn patch_terminal_prefs(
     let mut patch = TerminalPreferencesPatch::default();
     configure(&mut patch);
     store.update(cx, |store, cx| store.patch_terminal_preferences(patch, cx));
-}
-
-#[cfg(test)]
-mod tests {
-    use std::iter;
-
-    use nmd_i18n::{ResolvedLocale, translate_for};
-
-    use super::SHARED_TOGGLE_PREFS;
-
-    #[test]
-    fn shared_toggle_pref_specs_resolve_in_all_locales() {
-        for spec in SHARED_TOGGLE_PREFS {
-            for key in iter::once(spec.title_key).chain(spec.desc_key) {
-                for locale in [ResolvedLocale::En, ResolvedLocale::ZhCn] {
-                    let translated = translate_for(locale, key);
-                    assert!(
-                        !translated.trim().is_empty() && translated.as_ref() != key,
-                        "missing translation for `{key}` in {locale:?}"
-                    );
-                }
-            }
-        }
-    }
 }

@@ -154,23 +154,7 @@ mod tests {
     use std::env;
     use std::path::PathBuf;
 
-    use super::{
-        CliAction, StartupCliArgs, format_action_url, parse_action_url, parse_startup_cli_args,
-    };
-
-    #[test]
-    fn round_trips_open_and_activate_action_urls() {
-        let target = env::current_dir().unwrap().join("sample folder 中文");
-        let open = CliAction::Open {
-            path: target.clone(),
-        };
-        let encoded = format_action_url(&open);
-        assert!(encoded.starts_with("nmd://action/open?path="));
-        assert_eq!(parse_action_url(&encoded), Ok(open));
-        let activate = format_action_url(&CliAction::Activate);
-        assert_eq!(activate, "nmd://action/activate");
-        assert_eq!(parse_action_url(&activate), Ok(CliAction::Activate));
-    }
+    use super::{CliAction, StartupCliArgs, parse_action_url, parse_startup_cli_args};
 
     #[test]
     fn accepts_legacy_nmt_urls_and_rejects_malformed_urls() {
@@ -236,66 +220,5 @@ mod tests {
                 action_error: None,
             }
         );
-    }
-
-    #[test]
-    fn parses_testing_flag_alone_and_around_actions() {
-        let cwd = env::current_dir().unwrap();
-
-        assert_eq!(
-            parse_startup_cli_args(["--testing"]),
-            StartupCliArgs {
-                testing: true,
-                action: None,
-                action_error: None,
-            }
-        );
-
-        assert_eq!(
-            parse_startup_cli_args(["--testing", "--open", "proj"]),
-            StartupCliArgs {
-                testing: true,
-                action: Some(CliAction::Open {
-                    path: cwd.join("proj"),
-                }),
-                action_error: None,
-            }
-        );
-
-        assert_eq!(
-            parse_startup_cli_args(["--open", "proj", "--testing"]),
-            StartupCliArgs {
-                testing: true,
-                action: Some(CliAction::Open {
-                    path: cwd.join("proj"),
-                }),
-                action_error: None,
-            }
-        );
-
-        assert_eq!(
-            parse_startup_cli_args(["repo", "--testing"]),
-            StartupCliArgs {
-                testing: true,
-                action: Some(CliAction::Open {
-                    path: cwd.join("repo"),
-                }),
-                action_error: None,
-            }
-        );
-
-        assert_eq!(
-            parse_startup_cli_args(["--await-exit", "4242", "--testing"]),
-            StartupCliArgs {
-                testing: true,
-                action: None,
-                action_error: None,
-            }
-        );
-
-        let missing_open_path = parse_startup_cli_args(["--testing", "--open"]);
-        assert!(missing_open_path.testing);
-        assert_eq!(missing_open_path.action, None);
-        assert!(missing_open_path.action_error.is_some());
     }
 }

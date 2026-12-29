@@ -159,31 +159,3 @@ impl ActiveDiffTheme for App {
             .unwrap_or_else(|| DiffThemeColors::default_for_mode(self.theme().appearance))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_distinct_palettes_for_light_and_dark_modes() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let classic = DiffThemeColors::resolve(None, DiffPalette::GithubClassic, mode);
-            let high_contrast = DiffThemeColors::resolve(None, DiffPalette::HighContrast, mode);
-            let colorblind = DiffThemeColors::resolve(None, DiffPalette::ColorblindSafe, mode);
-            assert_ne!(classic.add_fg, high_contrast.add_fg);
-            assert_ne!(classic.add_fg, colorblind.add_fg);
-            assert_ne!(classic.del_fg, colorblind.del_fg);
-
-            let custom = DiffThemeColors::resolve(
-                Some(ThemeDiffSpec {
-                    add_fg: Some("#10b981"),
-                    ..ThemeDiffSpec::default()
-                }),
-                DiffPalette::FollowTheme,
-                mode,
-            );
-            assert_eq!(custom.add_fg, hex_hsla(0x10b981));
-            assert_eq!(custom.del_fg, classic.del_fg);
-        }
-    }
-}

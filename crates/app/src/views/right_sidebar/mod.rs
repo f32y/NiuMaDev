@@ -8,8 +8,6 @@ mod side_chat_pane;
 
 use std::collections::HashMap;
 
-#[cfg(test)]
-use gpui::ScrollHandle;
 use gpui::{
     Anchor, AnimationExt, AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
@@ -538,11 +536,6 @@ impl RightSidebarPane {
         }
 
         hosted.pane.update(cx, |pane, cx| pane.handle_escape(cx))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tabs_scroll_handle_for_test(&self) -> ScrollHandle {
-        self.tab_strip.scroll_handle().clone()
     }
 
     #[cfg(test)]

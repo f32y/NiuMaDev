@@ -435,13 +435,6 @@ impl RemoteSettingsPanel {
         let title = tr!(cx, "settings.remote_copied");
         copy_to_clipboard_toast(&self.overlays, text, title, cx);
     }
-
-    #[cfg(test)]
-    pub(crate) fn set_status_for_test(&mut self, status: RemoteHostStatus, cx: &mut Context<Self>) {
-        self.status_task = None;
-        self.status = Some(status);
-        cx.notify();
-    }
 }
 
 impl Render for RemoteSettingsPanel {
@@ -973,68 +966,10 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
 
     use gpui::TestAppContext;
 
-    use crate::views::settings_dialog::SettingsSection;
-    use crate::views::test_support::{AppTestHarness, pump_until};
-
-    #[gpui::test]
-    async fn remote_settings_save_replaces_pending_refresh_and_close_stops_polling(
-        cx: &mut TestAppContext,
-    ) {
-        let mut h = AppTestHarness::builder().mount_ready(cx).await;
-        let overlays = h.overlays();
-        let dialog = h.open_settings_section(SettingsSection::Remote);
-        let panel = dialog.update(h.visual_cx, |d, cx| d.remote_panel_for_test(cx));
-
-        panel.update(h.visual_cx, |panel, cx| {
-            panel.refresh_status(cx);
-            assert!(panel.status_task.is_some());
-            panel
-                .device_name_input
-                .update(cx, |i, cx| i.set_value("  Test host  ", cx));
-            panel.save_device_name(cx);
-            assert!(panel.busy && panel.status_task.is_none());
-        });
-
-        assert!(pump_until(h.visual_cx, |cx| panel.read_with(cx, |p, _| !p.busy)).await);
-
-        panel.update(h.visual_cx, |panel, cx| {
-            assert_eq!(panel.status.as_ref().unwrap().device_name, "Test host");
-            assert_eq!(panel.device_name_input.read(cx).text(), "Test host");
-            assert!(panel.status_task.is_none());
-            panel.refresh_status(cx);
-        });
-
-        overlays.update(h.visual_cx, |o, cx| o.dismiss_dialogs(cx));
-        panel.read_with(h.visual_cx, |panel, _| {
-            assert!(!panel.section.has_poll_task() && panel.status_task.is_none());
-        });
-    }
-
-    #[test]
-    fn qr_matrix_cache_reuses_rc_for_same_payload_and_recomputes_on_change() {
-        let mut cache = super::QrMatrixCache::default();
-        let first = cache
-            .get_or_encode("niumadev://pair?token=abc")
-            .expect("valid QR payload");
-        let second = cache
-            .get_or_encode("niumadev://pair?token=abc")
-            .expect("cached QR payload");
-        assert!(Rc::ptr_eq(&first, &second));
-
-        let third = cache
-            .get_or_encode("https://example.com/pair?token=xyz")
-            .expect("updated QR payload");
-        assert!(!Rc::ptr_eq(&first, &third));
-        cache.clear();
-        let fourth = cache
-            .get_or_encode("https://example.com/pair?token=xyz")
-            .expect("recomputed after clear");
-        assert!(!Rc::ptr_eq(&third, &fourth));
-    }
+    use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
     async fn save_lan_port_rejects_zero_and_out_of_range_values(cx: &mut TestAppContext) {

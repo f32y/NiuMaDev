@@ -538,11 +538,6 @@ impl SideChatPane {
         &self.input
     }
 
-    #[cfg(test)]
-    pub(crate) fn prompt_history_len_for_test(&self) -> usize {
-        self.draft.history.entries().len()
-    }
-
     pub(crate) fn is_working(&self) -> bool {
         self.phase.is_working()
     }

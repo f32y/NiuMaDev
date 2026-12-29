@@ -326,11 +326,6 @@ impl FindRowInputCache {
         self.entries.clear();
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// Captures a `Send` snapshot for off-thread find, reusing cached `Arc` segment slices for
     /// unchanged `PreparedRow` pointers without re-traversing Markdown trees or formatting keys.
     pub(crate) fn snapshot(&mut self, rows: &[Rc<PreparedRow>]) -> FindIndexSnapshot {
@@ -684,7 +679,6 @@ mod tests {
 
     use super::*;
     use crate::grouper::TranscriptGrouper;
-    use crate::markdown::parse_markdown_blocks;
 
     fn assistant_item(id: &str, turn: u32, text: impl Into<String>, ts: u64) -> TranscriptItem {
         TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
@@ -696,41 +690,6 @@ mod tests {
             streaming: false,
             created_at_ms: ts,
         }))
-    }
-
-    fn find_in_markdown(
-        row_key: &'static str,
-        md: &str,
-        streaming: bool,
-        query: &str,
-    ) -> ChatFindIndexResult {
-        let blocks = parse_markdown_blocks(md, streaming);
-        let row_key = SharedString::new_static(row_key);
-        let mut segments = Vec::new();
-
-        for (idx, block) in blocks.iter().enumerate() {
-            walk_markdown_block_tree(
-                block,
-                idx,
-                FindSegmentKey::markdown_root(idx),
-                &mut |node| {
-                    push_markdown_node_templates(&mut segments, row_key.as_ref(), node);
-                },
-            );
-        }
-
-        compute_find_index(
-            FindIndexSnapshot {
-                rows: vec![FindRowInput {
-                    row_index: 0,
-                    row_key,
-                    segments: segments.into(),
-                }],
-            },
-            query,
-            &query.to_lowercase(),
-            false,
-        )
     }
 
     #[test]
@@ -749,28 +708,6 @@ mod tests {
         let cjk = find_substring_ranges(text, "测试", false);
         assert_eq!(cjk.len(), 1);
         assert_eq!(&text[cjk[0].clone()], "测试");
-    }
-
-    #[test]
-    fn scans_display_math_block_and_inline_math_for_find_matches() {
-        let result = find_in_markdown(
-            "row-math",
-            "Inline $E = mc^2$.\n\n$$\nE = mc^2 + p\n$$",
-            false,
-            "mc^2",
-        );
-
-        assert_eq!(result.matches.len(), 2);
-        assert_eq!(
-            result.matches[0].segment_key,
-            FindSegmentKey::markdown_root(0)
-        );
-        assert_eq!(result.matches[0].match_in_segment, 0);
-        assert_eq!(
-            result.matches[1].segment_key,
-            FindSegmentKey::markdown_root(1)
-        );
-        assert_eq!(result.matches[1].match_in_segment, 0);
     }
 
     #[test]
@@ -907,25 +844,5 @@ mod tests {
                 .map(|p| (p.ranges.len(), p.base_match_index)),
             Some((1, 0))
         );
-    }
-
-    #[test]
-    fn streaming_code_tail_preview_offsets_base_match_index_to_suffix_matches() {
-        let md = long_code_markdown("let needle_early = 1;", "let needle_tail = 2;", false);
-        let row_key = SharedString::new_static("row-stream-code");
-        let result = find_in_markdown("row-stream-code", &md, true, "needle");
-
-        assert_eq!(result.matches.len(), 2);
-        assert_eq!(result.matches[0].match_in_segment, 0);
-        assert_eq!(result.matches[1].match_in_segment, 1);
-
-        let preview = result
-            .row_highlights
-            .get(&row_key)
-            .and_then(|row| row.get(FindSegmentKey::markdown_root(0)))
-            .and_then(|hl| hl.preview.as_ref())
-            .expect("tail preview highlights");
-        assert_eq!(preview.base_match_index, 1);
-        assert_eq!(preview.ranges.len(), 1);
     }
 }

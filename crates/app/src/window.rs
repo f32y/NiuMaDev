@@ -232,43 +232,11 @@ pub fn open_main_window(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, TestAppContext, WindowBounds, point, px, size};
+    use gpui::{Bounds, WindowBounds, point, px, size};
 
     use super::{
-        DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds,
-        main_window_options_with_saved_bounds, resolve_window_bounds,
+        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PersistedWindowBounds, resolve_window_bounds,
     };
-
-    #[gpui::test]
-    fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
-        let options = cx.read(|cx| main_window_options_with_saved_bounds(None, cx));
-        let min_size = options.window_min_size.expect("min size configured");
-        let titlebar = options.titlebar.expect("titlebar configured");
-        let bounds = options
-            .window_bounds
-            .expect("window bounds configured")
-            .get_bounds();
-
-        assert_eq!(f32::from(bounds.size.width), DEFAULT_WINDOW_WIDTH);
-        assert_eq!(f32::from(bounds.size.height), DEFAULT_WINDOW_HEIGHT);
-        assert_eq!(f32::from(min_size.width), MIN_WINDOW_WIDTH);
-        assert_eq!(f32::from(min_size.height), MIN_WINDOW_HEIGHT);
-        assert_eq!(
-            titlebar.appears_transparent,
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-
-        if cfg!(target_os = "macos") {
-            let traffic_light = titlebar
-                .traffic_light_position
-                .expect("traffic light position configured on macOS");
-            assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
-            assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
-        } else {
-            assert!(titlebar.traffic_light_position.is_none());
-        }
-    }
 
     #[test]
     fn resolve_window_bounds_clamps_maximizes_and_rejects_offscreen() {

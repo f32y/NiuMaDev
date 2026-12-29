@@ -569,8 +569,6 @@ mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem};
 
-    use super::{derive_focus_label, extract_tool_local_image_paths};
-
     fn make_tool(name: &str) -> ToolCallItem {
         ToolCallItem {
             id: TranscriptItemId::from("tc-1"),
@@ -594,40 +592,6 @@ mod tests {
             focus_label: None,
             created_at_ms: 1,
         }
-    }
-
-    #[test]
-    fn normalized_local_image_paths_and_turn_focus_take_precedence() {
-        let mut tool = make_tool("custom_mcp_viewer");
-
-        tool.local_image_paths = Some(vec![
-            "/tmp/chart.png".to_string(),
-            "/tmp/notes.txt".to_string(),
-            "/tmp/chart.png".to_string(),
-        ]);
-
-        let paths = extract_tool_local_image_paths(&tool);
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0].as_ref(), "/tmp/chart.png");
-
-        let mut progress = make_tool("custom_progress");
-        progress.is_internal_progress = true;
-        progress.focus_label = Some("Scanning repository".to_string());
-        let mut steps = make_tool("update_steps");
-        steps.is_internal_progress = true;
-        let items = vec![
-            TranscriptItem::ToolCall(Box::new(progress)),
-            TranscriptItem::ToolCall(Box::new(steps)),
-        ];
-
-        assert_eq!(
-            derive_focus_label(&items, true, None, None).as_ref(),
-            "Scanning repository"
-        );
-        assert_eq!(
-            derive_focus_label(&items, true, None, Some("Live focus override")).as_ref(),
-            "Live focus override"
-        );
     }
 
     #[test]

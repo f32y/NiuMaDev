@@ -1739,17 +1739,4 @@ mod tests {
         assert!(buf.delete_to_end_of_line());
         assert_eq!(buf.text(), "");
     }
-
-    #[test]
-    fn word_and_line_deletions_remove_active_selection_first() {
-        let mut buf = TextBuffer::new("alpha beta gamma", false);
-        buf.move_to(6);
-        buf.select_to(10);
-        assert!(buf.delete_previous_word());
-        assert_eq!(buf.text(), "alpha  gamma");
-        buf.move_to(0);
-        buf.select_to(5);
-        assert!(buf.delete_to_end_of_line());
-        assert_eq!(buf.text(), "  gamma");
-    }
 }

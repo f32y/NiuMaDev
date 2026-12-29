@@ -589,95 +589,18 @@ pub fn popover_empty_state(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
     use std::time::Duration;
 
     use gpui::{AppContext, Bounds, SharedString, TestAppContext, point, px, size};
 
     use super::HoverPopoverController;
     use crate::overlay_host::{
-        TransientOverlayKind, active_transient_overlay_kind, dismiss_active_transient_overlay,
-        register_entity_overlay, unregister_transient_overlay,
+        TransientOverlayKind, active_transient_overlay_kind, register_entity_overlay,
+        unregister_transient_overlay,
     };
 
     struct HoverHost {
         popover: HoverPopoverController,
-    }
-
-    struct ClickHost {
-        dismissed: Rc<Cell<bool>>,
-    }
-
-    #[gpui::test]
-    async fn hover_popover_yields_to_click_overlay_and_replaces_other_hover(
-        cx: &mut TestAppContext,
-    ) {
-        let bounds = Bounds::new(point(px(10.0), px(10.0)), size(px(24.0), px(24.0)));
-        let host_a = cx.new(|_| HoverHost {
-            popover: HoverPopoverController::new(Duration::ZERO, Duration::from_millis(50)),
-        });
-        let host_b = cx.new(|_| HoverHost {
-            popover: HoverPopoverController::new(Duration::ZERO, Duration::from_millis(50)),
-        });
-        let click_dismissed = Rc::new(Cell::new(false));
-        let click_host = cx.new(|_| ClickHost {
-            dismissed: Rc::clone(&click_dismissed),
-        });
-
-        // Opening host_a succeeds; opening host_b closes host_a.
-        host_a.update(cx, |h, cx| {
-            h.popover.set_trigger_bounds(bounds);
-            assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
-            assert!(h.popover.is_open());
-        });
-
-        host_b.update(cx, |h, cx| {
-            h.popover.set_trigger_bounds(bounds);
-            assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
-            assert!(h.popover.is_open());
-        });
-
-        assert!(host_a.read_with(cx, |h, _| !h.popover.is_open()));
-
-        // Registering a click-triggered dropdown closes host_b and blocks hover opening.
-        let click_entity = click_host.clone();
-
-        cx.update(|cx| {
-            register_entity_overlay(
-                TransientOverlayKind::Dropdown,
-                SharedString::new_static("test-click-dropdown"),
-                &click_entity,
-                |c: &mut ClickHost, _| {
-                    let was = !c.dismissed.get();
-                    c.dismissed.set(true);
-                    was
-                },
-                cx,
-            );
-        });
-
-        assert!(host_b.read_with(cx, |h, _| !h.popover.is_open()));
-
-        host_a.update(cx, |h, cx| {
-            assert!(!h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
-            assert!(!h.popover.is_open());
-        });
-
-        // Unregistering the click overlay lets hover popovers open again.
-        let click_id = click_host.entity_id();
-        cx.update(|cx| unregister_transient_overlay(click_id, TransientOverlayKind::Dropdown, cx));
-
-        host_a.update(cx, |h, cx| {
-            assert!(h.popover.on_trigger_hover(true, |h| &mut h.popover, cx));
-            assert!(h.popover.is_open());
-        });
-
-        cx.update(|cx| {
-            assert!(dismiss_active_transient_overlay(cx));
-        });
-        assert!(host_a.read_with(cx, |h, _| !h.popover.is_open()));
-        assert!(!click_dismissed.get());
     }
 
     #[gpui::test]

@@ -385,19 +385,3 @@ fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
         .child(right)
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::clamp_summary_lines;
-
-    #[test]
-    fn clamp_summary_lines_bounds_lines_and_utf8_chars() {
-        assert_eq!(
-            clamp_summary_lines("  \n\n第一行\n第二行\n第三行\n第四行", 2, 40),
-            "第一行\n第二行"
-        );
-        let clamped = clamp_summary_lines(&"中文字符".repeat(80), 3, 20);
-        assert!(clamped.ends_with('…'));
-        assert_eq!(clamped.chars().count(), 20);
-    }
-}

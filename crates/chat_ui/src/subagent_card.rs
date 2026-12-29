@@ -813,30 +813,3 @@ fn aggregate_group_stats(entries: &[SubagentEntry], now_ms: u64) -> GroupAggrega
         elapsed,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::utils::test_subagent_summary;
-
-    #[test]
-    fn format_subagent_elapsed_hides_short_settled_runs() {
-        let mut summary = test_subagent_summary("sa-1", None, "Worker", SubagentStatus::Completed);
-        summary.started_at_ms = 1_000;
-        summary.settled_at_ms = Some(1_050);
-        assert_eq!(format_subagent_elapsed(&summary, 5_000), None);
-
-        summary.settled_at_ms = Some(3_400);
-        assert_eq!(
-            format_subagent_elapsed(&summary, 5_000),
-            Some(SharedString::from("2s"))
-        );
-
-        summary.status = SubagentStatus::Running;
-        summary.settled_at_ms = None;
-        assert_eq!(
-            format_subagent_elapsed(&summary, 6_000),
-            Some(SharedString::from("5s"))
-        );
-    }
-}

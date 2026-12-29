@@ -763,15 +763,6 @@ impl AppState {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn close_workspace_tabs(
-        &mut self,
-        workspace_id: &WorkspaceId,
-        cx: &mut Context<Self>,
-    ) -> Result<usize> {
-        self.close_workspace_tabs_with_keep(workspace_id, None, cx)
-    }
-
     pub fn close_workspace_tabs_with_keep(
         &mut self,
         workspace_id: &WorkspaceId,
@@ -1123,21 +1114,6 @@ impl AppState {
         self.finish_chat_removal(chat_id, ChatTeardown::Delete, cx);
 
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn set_chat_external_update(
-        &mut self,
-        chat_id: &ChatId,
-        has_update: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(chat) = self.chat_mut(chat_id)
-            && chat.has_external_update != has_update
-        {
-            chat.has_external_update = has_update;
-            self.notify_changed(StateChange::CHATS_CATALOG.union(StateChange::FEED), cx);
-        }
     }
 
     pub fn open_awake_chat_ids(&self) -> Vec<ChatId> {

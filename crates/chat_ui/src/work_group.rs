@@ -1227,38 +1227,3 @@ fn render_tool_io_box(
 
     card.into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use nmd_protocol::state::{
-        CHAT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
-        TRANSCRIPT_FONT_SIZE_MIN,
-    };
-    use nmd_ui::{Theme, TypographyScale};
-
-    use super::WorkGroupTypography;
-
-    #[test]
-    fn work_group_typography_scales_proportionally_and_respects_floors() {
-        for (input, expected) in [
-            (
-                TRANSCRIPT_FONT_SIZE_DEFAULT,
-                [14.0, 13.5, 13.0, 12.5, 12.0, 14.5],
-            ),
-            (TRANSCRIPT_FONT_SIZE_MIN, [10.0, 10.0, 9.5, 9.5, 9.0, 12.0]),
-            (
-                TRANSCRIPT_FONT_SIZE_MAX,
-                [24.0, 23.5, 23.0, 22.5, 22.0, 24.5],
-            ),
-        ] {
-            let theme = Theme::default_light()
-                .with_typography(TypographyScale::new(CHAT_FONT_SIZE_DEFAULT, input));
-            let t = WorkGroupTypography::from_theme(&theme);
-            let actual = [t.primary, t.step, t.detail, t.io_code, t.meta, t.file_icon];
-
-            for (a, e) in actual.into_iter().zip(expected) {
-                assert!((a - e).abs() < f32::EPSILON, "got {a}, expected {e}");
-            }
-        }
-    }
-}

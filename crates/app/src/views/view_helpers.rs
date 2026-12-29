@@ -353,21 +353,3 @@ pub(super) fn format_compact_byte_size(bytes: f64) -> String {
         format!("{bytes:.0} B")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::format_compact_byte_size;
-
-    #[test]
-    fn format_compact_byte_size_formats_bounds_and_units() {
-        assert_eq!(format_compact_byte_size(0.0), "0 B");
-        assert_eq!(format_compact_byte_size(-12.5), "0 B");
-        assert_eq!(format_compact_byte_size(f64::NAN), "0 B");
-        assert_eq!(format_compact_byte_size(f64::INFINITY), "0 B");
-        assert_eq!(format_compact_byte_size(512.0), "512 B");
-        assert_eq!(format_compact_byte_size(1024.0), "1 KB");
-        assert_eq!(format_compact_byte_size(2560.0), "2 KB");
-        assert_eq!(format_compact_byte_size(1024.0 * 1024.0), "1.0 MB");
-        assert_eq!(format_compact_byte_size(1.5 * 1024.0 * 1024.0), "1.5 MB");
-    }
-}

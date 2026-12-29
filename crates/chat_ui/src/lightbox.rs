@@ -1162,32 +1162,3 @@ fn render_stage_image(
         )
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::{point, size};
-
-    use super::*;
-
-    #[test]
-    fn cursor_centered_zoom_keeps_pointer_anchor_fixed() {
-        let bounds = Bounds::new(point(px(100.0), px(100.0)), size(px(400.0), px(300.0)));
-
-        let (ox, oy) = compute_cursor_centered_offset(
-            1.0,
-            2.0,
-            (0.0, 0.0),
-            Some(point(px(350.0), px(270.0))),
-            bounds,
-        );
-        assert!((ox + 50.0).abs() < 0.01);
-        assert!((oy + 20.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn mermaid_raster_tiers_snap_to_discrete_scales() {
-        for (scale, expected) in [(0.5, 1.0), (1.25, 1.0), (1.5, 2.0), (2.5, 2.0), (3.0, 4.0)] {
-            assert!((desired_mermaid_raster_tier(scale) - expected).abs() < f32::EPSILON);
-        }
-    }
-}

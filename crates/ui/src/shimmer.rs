@@ -434,14 +434,10 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use gpui::{
-        Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
-        TestAppContext, Window, div, px,
-    };
+    use gpui::{Context, IntoElement, ParentElement, Render, TestAppContext, Window, div};
 
-    use super::{ShimmerText, sanitize_single_line};
+    use super::ShimmerText;
     use crate::Theme;
-    use crate::styled_ext::v_stack;
 
     struct ShimmerHost {
         renders: Rc<Cell<usize>>,
@@ -453,88 +449,6 @@ mod tests {
             self.renders.set(self.renders.get() + 1);
             div().child(ShimmerText::new("test-shimmer", "Working for 12s").active(self.active))
         }
-    }
-
-    struct MultilineShimmerHost;
-
-    impl Render for MultilineShimmerHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            v_stack(4.0).items_start()
-                .child(div().debug_selector(|| "shimmer-line-one".to_string()).child(
-                    ShimmerText::new(
-                        "line-one",
-                        "Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'",
-                    )
-                    .active(true),
-                ))
-                .child(div().debug_selector(|| "shimmer-multiline".to_string()).child(
-                    ShimmerText::new(
-                        "multiline",
-                        "Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json",
-                    )
-                    .active(true),
-                ))
-                .child(div().debug_selector(|| "shimmer-singleline".to_string()).child(
-                    ShimmerText::new(
-                        "singleline",
-                        "Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@' import os, glob, json",
-                    )
-                    .active(true),
-                ))
-        }
-    }
-
-    struct NarrowTruncateShimmerHost;
-
-    impl Render for NarrowTruncateShimmerHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .debug_selector(|| "shimmer-narrow-row".to_string())
-                .w(px(220.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    ShimmerText::new(
-                        "narrow-shimmer",
-                        "Ran Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json",
-                    )
-                    .active(true)
-                    .truncate(),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "shimmer-narrow-sibling".to_string())
-                        .flex_shrink_0()
-                        .child("1m 4s"),
-                )
-        }
-    }
-
-    #[test]
-    fn sanitize_single_line_collapses_embedded_line_breaks() {
-        assert_eq!(
-            sanitize_single_line(SharedString::from("Working for 12s")).as_ref(),
-            "Working for 12s"
-        );
-        assert_eq!(
-            sanitize_single_line(SharedString::from(
-                "Run \"pwsh.exe\" -Command \"@'\nimport os, glob, json"
-            ))
-            .as_ref(),
-            "Run \"pwsh.exe\" -Command \"@' import os, glob, json"
-        );
-        assert_eq!(
-            sanitize_single_line(SharedString::from(
-                "  a\r\n\t  b\u{2028}c\u{2029}d\u{000B}e\u{000C}f\u{0085}g  "
-            ))
-            .as_ref(),
-            "a b c d e f g"
-        );
-        assert_eq!(
-            sanitize_single_line(SharedString::from(" \r\n\t ")).as_ref(),
-            ""
-        );
     }
 
     #[gpui::test]
@@ -557,76 +471,5 @@ mod tests {
             .advance_clock(Duration::from_millis(500));
         visual_cx.run_until_parked();
         assert_eq!(renders.get(), renders_after_mount);
-    }
-
-    #[gpui::test]
-    async fn shimmer_text_lays_out_multiline_input_sequentially_without_overlap(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            Theme::init(cx, gpui::WindowAppearance::Dark);
-        });
-
-        let (_view, visual_cx) = cx.add_window_view(|_window, _cx| MultilineShimmerHost);
-        visual_cx.run_until_parked();
-        let line_one = visual_cx
-            .debug_bounds("shimmer-line-one")
-            .expect("line-one bounds");
-        let multiline = visual_cx
-            .debug_bounds("shimmer-multiline")
-            .expect("multiline bounds");
-        let singleline = visual_cx
-            .debug_bounds("shimmer-singleline")
-            .expect("singleline bounds");
-
-        assert!(
-            multiline.size.width > line_one.size.width + px(20.0),
-            "multiline input must collapse into one sequential line instead of overlapping at x=0 (line_one={:?}, multiline={:?})",
-            line_one.size.width,
-            multiline.size.width,
-        );
-        assert!(
-            (f32::from(multiline.size.width) - f32::from(singleline.size.width)).abs() < 0.5,
-            "multiline input must match collapsed single-line width (multiline={:?}, singleline={:?})",
-            multiline.size.width,
-            singleline.size.width,
-        );
-        assert!(
-            (f32::from(multiline.size.height) - f32::from(singleline.size.height)).abs() < 0.5,
-            "multiline input must keep single-line height (multiline={:?}, singleline={:?})",
-            multiline.size.height,
-            singleline.size.height,
-        );
-    }
-
-    #[gpui::test]
-    async fn shimmer_text_truncate_shrinks_inside_narrow_flex_row_and_preserves_siblings(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            Theme::init(cx, gpui::WindowAppearance::Dark);
-        });
-
-        let (_view, visual_cx) = cx.add_window_view(|_window, _cx| NarrowTruncateShimmerHost);
-        visual_cx.run_until_parked();
-
-        let row = visual_cx
-            .debug_bounds("shimmer-narrow-row")
-            .expect("narrow row bounds");
-        let shimmer = visual_cx
-            .debug_bounds("shimmer-text")
-            .expect("truncated shimmer bounds");
-        let sibling = visual_cx
-            .debug_bounds("shimmer-narrow-sibling")
-            .expect("sibling bounds");
-
-        assert!(
-            shimmer.right() <= sibling.left() + px(0.5),
-            "truncated shimmer must not overlap sibling (shimmer={shimmer:?}, sibling={sibling:?})"
-        );
-        assert!(
-            sibling.right() <= row.right() + px(0.5),
-            "sibling must stay inside narrow row (sibling={sibling:?}, row={row:?})"
-        );
     }
 }

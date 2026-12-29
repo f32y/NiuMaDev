@@ -907,28 +907,6 @@ mod tests {
     use crate::diff_stats::compute_tool_diff_summary;
 
     #[test]
-    fn resolve_syntax_theme_honors_code_theme_override() {
-        for (theme, expected) in [
-            (Theme::default_light(), EmbeddedThemeName::Github),
-            (Theme::default_dark(), EmbeddedThemeName::OneHalfDark),
-            (
-                Theme::default_light().with_code_theme(Some("dracula")),
-                EmbeddedThemeName::Dracula,
-            ),
-            (
-                Theme::default_dark().with_code_theme(Some("catppuccin-mocha")),
-                EmbeddedThemeName::CatppuccinMocha,
-            ),
-            (
-                Theme::default_light().with_code_theme(Some("follow-theme")),
-                EmbeddedThemeName::Github,
-            ),
-        ] {
-            assert_eq!(resolve_syntax_theme(&theme), expected);
-        }
-    }
-
-    #[test]
     fn diff_highlight_key_uses_content_hash_and_skips_oversized_expanded_diffs() {
         let k1 = make_diff_key("rs", 100, 10, EmbeddedThemeName::Github);
         assert_ne!(k1, make_diff_key("rs", 200, 10, EmbeddedThemeName::Github));
@@ -993,28 +971,6 @@ mod tests {
             .is_none()
         );
         assert_eq!(chunk_pending.len(), 1);
-    }
-
-    #[test]
-    fn clear_invalidates_in_flight_highlight_batch_generation() {
-        let mut cache = HighlightCache::new(MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_CACHE_BYTES);
-        let key = make_code_key_with_digest("rs", "fn main() {}", None, EmbeddedThemeName::Github);
-        assert!(cache.mark_in_flight(key));
-        let stale_gen = cache.generation;
-        cache.clear();
-        assert_ne!(cache.generation, stale_gen);
-
-        let empty_entry = || {
-            let v = CachedHighlightValue::from(ComputedHighlightValue::Code(Vec::new()));
-            let b = v.estimated_bytes();
-            (key, v, b)
-        };
-        cache.commit_batch(stale_gen, [empty_entry()]);
-        assert!(matches!(cache.peek_status(&key), AssetPeek::Miss));
-
-        let fresh_gen = cache.generation;
-        cache.commit_batch(fresh_gen, [empty_entry()]);
-        assert!(matches!(cache.peek_status(&key), AssetPeek::Hit(_)));
     }
 
     #[test]

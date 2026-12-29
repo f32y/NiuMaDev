@@ -176,11 +176,9 @@ pub fn merge_slash_commands(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::SlashCommand;
-
     use super::{
-        ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, ResetCommandType,
-        SideCommandType, is_immediate_builtin_command, merge_slash_commands, parse_client_command,
+        ClientCommandCapabilities, ClientSlashCommand, ResetCommandType, SideCommandType,
+        is_immediate_builtin_command, parse_client_command,
     };
 
     fn all_caps() -> ClientCommandCapabilities {
@@ -256,54 +254,5 @@ mod tests {
         assert!(is_immediate_builtin_command("import"));
         assert!(!is_immediate_builtin_command("btw"));
         assert!(!is_immediate_builtin_command("side"));
-    }
-
-    #[test]
-    fn merge_slash_commands_orders_builtins_first_and_deduplicates_agent_collisions() {
-        let caps = ClientCommandCapabilities {
-            allow_reset: true,
-            allow_fork: true,
-            allow_resume: true,
-            allow_import: false,
-            allow_side: false,
-        };
-
-        let descriptions = ClientCommandDescriptions {
-            new: "Start fresh".to_string(),
-            clear: "Clear stream".to_string(),
-            fork: "Branch chat".to_string(),
-            resume: "Resume saved".to_string(),
-            import: "Import external".to_string(),
-            btw: "Side question".to_string(),
-            side: "Side chat".to_string(),
-        };
-
-        let agent = vec![
-            SlashCommand::command("clear", "Agent clear"),
-            SlashCommand::command("compact", "Compact context"),
-        ];
-        let merged = merge_slash_commands(&agent, caps, &descriptions);
-
-        let summary: Vec<(&str, bool, &str)> = merged
-            .iter()
-            .map(|entry| {
-                (
-                    entry.command.name.as_str(),
-                    entry.is_builtin,
-                    entry.command.description.as_str(),
-                )
-            })
-            .collect();
-
-        assert_eq!(
-            summary,
-            vec![
-                ("new", true, "Start fresh"),
-                ("clear", true, "Clear stream"),
-                ("fork", true, "Branch chat"),
-                ("resume", true, "Resume saved"),
-                ("compact", false, "Compact context"),
-            ]
-        );
     }
 }

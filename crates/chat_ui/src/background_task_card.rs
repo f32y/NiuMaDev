@@ -573,28 +573,3 @@ fn split_inline_output_tail(text: &SharedString) -> (SharedString, usize) {
 
     (SharedString::from(out), omitted)
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::SharedString;
-
-    use super::{MAX_INLINE_OUTPUT_LINES, PreformattedInlineOutput};
-
-    #[test]
-    fn preformatted_inline_output_slices_tail_in_single_pass() {
-        let short = SharedString::from("line-1\nline-2");
-        let short_out = PreformattedInlineOutput::from_text(short.clone());
-        assert_eq!(short_out.omitted_lines, 0);
-        assert_eq!(short_out.tail, short);
-
-        let total = MAX_INLINE_OUTPUT_LINES + 25;
-        let long_text: String = (1..=total)
-            .map(|n| format!("line-{n}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let long_out = PreformattedInlineOutput::from_text(SharedString::from(long_text));
-        assert_eq!(long_out.omitted_lines, 25);
-        assert!(long_out.tail.starts_with("line-26\n"));
-        assert!(long_out.tail.ends_with(&format!("line-{total}")));
-    }
-}

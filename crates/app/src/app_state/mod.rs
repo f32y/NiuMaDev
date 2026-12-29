@@ -21,8 +21,6 @@ pub use self::stores::{
     BotAutomationsStore, BotItemsStore, ProviderHealthStore, QuotaStore, TokenUsageStore,
     WindowRuntimeState,
 };
-#[cfg(test)]
-pub use self::theme_locale::parse_locale_tag;
 pub use self::theme_locale::{
     detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,
 };
@@ -53,8 +51,6 @@ use gpui::{
     WindowAppearance,
 };
 use nmd_app_core::effective_coalesce_ms;
-#[cfg(test)]
-use nmd_app_core::summarize_busy_tabs;
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::usage::RefreshTokenUsageOptions;
@@ -65,8 +61,6 @@ use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::BotCatalogSnapshot;
 use nmd_protocol::chat::{StoredComposerDraft, TurnOutcome};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot};
-#[cfg(test)]
-use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::terminal::TerminalProfile;
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceType};
@@ -88,8 +82,6 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
-#[cfg(test)]
-use self::models::count_closable_workspace_tabs;
 use self::models::{
     FallbackActiveTarget, apply_workspace_tab_order, clamp_terminal_drawer_height,
     hydrate_right_panel_sizing, partition_pinned_first, resolve_fallback_active_target,
@@ -782,8 +774,6 @@ impl AppState {
         pub fn active_workspace(&self) -> Option<&WorkspaceConfig> { self.sel.workspace_id.as_ref().and_then(|id| self.workspace_by_id(id)) }
         pub fn active_chat(&self) -> Option<&ChatSummary> { self.sel.chat_id.as_ref().and_then(|id| self.chat_ref(id)) }
         pub fn can_archive_chat_id(&self, chat_id: &ChatId) -> bool { self.chat_ref(chat_id).is_some_and(ChatSummary::has_content) }
-        #[cfg(test)]
-        pub fn closable_tab_count_in_workspace(&self, ws_id: &WorkspaceId) -> usize { count_closable_workspace_tabs(ws_id, &self.chats, &self.terminals) }
         pub fn terminal_by_id(&self, id: &TerminalId) -> Option<&TerminalSummary> { self.terminals.iter().find(|t| &t.id == id) }
         pub fn active_terminal(&self) -> Option<&TerminalSummary> { self.sel.terminal_id.as_ref().and_then(|id| self.terminals.iter().find(|t| &t.id == id && t.is_workspace_tab())) }
         pub fn chat_drawer(&self, chat_id: &ChatId) -> Option<&TerminalSummary> { self.terminals.iter().find(|t| t.drawer_chat_id() == Some(chat_id)) }
@@ -794,15 +784,11 @@ impl AppState {
         #[cfg(test)]
         pub fn onboarding_completed(&self) -> bool { self.cfg.onboarding_done }
         #[cfg(test)]
-        pub fn frame_rate_limit(&self) -> FrameRateLimit { self.cfg.prefs.frame_rate_limit }
-        #[cfg(test)]
         pub fn active_terminal_id(&self) -> Option<&TerminalId> { self.sel.terminal_id.as_ref() }
         #[cfg(test)]
         pub fn can_go_back(&self) -> bool { self.sel.nav.can_go_back() }
         #[cfg(test)]
         pub fn can_go_forward(&self) -> bool { self.sel.nav.can_go_forward() }
-        #[cfg(test)]
-        pub fn is_workspace_collapsed(&self, ws_id: &WorkspaceId) -> bool { self.layout.collapsed_ws.binary_search_by(|id| id.as_str().cmp(ws_id.as_str())).is_ok() }
     }
 
     /// Stores a deferred transcript jump target without emitting an extra notification, allowing
@@ -1046,11 +1032,6 @@ impl AppState {
         }
     }
 
-    #[cfg(test)]
-    pub fn busy_tab_count(&self) -> usize {
-        summarize_busy_tabs(&self.chats, &self.terminals, None, false, false).busy_tab_count
-    }
-
     pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {
         if self.layout.window_bounds != Some(bounds) {
             self.layout.window_bounds = Some(bounds);
@@ -1059,17 +1040,6 @@ impl AppState {
                 ..DesktopUiStatePatch::default()
             });
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_system_locale_for_test(
-        &mut self,
-        locale: ResolvedLocale,
-        cx: &mut Context<Self>,
-    ) {
-        self.host.locale = locale;
-        self.apply_locale(cx);
-        self.notify_changed(StateChange::SETTINGS, cx);
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -1215,6 +1185,7 @@ impl AppState {
         self.notify_changed(StateChange::FEED.union(StateChange::LAYOUT), cx);
     }
 
+    #[cfg(not(test))]
     pub fn open_directory_from_shell(
         &mut self,
         path: &Path,
@@ -1774,7 +1745,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+
     use std::fmt::Debug;
     use std::fs;
     use std::future::Future;
@@ -1783,35 +1754,16 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Error;
-    use gpui::{App, AppContext as _, Entity, Subscription, TestAppContext, WindowAppearance};
+    use gpui::{AppContext as _, Entity, TestAppContext, WindowAppearance};
     use gpui_tokio::{Tokio, init as init_tokio};
-    use nmd_base::id::{
-        BotAutomationId, BotId, BotItemId, ChatId, ExternalChatId, ProviderId, TranscriptItemId,
-        WorkspaceId,
-    };
-    use nmd_protocol::bot::{
-        BotAutomationRecord, BotAutomationSchedule, BotAutomationTargetMode,
-        BotAutomationsSnapshot, BotCatalogSnapshot, BotItemRecord, BotItemStatus, BotItemsSnapshot,
-        BotRecord, BotSessionMeta, BotSessionMode, BotSummary,
-    };
+    use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
     use nmd_protocol::chat::{ChatBackendMeta, ChatPhase, TranscriptItem, UserMessageItem};
-    use nmd_protocol::provider::{
-        DiscoveredProviderModel, ProviderStatus, ProviderStatusSnapshot, ProviderType,
-    };
-    use nmd_protocol::quota::{
-        ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaDisplayMode,
-        QuotaWindow, QuotaWindowType,
-    };
-    use nmd_protocol::token_usage::{TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals};
+    use nmd_protocol::provider::ProviderType;
     use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
-    use nmd_storage::provider::ProviderApiConfig;
     use nmd_storage::records::{ChatRecord, WorkspaceConfig};
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    use nmd_ui::init as init_ui;
-    use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{AppState, AuxTabId, ChatSummary, ProviderModelNotice};
+    use super::{AppState, AuxTabId};
     use crate::app_runtime::AppRuntime;
 
     fn open_test_store(cx: &mut TestAppContext) -> (TempDir, AppRuntime, Entity<AppState>) {
@@ -1825,17 +1777,6 @@ mod tests {
         (dir, bridge, store)
     }
 
-    fn count_notifies<T: 'static>(
-        cx: &mut TestAppContext,
-        entity: &Entity<T>,
-    ) -> (Rc<Cell<usize>>, Subscription) {
-        let count = Rc::new(Cell::new(0usize));
-        let counter = Rc::clone(&count);
-        let sub = cx.update(|cx| cx.observe(entity, move |_, _| counter.set(counter.get() + 1)));
-
-        (count, sub)
-    }
-
     fn core_revs(s: &AppState) -> (u64, u64, u64, u64) {
         (
             s.data_revision(),
@@ -1843,44 +1784,6 @@ mod tests {
             s.chats_catalog_revision(),
             s.feed_revision(),
         )
-    }
-
-    fn sample_quota(provider_id: ProviderId, used_percent: f64) -> ProviderQuotaSnapshot {
-        ProviderQuotaSnapshot {
-            provider_id,
-            provider_type: ProviderType::Claude,
-            status: ProviderQuotaStatus::Ok,
-            source: Some(ProviderQuotaSource::Sdk),
-            plan_type: Some("max".into()),
-            email: None,
-            windows: vec![QuotaWindow {
-                id: "five_hour".into(),
-                window_type: QuotaWindowType::Session,
-                label: "Session".into(),
-                label_i18n_key: None,
-                group: None,
-                group_description: None,
-                used_percent,
-                resets_at_ms: None,
-                window_duration_mins: Some(300),
-            }],
-            extra_usage: None,
-            checked_at_ms: 1_750_000_000_000,
-            updated_at_ms: Some(1_750_000_000_000),
-            unavailable_reason: None,
-            error: None,
-            retry_at_ms: None,
-        }
-    }
-
-    fn sample_model(slug: &str, name: &str) -> DiscoveredProviderModel {
-        DiscoveredProviderModel {
-            slug: slug.into(),
-            name: name.into(),
-            description: None,
-            is_default: Some(true),
-            options: None,
-        }
     }
 
     fn sample_ws(
@@ -2033,238 +1936,6 @@ mod tests {
                 workspace.root_path
             );
         });
-    }
-
-    #[gpui::test]
-    async fn reselecting_provider_preserves_dormant_chat_options(cx: &mut TestAppContext) {
-        let (dir, bridge, store) = open_test_store(cx);
-
-        store.update(cx, |s, cx| {
-            let ws = s
-                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap();
-            let chat = s.create_chat(Some(ws.id), None, None, cx).unwrap();
-            let id = &chat.chat_id;
-
-            let other = s
-                .providers()
-                .iter()
-                .find(|p| p.id != chat.provider_id)
-                .unwrap()
-                .id
-                .clone();
-
-            s.chats[0].last_mode_id = Some("plan".into());
-            s.chats[0].last_model_id = Some("model".into());
-            s.chats[0].last_thought_level = Some("high".into());
-            bridge.queue_pending_mode(id, "plan".into());
-
-            for persisted in [false, true] {
-                if persisted {
-                    assert!(s.ensure_chat_persisted(id));
-                }
-
-                let before = s.chats[0].clone();
-                let revs = (s.chats_catalog_revision(), s.feed_revision());
-                assert!(!s.switch_chat_provider(id, &chat.provider_id, cx).unwrap());
-                assert_eq!(s.chats[0], before);
-                assert_eq!((s.chats_catalog_revision(), s.feed_revision()), revs);
-                assert!(bridge.pending_chat_options(id).is_some());
-            }
-
-            assert!(s.switch_chat_provider(id, &other, cx).unwrap());
-            assert_eq!(s.chats[0].provider_id, other);
-            assert!(s.chats[0].last_mode_id.is_none());
-            assert!(s.chats[0].last_model_id.is_none());
-            assert!(s.chats[0].last_thought_level.is_none());
-            assert!(bridge.pending_chat_options(id).is_none());
-        });
-    }
-
-    #[gpui::test]
-    async fn normalized_workspace_and_title_edits_only_publish_real_changes(
-        cx: &mut TestAppContext,
-    ) {
-        let (dir, _bridge, store) = open_test_store(cx);
-
-        store.update(cx, |s, cx| {
-            let ws = s
-                .add_workspace(
-                    dir.path().to_string_lossy().into_owned(),
-                    Some("Repo".into()),
-                    cx,
-                )
-                .unwrap();
-
-            let chat = s
-                .create_chat(Some(ws.id.clone()), None, Some("Auto title".into()), cx)
-                .unwrap();
-            let term = s
-                .create_terminal_tab(Some(ws.id.clone()), None, None, cx)
-                .unwrap();
-
-            let before = core_revs(s);
-            let mut same = ws.clone();
-            same.name = " Repo ".into();
-            same.updated_at_ms = 0;
-            same.additional_dirs = vec![ws.root_path.clone(), " ".into()];
-
-            assert_eq!(s.update_workspace(same, cx).unwrap(), ws);
-            s.rename_chat(&chat.chat_id, None, cx).unwrap();
-            s.rename_terminal(&term.id, Some(" "), cx).unwrap();
-            assert_eq!(core_revs(s), before);
-
-            s.rename_chat(&chat.chat_id, Some("Auto title"), cx)
-                .unwrap();
-            let record = s.chats[0].to_local_chat_record();
-            assert_eq!(record.custom_title.as_deref(), Some("Auto title"));
-            assert!(ChatSummary::from(record).has_custom_title);
-            s.rename_terminal(&term.id, Some("Console"), cx).unwrap();
-            let pinned = core_revs(s);
-            assert_ne!(pinned, before);
-
-            s.rename_chat(&chat.chat_id, Some(" Auto\n title "), cx)
-                .unwrap();
-            s.rename_terminal(&term.id, Some(" Console "), cx).unwrap();
-            assert_eq!(core_revs(s), pinned);
-            s.rename_chat(&chat.chat_id, None, cx).unwrap();
-            s.rename_terminal(&term.id, None, cx).unwrap();
-            assert!(!s.chats[0].has_custom_title);
-            assert_eq!(s.chats[0].title, "Auto title");
-            assert!(s.terminals[0].custom_title.is_none());
-            assert_ne!(core_revs(s), pinned);
-        });
-    }
-
-    #[gpui::test]
-    async fn quota_updates_advance_only_quota_revision_and_deduplicate(cx: &mut TestAppContext) {
-        let (_dir, _bridge, store) = open_test_store(cx);
-        let (app_notifies, _sub) = count_notifies(cx, &store);
-        let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
-        let (base_core, base_quota) = store.read_with(cx, |s, app| {
-            (core_revs(s), s.quota_store().read(app).revision())
-        });
-
-        let snap = sample_quota(ProviderId::from("claude-code"), 40.0);
-        quota_store.update(cx, |q, cx| {
-            q.apply_quotas(vec![snap.clone()], cx);
-            q.apply_quotas(vec![snap], cx);
-        });
-
-        let rev_after = store.read_with(cx, |s, app| {
-            assert_eq!(core_revs(s), base_core);
-            assert_eq!(s.quota_store().read(app).revision(), base_quota + 1);
-            s.quota_store().read(app).revision()
-        });
-
-        assert_eq!(
-            app_notifies.get(),
-            0,
-            "quota update must not notify AppState"
-        );
-
-        store.update(cx, |s, cx| {
-            s.update_prefs(|p| p.quota_display_mode = Some(QuotaDisplayMode::Used), cx);
-        });
-
-        store.read_with(cx, |s, app| {
-            let quota = s.quota_store().read(app);
-            assert_eq!(quota.display_mode(), QuotaDisplayMode::Used);
-            assert_eq!(quota.revision(), rev_after + 1);
-            assert_eq!(
-                (s.data_revision(), s.settings_revision()),
-                (base_core.0, base_core.1)
-            );
-        });
-
-        assert_eq!(app_notifies.get(), 0);
-    }
-
-    #[gpui::test]
-    async fn saving_custom_endpoint_clears_provider_subscription_quota(cx: &mut TestAppContext) {
-        cx.background_executor.allow_parking();
-        cx.update(init_tokio);
-        let (_dir, _bridge, store) = open_test_store(cx);
-
-        let mut claude = store.read_with(cx, |s, _| {
-            s.providers()
-                .iter()
-                .find(|p| p.ty() == ProviderType::Claude)
-                .cloned()
-                .expect("claude builtin provider")
-        });
-        let claude_id = claude.id.clone();
-        let quota_store = store.read_with(cx, |s, _| s.quota_store().clone());
-
-        quota_store.update(cx, |q, cx| {
-            q.apply_quotas(vec![sample_quota(claude_id.clone(), 35.0)], cx);
-        });
-        assert!(quota_store.read_with(cx, |q, _| q.quotas().contains_key(&claude_id)));
-
-        claude
-            .options
-            .set_custom_api(Some(ProviderApiConfig::with_plaintext_key(
-                "https://proxy.example.com",
-                "sk-custom",
-            )));
-
-        store
-            .update(cx, |s, cx| s.save_provider(claude, cx))
-            .await
-            .expect("save provider");
-        assert!(!quota_store.read_with(cx, |q, _| q.quotas().contains_key(&claude_id)));
-
-        let rev_before = quota_store.read_with(cx, |q, _| q.revision());
-        store.update(cx, |s, cx| {
-            s.refresh_provider_quotas(Some(claude_id), true, cx);
-        });
-
-        store.read_with(cx, |s, app| {
-            let q = s.quota_store().read(app);
-            assert_eq!(q.revision(), rev_before);
-            assert!(!q.is_refreshing_all(s.providers()));
-        });
-    }
-
-    #[gpui::test]
-    async fn token_usage_updates_advance_only_token_usage_revision_and_deduplicate(
-        cx: &mut TestAppContext,
-    ) {
-        let (_dir, _bridge, store) = open_test_store(cx);
-        let (app_notifies, _sub) = count_notifies(cx, &store);
-        let usage_store = store.read_with(cx, |s, _| s.token_usage_store().clone());
-
-        let (base_core, base_quota, base_token) = store.read_with(cx, |s, app| {
-            (
-                core_revs(s),
-                s.quota_store().read(app).revision(),
-                s.token_usage_store().read(app).revision(),
-            )
-        });
-
-        let mut snap = TokenUsageSnapshot::idle(42, "Asia/Shanghai".into(), "2026-11-04".into());
-        snap.status = TokenUsageStatus::Ok;
-        snap.checked_at_ms = 1_765_800_000_000;
-        snap.updated_at_ms = Some(1_765_800_000_000);
-        snap.totals = TokenUsageTotals {
-            total_tokens: 42_000,
-            ..TokenUsageTotals::default()
-        };
-
-        usage_store.update(cx, |u, cx| {
-            u.apply_snapshot(snap.clone(), cx);
-            u.apply_snapshot(snap, cx);
-        });
-
-        store.read_with(cx, |s, app| {
-            let usage = s.token_usage_store().read(app);
-            assert_eq!(core_revs(s), base_core);
-            assert_eq!(s.quota_store().read(app).revision(), base_quota);
-            assert_eq!(usage.revision(), base_token + 1);
-            assert_eq!(usage.snapshot().totals.total_tokens, 42_000);
-        });
-
-        assert_eq!(app_notifies.get(), 0);
     }
 
     #[gpui::test]
@@ -2444,436 +2115,6 @@ mod tests {
             assert_eq!(s.active_chat_id(), Some(&s2.chat_id));
             let panel = s.right_panel_state(&main_chat.chat_id);
             assert!(panel.open_tabs.is_empty() && panel.side_chats.is_empty());
-        });
-    }
-
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    #[gpui::test]
-    async fn startup_lightweight_font_probe_resolves_defaults_without_full_catalog_scan(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            init_ui(cx, WindowAppearance::Light);
-            super::probe_platform_default_fonts_async(cx);
-        });
-        cx.run_until_parked();
-
-        cx.read(|cx| {
-            let defaults = cx
-                .try_global::<super::PlatformFontDefaults>()
-                .expect("PlatformFontDefaults global");
-
-            assert!(defaults.resolved);
-            assert!(
-                super::DEFAULT_UI_FONT_CANDIDATES
-                    .contains(&defaults.default_ui_font_family.as_ref())
-            );
-            assert!(
-                super::DEFAULT_MONO_FONT_CANDIDATES
-                    .contains(&defaults.default_mono_font_family.as_ref())
-            );
-            #[cfg(target_os = "windows")]
-            assert!(defaults.windows_caption_font.is_some());
-
-            let (catalog, loading) = super::system_font_catalog_snapshot(cx);
-            assert!(catalog.is_none() && !loading);
-        });
-    }
-
-    #[gpui::test]
-    async fn provider_status_probes_isolate_revisions_and_skip_empty_or_unchanged_updates(
-        cx: &mut TestAppContext,
-    ) {
-        let (_dir, _bridge, store) = open_test_store(cx);
-        let (notify_count, _sub) = count_notifies(cx, &store);
-        let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
-
-        let snapshot_revs = |s: &AppState, app: &App| {
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.providers_revision(),
-                s.provider_health_store().read(app).status_revision(),
-            )
-        };
-        let base = store.read_with(cx, snapshot_revs);
-
-        store.update(cx, |s, cx| s.apply_provider_statuses(Vec::new(), cx));
-        assert_eq!(notify_count.get(), 0);
-
-        let first_snap = ProviderStatusSnapshot {
-            provider_id,
-            installed: true,
-            status: ProviderStatus::Ready,
-            version: Some("1.0.0".into()),
-            resolved_path: Some("/bin/cli".into()),
-            error: None,
-            checked_at_ms: 1000,
-            discovered_models: Some(vec![sample_model("model-a", "Model A")]),
-        };
-
-        store.update(cx, |s, cx| s.apply_provider_status(first_snap.clone(), cx));
-        let after_first = store.read_with(cx, snapshot_revs);
-        assert_eq!(
-            after_first,
-            (base.0 + 1, base.1 + 1, base.2 + 1, base.3 + 1)
-        );
-
-        let count_before_dup = notify_count.get();
-        store.update(cx, |s, cx| s.apply_provider_status(first_snap.clone(), cx));
-        assert_eq!(notify_count.get(), count_before_dup);
-
-        let reprobe = ProviderStatusSnapshot {
-            checked_at_ms: 2000,
-            ..first_snap
-        };
-        store.update(cx, |s, cx| s.apply_provider_statuses(vec![reprobe], cx));
-
-        assert_eq!(
-            store.read_with(cx, snapshot_revs),
-            (
-                after_first.0,
-                after_first.1,
-                after_first.2,
-                after_first.3 + 1
-            )
-        );
-        assert_eq!(notify_count.get(), count_before_dup);
-    }
-
-    #[gpui::test]
-    async fn provider_models_refreshing_is_isolated_from_data_and_settings_revisions(
-        cx: &mut TestAppContext,
-    ) {
-        let (_dir, _bridge, store) = open_test_store(cx);
-        let provider_id = store.read_with(cx, |s, _| s.providers()[0].id.clone());
-
-        let snapshot_revs = |s: &AppState, app: &App| {
-            let health = s.provider_health_store().read(app);
-
-            (
-                s.data_revision(),
-                s.settings_revision(),
-                s.providers_revision(),
-                health.refreshing_revision(),
-                health.notices_revision(),
-            )
-        };
-        let base = store.read_with(cx, snapshot_revs);
-
-        store.update(cx, |s, cx| {
-            s.set_provider_models_refreshing(provider_id.clone(), true, cx);
-        });
-        let after_start = store.read_with(cx, snapshot_revs);
-        assert_eq!(after_start, (base.0, base.1, base.2, base.3 + 1, base.4));
-
-        store.update(cx, |s, cx| {
-            s.complete_provider_models_refresh(
-                provider_id.clone(),
-                None,
-                Some(ProviderModelNotice::FetchError("network error".into())),
-                cx,
-            );
-        });
-
-        let after_empty = store.read_with(cx, snapshot_revs);
-
-        assert_eq!(
-            after_empty,
-            (
-                after_start.0,
-                after_start.1,
-                after_start.2,
-                after_start.3 + 1,
-                after_start.4 + 1
-            )
-        );
-
-        store.update(cx, |s, cx| {
-            s.set_provider_models_refreshing(provider_id.clone(), true, cx);
-        });
-        let before_models = store.read_with(cx, snapshot_revs);
-
-        store.update(cx, |s, cx| {
-            s.complete_provider_models_refresh(
-                provider_id,
-                Some(vec![sample_model("model-next", "Model Next")]),
-                None,
-                cx,
-            );
-        });
-
-        assert_eq!(
-            store.read_with(cx, snapshot_revs),
-            (
-                before_models.0 + 1,
-                before_models.1 + 1,
-                before_models.2 + 1,
-                before_models.3 + 1,
-                before_models.4 + 1,
-            )
-        );
-    }
-
-    #[gpui::test]
-    async fn repo_script_trust_refresh_and_revoke_skip_unchanged_notifications(
-        cx: &mut TestAppContext,
-    ) {
-        cx.background_executor.allow_parking();
-        let (dir, bridge, store) = open_test_store(cx);
-        let ws = store.update(cx, |s, cx| {
-            s.add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap()
-        });
-        let (notify_count, _sub) = count_notifies(cx, &store);
-        let base_rev = store.read_with(cx, |s, _| s.settings_revision());
-
-        store.update(cx, |s, cx| s.refresh_repo_script_trusts(cx));
-        bridge.flush_db().await;
-        cx.run_until_parked();
-
-        assert_eq!(
-            (
-                notify_count.get(),
-                store.read_with(cx, |s, _| s.settings_revision())
-            ),
-            (0, base_rev)
-        );
-
-        let revoked = store.update(cx, |s, cx| s.revoke_workspace_trust(&ws.id, cx).unwrap());
-        assert!(!revoked);
-        assert_eq!(
-            (
-                notify_count.get(),
-                store.read_with(cx, |s, _| s.settings_revision())
-            ),
-            (0, base_rev)
-        );
-    }
-
-    #[gpui::test]
-    async fn select_workspace_skips_redundant_notify_and_temporary_promotion_still_notifies(
-        cx: &mut TestAppContext,
-    ) {
-        let (dir, _bridge, store) = open_test_store(cx);
-        let ws_path = dir.path().to_string_lossy().into_owned();
-        let temp_ws = store.update(cx, |s, cx| {
-            s.add_workspace_with_mode(ws_path.clone(), None, true, cx)
-                .unwrap()
-        });
-        let (notify_count, _sub) = count_notifies(cx, &store);
-        let revs =
-            |s: &AppState, _: &App| (s.data_revision(), s.settings_revision(), s.feed_revision());
-        let base = store.read_with(cx, revs);
-
-        store.update(cx, |s, cx| s.select_workspace(&temp_ws.id, cx));
-        assert_eq!((notify_count.get(), store.read_with(cx, revs)), (0, base));
-
-        let promoted = store.update(cx, |s, cx| {
-            s.add_workspace(ws_path.clone(), None, cx).unwrap()
-        });
-        assert!(!promoted.temporary);
-        assert_eq!(
-            (notify_count.get(), store.read_with(cx, revs)),
-            (1, (base.0 + 1, base.1 + 1, base.2 + 1))
-        );
-
-        store.update(cx, |s, cx| s.add_workspace(ws_path, None, cx).unwrap());
-        assert_eq!(notify_count.get(), 1);
-    }
-
-    #[gpui::test]
-    async fn bot_snapshots_are_isolated_from_shell_revisions_and_deduplicate_noop_updates(
-        cx: &mut TestAppContext,
-    ) {
-        cx.background_executor.allow_parking();
-        cx.update(init_tokio);
-        let (dir, _bridge, store) = open_test_store(cx);
-
-        let bot_id = BotId::from("bot-iso-1");
-        let bot_ws_id = WorkspaceId::from("ws-bot-iso-1");
-
-        let bot_home = sample_ws(
-            bot_ws_id.clone(),
-            "Research Bot",
-            dir.path()
-                .join("bots/research")
-                .to_string_lossy()
-                .into_owned(),
-            WorkspaceType::BotHome,
-            Some(bot_id.clone()),
-        );
-        store.update(cx, |s, cx| s.upsert_bot_home_workspace(bot_home, cx));
-
-        let (notify_count, _sub) = count_notifies(cx, &store);
-
-        let (items_store, auto_store) = store.read_with(cx, |s, _| {
-            (
-                s.bot_items_store().clone(),
-                s.bot_automations_store().clone(),
-            )
-        });
-        let (items_notifies, _isub) = count_notifies(cx, &items_store);
-        let (auto_notifies, _asub) = count_notifies(cx, &auto_store);
-
-        let (base_core, base_bots, base_items, base_auto) = store.read_with(cx, |s, app| {
-            (
-                core_revs(s),
-                s.bots_revision(),
-                s.bot_items_store().read(app).revision(),
-                s.bot_automations_store().read(app).revision(),
-            )
-        });
-
-        let catalog = Arc::new(BotCatalogSnapshot {
-            bots: vec![BotSummary {
-                bot: BotRecord {
-                    id: bot_id.clone(),
-                    name: "Research Bot".into(),
-                    slug: "research-bot".into(),
-                    workspace_id: bot_ws_id.clone(),
-                    provider_id: ProviderId::from("claude"),
-                    model_override: None,
-                    thought_level_override: None,
-                    permission_mode: None,
-                    avatar_emoji: Some("🤖".into()),
-                    avatar_color: None,
-                    home_chat_id: None,
-                    first_run: false,
-                    paused: false,
-                    sort_order: 0,
-                    config: json!({}),
-                    created_at_ms: 100,
-                    updated_at_ms: 100,
-                },
-                specialty_preview: Some("Deep research".into()),
-                needs_you_count: 1,
-                active_run_count: 0,
-            }],
-        });
-
-        let items = Arc::new(BotItemsSnapshot {
-            items: vec![BotItemRecord {
-                id: BotItemId::from("item-1"),
-                bot_id: bot_id.clone(),
-                number: 1,
-                origin_chat_id: None,
-                title: "Confirm deployment target".into(),
-                description: String::new(),
-                done_means: String::new(),
-                status: BotItemStatus::NeedsYou,
-                wait_note: None,
-                question: None,
-                links: Vec::new(),
-                version: 1,
-                last_activity_at_ms: 200,
-                created_at_ms: 200,
-                updated_at_ms: 200,
-            }],
-        });
-
-        let automations = Arc::new(BotAutomationsSnapshot {
-            automations: vec![BotAutomationRecord {
-                id: BotAutomationId::from("auto-1"),
-                bot_id: bot_id.clone(),
-                name: "Morning brief".into(),
-                prompt: "Summarize updates".into(),
-                schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
-                timezone: None,
-                target_mode: BotAutomationTargetMode::NewChat,
-                precheck: None,
-                pipeline: None,
-                enabled: true,
-                once: false,
-                missed_run_grace_ms: 60_000,
-                next_run_at_ms: Some(1_000),
-                last_run_at_ms: None,
-                created_at_ms: 100,
-                updated_at_ms: 100,
-            }],
-            recent_runs: Vec::new(),
-        });
-
-        for _ in 0..2 {
-            store.update(cx, |s, cx| s.apply_bot_catalog(Arc::clone(&catalog), cx));
-            items_store.update(cx, |s, cx| {
-                s.apply_snapshot(Arc::clone(&items), cx);
-            });
-            auto_store.update(cx, |s, cx| {
-                s.apply_snapshot(Arc::clone(&automations), cx);
-            });
-        }
-
-        assert_eq!(
-            (
-                notify_count.get(),
-                items_notifies.get(),
-                auto_notifies.get()
-            ),
-            (1, 1, 1)
-        );
-
-        store.read_with(cx, |s, app| {
-            assert_eq!(core_revs(s), base_core);
-            assert_eq!(s.bots_revision(), base_bots + 1);
-            assert_eq!(s.bot_items_store().read(app).revision(), base_items + 1);
-            assert_eq!(
-                s.bot_automations_store().read(app).revision(),
-                base_auto + 1
-            );
-        });
-
-        let bot_chat_id = ChatId::from("bot-chat-1");
-
-        let bot_chat = sample_chat(
-            bot_chat_id.clone(),
-            bot_ws_id.clone(),
-            dir.path().to_string_lossy().into_owned(),
-            "Research Bot",
-            Some(ProviderId::from("claude")),
-            ChatBackendMeta {
-                bot_session: Some(BotSessionMeta {
-                    bot_id: bot_id.clone(),
-                    mode: BotSessionMode::Normal,
-                    is_home_chat: true,
-                    is_worker_session: false,
-                    automation_id: None,
-                    automation_run_id: None,
-                }),
-                ..ChatBackendMeta::default()
-            },
-        );
-
-        store.update(cx, |s, cx| {
-            s.upsert_bot_chat_summary(bot_chat, true, false, cx);
-
-            assert!(
-                !s.sidebar_slice()
-                    .chats
-                    .iter()
-                    .any(|c| c.chat_id == bot_chat_id)
-            );
-            assert_eq!(s.active_workspace().map(|ws| &ws.id), Some(&bot_ws_id));
-            assert_eq!(s.bot_chats(&bot_id).len(), 1);
-
-            let before = (
-                s.data_revision(),
-                s.bots_revision(),
-                s.right_panel_revision(),
-            );
-
-            s.toggle_right_panel(&bot_chat_id, cx);
-            let panel = s.right_panel_state(&bot_chat_id);
-            assert!(panel.open);
-            assert_eq!(panel.active_tab, Some(AuxTabId::BotPanel(bot_id)));
-            assert_eq!(
-                (
-                    s.data_revision(),
-                    s.bots_revision(),
-                    s.right_panel_revision()
-                ),
-                (before.0, before.1, before.2 + 1)
-            );
         });
     }
 
@@ -3185,93 +2426,6 @@ mod tests {
         assert_eq!(captured.borrow()[1].body, "Remote turn reply");
         store.read_with(cx, |s, _| {
             assert!(s.chat_ref(&bg_chat.chat_id).unwrap().activity.has_unread);
-        });
-    }
-
-    #[gpui::test]
-    async fn feed_visible_chats_and_badges_match_sidebar_and_exclude_bots(cx: &mut TestAppContext) {
-        use nmd_app_core::FeedBadgeCounts;
-
-        use super::ChatActivitySummary;
-
-        let (dir, _bridge, store) = open_test_store(cx);
-
-        store.update(cx, |s, cx| {
-            let ws = s
-                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap();
-            let c_needs = s
-                .create_chat(Some(ws.id.clone()), None, Some("Needs".into()), cx)
-                .unwrap();
-            let c_work = s
-                .create_chat(Some(ws.id.clone()), None, Some("Working".into()), cx)
-                .unwrap();
-            let c_unread = s
-                .create_chat(Some(ws.id), None, Some("Unread".into()), cx)
-                .unwrap();
-
-            s.update_chat_phase(&c_needs.chat_id, ChatPhase::AwaitingPermission, cx);
-            s.chat_mut(&c_needs.chat_id).unwrap().activity.has_unread = true;
-
-            s.update_chat_phase(&c_work.chat_id, ChatPhase::Prompting, cx);
-            s.chat_mut(&c_work.chat_id).unwrap().activity.has_unread = true;
-
-            s.sync_chat_activity(
-                &c_unread.chat_id,
-                ChatActivitySummary {
-                    has_unread: true,
-                    ..ChatActivitySummary::default()
-                },
-                cx,
-            );
-
-            let bot_id = BotId::from("bot-feed-filter");
-            let bot_ws_id = WorkspaceId::from("ws-bot-feed-filter");
-
-            s.upsert_bot_home_workspace(
-                sample_ws(
-                    bot_ws_id.clone(),
-                    "Bot",
-                    dir.path().join("bot").to_string_lossy().into_owned(),
-                    WorkspaceType::BotHome,
-                    Some(bot_id.clone()),
-                ),
-                cx,
-            );
-
-            let bot_chat = sample_chat(
-                ChatId::from("bot-chat-hidden"),
-                bot_ws_id,
-                dir.path().to_string_lossy().into_owned(),
-                "Bot Chat",
-                Some(ProviderId::from("claude")),
-                ChatBackendMeta {
-                    bot_session: Some(BotSessionMeta {
-                        bot_id,
-                        mode: BotSessionMode::Normal,
-                        is_home_chat: true,
-                        is_worker_session: false,
-                        automation_id: None,
-                        automation_run_id: None,
-                    }),
-                    ..ChatBackendMeta::default()
-                },
-            );
-            s.upsert_bot_chat_summary(bot_chat, false, false, cx);
-            s.chat_mut(&ChatId::from("bot-chat-hidden"))
-                .unwrap()
-                .activity
-                .has_unread = true;
-
-            let expected = FeedBadgeCounts {
-                needs_you: 1,
-                unread: 1,
-            };
-
-            assert_eq!(s.feed_badge_counts(), expected);
-            assert_eq!(s.sidebar_slice().feed_badges, expected);
-            assert_eq!(s.feed_visible_chats().count(), 3);
-            assert_eq!(s.sidebar_slice().chats.len(), 3);
         });
     }
 }

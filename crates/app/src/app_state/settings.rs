@@ -370,26 +370,6 @@ impl AppState {
         outcome.deleted
     }
 
-    #[cfg(test)]
-    pub fn import_custom_theme(
-        &mut self,
-        raw_json: &str,
-        cx: &mut Context<Self>,
-    ) -> Result<CustomThemeFile> {
-        let imported = self.runtime.themes().import_custom_theme(raw_json)?;
-        Ok(self.apply_custom_theme_import(imported, cx))
-    }
-
-    #[cfg(test)]
-    pub fn delete_custom_theme(
-        &mut self,
-        theme_id: &ThemeId,
-        cx: &mut Context<Self>,
-    ) -> Result<bool> {
-        let outcome = self.runtime.themes().delete_custom_theme(theme_id)?;
-        Ok(self.apply_custom_theme_delete(theme_id, outcome, cx))
-    }
-
     pub fn update_workspace(
         &mut self,
         mut updated: WorkspaceConfig,
@@ -901,18 +881,6 @@ impl AppState {
             bump(&mut self.revs.providers);
             self.notify_changed(StateChange::SETTINGS, cx);
         }
-    }
-
-    #[cfg(test)]
-    pub fn set_provider_model_notice(
-        &mut self,
-        provider_id: ProviderId,
-        notice: Option<ProviderModelNotice>,
-        cx: &mut Context<Self>,
-    ) {
-        self.stores
-            .health
-            .update(cx, |s, cx| s.set_model_notice(provider_id, notice, cx));
     }
 
     /// Atomically settles a provider model refresh, updating refreshing state, discovered

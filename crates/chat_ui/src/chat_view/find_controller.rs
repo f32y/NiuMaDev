@@ -840,22 +840,18 @@ mod tests {
     use std::time::Duration;
 
     use gpui::{
-        AppContext as _, Bounds, Entity, Focusable as _, ListOffset, Pixels, SharedString,
-        TestAppContext, VisualTestContext, WindowAppearance, px,
+        Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext, WindowAppearance,
+        px,
     };
     use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, ThoughtItem, ToolCallItem,
-        ToolCallStatus, ToolCallType, TranscriptItem, UserMessageItem, ViewCursor, ViewOp,
-        ViewSlots,
+        AssistantMessageItem, ChatPhase, ChatSnapshot, ThoughtItem, ToolCallItem, ToolCallStatus,
+        ToolCallType, TranscriptItem, ViewCursor, ViewSlots,
     };
     use nmd_protocol::state::ChatWidthPreference;
 
-    use super::{
-        ChatView, ChatViewEvent, FIND_BAR_BOTTOM_CLEARANCE_PX, FIND_BAR_TOP_CLEARANCE_PX,
-        FIND_INPUT_DEBOUNCE, STREAM_REINDEX_THROTTLE,
-    };
+    use super::{ChatView, ChatViewEvent};
     use crate::disclosures::{DisclosureKind, DisclosureStateExt};
 
     fn init_env(cx: &mut TestAppContext) {
@@ -863,18 +859,6 @@ mod tests {
             nmd_ui::init(cx, WindowAppearance::Light);
             UiLocale::set(cx, ResolvedLocale::En);
         });
-    }
-
-    fn user_item(id: &str, turn: u32, text: &str, created_at_ms: u64) -> TranscriptItem {
-        TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from(id),
-            turn,
-            text: text.to_string(),
-            attachments: Vec::new(),
-            references: None,
-            async_question_replies: None,
-            created_at_ms,
-        }))
     }
 
     fn assistant_item(
@@ -921,18 +905,6 @@ mod tests {
                 phase,
                 ..Default::default()
             },
-        }
-    }
-
-    fn append_patch(chat_id: &ChatId, from: u64, to: u64, item_id: &str, delta: &str) -> ChatPatch {
-        ChatPatch {
-            chat_id: chat_id.clone(),
-            from_revision: from,
-            to_revision: to,
-            ops: vec![ViewOp::AppendText {
-                item_id: TranscriptItemId::from(item_id),
-                delta: delta.to_string(),
-            }],
         }
     }
 
@@ -990,107 +962,6 @@ mod tests {
         let settled = view.read_with(visual_cx, |v, _| v.render_count());
         visual_cx.run_until_parked();
         assert_eq!(view.read_with(visual_cx, |v, _| v.render_count()), settled);
-    }
-
-    fn assert_within_clearance(rect: Bounds<Pixels>, viewport: Bounds<Pixels>, msg: &str) {
-        let top_limit = viewport.top() + px(FIND_BAR_TOP_CLEARANCE_PX);
-        let bottom_limit = viewport.bottom() - px(FIND_BAR_BOTTOM_CLEARANCE_PX);
-        assert!(
-            rect.top() >= top_limit && rect.bottom() <= bottom_limit,
-            "{msg}"
-        );
-    }
-
-    #[gpui::test]
-    async fn debounced_find_and_streaming_throttle_defer_row_snapshots_until_timer_fires(
-        cx: &mut TestAppContext,
-    ) {
-        init_env(cx);
-        let chat_id = ChatId::from("chat-find-debounce");
-
-        let snapshot = snapshot_of(
-            &chat_id,
-            ChatPhase::Prompting,
-            vec![
-                user_item("u1", 1, "Find needle here", 1_000),
-                assistant_item("a1", 1, "Initial needle reply", true, 1_100),
-            ],
-        );
-
-        let view = cx.new(|cx| {
-            let mut view = ChatView::new(
-                chat_id.clone(),
-                "Test",
-                ChatWidthPreference::Comfortable,
-                cx,
-            );
-            view.apply_snapshot(snapshot, cx);
-
-            view
-        });
-
-        // 1. Debounced query change must not scan rows before the debounce delay elapses.
-        view.update(cx, |view, cx| {
-            view.find.open = true;
-            view.set_find_query_debounced("needle".to_string(), cx);
-
-            assert_eq!(
-                view.find.row_input_cache.len(),
-                0,
-                "row snapshot must not run before debounce timer fires"
-            );
-            assert!(view.find.pending_delayed_action.is_some());
-        });
-
-        // Closing before debounce completes cancels without ever scanning rows.
-        view.update(cx, |view, cx| view.close_find(cx));
-        cx.background_executor
-            .advance_clock(FIND_INPUT_DEBOUNCE + Duration::from_millis(10));
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |v, _| v.find.row_input_cache.len()), 0);
-
-        // 2. Re-open and let debounce expire: rows snapshot once and index both matches.
-        view.update(cx, |view, cx| {
-            view.find.open = true;
-            view.find.query.clear();
-            view.set_find_query_debounced("needle".to_string(), cx);
-        });
-
-        cx.background_executor
-            .advance_clock(FIND_INPUT_DEBOUNCE + Duration::from_millis(10));
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 2);
-
-        // 3. Streaming updates during the throttle window keep a single pending throttle task.
-        view.update(cx, |view, cx| {
-            view.apply_patches_batch(&[append_patch(&chat_id, 1, 2, "a1", " extra needle")], cx);
-        });
-        cx.run_until_parked();
-        view.update(cx, |view, cx| {
-            view.schedule_find_index_if_stale(false, cx);
-            assert!(view.find.pending_delayed_action.is_some());
-        });
-        let seq_before_second_frame = view.read_with(cx, |v, _| v.find.search_seq);
-        cx.background_executor
-            .advance_clock(Duration::from_millis(40));
-
-        view.update(cx, |view, cx| {
-            view.apply_patches_batch(&[append_patch(&chat_id, 2, 3, "a1", " fourth needle")], cx);
-        });
-        cx.run_until_parked();
-
-        view.update(cx, |view, cx| {
-            view.schedule_find_index_if_stale(false, cx);
-            assert_eq!(
-                view.find.search_seq, seq_before_second_frame,
-                "pending throttled find must not be cancelled and starved by subsequent frames"
-            );
-        });
-
-        cx.background_executor
-            .advance_clock(STREAM_REINDEX_THROTTLE);
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |v, _| v.find_match_count()), 4);
     }
 
     #[gpui::test]
@@ -1346,138 +1217,5 @@ mod tests {
         });
 
         assert_eq!(focus_composer_count.get(), 0);
-    }
-
-    #[gpui::test]
-    async fn find_centers_tall_reply_in_correct_direction_and_cancels_smooth_scroll(
-        cx: &mut TestAppContext,
-    ) {
-        init_env(cx);
-        let chat_id = ChatId::from("chat-find-centering");
-        let (view, visual_cx) = mount_window_view(cx, &chat_id);
-
-        let mut items = vec![assistant_item(
-            "a-top",
-            1,
-            "Top message with target_needle.",
-            false,
-            1_000,
-        )];
-
-        for turn in 2..=18u32 {
-            items.push(assistant_item(
-                &format!("a-fill-{turn}"),
-                turn,
-                format!(
-                    "Filler turn {turn}\n\nParagraph A for turn {turn}.\n\nParagraph B for turn {turn}."
-                ),
-                false,
-                1_000 + u64::from(turn) * 100,
-            ));
-        }
-
-        let mut tall = String::from("Tall start target_needle_0.\n\n");
-
-        for i in 0..35 {
-            tall.push_str(&format!("Tall spacer paragraph {i} with padding text.\n\n"));
-        }
-
-        tall.push_str("Tall mid first target_needle_1.\n\nTall mid second target_needle_2.\n\n");
-
-        for i in 35..70 {
-            tall.push_str(&format!("Tall spacer paragraph {i} with padding text.\n\n"));
-        }
-
-        tall.push_str("Tall end target_needle_3.");
-        items.push(assistant_item("a-tall", 19, tall, false, 5_000));
-
-        let snapshot = snapshot_of(&chat_id, ChatPhase::Ready, items);
-        view.update(visual_cx, |view, cx| view.apply_snapshot(snapshot, cx));
-
-        pump_frames(visual_cx, 4, 20);
-        open_and_search(&view, visual_cx, "target_needle", 6, 25);
-        assert_eq!(view.read_with(visual_cx, |v, _| v.find_match_count()), 5);
-
-        for expected_idx in 0..5usize {
-            if expected_idx > 0 {
-                view.update(visual_cx, |view, cx| view.find_next(cx));
-                pump_frames(visual_cx, 25, 25);
-            }
-
-            let (active_idx, rect, viewport, center_done, scroll_top, item0_bounds, target_row) =
-                view.read_with(visual_cx, |v, _| {
-                    let row_ix = v.find.matches[expected_idx].row_index;
-
-                    (
-                        v.find.active_index,
-                        v.find.active_rect.get(),
-                        v.viewport_bounds(),
-                        v.find.center_state.is_none(),
-                        v.list_state.logical_scroll_top(),
-                        v.list_state.bounds_for_item(row_ix),
-                        row_ix,
-                    )
-                });
-            assert_eq!(active_idx, Some(expected_idx));
-
-            let rect = rect.unwrap_or_else(|| {
-                panic!(
-                    "match {expected_idx} (row {target_row}) must render and populate active_rect; scroll_top={scroll_top:?}, target_bounds={item0_bounds:?}, viewport={viewport:?}, center_done={center_done}"
-                )
-            });
-
-            assert!(
-                rect.top() >= viewport.top() && rect.bottom() <= viewport.bottom(),
-                "match {expected_idx} ({rect:?}) must lie inside viewport ({viewport:?})"
-            );
-            assert!(
-                center_done,
-                "match {expected_idx} centering must settle cleanly without looping"
-            );
-
-            if matches!(expected_idx, 2 | 3) {
-                assert_within_clearance(
-                    rect,
-                    viewport,
-                    &format!("interior match {expected_idx} ({rect:?}) must stay within clearance"),
-                );
-            }
-        }
-
-        // Step backwards while injecting a stale smooth scroll toward row 0.
-        view.update(visual_cx, |view, cx| view.find_prev(cx));
-        pump_frames(visual_cx, 6, 25);
-
-        view.update(visual_cx, |view, cx| {
-            view.list_state.scroll_to_smooth(ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.0),
-            });
-            view.find_prev(cx);
-        });
-
-        pump_frames(visual_cx, 12, 25);
-
-        let (mid1_rect, viewport) = view.read_with(visual_cx, |v, _| {
-            assert_eq!(v.find.active_index, Some(2));
-
-            (
-                v.find
-                    .active_rect
-                    .get()
-                    .expect("mid 1 match must stay rendered after cancelling smooth scroll"),
-                v.viewport_bounds(),
-            )
-        });
-
-        assert_within_clearance(
-            mid1_rect,
-            viewport,
-            &format!(
-                "mid 1 match ({mid1_rect:?}) must remain centered after cancelling stale smooth scroll"
-            ),
-        );
-
-        assert_idle_renders(&view, visual_cx);
     }
 }

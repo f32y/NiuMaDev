@@ -321,21 +321,6 @@ impl SidebarBotsSection {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn is_header_hovered(&self, cx: &gpui::App) -> bool {
-        self.header.read(cx).is_hovered()
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_section_collapsed(&self) -> bool {
-        !self.disclosures.is_open(&BOTS_SECTION_KEY)
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_context_menu_open(&self) -> bool {
-        self.context_menu.is_open()
-    }
-
     fn open_menu_bot_id(&self) -> Option<&BotId> {
         let ((summary, _), is_open) = self.context_menu.current()?;
         is_open.then_some(&summary.bot.id)

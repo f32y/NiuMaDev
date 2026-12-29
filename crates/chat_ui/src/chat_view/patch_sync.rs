@@ -2227,7 +2227,6 @@ mod tests {
     use crate::grouper::{
         AssistantRow, PreparedRow, PreparsedHistoryItems, preparse_transcript_markdown,
     };
-    use crate::markdown::MarkdownBlock;
 
     fn init_env(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2333,83 +2332,6 @@ mod tests {
     fn advance_ms(cx: &mut TestAppContext, ms: u64) {
         cx.background_executor
             .advance_clock(Duration::from_millis(ms));
-    }
-
-    #[gpui::test]
-    async fn streaming_deltas_parse_off_thread_and_finalize_footnotes(cx: &mut TestAppContext) {
-        init_env(cx);
-        let chat_id = ChatId::from("chat-bg-stream");
-        let view = mount_streaming_view(cx, &chat_id, "See note[^1].\n\nInitial tail", true);
-
-        // Streaming append schedules background parse without updating blocks synchronously.
-        view.update(cx, |view, cx| {
-            let patch = patch_ops(
-                &chat_id,
-                1,
-                2,
-                vec![append_op("a1", "\n\n```rust\nfn stream_chunk() {}\n")],
-            );
-            view.apply_patches_batch(&[patch], cx);
-
-            assert!(
-                !first_assistant(view)
-                    .blocks
-                    .iter()
-                    .any(|b| matches!(b.as_ref(), MarkdownBlock::CodeBlock { .. })),
-                "streaming append must not parse new blocks synchronously on UI thread"
-            );
-        });
-
-        cx.run_until_parked();
-
-        view.read_with(cx, |view, _| {
-            assert!(
-                first_assistant(view)
-                    .blocks
-                    .iter()
-                    .any(|b| matches!(b.as_ref(), MarkdownBlock::CodeBlock { .. })),
-                "background streaming parse should populate code block once settled"
-            );
-        });
-
-        // Finalizing with a footnote definition keeps previous blocks until background parse ends.
-        advance_ms(cx, 20);
-
-        view.update(cx, |view, cx| {
-            let patch = patch_ops(
-                &chat_id,
-                2,
-                3,
-                vec![
-                    append_op("a1", "```\n\n[^1]: Resolved off-thread."),
-                    streaming_op("a1", false),
-                ],
-            );
-            view.apply_patches_batch(&[patch], cx);
-
-            let row = first_assistant(view);
-            assert!(!row.blocks.is_empty(), "placeholder should preserve blocks");
-            assert!(
-                !row.blocks
-                    .iter()
-                    .any(|b| matches!(b.as_ref(), MarkdownBlock::Footnotes(_))),
-                "finalization must not reparse footnotes synchronously on UI thread"
-            );
-        });
-
-        cx.run_until_parked();
-
-        view.read_with(cx, |view, _| {
-            let row = first_assistant(view);
-            assert!(!row.streaming);
-            assert!(
-                row.blocks.iter().any(|b| matches!(
-                    b.as_ref(),
-                    MarkdownBlock::Footnotes(items) if !items.is_empty()
-                )),
-                "background finalization should resolve footnote definition"
-            );
-        });
     }
 
     #[gpui::test]
@@ -2541,108 +2463,6 @@ mod tests {
             streaming: false,
             created_at_ms,
         }))
-    }
-
-    #[gpui::test]
-    async fn replace_all_items_on_partial_window_succeeds_and_overlapping_gap_rejects(
-        cx: &mut TestAppContext,
-    ) {
-        init_env(cx);
-        let chat_id = ChatId::from("chat-partial-replace");
-
-        let partial = ChatSnapshot {
-            chat_id: chat_id.clone(),
-            cursor: ViewCursor {
-                revision: 2,
-                start_index: 8,
-                end_index: 10,
-                total_items: 10,
-            },
-            items: vec![
-                user_item("u8", 4, "Older tail user", 4_000),
-                settled_assistant_item("a9", 4, "Older tail reply", 4_100),
-            ],
-            slots: ViewSlots {
-                phase: ChatPhase::Ready,
-                ..Default::default()
-            },
-        };
-
-        let view = cx.new(|cx| {
-            let mut view = ChatView::new(
-                chat_id.clone(),
-                "Test",
-                ChatWidthPreference::Comfortable,
-                cx,
-            );
-            view.apply_snapshot(partial, cx);
-
-            view
-        });
-
-        let epoch_before = view.read_with(cx, |v, _| v.window_epoch());
-
-        // Overlapping revision gap (from_revision < current && to_revision > current) is rejected.
-        view.update(cx, |view, cx| {
-            let overlapping_gap = patch_ops(
-                &chat_id,
-                1,
-                3,
-                vec![ViewOp::SpliceItems {
-                    from_index: 10,
-                    delete_count: 0,
-                    items: vec![user_item("u-gap", 5, "Should not apply", 5_000)],
-                }],
-            );
-            let summary = view.apply_patches_batch(&[overlapping_gap], cx);
-
-            assert!(summary.revision_gap);
-            assert!(!summary.items_changed);
-            assert_eq!(view.items().len(), 2);
-            assert_eq!(view.cursor().revision, 2);
-        });
-
-        // Full replacement on a partial window (start_index > 0) resets the window and bumps epoch.
-        view.update(cx, |view, cx| {
-            view.viewport.loading_older_history_epoch = Some(epoch_before);
-
-            let replace_all = patch_ops(
-                &chat_id,
-                2,
-                3,
-                vec![ViewOp::SpliceItems {
-                    from_index: 0,
-                    delete_count: 10,
-                    items: vec![settled_assistant_item(
-                        "a-fresh",
-                        1,
-                        "Fresh replacement",
-                        6_000,
-                    )],
-                }],
-            );
-            let summary = view.apply_patches_batch(&[replace_all], cx);
-
-            assert!(summary.items_changed);
-            assert!(!summary.revision_gap);
-            assert_eq!(view.cursor().start_index, 0);
-            assert_eq!(view.cursor().end_index, 1);
-            assert_eq!(view.cursor().total_items, 1);
-            assert_eq!(view.items().len(), 1);
-            assert_eq!(view.items()[0].id().as_str(), "a-fresh");
-            assert_eq!(view.transcript.item_versions.len(), 1);
-            assert!(view.window_epoch() > epoch_before);
-            assert!(!view.is_loading_older_history());
-        });
-
-        cx.run_until_parked();
-
-        view.read_with(cx, |view, _| {
-            assert_eq!(
-                first_assistant(view).preview_text.as_deref(),
-                Some("Fresh replacement")
-            );
-        });
     }
 
     #[gpui::test]

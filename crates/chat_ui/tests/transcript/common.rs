@@ -1,6 +1,6 @@
 pub(super) use nmd_protocol::fixtures::{
     TINY_PNG, assistant_msg_at as assistant_item, html_tool_call_at as html_tool_item,
-    thought_msg_at as thought_item, tool_call_at as tool_item, user_msg_at as user_item,
+    tool_call_at as tool_item, user_msg_at as user_item,
 };
 
 use std::collections::HashSet;
@@ -183,15 +183,6 @@ impl<'a> ChatViewHarness<'a> {
     pub(super) fn click(&mut self, selector: &str) {
         click_debug(self.visual_cx, selector);
     }
-
-    pub(super) async fn wait_until(
-        &mut self,
-        max_iters: usize,
-        step_ms: u64,
-        pred: impl FnMut(&mut VisualTestContext) -> bool,
-    ) -> bool {
-        wait_until(self.visual_cx, max_iters, step_ms, pred).await
-    }
 }
 
 pub(super) fn advance_frames(visual_cx: &mut VisualTestContext, count: usize, step_ms: u64) {
@@ -207,29 +198,6 @@ pub(super) fn advance_frames(visual_cx: &mut VisualTestContext, count: usize, st
     }
 }
 
-pub(super) async fn wait_until(
-    visual_cx: &mut VisualTestContext,
-    max_iters: usize,
-    step_ms: u64,
-    mut pred: impl FnMut(&mut VisualTestContext) -> bool,
-) -> bool {
-    let step = Duration::from_millis(step_ms);
-
-    for _ in 0..max_iters {
-        visual_cx.run_until_parked();
-
-        if pred(visual_cx) {
-            return true;
-        }
-
-        visual_cx.background_executor.timer(step).await;
-    }
-
-    visual_cx.run_until_parked();
-
-    pred(visual_cx)
-}
-
 pub(super) fn make_png(w: u32, h: u32) -> Vec<u8> {
     let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
     let mut out = Cursor::new(Vec::new());
@@ -237,16 +205,6 @@ pub(super) fn make_png(w: u32, h: u32) -> Vec<u8> {
         .write_to(&mut out, ImageFormat::Png)
         .expect("encode png");
     out.into_inner()
-}
-
-pub(super) fn turn_status_span(
-    id: &str,
-    turn: u32,
-    status: TurnOutcome,
-    started_at_ms: u64,
-    ended_at_ms: u64,
-) -> TranscriptItem {
-    protocol_turn_status_span(id, turn, status, started_at_ms, ended_at_ms, None)
 }
 
 pub(super) fn init_chat_ui_test(cx: &mut TestAppContext) {

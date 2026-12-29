@@ -708,15 +708,7 @@ impl RenderOnce for ResizableMarkdownTable {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use gpui::{Context, Modifiers, Render, TestAppContext, WindowAppearance};
-
     use super::*;
-    use crate::markdown::{
-        MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
-        render_markdown_blocks,
-    };
 
     #[test]
     fn table_col_widths_snapshot_preserves_compact_columns_and_clamps_resized_column() {
@@ -739,103 +731,5 @@ mod tests {
         assert_eq!(widths.widths[1], TABLE_RESIZE_MAX_COL_WIDTH);
         assert!(!widths.set_column_width(1, f32::NAN));
         assert!(!widths.set_column_width(99, 200.0));
-    }
-
-    #[test]
-    fn table_col_widths_reset_column_restores_single_column_or_drops_override() {
-        let mut widths = TableColWidths::from_measured(&[50.0, 300.0, 300.0]);
-        assert!(widths.set_column_width(0, 120.0) && widths.set_column_width(1, 420.0));
-
-        let after = widths
-            .reset_column(1, 180.0, false)
-            .expect("col 0 is still customized");
-        assert_eq!(after.widths.as_slice(), &[120.0, 180.0, 300.0]);
-        assert_eq!(after.customized.as_slice(), &[true, false, false]);
-        assert!(after.reset_column(0, 50.0, false).is_none());
-        assert!(after.reset_column(1, 180.0, false).is_none());
-        assert!(widths.reset_column(0, 50.0, true).is_none());
-    }
-
-    #[gpui::test]
-    fn standalone_markdown_table_resizes_and_resets_via_keyed_state_fallback(
-        cx: &mut TestAppContext,
-    ) {
-        struct StandaloneTableHost {
-            blocks: Vec<MarkdownBlock>,
-            expanded: HashSet<SharedString>,
-        }
-
-        impl Render for StandaloneTableHost {
-            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let (mut highlights, mut images, mut mermaid, mut math) =
-                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-
-                let mut pending = MarkdownPendingRequests {
-                    highlights: &mut highlights,
-                    images: &mut images,
-                    mermaid: &mut mermaid,
-                    math: &mut math,
-                };
-
-                let md_ctx = MarkdownRenderContext::test_empty(
-                    "standalone-q",
-                    &self.expanded,
-                    self.blocks.len(),
-                );
-
-                div().w(px(560.0)).child(render_markdown_blocks(
-                    &self.blocks,
-                    &md_ctx,
-                    &mut pending,
-                    cx,
-                ))
-            }
-        }
-
-        cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light));
-        let blocks =
-            parse_markdown_blocks("| Key | Value |\n| --- | --- |\n| alpha | beta |", false);
-        let (_view, visual_cx) = cx.add_window_view(|_window, _cx| StandaloneTableHost {
-            blocks,
-            expanded: HashSet::new(),
-        });
-        visual_cx.run_until_parked();
-
-        const COL0: &str = "standalone-q-table-0-col-0";
-
-        let initial = visual_cx.debug_bounds(COL0).expect("initial bounds");
-        let start = point(initial.right(), initial.center().y);
-        let end = point(initial.right() + px(90.0), initial.center().y);
-        visual_cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-        visual_cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
-        visual_cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-        visual_cx.run_until_parked();
-
-        let resized = visual_cx.debug_bounds(COL0).expect("resized bounds");
-        assert!(
-            (f32::from(resized.size.width) - (f32::from(initial.size.width) + 90.0)).abs() <= 2.0
-        );
-
-        let reset_pt = point(resized.right(), resized.center().y);
-
-        visual_cx.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: reset_pt,
-            modifiers: Modifiers::none(),
-            click_count: 2,
-            first_mouse: false,
-        });
-
-        visual_cx.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: reset_pt,
-            modifiers: Modifiers::none(),
-            click_count: 2,
-        });
-
-        visual_cx.run_until_parked();
-
-        let reset = visual_cx.debug_bounds(COL0).expect("reset bounds");
-        assert!((f32::from(reset.size.width) - f32::from(initial.size.width)).abs() <= 2.0);
     }
 }

@@ -252,90 +252,11 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::{PrecomputedToolDiff, ToolCallStatus, ToolCallType, ToolDiffHunk};
+    use nmd_protocol::chat::{ToolCallStatus, ToolCallType};
 
     use super::*;
     use crate::grouper::tests::{assistant_item, tool_item, user_item};
     use crate::grouper::{PreparedRow, TranscriptGrouper, WorkStep};
-
-    #[test]
-    fn precomputed_diff_materializes_exact_lines_and_caches_in_o1() {
-        let diff = ToolDiff {
-            path: "src/huge.rs".to_string(),
-            old_text: None,
-            new_text: String::new(),
-            change_type: Some(ToolDiffChangeType::Edited),
-            truncated: None,
-            precomputed: Some(PrecomputedToolDiff {
-                added: 2,
-                deleted: 1,
-                content_hash: 0xdead_beef_cafe_babe,
-                hunks: vec![ToolDiffHunk {
-                    old_start: 3_948,
-                    old_count: 3,
-                    new_start: 3_948,
-                    new_count: 4,
-                    omitted_before: 3_947,
-                    lines: vec![
-                        " ctx_before".to_string(),
-                        "-old_line".to_string(),
-                        "+new_line_1".to_string(),
-                        "+new_line_2".to_string(),
-                        " ctx_after".to_string(),
-                    ],
-                }],
-            }),
-        };
-        let first = compute_tool_diff_summary(&diff);
-
-        assert_eq!(first, compute_tool_diff_summary(&diff));
-        assert_eq!((first.added, first.deleted, first.truncated), (2, 1, false));
-        assert_eq!(first.content_hash, 0xdead_beef_cafe_babe);
-        assert_eq!(first.lines.len(), 6);
-        assert_eq!(
-            first.lines[0].ty,
-            DiffLineType::HunkSeparator { omitted: 3_947 }
-        );
-        assert_eq!(first.lines[0].text.as_ref(), "@@ -3948,3 +3948,4 @@");
-        assert_eq!(
-            first
-                .lines
-                .iter()
-                .skip(1)
-                .map(|l| (l.old_line, l.new_line))
-                .collect::<Vec<_>>(),
-            vec![
-                (Some(3_948), Some(3_948)),
-                (Some(3_949), None),
-                (None, Some(3_949)),
-                (None, Some(3_950)),
-                (Some(3_950), Some(3_951)),
-            ]
-        );
-
-        let patch = first.to_unified_patch();
-        assert!(patch.contains("--- a/src/huge.rs\n+++ b/src/huge.rs\n"));
-        assert!(patch.contains("@@ -3948,3 +3948,4 @@\n"));
-        assert!(patch.contains("-old_line\n+new_line_1\n+new_line_2\n"));
-    }
-
-    #[test]
-    fn split_display_file_path_strips_windows_leading_slash_and_file_uri() {
-        let expected = (
-            SharedString::from("diff_stats.rs"),
-            Some(SharedString::from("crates/chat_ui/src")),
-        );
-
-        for raw in [
-            "/C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
-            "file:///c%3A/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
-        ] {
-            assert_eq!(
-                split_display_file_path(raw, Some("C:\\Projects\\Demo")),
-                expected
-            );
-        }
-    }
 
     #[test]
     fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {

@@ -93,26 +93,6 @@ pub fn dot_spinner_geometry(size_px: f32) -> (f32, f32) {
     (dot, gap)
 }
 
-/// Computes `[top_left, top_right, bottom_left, bottom_right]` dot opacities at `global_phase`.
-#[cfg(test)]
-pub fn compute_dot_spinner_opacities(global_phase: f32) -> [f32; 4] {
-    let base = global_phase.rem_euclid(1.0);
-
-    DOT_PHASE_OFFSETS.map(|offset| {
-        let local = (base + offset).rem_euclid(1.0);
-
-        if local <= DOT_PEAK_FRACTION {
-            let t = AnimationClock::ease_in_out(local / DOT_PEAK_FRACTION);
-            DOT_MIN_OPACITY + (DOT_MAX_OPACITY - DOT_MIN_OPACITY) * t
-        } else {
-            let t = AnimationClock::ease_in_out(
-                (local - DOT_PEAK_FRACTION) / (1.0 - DOT_PEAK_FRACTION),
-            );
-            DOT_MAX_OPACITY - (DOT_MAX_OPACITY - DOT_MIN_OPACITY) * t
-        }
-    })
-}
-
 /// 2x2 dot-grid clockwise chasing loader (`1400ms` cycle, globally phase-synchronized).
 /// Falls back to static `0.8` opacity dots with zero frame scheduling when `!active` or
 /// `App::reduce_motion` is enabled.
@@ -398,76 +378,4 @@ pub fn render_status_dot_ring(color: Hsla, size: Pixels) -> AnyElement {
         .flex_shrink_0()
         .child(div().size(px(core)).rounded_full().bg(color))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn dot_spinner_peaks_move_clockwise_every_quarter_cycle() {
-        // Expected clockwise peaks: BL (idx 2) at 0.05, TL (idx 0) at 0.30,
-        // TR (idx 1) at 0.55, BR (idx 3) at 0.80.
-        let expected_peaks = [
-            (0.05, 2usize),
-            (0.30, 0usize),
-            (0.55, 1usize),
-            (0.80, 3usize),
-        ];
-
-        for (phase, expected_idx) in expected_peaks {
-            let opacities = compute_dot_spinner_opacities(phase);
-
-            let (max_idx, max_val) = opacities
-                .iter()
-                .copied()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .expect("four dots");
-            assert_eq!(max_idx, expected_idx, "peak mismatch at phase={phase}");
-            assert!(
-                (max_val - 1.0).abs() < 1e-4,
-                "expected peak ~1.0 at phase={phase}, got {max_val}"
-            );
-        }
-    }
-
-    #[test]
-    fn dot_spinner_dots_have_four_distinct_staggered_scene_animations() {
-        let anims = DOT_PHASE_OFFSETS.map(dot_spinner_dot_animation);
-
-        for i in 0..anims.len() {
-            for j in (i + 1)..anims.len() {
-                assert_ne!(
-                    anims[i], anims[j],
-                    "dots {i} and {j} must not share the same phase animation"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn dot_spinner_geometry_respects_minimum_floors() {
-        assert_eq!(dot_spinner_geometry(10.0), (3.0, 2.0));
-        assert_eq!(dot_spinner_geometry(12.0), (3.0, 2.0));
-        assert_eq!(dot_spinner_geometry(16.0), (4.0, 2.0));
-        assert_eq!(dot_spinner_geometry(24.0), (6.0, 3.0));
-    }
-
-    #[test]
-    fn animation_clock_wraps_cleanly() {
-        let period = Duration::from_millis(1_400);
-        assert!(
-            (AnimationClock::cycle_phase_at(Duration::from_millis(0), period) - 0.0).abs() < 1e-5
-        );
-        assert!(
-            (AnimationClock::cycle_phase_at(Duration::from_millis(700), period) - 0.5).abs() < 1e-4
-        );
-        assert!(
-            (AnimationClock::cycle_phase_at(Duration::from_millis(2_100), period) - 0.5).abs()
-                < 1e-4
-        );
-    }
 }

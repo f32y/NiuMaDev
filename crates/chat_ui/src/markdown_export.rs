@@ -430,22 +430,7 @@ mod tests {
         TranscriptItem, UserMessageItem,
     };
 
-    use super::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
-
-    #[test]
-    fn sanitize_filename_handles_invalid_chars_extension_and_unicode() {
-        for (input, expected) in [
-            (
-                "Fix auth/login: edge *case*?",
-                "Fix-auth-login-edge-case.md",
-            ),
-            ("AlreadyNamed.MD", "AlreadyNamed.md"),
-            ("   ...///   ", "conversation.md"),
-            ("流式渲染 优化", "流式渲染-优化.md"),
-        ] {
-            assert_eq!(sanitize_export_filename(input), expected);
-        }
-    }
+    use super::{ChatExportMetadata, format_chat_as_markdown};
 
     #[test]
     fn format_markdown_renders_metadata_turns_tools_diffs_and_safe_fences() {

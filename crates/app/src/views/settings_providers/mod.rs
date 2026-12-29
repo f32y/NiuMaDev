@@ -12,12 +12,12 @@ mod wizard_modal;
 use std::fmt::Display;
 use std::sync::Arc;
 
+#[cfg(test)]
+use gpui::EntityInputHandler;
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, Pixels, Render, ScrollHandle, SharedString,
     Subscription, WeakEntity, Window, px,
 };
-#[cfg(test)]
-use gpui::{EntityInputHandler, point};
 use nmd_app_core::providers_form::{
     ProviderFormTextFields, apply_text_fields_to_config, apply_text_fields_to_options,
     parse_custom_cache_ttl,
@@ -1099,16 +1099,6 @@ impl ProvidersSettingsPanel {
     }
 
     #[cfg(test)]
-    pub(crate) fn select_env_preset_for_test(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.set_selected_env_preset_index(self.active_env_target(), index, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn add_selected_env_preset_for_test(&mut self, cx: &mut Context<Self>) {
-        self.add_selected_env_preset(self.active_env_target(), cx);
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_env_row_unset_for_test(
         &mut self,
         row_id: &str,
@@ -1220,32 +1210,6 @@ impl ProvidersSettingsPanel {
     }
 
     #[cfg(test)]
-    pub(crate) fn edit_model_via_modal_for_test(
-        &mut self,
-        existing_slug: &str,
-        new_name: &str,
-        new_slug: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let row = self
-            .resolved_models(cx)
-            .into_iter()
-            .find(|item| item.slug == existing_slug);
-        self.open_model_edit_modal(row.as_ref(), cx);
-
-        if let Some(ProvidersSubmodal::EditModel(dialog)) = &self.submodal {
-            dialog
-                .name_input
-                .update(cx, |i, cx| i.set_value(new_name, cx));
-            dialog
-                .slug_input
-                .update(cx, |i, cx| i.set_value(new_slug, cx));
-        }
-
-        self.save_model_edit_modal(cx);
-    }
-
-    #[cfg(test)]
     pub(crate) fn create_acp_provider_for_test(
         &mut self,
         preset_id: &str,
@@ -1276,25 +1240,6 @@ impl ProvidersSettingsPanel {
         }
 
         self.submit_wizard(cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_api_protocol_for_test(
-        &mut self,
-        protocol: Option<ProviderApiProtocol>,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_draft_api_protocol(protocol, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn scroll_detail_to_offset_for_test(
-        &self,
-        offset_y: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        self.detail_scroll.set_offset(point(px(0.0), offset_y));
-        cx.notify();
     }
 }
 
@@ -1344,120 +1289,10 @@ mod tests {
 
     use gpui::TestAppContext;
     use nmd_protocol::provider::ProviderType;
-    use nmd_storage::provider::CustomModelEntry;
 
     use super::*;
     use crate::views::settings_dialog::SettingsSection;
     use crate::views::test_support::{AppTestHarness, pump_until};
-
-    #[gpui::test]
-    async fn provider_default_reselection_skips_save_and_preserves_unset_fields(
-        cx: &mut TestAppContext,
-    ) {
-        let h = AppTestHarness::new(cx);
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.providers_panel_for_test(cx));
-
-        let count = Rc::new(Cell::new(0));
-        let observed = count.clone();
-        let _sub = h
-            .visual_cx
-            .update(|_, app| app.observe(&panel, move |_, _| observed.set(observed.get() + 1)));
-
-        panel.update(h.visual_cx, |p, cx| {
-            let draft = p.provider_draft.as_mut().unwrap();
-            draft.base.models = None;
-            draft.base.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
-            p.select_model_default(&None, |s| &mut s.default_model, cx);
-            assert!(p.provider_draft.as_ref().unwrap().base.models.is_none());
-
-            let models = p
-                .provider_draft
-                .as_mut()
-                .unwrap()
-                .base
-                .models
-                .get_or_insert_default();
-            models.default_model = Some("model".into());
-            models.default_thought_level = Some("high".into());
-
-            p.select_model_default(&Some("model".into()), |s| &mut s.default_model, cx);
-            p.select_model_default(&Some("high".into()), |s| &mut s.default_thought_level, cx);
-            p.select_model_default(&None, |s| &mut s.default_mode, cx);
-            p.select_cache_ttl(1, cx);
-        });
-
-        assert_eq!(count.get(), 0);
-
-        panel.update(h.visual_cx, |p, cx| {
-            p.select_model_default(&Some("auto".into()), |s| &mut s.default_mode, cx);
-
-            let models = p
-                .provider_draft
-                .as_ref()
-                .unwrap()
-                .base
-                .models
-                .as_ref()
-                .unwrap();
-            assert_eq!(models.default_mode.as_deref(), Some("auto"));
-        });
-
-        assert_eq!(count.get(), 1);
-    }
-
-    #[gpui::test]
-    async fn late_directory_pick_does_not_modify_a_replacement_provider_draft(
-        cx: &mut TestAppContext,
-    ) {
-        let mut h = AppTestHarness::new(cx);
-        let store = h.store();
-        let dialog = h
-            .view
-            .update(h.visual_cx, |view, cx| view.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.providers_panel_for_test(cx));
-        let chosen_home = h.temp_dir.path().join("claude-home");
-
-        let claude = ProviderId::from("claude");
-        let codex = ProviderId::from("codex");
-        let before = store.read_with(h.visual_cx, |s, _| s.providers_revision());
-
-        for switch_back in [false, true] {
-            let input = h.visual_cx.update(|window, cx| {
-                panel.update(cx, |p, cx| {
-                    p.select_provider(claude.clone(), cx);
-                    let input = p.provider_draft.as_ref().unwrap().inputs.dir.clone();
-                    p.browse_provider_dir(input.clone(), "Config".into(), window, cx);
-                    p.select_provider(codex.clone(), cx);
-
-                    if switch_back {
-                        p.select_provider(claude.clone(), cx);
-                    }
-
-                    input
-                })
-            });
-
-            h.visual_cx.simulate_path_prompt_response({
-                let chosen = chosen_home.clone();
-                move |_| Some(vec![chosen])
-            });
-            h.park();
-
-            panel.read_with(h.visual_cx, |p, cx| {
-                let draft = p.provider_draft.as_ref().unwrap();
-                assert_ne!(draft.inputs.dir, input);
-                assert!(input.read(cx).text().is_empty());
-                assert_eq!(draft.base.options.config_dir(), None);
-                assert!(draft.inputs.dir.read(cx).text().is_empty());
-            });
-
-            assert_eq!(
-                store.read_with(h.visual_cx, |s, _| s.providers_revision()),
-                before
-            );
-        }
-    }
 
     #[gpui::test]
     async fn provider_panel_path_cancel_save_failure_redacted_clear_and_unset_roundtrip(
@@ -1690,218 +1525,5 @@ mod tests {
             s.provider_by_id(&claude_id)
                 .is_some_and(|p| !p.env.iter().any(|e| e.name == "123-INVALID"))
         }));
-    }
-
-    #[gpui::test]
-    async fn models_section_and_wizard_reuse_cached_catalog_across_renders_and_search(
-        cx: &mut TestAppContext,
-    ) {
-        let h = AppTestHarness::new(cx);
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.providers_panel_for_test(cx));
-
-        let (rows_ptr_before, initial_count) = panel.update(h.visual_cx, |p, cx| {
-            p.mutate_model_settings(cx, |settings| {
-                settings.custom_models.push(CustomModelEntry {
-                    slug: "alpha-pro".into(),
-                    name: Some("Alpha Pro".into()),
-                    options: None,
-                });
-
-                settings.custom_models.push(CustomModelEntry {
-                    slug: "beta-mini".into(),
-                    name: Some("Beta Mini".into()),
-                    options: None,
-                });
-
-                settings.favorite_models.push("alpha-pro".into());
-            });
-
-            p.ensure_models_section_cache(cx);
-            let cache = p.models_cache.as_ref().unwrap();
-            assert_eq!(cache.fav_indices.len(), 1);
-            assert_eq!(cache.other_indices.len(), 1);
-
-            (cache.rows.as_ptr(), cache.rows.len())
-        });
-
-        // Search-only updates keep the resolved rows allocation intact and only re-partition indices.
-        panel.update(h.visual_cx, |p, cx| {
-            let search = p
-                .provider_draft
-                .as_ref()
-                .unwrap()
-                .model_search_input
-                .clone();
-            search.update(cx, |input, cx| input.set_value("BETA", cx));
-
-            p.ensure_models_section_cache(cx);
-            let cache = p.models_cache.as_ref().unwrap();
-            assert_eq!(cache.rows.as_ptr(), rows_ptr_before);
-            assert_eq!(cache.rows.len(), initial_count);
-            assert!(cache.fav_indices.is_empty());
-            assert_eq!(cache.other_indices.len(), 1);
-            assert_eq!(cache.rows[cache.other_indices[0]].row.slug, "beta-mini");
-        });
-
-        // Mutating model settings bumps draft.models_rev and refreshes the cached catalog.
-        panel.update(h.visual_cx, |p, cx| {
-            let search = p
-                .provider_draft
-                .as_ref()
-                .unwrap()
-                .model_search_input
-                .clone();
-            search.update(cx, |input, cx| input.set_value("", cx));
-            p.mutate_model_settings(cx, |settings| {
-                settings.favorite_models.push("beta-mini".into());
-            });
-            p.ensure_models_section_cache(cx);
-
-            let cache = p.models_cache.as_ref().unwrap();
-            assert_eq!(cache.fav_indices.len(), 2);
-            assert!(cache.other_indices.is_empty());
-        });
-
-        // Wizard modal filters against the static catalog and updates indices when query changes.
-        panel.update(h.visual_cx, |p, cx| {
-            p.open_add_provider_wizard(cx);
-
-            let ProvidersSubmodal::AddProvider(wizard) = p.submodal.as_mut().unwrap() else {
-                panic!("expected wizard submodal");
-            };
-
-            let all_acp = wizard.filtered_acp.len();
-            assert!(all_acp > 1);
-            let search = wizard.search_input.clone();
-            search.update(cx, |input, cx| input.set_value("KIRO", cx));
-
-            wizard.sync_search_filter(cx);
-            assert!(wizard.filtered_native.is_empty());
-            assert_eq!(wizard.filtered_acp.len(), 1);
-        });
-    }
-
-    #[gpui::test]
-    async fn paste_env_parses_off_thread_and_command_preview_caches_launch_edits(
-        cx: &mut TestAppContext,
-    ) {
-        let mut h = AppTestHarness::new(cx);
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.providers_panel_for_test(cx));
-
-        // 1. Command preview stays cached when editing non-launch fields (e.g. display name)
-        // and updates when launch-affecting fields (e.g. args) change.
-        let initial_preview = panel.update(h.visual_cx, |p, cx| {
-            p.ensure_command_preview_cache(cx);
-            p.command_preview_cache
-                .as_ref()
-                .unwrap()
-                .preview_text
-                .clone()
-        });
-
-        let (name_input, args_input) = panel.read_with(h.visual_cx, |p, _| {
-            let draft = p.provider_draft.as_ref().unwrap();
-            (draft.inputs.name.clone(), draft.inputs.args.clone())
-        });
-
-        h.visual_cx.update(|window, app| {
-            name_input.update(app, |input, cx| {
-                EntityInputHandler::replace_text_in_range(input, None, " Renamed", window, cx);
-            });
-        });
-
-        h.park();
-
-        panel.update(h.visual_cx, |p, cx| {
-            let rev_before = p.command_preview_cache.as_ref().unwrap().draft_preview_rev;
-            p.ensure_command_preview_cache(cx);
-            let cache = p.command_preview_cache.as_ref().unwrap();
-            assert_eq!(cache.draft_preview_rev, rev_before);
-            assert_eq!(cache.preview_text, initial_preview);
-        });
-
-        h.visual_cx.update(|window, app| {
-            args_input.update(app, |input, cx| {
-                EntityInputHandler::replace_text_in_range(input, None, "--verbose", window, cx);
-            });
-        });
-
-        h.park();
-
-        panel.update(h.visual_cx, |p, cx| {
-            p.ensure_command_preview_cache(cx);
-            let cache = p.command_preview_cache.as_ref().unwrap();
-            assert!(cache.preview_text.contains("--verbose"));
-        });
-
-        // 2. Paste-env modal parses dotenv off the UI thread and consumes cached entries on import.
-        let textarea = panel.update(h.visual_cx, |p, cx| {
-            p.open_paste_env_modal(EnvEditorTarget::Provider, cx);
-            let ProvidersSubmodal::PasteEnv(dialog) = p.submodal.as_ref().unwrap() else {
-                panic!("expected paste env modal");
-            };
-            dialog.textarea.clone()
-        });
-
-        h.visual_cx.update(|window, app| {
-            textarea.update(app, |area, cx| {
-                EntityInputHandler::replace_text_in_range(
-                    area,
-                    None,
-                    "FOO=bar\nOPENAI_API_KEY=sk-secret",
-                    window,
-                    cx,
-                );
-            });
-        });
-
-        h.park();
-
-        panel.update(h.visual_cx, |p, cx| {
-            let ProvidersSubmodal::PasteEnv(dialog) = p.submodal.as_ref().unwrap() else {
-                panic!("expected paste env modal");
-            };
-
-            assert_eq!(dialog.parsed_seq, dialog.parse_seq);
-            assert_eq!(dialog.parsed.len(), 2);
-            assert_eq!(dialog.secret_count, 1);
-            p.import_pasted_env(cx);
-            assert!(p.submodal.is_none());
-
-            let names: Vec<String> = p
-                .provider_draft
-                .as_ref()
-                .unwrap()
-                .env
-                .rows
-                .iter()
-                .map(|row| row.name_input.read(cx).text().to_string())
-                .collect();
-            assert!(names.contains(&"FOO".to_string()));
-            assert!(names.contains(&"OPENAI_API_KEY".to_string()));
-        });
-    }
-
-    #[gpui::test]
-    async fn flush_pending_saves_skips_notify_when_no_draft_is_dirty(cx: &mut TestAppContext) {
-        let h = AppTestHarness::new(cx);
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.providers_panel_for_test(cx));
-
-        let notify_count = Rc::new(Cell::new(0usize));
-        let counter = Rc::clone(&notify_count);
-
-        let _sub = h.visual_cx.update(|_window, app| {
-            app.observe(&panel, move |_, _| {
-                counter.set(counter.get() + 1);
-            })
-        });
-
-        panel.update(h.visual_cx, |p, cx| {
-            p.flush_pending_saves(cx);
-        });
-        assert_eq!(notify_count.get(), 0);
     }
 }

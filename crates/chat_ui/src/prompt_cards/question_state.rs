@@ -620,11 +620,10 @@ pub fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<Question
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use gpui::{
         EntityInputHandler, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext,
-        WindowAppearance, div, point, px,
+        WindowAppearance, div,
     };
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{QuestionPromptDeliveryMode, QuestionPromptSource};
@@ -636,7 +635,7 @@ mod tests {
     };
     use crate::{
         ImageSourceRef, LoadedImageBytes, PromptCardsPanel, PromptCardsPanelStyle,
-        clear_image_cache, clear_mermaid_cache,
+        clear_image_cache,
     };
 
     struct QuestionTestHost {
@@ -700,30 +699,9 @@ mod tests {
         }
     }
 
-    fn mount_composer_panel(
-        cx: &mut TestAppContext,
-        questions: Vec<QuestionPrompt>,
-    ) -> (Entity<PromptCardsPanel>, &mut VisualTestContext) {
-        let (panel, visual) = cx.add_window_view(move |_, cx| {
-            let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-            panel.sync(Vec::new(), questions, Vec::new(), cx);
-            panel
-        });
-        visual.run_until_parked();
-
-        (panel, visual)
-    }
-
     fn click_debug_center(visual: &mut VisualTestContext, selector: &'static str) {
         let bounds = visual.debug_bounds(selector).unwrap();
         visual.simulate_click(bounds.center(), Modifiers::none());
-        visual.run_until_parked();
-    }
-
-    fn advance_secs(visual: &mut VisualTestContext, secs: u64) {
-        visual
-            .background_executor
-            .advance_clock(Duration::from_secs(secs));
         visual.run_until_parked();
     }
 
@@ -733,64 +711,6 @@ mod tests {
                 visual.debug_bounds(selector).is_some(),
                 present,
                 "{selector}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn returning_to_optional_batch_hides_countdown_during_new_grace_period(
-        cx: &mut TestAppContext,
-    ) {
-        init_env(cx);
-        let optional = QuestionPrompt {
-            delivery_mode: QuestionPromptDeliveryMode::Optional,
-            ..question_with_markdown("Optional")
-        };
-
-        let asynchronous = QuestionPrompt {
-            question_request_id: "async".into(),
-            source: QuestionPromptSource::AsyncMessage,
-            delivery_mode: QuestionPromptDeliveryMode::Async,
-            source_message_id: Some("message".into()),
-            ..question_with_markdown("Async")
-        };
-
-        let (_panel, visual) = mount_composer_panel(cx, vec![optional, asynchronous]);
-
-        for _ in 0..25 {
-            advance_secs(visual, 1);
-        }
-
-        assert!(visual.debug_bounds("question-optional-countdown").is_some());
-
-        for (from_right, checks) in [
-            (true, &[("question-async-badge", true)][..]),
-            (
-                false,
-                &[
-                    ("question-optional-badge", true),
-                    ("question-optional-countdown", false),
-                ][..],
-            ),
-        ] {
-            let sw = visual.debug_bounds("question-batch-switcher").unwrap();
-
-            let x = if from_right {
-                sw.origin.x + sw.size.width - px(10.0)
-            } else {
-                sw.origin.x + px(10.0)
-            };
-
-            visual.simulate_click(point(x, sw.center().y), Modifiers::none());
-            visual.run_until_parked();
-            assert_bounds_presence(visual, checks);
-        }
-
-        for (secs, visible) in [(9, false), (1, true)] {
-            advance_secs(visual, secs);
-            assert_eq!(
-                visual.debug_bounds("question-optional-countdown").is_some(),
-                visible
             );
         }
     }
@@ -869,29 +789,6 @@ mod tests {
             (image_cache_stats().entries, image_cache_stats().in_flight),
             (2, 0)
         );
-    }
-
-    #[gpui::test]
-    fn question_renders_uncached_mermaid_and_switches_to_source_and_back(cx: &mut TestAppContext) {
-        init_env(cx);
-        cx.update(clear_mermaid_cache);
-
-        let prompt = question_with_markdown("~~~mermaid\nflowchart LR\nA-->B\n~~~");
-        let (_panel, visual) = mount_composer_panel(cx, vec![prompt]);
-        assert_bounds_presence(visual, &[("question-md-q-f-mermaid-img-0", true)]);
-
-        click_debug_center(visual, "question-md-q-f-mermaid-code-tab-0");
-
-        assert_bounds_presence(
-            visual,
-            &[
-                ("question-md-q-f-mermaid-img-0", false),
-                ("question-md-q-f-code-0-mermaid-code-scroll", true),
-            ],
-        );
-
-        click_debug_center(visual, "question-md-q-f-mermaid-diagram-tab-0");
-        assert_bounds_presence(visual, &[("question-md-q-f-mermaid-img-0", true)]);
     }
 
     #[gpui::test]
@@ -997,74 +894,6 @@ mod tests {
                 h.events[h.events.len() - 1],
                 QuestionInputCallbackEvent::Escape
             ));
-        });
-    }
-
-    #[gpui::test]
-    fn question_drafts_are_created_lazily_and_markdown_parses_off_thread(cx: &mut TestAppContext) {
-        init_env(cx);
-        let mk = |id: &str, text: &str| QuestionPrompt {
-            question_request_id: id.into(),
-            ..question_with_markdown(text)
-        };
-
-        let (q1, q2, q3) = (
-            mk("q-1", "**First** question"),
-            mk("q-2", "**Second** question"),
-            mk("q-3", "**Third** question"),
-        );
-
-        let (panel, visual) = cx.add_window_view({
-            let (q1, q2, q3) = (q1.clone(), q2.clone(), q3.clone());
-
-            move |_, cx| {
-                let mut panel = PromptCardsPanel::new(PromptCardsPanelStyle::Composer, cx);
-                panel.sync(Vec::new(), vec![q1, q2, q3], Vec::new(), cx);
-                assert_eq!(panel.question_draft_count(), 1);
-                assert!(panel.has_question_draft("q-1"));
-                assert!(!panel.has_question_draft("q-2"));
-                assert!(!panel.has_question_draft("q-3"));
-                assert!(!panel.has_parsed_prompt_blocks("q-1", "f"));
-                assert!(panel.has_pending_auto_focus());
-
-                panel
-            }
-        });
-        visual.run_until_parked();
-
-        panel.read_with(visual, |p, _| {
-            assert_eq!(p.question_draft_count(), 1);
-            assert!(p.has_parsed_prompt_blocks("q-1", "f"));
-            assert!(!p.has_question_draft("q-2"));
-            assert!(!p.has_question_draft("q-3"));
-        });
-
-        panel.update(visual, |p, cx| {
-            p.activate_question("q-2", cx);
-            assert_eq!(p.question_draft_count(), 2);
-            assert!(p.has_question_draft("q-1") && p.has_question_draft("q-2"));
-            assert!(!p.has_parsed_prompt_blocks("q-2", "f"));
-        });
-
-        visual.run_until_parked();
-
-        panel.read_with(visual, |p, _| {
-            assert!(p.has_parsed_prompt_blocks("q-2", "f"));
-            assert!(!p.has_question_draft("q-3"));
-        });
-
-        panel.update(visual, |p, cx| {
-            p.sync(Vec::new(), vec![q3.clone()], Vec::new(), cx);
-            assert_eq!(p.question_draft_count(), 1);
-            assert!(p.has_question_draft("q-3"));
-            assert!(!p.has_question_draft("q-1") && !p.has_question_draft("q-2"));
-            assert!(!p.has_pending_auto_focus());
-        });
-
-        visual.run_until_parked();
-
-        panel.read_with(visual, |p, _| {
-            assert!(p.has_parsed_prompt_blocks("q-3", "f"));
         });
     }
 

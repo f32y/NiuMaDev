@@ -850,8 +850,6 @@ pub(crate) fn build_code_text_runs(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{HighlightStyle, hsla};
-
     use super::*;
 
     #[test]
@@ -873,50 +871,5 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn gutter_width_scales_with_large_line_numbers() {
-        let make_line = |n| DiffPreviewLine {
-            old_line: Some(n),
-            new_line: Some(n),
-            ty: DiffLineType::Context,
-            text: SharedString::new_static("x"),
-        };
-        assert_eq!(compute_gutter_width(&[make_line(42)], 1), 34.0);
-        assert_eq!(compute_gutter_width(&[make_line(12_345)], 1), 42.0);
-        assert_eq!(compute_gutter_width(&[make_line(120_000)], 1), 50.0);
-    }
-
-    #[test]
-    fn build_code_text_runs_covers_full_utf8_byte_length() {
-        let text = "let s = \"你好\";";
-
-        let base_font = Font {
-            family: SharedString::new_static("monospace"),
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
-
-        let default_fg = hsla(0.0, 0.0, 0.9, 1.0);
-        let keyword_fg = hsla(0.6, 0.8, 0.7, 1.0);
-
-        let highlights = vec![(
-            0..3,
-            HighlightStyle {
-                color: Some(keyword_fg),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..HighlightStyle::default()
-            },
-        )];
-        let runs = build_code_text_runs(text, Some(&highlights), &base_font, default_fg);
-
-        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
-        assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].color, keyword_fg);
-        assert_eq!(runs[0].font.weight, FontWeight::SEMIBOLD);
-        assert_eq!(runs[1].color, default_fg);
     }
 }

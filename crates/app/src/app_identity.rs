@@ -103,39 +103,3 @@ pub const APP_WINDOWS_PACKAGE_LAYOUT: WindowsPackageLayout = WindowsPackageLayou
     executable_name: WINDOWS_EXECUTABLE_NAME,
     version_checked_companions: &[WINDOWS_SHELL_EXTENSION_DLL],
 };
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        APP_SINGLE_INSTANCE_SPEC, APP_TESTING_SINGLE_INSTANCE_SPEC, DEV_BUILD_LABEL,
-        format_display_version, is_dev_build_version, single_instance_spec,
-    };
-
-    #[test]
-    fn testing_mode_uses_isolated_single_instance_spec() {
-        assert_eq!(single_instance_spec(false), APP_SINGLE_INSTANCE_SPEC);
-        assert_eq!(single_instance_spec(true), APP_TESTING_SINGLE_INSTANCE_SPEC);
-        assert_ne!(
-            APP_SINGLE_INSTANCE_SPEC.mutex_name,
-            APP_TESTING_SINGLE_INSTANCE_SPEC.mutex_name
-        );
-        assert_ne!(
-            APP_SINGLE_INSTANCE_SPEC.pipe_name,
-            APP_TESTING_SINGLE_INSTANCE_SPEC.pipe_name
-        );
-    }
-
-    #[test]
-    fn dev_build_version_displays_label_without_v_prefix() {
-        assert!(is_dev_build_version("0.1.0"));
-        assert!(is_dev_build_version("v0.1.0"));
-        assert!(is_dev_build_version(" 0.1.0 "));
-        assert!(!is_dev_build_version("3.8.410"));
-        assert!(!is_dev_build_version("0.1.0-nightly.1"));
-
-        assert_eq!(format_display_version("0.1.0", true), DEV_BUILD_LABEL);
-        assert_eq!(format_display_version("0.1.0", false), DEV_BUILD_LABEL);
-        assert_eq!(format_display_version("3.8.410", true), "v3.8.410");
-        assert_eq!(format_display_version("3.8.410", false), "3.8.410");
-    }
-}

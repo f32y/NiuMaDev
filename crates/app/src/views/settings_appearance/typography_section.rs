@@ -321,19 +321,6 @@ impl TypographySection {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn test_handles(&self) -> TypographyTestHandles {
-        TypographyTestHandles {
-            ui_font_select: self.fonts[FontSlot::Ui.index()].select.clone(),
-            mono_font_select: self.fonts[FontSlot::Mono.index()].select.clone(),
-            chat_font_select: self.fonts[FontSlot::Chat.index()].select.clone(),
-            chat_font_size_input: self.font_sizes[FontSizeSlot::Chat.index()].input.clone(),
-            transcript_font_size_input: self.font_sizes[FontSizeSlot::Transcript.index()]
-                .input
-                .clone(),
-        }
-    }
-
     pub(super) fn close_font_selects(&mut self, cx: &mut Context<Self>) {
         for font in &self.fonts {
             font.select.update(cx, |picker, cx| picker.close(cx));
@@ -626,15 +613,6 @@ impl TypographySection {
         }
         .into_any_element()
     }
-}
-
-#[cfg(test)]
-pub(super) struct TypographyTestHandles {
-    pub(super) ui_font_select: Entity<FontSelect>,
-    pub(super) mono_font_select: Entity<FontSelect>,
-    pub(super) chat_font_select: Entity<FontSelect>,
-    pub(super) chat_font_size_input: Entity<TextInputView>,
-    pub(super) transcript_font_size_input: Entity<TextInputView>,
 }
 
 impl Render for TypographySection {

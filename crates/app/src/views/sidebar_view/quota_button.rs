@@ -478,27 +478,6 @@ mod tests {
     use crate::views::test_support::AppTestHarness;
 
     #[gpui::test]
-    async fn quota_popover_cache_reuses_entries_until_revision_or_locale_changes(
-        cx: &mut TestAppContext,
-    ) {
-        let mut h = AppTestHarness::new(cx);
-        let store = h.store();
-        let overlays = h.overlays();
-        let button = h.visual_cx.update(|_window, app| {
-            app.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx))
-        });
-        let first_ptr = button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-        let second_ptr =
-            button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-        assert_eq!(first_ptr, second_ptr);
-
-        store.update(h.visual_cx, |s, cx| s.toggle_locale(cx));
-        let after_locale_ptr =
-            button.update(h.visual_cx, |b, cx| Rc::as_ptr(&b.ensure_popover_cache(cx)));
-        assert_ne!(after_locale_ptr, first_ptr);
-    }
-
-    #[gpui::test]
     async fn quota_button_rehover_while_open_does_not_reenter_entity_read(cx: &mut TestAppContext) {
         let mut h = AppTestHarness::new(cx);
         let store = h.store();

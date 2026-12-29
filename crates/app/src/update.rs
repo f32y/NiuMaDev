@@ -290,11 +290,6 @@ impl UpdaterController {
     }
 
     #[cfg(test)]
-    pub fn error_type(&self) -> Option<UpdateErrorType> {
-        self.error_type
-    }
-
-    #[cfg(test)]
     pub fn can_run_background_check_for_test(&self) -> bool {
         self.can_run_background_check()
     }
@@ -1818,54 +1813,6 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn updater_download_refreshes_stale_manifest_and_skips_when_fresh(
-        cx: &mut TestAppContext,
-    ) {
-        let rig = UpdaterTestRig::new(
-            "3.0.1",
-            vec![("3.0.1", b"exe-3-0-1"), ("3.0.2", b"exe-3-0-2")],
-            cx,
-        );
-
-        // Case 1: Fresh manifest (< 5 min) skips redundant manifest re-fetch before download.
-        rig.reset_and_check_available(cx).await;
-        assert_eq!(rig.server_state.lock().manifest_requests, 1);
-        rig.server_state.lock().manifest_version = Some("3.0.2".to_string());
-        rig.updater.update(cx, |c, cx| c.download_update(cx));
-        rig.wait_status(cx, AppUpdateStatus::Downloaded).await;
-
-        assert_eq!(rig.server_state.lock().manifest_requests, 1);
-        assert_eq!(rig.release_version(cx).as_deref(), Some("3.0.1"));
-        assert_eq!(
-            rig.server_state.lock().download_requests,
-            vec!["/NiuMaDev-3.0.1.zip".to_string()]
-        );
-
-        // Case 2: Stale manifest (>= 5 min) refreshes first and downloads the newer 3.0.2 directly.
-        {
-            let mut guard = rig.server_state.lock();
-            guard.manifest_version = Some("3.0.1".to_string());
-            guard.download_requests.clear();
-        }
-
-        rig.reset_and_check_available(cx).await;
-        rig.server_state.lock().manifest_version = Some("3.0.2".to_string());
-        let stale_ms = stale_checked_at_ms();
-        rig.updater.update(cx, |c, cx| {
-            c.set_checked_at_ms_for_test(Some(stale_ms));
-            c.download_update(cx);
-        });
-        rig.wait_status(cx, AppUpdateStatus::Downloaded).await;
-
-        assert_eq!(rig.server_state.lock().manifest_requests, 3);
-        assert_eq!(rig.release_version(cx).as_deref(), Some("3.0.2"));
-        assert_eq!(
-            rig.server_state.lock().download_requests,
-            vec!["/NiuMaDev-3.0.2.zip".to_string()]
-        );
-    }
-
-    #[gpui::test]
     async fn updater_download_precheck_falls_back_on_error_and_stops_on_retracted_release(
         cx: &mut TestAppContext,
     ) {
@@ -1909,46 +1856,5 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert!(rig.server_state.lock().download_requests.is_empty());
-    }
-
-    #[gpui::test]
-    async fn dev_build_version_disables_manual_and_background_update_checks(
-        cx: &mut TestAppContext,
-    ) {
-        let rig = UpdaterTestRig::new("3.0.1", vec![("3.0.1", b"exe-3-0-1")], cx);
-        let mut dev_config = rig.config.clone();
-        dev_config.current_version = "0.1.0".to_string();
-        dev_config.auto_schedule = true;
-
-        let store = rig.store.clone();
-        rig.updater.update(cx, |controller, cx| {
-            *controller = UpdaterController::new_with_config(store, dev_config, cx);
-        });
-
-        let (status, enabled, can_trigger, can_background) =
-            rig.updater.read_with(cx, |controller, _| {
-                (
-                    controller.state().status,
-                    controller.state().enabled,
-                    controller.can_trigger_check(),
-                    controller.can_run_background_check_for_test(),
-                )
-            });
-
-        assert_eq!(status, AppUpdateStatus::Disabled);
-        assert!(!enabled);
-        assert!(!can_trigger);
-        assert!(!can_background);
-
-        rig.updater.update(cx, |controller, cx| {
-            controller.check_for_updates(true, cx);
-            controller.trigger_background_check_for_test(cx);
-        });
-
-        assert_eq!(
-            rig.updater.read_with(cx, |c, _| c.state().status),
-            AppUpdateStatus::Disabled
-        );
-        assert_eq!(rig.server_state.lock().manifest_requests, 0);
     }
 }

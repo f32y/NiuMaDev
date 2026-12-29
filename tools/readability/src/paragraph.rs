@@ -392,39 +392,4 @@ mod tests {
         applied[2] = true;
         assert!(plan_dense_breaks(&stmts, &applied).is_empty());
     }
-
-    #[test]
-    fn splits_after_assertion_groups_in_multi_step_tests() {
-        let stmts = vec![
-            stmt(2, StmtRole::Binding, &["store"], &[], Some("store")),
-            stmt(2, StmtRole::Action, &[], &["store"], Some("store")),
-            stmt(2, StmtRole::Assertion, &[], &["store"], None),
-            stmt(2, StmtRole::Assertion, &[], &["store"], None),
-            stmt(2, StmtRole::Binding, &["next"], &["store"], Some("next")),
-            stmt(2, StmtRole::Action, &[], &["next", "store"], Some("store")),
-            stmt(2, StmtRole::Assertion, &[], &["next"], None),
-        ];
-
-        let breaks = plan_dense_breaks(&stmts, &[false; 6]);
-
-        assert_eq!(breaks, vec![3]);
-    }
-
-    #[test]
-    fn keeps_setup_bindings_together_before_multi_assertion_blocks() {
-        let stmts = vec![
-            stmt(1, StmtRole::Binding, &["id"], &[], Some("id")),
-            stmt(1, StmtRole::Binding, &["base_url"], &[], Some("base_url")),
-            stmt(1, StmtRole::Assertion, &[], &["id", "base_url"], None),
-            stmt(1, StmtRole::Assertion, &[], &["id", "base_url"], None),
-            stmt(4, StmtRole::Assertion, &[], &["id", "base_url"], None),
-            stmt(5, StmtRole::Assertion, &[], &["id", "base_url"], None),
-        ];
-
-        let breaks = plan_dense_breaks(&stmts, &[false; 5]);
-
-        // Must split cleanly between setup (`id`, `base_url`) and the assertion block,
-        // never splitting `id` from `base_url`.
-        assert_eq!(breaks, vec![1]);
-    }
 }

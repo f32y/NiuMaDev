@@ -340,11 +340,6 @@ impl ComposerView {
     }
 
     #[cfg(test)]
-    pub(crate) fn prompt_history_len_for_test(&self) -> usize {
-        self.draft.history.entries().len()
-    }
-
-    #[cfg(test)]
     pub(crate) fn attach_image_for_test(
         &mut self,
         bytes: Vec<u8>,

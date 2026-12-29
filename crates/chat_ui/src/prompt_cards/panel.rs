@@ -1146,31 +1146,6 @@ impl PromptCardsPanel {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(super) fn question_draft_count(&self) -> usize {
-        self.question_drafts.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_question_draft(&self, request_id: &str) -> bool {
-        self.question_drafts.contains_key(request_id)
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_parsed_prompt_blocks(&self, request_id: &str, field_id: &str) -> bool {
-        self.question_drafts
-            .get(request_id)
-            .is_some_and(|draft| draft.prompt_blocks.contains_key(field_id))
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_pending_auto_focus(&self) -> bool {
-        matches!(
-            self.pending_question_focus,
-            Some(QuestionFocusRequest::Auto)
-        )
-    }
-
     fn build_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::new();
         let entity = cx.entity().clone();

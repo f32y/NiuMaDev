@@ -21,8 +21,6 @@ use nmd_storage::preferences::{
     LocalePreference, ThemeContrastPreference, ThemePreference, normalize_accent_color_preference,
 };
 use nmd_storage::theme::{CustomThemeFile, DiffPalettePreference, builtin_themes};
-#[cfg(test)]
-use nmd_ui::FontSelect;
 use nmd_ui::{
     ActiveTheme, Button, IconName, Select, SelectAlign, SelectOption, SettingRow, TextInputEvent,
     TextInputView, ThemeMode, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_stack,
@@ -31,8 +29,6 @@ use nmd_ui::{
 
 use self::custom_themes_section::CustomThemesSection;
 use self::status_bar_section::StatusBarEditorSection;
-#[cfg(test)]
-use self::typography_section::TypographyTestHandles;
 use self::typography_section::{TypographySection, TypographySectionEvent};
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
@@ -96,8 +92,6 @@ pub(crate) struct AppearanceSettingsPanel {
     typography: Entity<TypographySection>,
     terminal_appearance: Entity<TerminalAppearanceSection>,
     status_bar: Entity<StatusBarEditorSection>,
-    #[cfg(test)]
-    typography_test_handles: TypographyTestHandles,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -120,8 +114,6 @@ impl AppearanceSettingsPanel {
             cx.new(|cx| TerminalAppearanceSection::new(store.clone(), overlays.clone(), cx));
         let status_bar =
             cx.new(|cx| StatusBarEditorSection::new(store.clone(), overlays.clone(), cx));
-        #[cfg(test)]
-        let typography_test_handles = typography.read(cx).test_handles();
 
         let mut subscriptions = observe_settings_section(
             &store,
@@ -163,8 +155,6 @@ impl AppearanceSettingsPanel {
             typography,
             terminal_appearance,
             status_bar,
-            #[cfg(test)]
-            typography_test_handles,
             _subscriptions: subscriptions,
         }
     }
@@ -191,31 +181,6 @@ impl AppearanceSettingsPanel {
         self.terminal_appearance
             .update(cx, |section, cx| section.sync_from_store(&store, cx));
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ui_font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.typography_test_handles.ui_font_select
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mono_font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.typography_test_handles.mono_font_select
-    }
-
-    #[cfg(test)]
-    pub(crate) fn font_select_for_test(&self) -> &Entity<FontSelect> {
-        &self.typography_test_handles.chat_font_select
-    }
-
-    #[cfg(test)]
-    pub(crate) fn font_size_input_for_test(&self) -> &Entity<TextInputView> {
-        &self.typography_test_handles.chat_font_size_input
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transcript_font_size_input_for_test(&self) -> &Entity<TextInputView> {
-        &self.typography_test_handles.transcript_font_size_input
     }
 
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {

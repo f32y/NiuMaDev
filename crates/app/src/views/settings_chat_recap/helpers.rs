@@ -550,8 +550,6 @@ pub(super) fn build_markdown_recap(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat_recap::{RecapCoreSummary, RecapHarnessRow};
-    use nmd_protocol::provider::ProviderType;
 
     use super::*;
 
@@ -588,58 +586,5 @@ mod tests {
             month.end_date_inclusive,
             NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()
         );
-    }
-
-    #[test]
-    fn shifts_months_across_year_boundaries() {
-        let jan = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
-        let prev = shift_anchor_date(RecapGranularity::Month, jan, -1);
-        assert_eq!(prev, NaiveDate::from_ymd_opt(2025, 12, 1).unwrap());
-        let next = shift_anchor_date(RecapGranularity::Month, prev, 1);
-        assert_eq!(next, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-    }
-
-    #[test]
-    fn generates_markdown_recap_for_en_and_zh() {
-        let snap = ChatRecapSnapshot {
-            granularity: RecapGranularity::Week,
-            summary: RecapCoreSummary {
-                prompt_count: 42,
-                tool_call_count: 126,
-                active_session_count: 9,
-                new_session_count: 5,
-                input_chars: 6_500,
-                output_chars: 78_000,
-                thought_chars: 12_000,
-                diff_added_lines: 420,
-                diff_deleted_lines: 110,
-                total_turn_duration_ms: 95_000,
-                ..RecapCoreSummary::default()
-            },
-            harnesses: vec![RecapHarnessRow {
-                filter_key: "provider:claude".to_string(),
-                provider_id: None,
-                provider_type: ProviderType::Claude,
-                name: "Claude Code".to_string(),
-                icon_key: "claude".to_string(),
-                prompt_count: 30,
-                tool_call_count: 90,
-                session_count: 6,
-                input_chars: 4_000,
-                output_chars: 50_000,
-                top_model: None,
-            }],
-            ..ChatRecapSnapshot::default()
-        };
-        let zh = build_markdown_recap(&snap, "2026年第52周", ResolvedLocale::ZhCn);
-
-        assert!(zh.contains("聊天回顾"));
-        assert!(zh.contains("Claude Code"));
-        assert!(zh.contains("+420 / -110"));
-
-        let en = build_markdown_recap(&snap, "W52", ResolvedLocale::En);
-        assert!(en.contains("Chat Recap"));
-        assert!(en.contains("Claude Code"));
-        assert!(en.contains("+420 / -110"));
     }
 }

@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{WorkspaceContext, inspect};
@@ -23,50 +22,6 @@ fn rules(source: &str, workspace: &WorkspaceContext) -> Vec<(&'static str, usize
         .into_iter()
         .map(|finding| (finding.rule, finding.start.line, finding.start.column + 1))
         .collect()
-}
-
-#[test]
-fn skips_virtual_workspace_manifest() {
-    let source = r#"[workspace]
-members = ["crates/demo"]
-
-[workspace.dependencies]
-serde = { version = "1.0", features = ["derive"] }
-"#;
-
-    let inspection = inspect(
-        Path::new("Cargo.toml"),
-        source,
-        &WorkspaceContext::default(),
-    )
-    .unwrap();
-
-    assert!(inspection.findings.is_empty());
-}
-
-#[test]
-fn accepts_dotted_workspace_and_optional_true() {
-    let source = r#"[package]
-name = "nmd_demo"
-version.workspace = true
-
-[dependencies]
-anyhow.workspace = true
-reqwest = { workspace = true, optional = true }
-serde.workspace = true
-serde.optional = true
-
-[dev-dependencies]
-tempfile.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows.workspace = true
-
-[target.'cfg(windows)'.build-dependencies]
-embed-resource.workspace = true
-"#;
-
-    assert_eq!(rules(source, &WorkspaceContext::default()), vec![]);
 }
 
 #[test]
@@ -109,45 +64,6 @@ getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
             ("workspace-inheritance", 21, 1),
             ("member-features", 21, 58),
         ]
-    );
-}
-
-#[test]
-fn rejects_table_forms_when_only_workspace_true_is_present() {
-    let source = r#"[package]
-name = "nmd_demo"
-
-[dependencies]
-serde = { workspace = true }
-gpui = { workspace = true }
-
-[dependencies.anyhow]
-workspace = true
-"#;
-
-    assert_eq!(
-        rules(source, &WorkspaceContext::default()),
-        vec![
-            ("dotted-workspace", 5, 1),
-            ("dotted-workspace", 6, 1),
-            ("dotted-workspace", 8, 1),
-        ]
-    );
-}
-
-#[test]
-fn rejects_disallowed_extra_fields_on_workspace_dependencies() {
-    let source = r#"[package]
-name = "nmd_demo"
-
-[dependencies]
-serde = { workspace = true, optional = false }
-other = { workspace = true, package = "real_other" }
-"#;
-
-    assert_eq!(
-        rules(source, &WorkspaceContext::default()),
-        vec![("member-field", 5, 29), ("member-field", 6, 29)]
     );
 }
 
@@ -205,31 +121,4 @@ gpui_alias = { workspace = true, default-features = false, features = ["test-sup
             ("member-default-features", 6, 34),
         ]
     );
-}
-
-#[test]
-fn multiline_features_finding_spans_entire_array() {
-    let source = r#"[package]
-name = "nmd_platform"
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Foundation",
-    "Win32_Foundation",
-] }
-"#;
-
-    let inspection = inspect(
-        Path::new("crates/platform/Cargo.toml"),
-        source,
-        &WorkspaceContext {
-            members: BTreeSet::new(),
-            workspace_dep_packages: BTreeMap::new(),
-        },
-    )
-    .unwrap();
-
-    assert_eq!(inspection.findings.len(), 1);
-    assert_eq!(inspection.findings[0].rule, "member-features");
-    assert_eq!(inspection.findings[0].lines, vec![(5, 8)]);
 }

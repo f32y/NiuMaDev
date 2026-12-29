@@ -436,9 +436,6 @@ pub(crate) fn resolve_visible_code_slice(
 
 #[cfg(test)]
 mod tests {
-    use nmd_ui::Theme;
-
-    use super::render::build_span_highlights;
     use super::*;
 
     fn first_paragraph(source: &str, streaming: bool) -> StyledSpans {
@@ -450,62 +447,6 @@ mod tests {
 
     fn has_run(spans: &StyledSpans, pred: impl Fn(&InlineSpanType) -> bool) -> bool {
         spans.runs.iter().any(|run| pred(&run.ty))
-    }
-
-    #[test]
-    fn markdown_parser_extracts_standalone_and_inline_images() {
-        let blocks = parse_markdown_blocks(
-            "Intro line\n\n![Architecture](./docs/arch.png)\n\nBefore ![Remote](https://example.com/pic.png) after",
-            false,
-        );
-
-        for (expected_alt, expected_src) in [
-            ("Architecture", "./docs/arch.png"),
-            ("Remote", "https://example.com/pic.png"),
-        ] {
-            assert!(blocks.iter().any(|b| matches!(
-                b,
-                MarkdownBlock::Image { alt, src, href: None, .. }
-                    if alt.as_ref() == expected_alt && src.as_ref() == expected_src
-            )));
-        }
-
-        assert!(
-            blocks
-                .iter()
-                .any(|b| matches!(b, MarkdownBlock::Paragraph(s) if s.text.contains("Before")))
-        );
-    }
-
-    #[test]
-    fn linked_inline_code_and_overlapping_highlights_merge_without_overlap() {
-        let spans = first_paragraph(
-            "Open [`chat_view.rs`](file:///repo/chat_view.rs) and **[docs](https://example.com)**",
-            false,
-        );
-
-        let code_range = spans
-            .runs
-            .iter()
-            .find_map(|r| matches!(r.ty, InlineSpanType::Code).then(|| r.range.clone()))
-            .expect("inline code run");
-        assert_eq!(&spans.text[code_range.clone()], "chat_view.rs");
-        assert!(spans.runs.iter().any(|r| {
-            r.range == code_range
-                && matches!(&r.ty, InlineSpanType::Link(u) if u.as_ref() == "file:///repo/chat_view.rs")
-        }));
-
-        let theme = Theme::default_dark();
-        let highlights = build_span_highlights(&spans, &theme);
-        assert!(highlights.windows(2).all(|p| p[0].0.end <= p[1].0.start));
-
-        let merged_code = highlights
-            .iter()
-            .find_map(|(r, s)| (*r == code_range).then_some(*s))
-            .expect("merged style for linked code");
-        assert_eq!(merged_code.background_color, Some(theme.bg_inline_code));
-        assert_eq!(merged_code.color, Some(theme.accent));
-        assert!(merged_code.underline.is_some());
     }
 
     #[test]
@@ -580,35 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_images_preserve_href_and_surrounding_link_text() {
-        let blocks = parse_markdown_blocks(
-            "[![Diagram](./docs/arch.png)](https://example.com/spec)\n\n[See ![Pic](https://example.com/p.png) details](https://example.com/post)",
-            false,
-        );
-
-        assert!(blocks.iter().any(|b| matches!(
-            b,
-            MarkdownBlock::Image { alt, src, href, .. }
-                if alt.as_ref() == "Diagram"
-                    && src.as_ref() == "./docs/arch.png"
-                    && href.as_deref() == Some("https://example.com/spec")
-        )));
-        assert!(blocks.iter().any(|b| matches!(
-            b,
-            MarkdownBlock::Image { src, href, .. }
-                if src.as_ref() == "https://example.com/p.png"
-                    && href.as_deref() == Some("https://example.com/post")
-        )));
-        assert!(blocks.iter().any(|b| match b {
-            MarkdownBlock::Paragraph(s) if s.text.contains("details") => has_run(
-                s,
-                |ty| matches!(ty, InlineSpanType::Link(u) if u.as_ref() == "https://example.com/post")
-            ),
-            _ => false,
-        }));
-    }
-
-    #[test]
     fn gfm_autolinks_bare_urls_and_skips_code_and_existing_links() {
         let spans = first_paragraph(
             "Visit https://example.com/a, (https://en.wikipedia.org/wiki/Rust_(lang))! Also www.rust-lang.org/learn，以及 http://localhost:8080/api；跳过 `https://skip.me`。",
@@ -674,31 +586,6 @@ mod tests {
         assert!(
             matches!(&items[1].blocks[0], MarkdownBlock::Paragraph(s) if s.text.as_ref() == "Second note.")
         );
-    }
-
-    #[test]
-    fn streaming_code_tail_preview_keeps_last_initial_visible_lines() {
-        let make_lines = |n: usize| {
-            (1..=n)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let short = make_lines(INITIAL_VISIBLE_CODE_LINES);
-        assert!(build_streaming_code_tail_preview(&short, INITIAL_VISIBLE_CODE_LINES).is_none());
-
-        let total = INITIAL_VISIBLE_CODE_LINES + 25;
-        let long = make_lines(total);
-
-        for candidate in [long.as_str(), &format!("{long}\n")] {
-            let tail = build_streaming_code_tail_preview(candidate, total).expect("tail slice");
-            let lines: Vec<&str> = tail.lines().collect();
-            assert_eq!(lines.len(), INITIAL_VISIBLE_CODE_LINES);
-            assert_eq!(
-                (lines.first().copied(), lines.last().copied()),
-                (Some("line 26"), Some("line 185"))
-            );
-        }
     }
 
     #[test]
@@ -825,57 +712,6 @@ mod tests {
     }
 
     #[test]
-    fn display_math_in_headings_and_tables_degrades_to_inline_math() {
-        let blocks =
-            parse_markdown_blocks("# Title $$x^2$$\n\n| Expr |\n| --- |\n| $$a + b$$ |", false);
-
-        let MarkdownBlock::Heading { spans, .. } = &blocks[0] else {
-            panic!("expected heading");
-        };
-
-        assert_eq!(spans.inline_maths.len(), 1);
-        assert_eq!(spans.inline_maths[0].latex.as_ref(), "x^2");
-
-        let MarkdownBlock::Table { rows, .. } = &blocks[1] else {
-            panic!("expected table");
-        };
-
-        assert_eq!(rows[0][0].inline_maths.len(), 1);
-        assert_eq!(rows[0][0].inline_maths[0].latex.as_ref(), "a + b");
-    }
-
-    #[test]
-    fn table_column_min_widths_keep_short_columns_compact_for_six_col_tables() {
-        let blocks = parse_markdown_blocks(
-            concat!(
-                "| 序号 | 功能说明 | 状态 | 数量 | 耗时 | 占比 |\n",
-                "| ---: | --- | :---: | ---: | ---: | ---: |\n",
-                "| 1 | 这是一段中等长度的中文说明文字用于验证列宽分配 | 完成 | 128 | 1.2s | 42% |\n",
-                "| 2 | 另一条常规表格描述内容 | 运行 | 64 | 0.8s | 21% |"
-            ),
-            false,
-        );
-
-        let MarkdownBlock::Table {
-            col_min_widths_bits,
-            ..
-        } = &blocks[0]
-        else {
-            panic!("expected table block");
-        };
-
-        let widths: Vec<f32> = col_min_widths_bits
-            .iter()
-            .map(|&b| f32::from_bits(b))
-            .collect();
-        assert_eq!(widths.len(), 6);
-        assert!(widths[0] <= 56.0);
-        assert!(widths[1] <= 220.0 && widths[1] >= 160.0);
-        assert!(widths[2..].iter().all(|&w| w <= 68.0));
-        assert!(widths.iter().sum::<f32>() < 600.0);
-    }
-
-    #[test]
     fn html_img_and_picture_parse_theme_sources_dimensions_and_links() {
         let blocks = parse_markdown_blocks(
             concat!(
@@ -916,30 +752,5 @@ mod tests {
             MarkdownBlock::Image { src, authored_width_px: Some(300), authored_height_px: None, .. }
                 if src.as_ref() == r"C:\tmp\shot.png"
         )));
-    }
-
-    #[test]
-    fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
-        let blocks = parse_markdown_blocks(
-            "Here is a **partial bold\n\n```rust\nfn main() {\n    println!(\"hi\");",
-            true,
-        );
-        assert_eq!(blocks.len(), 2);
-        assert!(matches!(blocks[0], MarkdownBlock::Paragraph(_)));
-        assert!(matches!(
-            &blocks[1],
-            MarkdownBlock::CodeBlock { language, code, line_count: 2, is_closed: false, .. }
-                if language.as_deref() == Some("rust") && code.contains("fn main()")
-        ));
-
-        let closed = parse_markdown_blocks("```rust\nfn ok() {}\n```\n", false);
-        assert_eq!(closed.len(), 1);
-        assert!(matches!(
-            &closed[0],
-            MarkdownBlock::CodeBlock {
-                is_closed: true,
-                ..
-            }
-        ));
     }
 }

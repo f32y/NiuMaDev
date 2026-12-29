@@ -124,16 +124,6 @@ impl ShellOverlayState {
         self.current_dialog().is_some_and(|d| d.ty() == ty)
     }
 
-    #[cfg(test)]
-    pub fn is_add_workspace_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogType::AddWorkspace)
-    }
-
-    #[cfg(test)]
-    pub fn is_bot_form_open(&self) -> bool {
-        self.is_dialog_open(ActiveDialogType::BotForm)
-    }
-
     pub fn is_quick_search_open(&self) -> bool {
         self.is_dialog_open(ActiveDialogType::QuickSearch)
     }
@@ -265,11 +255,6 @@ impl ShellOverlayState {
     }
 
     #[cfg(test)]
-    pub fn is_quick_search_mounted(&self) -> bool {
-        self.is_dialog_mounted(ActiveDialogType::QuickSearch)
-    }
-
-    #[cfg(test)]
     pub fn is_settings_mounted(&self) -> bool {
         self.is_dialog_mounted(ActiveDialogType::Settings)
     }
@@ -373,6 +358,7 @@ impl ShellOverlayState {
         );
     }
 
+    #[cfg(not(test))]
     pub fn close_non_onboarding_modals(&mut self, cx: &mut Context<Self>) {
         if !self.is_dialog_mounted(ActiveDialogType::Onboarding) {
             self.active_dialog.close_immediately(cx);

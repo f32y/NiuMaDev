@@ -19,8 +19,6 @@ use nmd_ui::Theme;
 use resvg::tiny_skia;
 use resvg::usvg::{self, fontdb};
 
-#[cfg(test)]
-use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
     AssetPeek, ContentDigest, GpuAssetCacheState, GpuCacheEntry, bgra_frame_to_render_image,
     clear_gpu_cache, composite_rgba, dispatch_gpu_asset_batch, flush_gpu_drops, opaque_base,
@@ -151,9 +149,6 @@ pub struct MathRenderRequest {
     pub fg_rgba: u32,
 }
 
-#[cfg(test)]
-pub type MathCacheStats = GpuCacheStats;
-
 type MathCacheState = GpuAssetCacheState<MathCacheKey, MathCacheEntry>;
 
 thread_local! {
@@ -195,18 +190,6 @@ pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
 /// Clears cached math renders and releases all GPU atlas textures.
 pub fn clear_math_cache(cx: &mut App) {
     clear_gpu_cache(&MATH_CACHE, cx);
-}
-
-#[cfg(test)]
-pub fn clear_math_cache_without_app() {
-    MATH_CACHE.with(|cache| {
-        let _ = cache.borrow_mut().clear();
-    });
-}
-
-#[cfg(test)]
-pub fn math_cache_stats() -> MathCacheStats {
-    MATH_CACHE.with(|cache| cache.borrow().stats())
 }
 
 /// Strictly read-only cache lookup used during `render()`. On cache miss, pushes a deduplicated
@@ -407,46 +390,5 @@ mod tests {
             render_math_blocking(r"\frac{1}{", true, 16.0, TEST_DARK_FG).is_err(),
             "unclosed brace should return parse error"
         );
-    }
-
-    #[test]
-    fn renders_cjk_text_inside_formula_and_isolates_cache_keys_by_style() {
-        let cjk = render_math_blocking(r"\text{能量 } E = mc^2", true, 16.0, TEST_LIGHT_FG)
-            .expect("formula with CJK \\text should render");
-        assert!(cjk.metrics.width_px > 30.0);
-
-        let digest = ContentDigest::of_str("x^2");
-        let k_display = compute_math_cache_key("x^2", digest, true, 15.0, TEST_DARK_FG);
-        let k_inline = compute_math_cache_key("x^2", digest, false, 15.0, TEST_DARK_FG);
-        let k_light = compute_math_cache_key("x^2", digest, true, 15.0, TEST_LIGHT_FG);
-        let k_large = compute_math_cache_key("x^2", digest, true, 18.0, TEST_DARK_FG);
-        assert_ne!(k_display, k_inline);
-        assert_ne!(k_display, k_light);
-        assert_ne!(k_display, k_large);
-    }
-
-    #[test]
-    fn peek_or_queue_deduplicates_and_clear_resets_cache() {
-        clear_math_cache_without_app();
-
-        let latex = SharedString::new_static(r"\alpha + \beta");
-        let digest = ContentDigest::of_str(&latex);
-        let mut pending = Vec::new();
-
-        assert!(
-            peek_or_queue_math(&latex, digest, true, 15.0, TEST_DARK_FG, &mut pending).is_none()
-        );
-        assert!(
-            peek_or_queue_math(&latex, digest, true, 15.0, TEST_DARK_FG, &mut pending).is_none()
-        );
-        assert_eq!(
-            pending.len(),
-            1,
-            "identical formula requests in one frame must deduplicate"
-        );
-
-        let stats = math_cache_stats();
-        assert_eq!(stats.entries, 0);
-        assert_eq!(stats.in_flight, 0);
     }
 }

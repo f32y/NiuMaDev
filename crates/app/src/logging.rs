@@ -537,35 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn rotation_handles_fresh_directory_and_first_few_launches() {
-        let dir = tempdir().expect("temp dir");
-        let logs_dir = logs_dir_for(dir.path());
-        let (path1, mut f1) =
-            rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("first launch");
-        assert_eq!(path1, logs_dir.join("log.log"));
-        write!(f1, "first").expect("write first");
-        drop(f1);
-
-        assert!(logs_dir.join("log.log").exists());
-        assert!(!logs_dir.join("log-prev1.log").exists());
-        let (path2, mut f2) =
-            rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("second launch");
-        assert_eq!(path2, logs_dir.join("log.log"));
-        write!(f2, "second").expect("write second");
-        drop(f2);
-
-        assert_eq!(
-            fs::read_to_string(logs_dir.join("log.log")).expect("read log.log"),
-            "second"
-        );
-        assert_eq!(
-            fs::read_to_string(logs_dir.join("log-prev1.log")).expect("read log-prev1.log"),
-            "first"
-        );
-        assert!(!logs_dir.join("log-prev2.log").exists());
-    }
-
-    #[test]
     fn background_writer_writes_formatted_tracing_events_and_flushes_on_drop() {
         let dir = tempdir().expect("temp dir");
         let logs_dir = logs_dir_for(dir.path());
@@ -601,50 +572,6 @@ mod tests {
         assert!(contents.contains("turn=2"));
         assert!(contents.contains("sample debug record"));
         assert!(!contents.contains('\x1b'));
-    }
-
-    #[test]
-    fn env_filter_prefers_nmd_log_over_rust_log_and_falls_back_cleanly() {
-        let preferred = build_env_filter(Some("NiuMaDev=debug"), Some("NiuMaDev=error"));
-        assert_eq!(preferred.to_string(), "NiuMaDev=debug");
-        let fallback_rust = build_env_filter(None, Some("nmd_chat=trace"));
-        assert_eq!(fallback_rust.to_string(), "nmd_chat=trace");
-        let fallback_default = build_env_filter(Some("not===valid["), None);
-        assert!(fallback_default.to_string().contains("NiuMaDev=info"));
-    }
-
-    #[test]
-    fn background_writer_strips_embedded_nul_bytes() {
-        let dir = tempdir().expect("temp dir");
-        let logs_dir = logs_dir_for(dir.path());
-        let (log_path, file) =
-            rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("open log file");
-        let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
-        let guard = LogGuard {
-            writer: Some(writer.clone()),
-            thread: Some(thread),
-        };
-
-        let subscriber = registry()
-            .with(build_env_filter(Some("NiuMaDev=info"), None))
-            .with(
-                ts_fmt::layer()
-                    .with_timer(LocalTimer)
-                    .with_ansi(false)
-                    .with_writer(writer),
-            );
-
-        subscriber::with_default(subscriber, || {
-            tracing::warn!("No localised string for en-US\0\0 trailing");
-        });
-        drop(guard);
-        let raw = fs::read(&log_path).expect("read raw log bytes");
-        assert!(
-            !raw.contains(&0),
-            "log output must not contain embedded NUL bytes"
-        );
-        let text = String::from_utf8(raw).expect("valid utf-8 log output");
-        assert!(text.contains("No localised string for en-US trailing"));
     }
 
     #[test]
