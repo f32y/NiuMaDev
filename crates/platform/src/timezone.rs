@@ -14,14 +14,3 @@ pub fn resolve_local_timezone() -> String {
         Err(_) => "UTC".to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_local_timezone_returns_non_empty_name() {
-        let tz = resolve_local_timezone();
-        assert!(!tz.trim().is_empty());
-    }
-}

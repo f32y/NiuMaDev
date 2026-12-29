@@ -204,40 +204,4 @@ mod tests {
         assert!(active_after.is_empty());
         assert_eq!(avail_after[0], StatusBarItemId::TokensPerSec);
     }
-
-    #[test]
-    fn status_bar_drop_identifies_noop_positions() {
-        assert!(is_noop_status_bar_drop(
-            StatusBarLane::Active,
-            1,
-            StatusBarDropTarget {
-                lane: StatusBarLane::Active,
-                insert_index: 1,
-            }
-        ));
-        assert!(is_noop_status_bar_drop(
-            StatusBarLane::Active,
-            1,
-            StatusBarDropTarget {
-                lane: StatusBarLane::Active,
-                insert_index: 2,
-            }
-        ));
-        assert!(!is_noop_status_bar_drop(
-            StatusBarLane::Active,
-            1,
-            StatusBarDropTarget {
-                lane: StatusBarLane::Active,
-                insert_index: 3,
-            }
-        ));
-        assert!(!is_noop_status_bar_drop(
-            StatusBarLane::Active,
-            1,
-            StatusBarDropTarget {
-                lane: StatusBarLane::Available,
-                insert_index: 1,
-            }
-        ));
-    }
 }

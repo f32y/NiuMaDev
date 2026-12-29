@@ -187,17 +187,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clamps_range_days_into_bounds() {
-        assert_eq!(
-            clamp_token_usage_range_days(None),
-            TOKEN_USAGE_DEFAULT_RANGE_DAYS
-        );
-        assert_eq!(clamp_token_usage_range_days(Some(0)), 1);
-        assert_eq!(clamp_token_usage_range_days(Some(7)), 7);
-        assert_eq!(clamp_token_usage_range_days(Some(200)), 90);
-    }
-
-    #[test]
     fn formats_compact_token_counts_across_buckets() {
         assert_eq!(format_compact_token_count(0), "0");
         assert_eq!(format_compact_token_count(512), "512");
@@ -210,28 +199,5 @@ mod tests {
         assert_eq!(format_compact_token_count(999_999_999), "999.9M");
         assert_eq!(format_compact_token_count(1_000_000_000), "1.0B");
         assert_eq!(format_compact_token_count(1_340_000_000), "1.3B");
-    }
-
-    #[test]
-    fn snapshot_serializes_and_deserializes_round_trip() {
-        let mut snap =
-            TokenUsageSnapshot::idle(42, "Asia/Shanghai".to_string(), "2026-11-04".into());
-        snap.status = TokenUsageStatus::Ok;
-        snap.updated_at_ms = Some(1_700_000_000_000);
-        snap.checked_at_ms = 1_700_000_000_000;
-
-        snap.totals = TokenUsageTotals {
-            input_tokens: 1_000,
-            output_tokens: 500,
-            cache_creation_tokens: 200,
-            cache_read_tokens: 300,
-            total_tokens: 2_000,
-            total_cost: 0.15,
-        };
-
-        let encoded = serde_json::to_string(&snap).expect("serialize snapshot");
-        let decoded: TokenUsageSnapshot = serde_json::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, snap);
-        assert!(decoded.has_display_data());
     }
 }

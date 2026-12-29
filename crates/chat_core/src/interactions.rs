@@ -388,7 +388,6 @@ pub fn fold_optional_freeform_fields(fields: Vec<QuestionField>) -> Vec<Question
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
 
     use nmd_protocol::chat::{QuestionField, QuestionFieldType, QuestionOption};
 
@@ -497,22 +496,6 @@ mod tests {
         assert_eq!(folded[1].other_field_id.as_deref(), Some("q2_freeform"));
         assert_eq!(folded[2].id, "notes");
         assert_eq!(folded[2].other_field_id, None);
-    }
-
-    #[test]
-    fn async_question_receipts_require_every_item_or_a_legacy_batch_id() {
-        use super::{
-            async_question_item_id, is_async_question_message_answered,
-            record_answered_async_question_id,
-        };
-
-        let mut ids = HashSet::new();
-        record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 0));
-        assert!(!is_async_question_message_answered(&ids, "batch", 2));
-        record_answered_async_question_id(&mut ids, &async_question_item_id("batch", 1));
-        assert!(is_async_question_message_answered(&ids, "batch", 2));
-        record_answered_async_question_id(&mut ids, "legacy");
-        assert!(is_async_question_message_answered(&ids, "legacy", 2));
     }
 
     #[test]

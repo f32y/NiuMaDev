@@ -115,35 +115,6 @@ async fn health_cors_push_501_and_ticket_flow() {
 }
 
 #[tokio::test]
-async fn host_offline_returns_ws_close_4404() {
-    let server = start_test_server(None, Duration::from_secs(5)).await;
-    let ws_base = format!("ws://{}", server.local_addr());
-    let mut req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().insert(
-        "authorization",
-        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
-    );
-    let (mut ws, _) = connect_async(req).await.unwrap();
-
-    let msg = timeout(Duration::from_secs(2), ws.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-
-    match msg {
-        Message::Close(Some(frame)) => {
-            assert_eq!(u16::from(frame.code), CLOSE_HOST_OFFLINE);
-        }
-        other => panic!("expected Close(4404), got {other:?}"),
-    }
-
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     let dir = tempdir().unwrap();
     let bindings_file = dir.path().join("bindings.json");

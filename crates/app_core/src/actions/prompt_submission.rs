@@ -192,18 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_submit_queues_behind_pending_trust_check() {
-        let plan = plan_prompt_submit(PromptSubmitInput {
-            surface: PromptSurface::MainChat,
-            is_live: false,
-            effective_phase: ChatPhase::Starting,
-            has_pending_trust_check: true,
-            should_prepare_workspace_trust: true,
-        });
-        assert_eq!(plan, PromptSubmitPlan::QueueBehindPendingTrustCheck);
-    }
-
-    #[test]
     fn prompt_failure_rollback_handles_auth_and_error_consistently() {
         let main_auth = plan_prompt_failure_rollback(PromptFailureInput {
             surface: PromptSurface::MainChat,

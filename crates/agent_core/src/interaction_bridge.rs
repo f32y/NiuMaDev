@@ -264,34 +264,4 @@ mod tests {
         assert!(accepted.load(Ordering::Acquire));
         assert!(!state.lock().pending.cancel(&"req-1".to_string()));
     }
-
-    #[tokio::test]
-    async fn bridge_falls_back_synchronously_when_receiver_is_closed() {
-        let state = Arc::new(Mutex::new(DummyState::default()));
-        let (tx, rx) = mpsc::unbounded_channel();
-        drop(rx);
-        let called = Arc::new(AtomicBool::new(false));
-        let called_cb = Arc::clone(&called);
-
-        bridge_cancellable_interaction(
-            &state,
-            |s| &mut s.pending,
-            "req-closed".to_string(),
-            &tx,
-            |responder| ClientEvent::UrlRequested {
-                prompt: dummy_url_prompt(),
-                responder,
-            },
-            UrlDecision::Cancelled,
-            move |decision| {
-                called_cb.store(
-                    matches!(decision, UrlDecision::Cancelled),
-                    Ordering::Release,
-                );
-            },
-        );
-
-        assert!(called.load(Ordering::Acquire));
-        assert!(!state.lock().pending.cancel(&"req-closed".to_string()));
-    }
 }

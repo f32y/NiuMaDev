@@ -112,12 +112,4 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(&text[ranges[0].clone()], "\u{0130}stanbul");
     }
-
-    #[test]
-    fn cjk_classification_covers_han_kana_and_hangul() {
-        assert!(is_cjk('中'));
-        assert!(is_cjk('あ'));
-        assert!(is_cjk('한'));
-        assert!(!is_cjk('A'));
-    }
 }

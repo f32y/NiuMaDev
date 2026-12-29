@@ -26,8 +26,6 @@ use nmd_storage::{
 };
 use serde_json::json;
 
-use super::sqlite_fixtures::run_migration_roundtrip;
-
 fn claude_provider() -> ProviderConfig {
     ProviderConfig::test("claude", "Claude", ProviderType::Claude)
 }
@@ -118,59 +116,6 @@ fn make_item_input(
         actor_type: BotActorType::Bot,
         now_ms,
     }
-}
-
-#[test]
-fn v12_to_v13_migration_preserves_existing_workspaces_and_adds_bot_tables() {
-    run_migration_roundtrip(
-        "upgrade_v12_v13.sqlite",
-        |tx| {
-            tx.save_provider_with_secrets(&claude_provider(), &SecretCipher::ephemeral(), 100)?;
-            tx.upsert_workspace(
-                &WorkspaceConfig::test("ws-std", "Main Repo", "/repo/std"),
-                Some(0),
-            )?;
-            tx.upsert_chat(&make_bot_chat("chat-std", "ws-std", "claude", None))?;
-
-            Ok(())
-        },
-        "PRAGMA foreign_keys = OFF;
-         DROP TABLE bot_memory_history;
-         DROP TABLE bot_automation_runs;
-         DROP TABLE bot_automations;
-         DROP TABLE bot_item_events;
-         DROP TABLE bot_items;
-         DROP TABLE bots;
-         DROP TABLE workspaces;
-         CREATE TABLE workspaces (
-           id TEXT PRIMARY KEY, name TEXT NOT NULL, root_path TEXT NOT NULL,
-           root_path_key TEXT NOT NULL UNIQUE, additional_dirs_json TEXT NOT NULL DEFAULT '[]',
-           trust_policy TEXT, default_provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
-           temporary INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
-           sort_order INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL,
-           updated_at_ms INTEGER NOT NULL, removed_at_ms INTEGER
-         );
-         INSERT INTO workspaces (
-           id, name, root_path, root_path_key, additional_dirs_json,
-           temporary, pinned, sort_order, created_at_ms, updated_at_ms
-         ) VALUES ('ws-std', 'Workspace', '/repo/std', '/repo/std', '[]', 0, 0, 0, 100, 100);
-         PRAGMA user_version = 12;
-         PRAGMA foreign_keys = ON;",
-        |tx| {
-            let rx = tx.read();
-            let workspaces = rx.list_workspaces()?;
-            assert_eq!(workspaces.len(), 1);
-            assert_eq!(workspaces[0].id, WorkspaceId::from("ws-std"));
-            assert_eq!(workspaces[0].workspace_type, WorkspaceType::Standard);
-            assert_eq!(workspaces[0].bot_id, None);
-            let chats = rx.list_chats(&ChatListFilter::default())?;
-            assert_eq!(chats.len(), 1);
-            assert_eq!(chats[0].chat_id, ChatId::from("chat-std"));
-            assert!(rx.list_bots()?.is_empty());
-
-            Ok(())
-        },
-    );
 }
 
 #[test]

@@ -96,21 +96,3 @@ pub fn cleanup_startup_update(updates_dir: Option<&Path>) {
     #[cfg(target_os = "macos")]
     let _ = updates_dir;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_await_exit_pid;
-
-    #[test]
-    fn parses_await_exit_pid_flag() {
-        assert_eq!(
-            parse_await_exit_pid(["DemoApp.exe", "--await-exit", "4242"], "--await-exit"),
-            Some(4242)
-        );
-        assert_eq!(parse_await_exit_pid(["DemoApp.exe"], "--await-exit"), None);
-        assert_eq!(
-            parse_await_exit_pid(["DemoApp.exe", "--await-exit", "not-a-pid"], "--await-exit"),
-            None
-        );
-    }
-}

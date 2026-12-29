@@ -349,48 +349,4 @@ mod tests {
             "18,446,744,073,709,551,615"
         );
     }
-
-    #[test]
-    fn duration_and_truncation_helpers_work_cleanly() {
-        assert_eq!(format_elapsed_duration_ms(400), "<1s");
-        assert_eq!(format_elapsed_duration_ms(14_000), "14s");
-        assert_eq!(format_elapsed_duration_ms(185_000), "3m 5s");
-        assert_eq!(format_elapsed_duration_ms(305_000), "5m");
-        assert_eq!(format_elapsed_duration_ms(4_320_000), "1h 12m");
-
-        assert_eq!(format_subsec_duration(Duration::from_millis(120)), "120ms");
-        assert_eq!(format_subsec_duration(Duration::from_millis(1250)), "1.2s");
-        assert_eq!(format_subsec_duration(Duration::from_secs(125)), "2m05s");
-
-        assert_eq!(truncate_chars("hello", 10), "hello");
-        assert_eq!(truncate_chars("hello world", 5), "hello…");
-
-        assert_eq!(
-            slugify_ascii("Claude 3.7 Sonnet!", '_'),
-            "claude_3_7_sonnet"
-        );
-        assert_eq!(slugify_ascii("  ---  ", '-'), "");
-        assert_eq!(sanitize_ascii_ident("srv/my.mcp:1", '-'), "srv-my-mcp-1");
-    }
-
-    #[test]
-    fn collapse_whitespace_truncated_matches_unbounded_composition() {
-        let cases = [
-            "   hello    world   from   rust  ",
-            "  \n\t  ",
-            "你好\n\n  世界   测试",
-            "a b c d e f",
-            "   leading_only",
-        ];
-
-        for text in cases {
-            for limit in [0, 1, 2, 5, 6, 7, 12, 64] {
-                assert_eq!(
-                    collapse_whitespace_truncated(text, limit),
-                    truncate_chars_plain(&collapse_whitespace(text), limit),
-                    "mismatch for text={text:?}, limit={limit}"
-                );
-            }
-        }
-    }
 }

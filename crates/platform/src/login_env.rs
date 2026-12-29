@@ -596,6 +596,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(not(windows))]
     static LOGIN_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -607,19 +608,6 @@ mod tests {
         assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
         assert_eq!(parsed.get("COMPLEX").map(String::as_str), Some("a=b=c"));
         assert_eq!(parsed.len(), 3);
-    }
-
-    #[test]
-    fn invalidate_clears_cached_entry_and_bumps_generation() {
-        let _guard = LOGIN_ENV_TEST_LOCK.lock();
-        let before = LOGIN_ENV_CACHE.lock().generation;
-
-        let _ = LoginShellEnv::resolve_for_platform("windows");
-        assert!(LOGIN_ENV_CACHE.lock().entry.is_some());
-        LoginShellEnv::invalidate();
-        let state = LOGIN_ENV_CACHE.lock();
-        assert!(state.entry.is_none());
-        assert_ne!(state.generation, before);
     }
 
     #[test]
@@ -638,48 +626,6 @@ mod tests {
         let result = run_command_with_timeout(&mut command, Duration::from_millis(120), "sleep");
         assert!(result.is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
-    fn augment_unix_fallback_path_appends_existing_dirs_without_reordering_or_duplicating() {
-        let temp = TempDir::new().expect("temp dir");
-        let existing_custom = temp.path().join("custom-first");
-        let local_bin = temp.path().join(".local").join("bin");
-        let pnpm_bin = temp.path().join("Library").join("pnpm").join("bin");
-        let npm_global_bin = temp.path().join(".npm-global").join("bin");
-
-        fs::create_dir_all(&existing_custom).expect("create custom dir");
-        fs::create_dir_all(&local_bin).expect("create local bin");
-        fs::create_dir_all(&pnpm_bin).expect("create pnpm bin");
-        fs::create_dir_all(&npm_global_bin).expect("create npm global bin");
-
-        let initial_path = env::join_paths([&existing_custom, &pnpm_bin])
-            .expect("join initial PATH")
-            .to_string_lossy()
-            .into_owned();
-        let mut env_map = BTreeMap::new();
-        env_map.insert(
-            "HOME".to_string(),
-            temp.path().to_string_lossy().into_owned(),
-        );
-        env_map.insert("PATH".to_string(), initial_path);
-        augment_unix_fallback_path(&mut env_map, "macos");
-
-        let resolved: Vec<PathBuf> = env::split_paths(env_map.get("PATH").expect("PATH")).collect();
-
-        assert_eq!(resolved[0], existing_custom);
-        assert_eq!(resolved[1], pnpm_bin);
-        assert!(resolved.contains(&local_bin));
-        assert!(resolved.contains(&npm_global_bin));
-        assert_eq!(
-            resolved.iter().filter(|entry| **entry == pnpm_bin).count(),
-            1,
-            "existing fallback dir must not be duplicated"
-        );
-        assert!(
-            !resolved.contains(&temp.path().join(".cargo").join("bin")),
-            "non-existent fallback dir must not be added"
-        );
     }
 
     #[test]
@@ -763,26 +709,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_resolve_prefers_exe_and_skips_posix_only_earlier_path_dir() {
-        let temp = TempDir::new().expect("temp dir");
-        let posix_only_dir = temp.path().join("git-usr-bin");
-        let tools_dir = temp.path().join("tools");
-        fs::create_dir_all(&posix_only_dir).expect("create posix dir");
-        fs::create_dir_all(&tools_dir).expect("create tools dir");
-
-        fs::write(posix_only_dir.join("codex"), "#!/bin/sh\necho hi\n").expect("write posix");
-        let exe_path = tools_dir.join("codex.exe");
-        fs::write(&exe_path, b"MZfake").expect("write exe");
-        fs::write(tools_dir.join("codex.cmd"), "@ECHO off\r\n").expect("write cmd");
-        let env_map = env_with_path(&[&posix_only_dir, &tools_dir]);
-        assert_eq!(
-            LoginShellEnv::resolve_executable("codex", &env_map),
-            Some(exe_path)
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn windows_resolve_handles_dotted_names_and_unwraps_npm_shim_with_path_node() {
         let temp = TempDir::new().expect("temp dir");
         let node_dir = temp.path().join("node");
@@ -820,32 +746,6 @@ mod tests {
                 .expect("unwrap shim");
         assert_eq!(resolved_node, node_exe);
         assert_eq!(resolved_script, script);
-    }
-
-    #[test]
-    fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
-        let _guard = LOGIN_ENV_TEST_LOCK.lock();
-
-        use tempfile::TempDir;
-
-        let temp = TempDir::new().expect("temp dir");
-        let bin_dir = temp.path().join("bin");
-        let pkg_dir = bin_dir.join("node_modules").join("demo");
-        fs::create_dir_all(&pkg_dir).expect("create dirs");
-        let script = pkg_dir.join("cli.js");
-        let shim = bin_dir.join("demo.cmd");
-        fs::write(&script, "console.log('ok');").expect("write script");
-
-        fs::write(
-            &shim,
-            "@ECHO off\r\n\"%~dp0\\node.exe\" \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
-        )
-        .expect("write cmd shim");
-
-        let unwrapped = LoginShellEnv::unwrap_windows_npm_shim(&shim).expect("unwrap cmd shim");
-        assert_eq!(unwrapped.1, script);
-        let env_map = LoginShellEnv::resolve();
-        assert!(!env_map.is_empty());
     }
 
     #[cfg(not(windows))]

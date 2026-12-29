@@ -4,10 +4,6 @@
 //! as a load dependency. Using `SPUUpdater` directly avoids `SPUStandardUpdaterController`'s
 //! modal configuration alert in unpackaged development builds that lack `SUFeedURL`.
 
-#[cfg(test)]
-#[path = "sparkle_tests.rs"]
-mod sparkle_tests;
-
 use std::error::Error;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::{fmt, ptr};

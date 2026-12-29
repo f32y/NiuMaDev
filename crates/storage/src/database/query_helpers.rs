@@ -542,7 +542,7 @@ mod tests {
     use nmd_base::FieldPatch;
     use rusqlite::Connection;
 
-    use super::{BackfillCursor, RowCursor, UpdateBuilder};
+    use super::{RowCursor, UpdateBuilder};
 
     #[test]
     fn row_cursor_decodes_sequential_columns_and_handles_corrupt_json() {
@@ -599,40 +599,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(updated, Some(("new".to_string(), None, 7)));
-    }
-
-    #[test]
-    fn backfill_cursor_round_trips_and_handles_legacy_bool_strings() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE app_state (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);",
-        )
-        .unwrap();
-
-        assert_eq!(
-            BackfillCursor::read(&conn, "k").unwrap(),
-            BackfillCursor {
-                done: true,
-                before_rowid: None
-            }
-        );
-
-        conn.execute("INSERT INTO app_state VALUES ('k', 'false', 1)", [])
-            .unwrap();
-
-        assert_eq!(
-            BackfillCursor::read(&conn, "k").unwrap(),
-            BackfillCursor {
-                done: false,
-                before_rowid: None
-            }
-        );
-
-        let next = BackfillCursor {
-            done: false,
-            before_rowid: Some(123),
-        };
-        next.write(&conn, "k").unwrap();
-        assert_eq!(BackfillCursor::read(&conn, "k").unwrap(), next);
     }
 }

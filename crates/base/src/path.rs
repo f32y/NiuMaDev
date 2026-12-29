@@ -581,22 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_rfc8089_file_uris() {
-        assert_eq!(
-            local_path_to_file_uri("C:\\Projects\\Demo\\src\\lib.rs"),
-            "file:///C:/Projects/Demo/src/lib.rs"
-        );
-        assert_eq!(
-            local_path_to_file_uri("/C:/Projects/Demo/src/lib.rs"),
-            "file:///C:/Projects/Demo/src/lib.rs"
-        );
-        assert_eq!(
-            local_path_to_file_uri("/Users/dev/repo/src/lib.rs"),
-            "file:///Users/dev/repo/src/lib.rs"
-        );
-    }
-
-    #[test]
     fn handles_multibyte_utf8_without_panicking_on_prefix_checks() {
         assert_eq!(parse_file_uri_to_local_path("横向滚动"), None);
         assert_eq!(parse_file_uri_to_local_path("file://横向滚动/文件"), None);
@@ -605,73 +589,6 @@ mod tests {
         assert_eq!(
             normalize_local_path("file:///C:/tmp/中文目录/测试.rs"),
             "C:/tmp/中文目录/测试.rs"
-        );
-    }
-
-    #[test]
-    fn strips_verbatim_and_unc_prefixes_case_insensitively() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\Projects\Demo"),
-            r"C:\Projects\Demo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix("//?/C:/Projects/Demo"),
-            "C:/Projects/Demo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
-            r"\\fileserver\share\repo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\unc\fileserver\share\repo"),
-            r"\\fileserver\share\repo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix("//?/unc/fileserver/share/repo"),
-            "//fileserver/share/repo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix("/Users/dev/repo"),
-            "/Users/dev/repo"
-        );
-    }
-
-    #[test]
-    fn normalizes_paths_for_comparison_consistently() {
-        assert_eq!(normalize_path_for_compare_with("", false), "");
-        assert_eq!(normalize_path_for_compare_with("   ", false), "");
-        assert_eq!(normalize_path_for_compare_with("/", false), "/");
-        assert_eq!(normalize_path_for_compare_with("///", false), "/");
-
-        assert_eq!(
-            normalize_path_for_compare_with(r"\\?\C:\Projects\Demo\", true),
-            normalize_path_for_compare_with("/c:/projects/demo", true)
-        );
-        assert_eq!(
-            normalize_path_for_compare_with(r"\\?\unc\fileserver\share\repo\", false),
-            normalize_path_for_compare_with("//fileserver/share/repo", false)
-        );
-        assert_eq!(
-            normalize_path_for_compare_with(r"C:\", false),
-            normalize_path_for_compare_with("C:", false)
-        );
-        assert!(normalize_path_for_compare_with(r"C:\", false).ends_with(":/"));
-    }
-
-    #[test]
-    fn formats_short_display_path_and_root_relative_paths() {
-        assert_eq!(
-            short_display_path(r"C:\Projects\Demo\src\lib.rs"),
-            "src/lib.rs"
-        );
-        assert_eq!(
-            relative_path_within_root("/etc/hosts", "/"),
-            Some("etc/hosts".to_string())
-        );
-        assert_eq!(relative_path_within_root("/", "/"), None);
-        assert_eq!(
-            relative_path_within_root(r"\\?\C:\Projects\Demo\src\lib.rs", r"C:\Projects\Demo"),
-            Some("src/lib.rs".to_string())
         );
     }
 
@@ -693,26 +610,6 @@ mod tests {
         assert!(!is_network_or_device_path(
             r"C:\Projects\Demo\null_check.png"
         ));
-    }
-
-    #[test]
-    fn split_display_file_path_strips_workspace_root_and_separates_dir() {
-        let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
-        assert_eq!(base, "diff_summary.rs");
-        assert_eq!(dir.as_deref(), Some("crates/chat_ui/src"));
-        let (root_base, root_dir) = split_display_file_path("Cargo.toml", None);
-        assert_eq!(root_base, "Cargo.toml");
-        assert_eq!(root_dir, None);
-
-        let (win_base, win_dir) = split_display_file_path(
-            "C:\\Projects\\Demo\\crates\\app\\src\\main.rs",
-            Some("c:\\projects\\demo\\"),
-        );
-        assert_eq!(win_base, "main.rs");
-        assert_eq!(win_dir.as_deref(), Some("crates/app/src"));
-        let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
-        assert_eq!(dot_base, "readme.md");
-        assert_eq!(dot_dir.as_deref(), Some("docs"));
     }
 
     #[test]

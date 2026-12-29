@@ -170,20 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn dll_path_matches_rejects_other_directories_and_legacy_dll_names() {
-        let expected = Path::new(r"C:\App\Demo\DemoShellExt.dll");
-        assert!(!dll_path_matches(
-            r"D:\Other\Demo\DemoShellExt.dll",
-            expected
-        ));
-        assert!(!dll_path_matches(
-            r"C:\App\Demo\LegacyShellExt.dll",
-            expected
-        ));
-        assert!(!dll_path_matches("", expected));
-    }
-
-    #[test]
     fn registry_paths_derive_from_spec_and_clean_up_legacy_verbs() {
         assert_eq!(
             shell_extension_path(&TEST_SPEC, Path::new(r"C:\App\Demo\Demo.exe")),

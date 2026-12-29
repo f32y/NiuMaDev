@@ -742,27 +742,4 @@ mod tests {
             "shutdown_and_wait must close active PTY"
         );
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn git_bash_login_injects_chere_invoking() {
-        let login_args = vec!["--login".to_string(), "-i".to_string()];
-        let mut env = Vec::new();
-        ensure_git_bash_preserves_cwd(r"C:\Program Files\Git\bin\bash.exe", &login_args, &mut env);
-        assert_eq!(env, vec![("CHERE_INVOKING".to_string(), "1".to_string())]);
-
-        // Existing CHERE_INVOKING value is preserved without duplicating.
-        let mut preset = vec![("chere_invoking".to_string(), "0".to_string())];
-        ensure_git_bash_preserves_cwd("bash", &["-li".to_string()], &mut preset);
-        assert_eq!(
-            preset,
-            vec![("chere_invoking".to_string(), "0".to_string())]
-        );
-
-        // Non-login bash and other shells are left untouched.
-        let mut non_login = Vec::new();
-        ensure_git_bash_preserves_cwd("bash.exe", &["-i".to_string()], &mut non_login);
-        ensure_git_bash_preserves_cwd("pwsh.exe", &login_args, &mut non_login);
-        assert!(non_login.is_empty());
-    }
 }

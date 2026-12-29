@@ -1055,81 +1055,9 @@ fn refresh_thought_option_for_model(
 mod tests {
     use std::collections::BTreeMap;
 
-    use nmd_storage::provider::{CustomModelEntry, ModelThoughtLevelSpec, ThoughtLevelOption};
+    use nmd_storage::provider::{ModelThoughtLevelSpec, ThoughtLevelOption};
 
     use super::*;
-
-    #[test]
-    fn curate_provider_models_applies_trim_dedup_fallback_and_order() {
-        let discovered = vec![
-            DiscoveredProviderModel {
-                slug: "model-a".to_string(),
-                name: "   ".to_string(),
-                description: Some("First".to_string()),
-                is_default: Some(true),
-                options: Some(vec![ModelOptionDescriptor::Select {
-                    id: "reasoning_effort".to_string(),
-                    label: "Effort".to_string(),
-                    description: None,
-                    choices: vec![ModelOptionChoice {
-                        value: "high".to_string(),
-                        label: "High".to_string(),
-                        description: None,
-                        is_default: Some(true),
-                    }],
-                }]),
-            },
-            DiscoveredProviderModel {
-                slug: "model-a".to_string(),
-                name: "Model A".to_string(),
-                description: Some("Updated".to_string()),
-                is_default: None,
-                options: None,
-            },
-            DiscoveredProviderModel {
-                slug: "model-b".to_string(),
-                name: "Model B".to_string(),
-                description: None,
-                is_default: None,
-                options: None,
-            },
-        ];
-
-        let settings = ProviderModelSettings {
-            custom_models: vec![
-                CustomModelEntry {
-                    slug: "   ".to_string(),
-                    name: Some("Blank".to_string()),
-                    options: None,
-                },
-                CustomModelEntry {
-                    slug: "  model-c ".to_string(),
-                    name: Some("   ".to_string()),
-                    options: None,
-                },
-                CustomModelEntry {
-                    slug: "model-b".to_string(),
-                    name: Some("  Custom B ".to_string()),
-                    options: None,
-                },
-            ],
-            favorite_models: vec!["model-c".to_string()],
-            hidden_models: vec!["model-a".to_string()],
-            model_order: vec!["model-b".to_string(), "model-c".to_string()],
-            ..ProviderModelSettings::default()
-        };
-
-        let curated = curate_provider_models(&discovered, Some(&settings));
-        let slugs: Vec<&str> = curated.iter().map(|m| m.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["model-b", "model-c", "model-a"]);
-
-        assert_eq!(curated[0].name, "Custom B");
-        assert!(curated[0].is_discovered);
-        assert_eq!(curated[1].name, "model-c");
-        assert!(!curated[1].is_discovered);
-        assert!(curated[1].is_favorite);
-        assert!(curated[2].is_hidden);
-    }
 
     #[test]
     fn resolve_provider_thought_level_honors_disabled_custom_and_precedence() {

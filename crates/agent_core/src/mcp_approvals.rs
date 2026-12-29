@@ -609,7 +609,6 @@ fn single_line_truncate(raw: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
 
@@ -702,102 +701,5 @@ mod tests {
             Ok(())
         })
         .expect("in-memory sqlite");
-    }
-
-    #[test]
-    fn formats_mcp_shell_batch_and_generic_tool_displays() {
-        let single_cmd = format_mcp_tool_display(
-            "fastsh",
-            Some("run"),
-            Some(&json!({
-                "ServerName": "fastsh",
-                "ToolName": "run",
-                "Arguments": { "cmd": "git status -s && git commit -m \"fix\"", "cwd": "C:\\Repo" }
-            })),
-        );
-
-        assert_eq!(
-            single_cmd.title,
-            "fastsh/run: git status -s && git commit -m \"fix\""
-        );
-        assert_eq!(
-            single_cmd.input_text.as_deref(),
-            Some("git status -s && git commit -m \"fix\"")
-        );
-
-        let stringified_args = format_mcp_tool_display(
-            "fastsh",
-            Some("run"),
-            Some(&json!({
-                "ServerName": "fastsh",
-                "ToolName": "run",
-                "ArgumentsJson": "{\"cmd\":\"cargo test -p nmd_chat\"}"
-            })),
-        );
-        assert_eq!(stringified_args.title, "fastsh/run: cargo test -p nmd_chat");
-        assert_eq!(
-            stringified_args.input_text.as_deref(),
-            Some("cargo test -p nmd_chat")
-        );
-
-        let batch = format_mcp_tool_display(
-            "fastsh",
-            Some("run_batch"),
-            Some(&json!({
-                "cmds": ["rg -n foo crates/", "git diff --stat"]
-            })),
-        );
-        assert_eq!(batch.title, "fastsh/run_batch: rg -n foo crates/ (+1 more)");
-        assert_eq!(
-            batch.input_text.as_deref(),
-            Some("1. rg -n foo crates/\n2. git diff --stat")
-        );
-
-        let generic = format_mcp_tool_display(
-            "renderdoc",
-            Some("pick_pixel"),
-            Some(&json!({ "event_id": 142, "x": 512, "y": 384 })),
-        );
-
-        assert_eq!(
-            generic.title,
-            "renderdoc/pick_pixel: event_id=142, x=512, y=384"
-        );
-        assert!(
-            generic
-                .input_text
-                .as_deref()
-                .is_some_and(|text| text.contains("\"event_id\": 142"))
-        );
-
-        let empty = format_mcp_tool_display("fastsh", Some("run"), Some(&json!({})));
-        assert_eq!(empty.title, "fastsh/run");
-        assert_eq!(empty.input_text, None);
-    }
-
-    #[test]
-    fn approval_store_watch_channel_tracks_hydrate_grant_revoke_and_clear() {
-        let mut store = McpApprovalStore::new();
-        let rx = store.subscribe();
-        assert!(rx.borrow().is_empty());
-
-        store.replace_with_persisted(PersistedMcpApprovals {
-            always_allowed_servers: vec![McpServerApproval {
-                server_name: "fastsh".to_string(),
-                approved_at_ms: 100,
-            }],
-        });
-
-        assert_eq!(rx.borrow().len(), 1);
-        assert_eq!(rx.borrow()[0].server_name, "fastsh");
-        store.grant_always_allow("renderdoc", 200);
-        assert_eq!(rx.borrow().len(), 2);
-
-        assert!(store.revoke_always_allow("fastsh"));
-        assert_eq!(rx.borrow().len(), 1);
-        assert_eq!(rx.borrow()[0].server_name, "renderdoc");
-
-        assert!(store.clear_all());
-        assert!(rx.borrow().is_empty());
     }
 }

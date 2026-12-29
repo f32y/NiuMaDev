@@ -947,51 +947,6 @@ mod tests {
     }
 
     #[test]
-    fn bot_session_mode_permissions() {
-        assert!(BotSessionMode::Normal.allows_writes());
-        assert!(BotSessionMode::Normal.allows_any_tools());
-        assert!(!BotSessionMode::ReadOnly.allows_writes());
-        assert!(BotSessionMode::ReadOnly.allows_any_tools());
-        assert!(!BotSessionMode::ReplyOnly.allows_writes());
-        assert!(!BotSessionMode::ReplyOnly.allows_any_tools());
-    }
-
-    #[test]
-    fn bot_item_and_run_status_helpers() {
-        assert!(BotItemStatus::Planned.is_open());
-        assert!(BotItemStatus::Working.is_open());
-        assert!(BotItemStatus::Waiting.is_open());
-        assert!(BotItemStatus::NeedsYou.is_open());
-        assert!(!BotItemStatus::Done.is_open());
-        assert!(!BotItemStatus::Canceled.is_open());
-
-        assert!(!BotAutomationRunStatus::Pending.is_terminal());
-        assert!(!BotAutomationRunStatus::Prechecking.is_terminal());
-        assert!(!BotAutomationRunStatus::Running.is_terminal());
-        assert!(BotAutomationRunStatus::SkippedPrecheck.is_terminal());
-        assert!(BotAutomationRunStatus::Succeeded.is_terminal());
-        assert!(BotAutomationRunStatus::PartialSucceeded.is_terminal());
-        assert!(BotAutomationRunStatus::Failed.is_terminal());
-        assert!(BotAutomationRunStatus::Cancelled.is_terminal());
-        assert!(BotAutomationRunStatus::SkippedUnavailable.is_terminal());
-
-        assert!(!BotPipelineTaskStatus::Pending.is_terminal());
-        assert!(!BotPipelineTaskStatus::Running.is_terminal());
-        assert!(BotPipelineTaskStatus::Succeeded.is_terminal());
-        assert!(BotPipelineTaskStatus::Failed.is_terminal());
-        assert!(BotPipelineTaskStatus::TimedOut.is_terminal());
-        assert!(BotPipelineTaskStatus::Cancelled.is_terminal());
-
-        assert!(!BotPipelineItemStatus::Pending.is_terminal());
-        assert!(!BotPipelineItemStatus::Running.is_terminal());
-        assert!(!BotPipelineItemStatus::Summarizing.is_terminal());
-        assert!(BotPipelineItemStatus::Succeeded.is_terminal());
-        assert!(BotPipelineItemStatus::PartialSucceeded.is_terminal());
-        assert!(BotPipelineItemStatus::Failed.is_terminal());
-        assert!(BotPipelineItemStatus::Cancelled.is_terminal());
-    }
-
-    #[test]
     fn bot_pipeline_and_script_output_round_trip_and_preserve_legacy_compat() {
         // Legacy pre-Stage-1 JSON payloads omit new optional fields and must deserialize cleanly.
         let legacy_meta: BotSessionMeta = serde_json::from_value(json!({

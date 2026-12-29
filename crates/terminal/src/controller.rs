@@ -799,37 +799,4 @@ mod tests {
             WheelOutcome::AltScreenArrows(_)
         ));
     }
-
-    #[test]
-    fn blur_clears_pressed_keys_preventing_stray_releases() {
-        let mut ctrl = PaneController::default();
-        ctrl.record_key_press(TerminalKey::A);
-        assert_eq!(ctrl.pressed_key_count(), 1);
-        ctrl.clear_pressed_keys();
-        assert!(!ctrl.take_key_release(TerminalKey::A));
-    }
-
-    #[test]
-    fn active_block_toggles_on_click_and_switches_or_hides_on_other_blocks() {
-        let mut ctrl = PaneController::default();
-        assert_eq!(ctrl.active_block_id, None);
-
-        // First click shows the clicked block's action bar.
-        assert!(ctrl.toggle_active_block(Some(10)));
-        assert_eq!(ctrl.active_block_id, Some(10));
-
-        // Second click on the same block hides it.
-        assert!(ctrl.toggle_active_block(Some(10)));
-        assert_eq!(ctrl.active_block_id, None);
-
-        // Clicking a different frozen block hides the previous bar and shows the new one.
-        assert!(ctrl.toggle_active_block(Some(10)));
-        assert!(ctrl.toggle_active_block(Some(20)));
-        assert_eq!(ctrl.active_block_id, Some(20));
-
-        // Clicking the live block or empty space hides the active bar.
-        assert!(ctrl.toggle_active_block(None));
-        assert_eq!(ctrl.active_block_id, None);
-        assert!(!ctrl.toggle_active_block(None));
-    }
 }

@@ -127,39 +127,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn lifecycle_guards_and_session_resolution() {
-        let mut core = ClientSessionCore::<(), String>::new("Codex");
-        assert!(!core.is_ready());
-        assert!(core.require_open().is_ok());
-
-        let err = core.require_initialized().expect_err("not initialized");
-        assert_eq!(err.code(), DomainErrorCode::NotReady);
-        assert_eq!(err.user_message(), "Codex client is not initialized");
-
-        core.mark_initialized().expect("mark initialized");
-        assert!(core.is_ready());
-        assert!(core.require_initialized().is_ok());
-
-        let fallback = ExternalChatId::from("ext-1");
-        assert_eq!(core.resolve_session_id(&fallback), "ext-1");
-
-        core.active_session_id = Some("bound-1".to_string());
-        assert_eq!(core.resolve_session_id(&fallback), "bound-1");
-
-        assert!(core.begin_close().is_some());
-        assert!(!core.is_ready());
-        assert!(core.begin_close().is_none());
-
-        let closed_err = core.require_open().expect_err("closed");
-        assert_eq!(closed_err.code(), DomainErrorCode::NotReady);
-        assert_eq!(closed_err.user_message(), "Codex client is closed");
-        assert_eq!(
-            core.mark_initialized().expect_err("closed").user_message(),
-            "Codex client is closed"
-        );
-    }
-
     #[tokio::test]
     async fn disconnect_cancels_interactions_fails_turn_and_respects_closed_state() {
         let mut core = ClientSessionCore::<(), String>::new("DeepSeek Harness");

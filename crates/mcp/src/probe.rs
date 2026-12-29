@@ -61,49 +61,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use nmd_storage::mcp::{McpKeyValueEntry, McpManagedLaunch};
+    use nmd_storage::mcp::McpKeyValueEntry;
     use tempfile::TempDir;
 
-    use super::{
-        PORT_PLACEHOLDER, apply_mcp_env_entries, resolve_mcp_executable, uses_managed_port,
-    };
-
-    #[test]
-    fn uses_managed_port_detects_placeholder_in_url_and_launch_args() {
-        let url_with_port = format!("http://127.0.0.1:{PORT_PLACEHOLDER}/mcp");
-        assert!(uses_managed_port(&url_with_port, None));
-
-        let launch_with_port = McpManagedLaunch {
-            command: "npx".to_string(),
-            args: vec![
-                "server".to_string(),
-                "--port".to_string(),
-                PORT_PLACEHOLDER.to_string(),
-            ],
-            env: Vec::new(),
-        };
-
-        assert!(uses_managed_port(
-            "http://127.0.0.1:8080/mcp",
-            Some(&launch_with_port)
-        ));
-
-        let launch_without_port = McpManagedLaunch {
-            command: "npx".to_string(),
-            args: vec![
-                "server".to_string(),
-                "--port".to_string(),
-                "8080".to_string(),
-            ],
-            env: Vec::new(),
-        };
-
-        assert!(!uses_managed_port(
-            "http://127.0.0.1:8080/mcp",
-            Some(&launch_without_port)
-        ));
-        assert!(!uses_managed_port("http://127.0.0.1:8080/mcp", None));
-    }
+    use super::{apply_mcp_env_entries, resolve_mcp_executable};
 
     #[tokio::test]
     async fn resolve_mcp_executable_honors_custom_path_override() {

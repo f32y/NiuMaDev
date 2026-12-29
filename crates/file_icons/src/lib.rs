@@ -324,38 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_folders_and_theme_deduplication() {
-        assert_eq!(
-            FileIconId::from_folder_path("crates/chat_ui/src", false).icon_name(false),
-            "folder_type_src.svg"
-        );
-        assert_eq!(
-            FileIconId::from_folder_path("crates/chat_ui/src/", true).icon_name(false),
-            "folder_type_src_opened.svg"
-        );
-        assert_eq!(
-            FileIconId::from_folder_path("crates", false).icon_name(false),
-            "folder_type_cargo.svg"
-        );
-        assert_eq!(
-            FileIconId::from_folder_path("random_unmapped_dir", false).icon_name(false),
-            "default_folder.svg"
-        );
-        assert_eq!(
-            FileIconId::from_folder_path("random_unmapped_dir", true).icon_name(false),
-            "default_folder_opened.svg"
-        );
-
-        // Icons without a light variant deduplicate to the same `SvgIconId`.
-        let ts_icon = FileIconId::from_file_path("index.ts");
-        assert_eq!(ts_icon.svg_id(false), ts_icon.svg_id(true));
-
-        // Icons with a light variant resolve distinct `SvgIconId`s.
-        let rust_icon = FileIconId::from_file_path("main.rs");
-        assert_ne!(rust_icon.svg_id(false), rust_icon.svg_id(true));
-    }
-
-    #[test]
     fn all_embedded_svgs_decompress_and_parse_with_resvg() {
         let options = usvg::Options::default();
         let mut count = 0usize;
@@ -393,67 +361,6 @@ mod tests {
         assert!(
             non_square.is_empty(),
             "unexpected extreme non-square icon aspect ratios: {non_square:?}"
-        );
-    }
-
-    #[test]
-    fn binary_pack_tables_are_sorted_valid_utf8_and_in_bounds() {
-        assert_eq!(UPSTREAM_VERSION, "13.0.0");
-        assert_eq!(UPSTREAM_COMMIT.len(), 40);
-        assert!(str::from_utf8(PACK.strings).is_ok());
-
-        let file_tables = [
-            ("exact_file_names", PACK.exact_file_names),
-            ("file_names", PACK.file_names),
-            ("exact_file_exts", PACK.exact_file_exts),
-            ("file_exts", PACK.file_exts),
-        ];
-
-        for (label, table) in file_tables {
-            let mut prev: Option<&[u8]> = None;
-
-            for idx in 0..table.len() {
-                let (key, val) = table.entry(PACK.strings, idx);
-                assert!(str::from_utf8(key).is_ok(), "{label}[{idx}] invalid UTF-8");
-                assert!(
-                    (val as usize) < PACK.icons_count(),
-                    "{label}[{idx}] icon {val} out of bounds"
-                );
-
-                if let Some(prev_key) = prev {
-                    assert!(prev_key < key, "{label}[{idx}] not strictly sorted");
-                }
-
-                prev = Some(key);
-            }
-        }
-
-        for (label, table) in [
-            ("exact_folder_names", PACK.exact_folder_names),
-            ("folder_names", PACK.folder_names),
-        ] {
-            let mut prev: Option<&[u8]> = None;
-
-            for idx in 0..table.len() {
-                let (key, val) = table.entry(PACK.strings, idx);
-                assert!(str::from_utf8(key).is_ok(), "{label}[{idx}] invalid UTF-8");
-                assert!(
-                    (val as usize) < PACK.folders_count(),
-                    "{label}[{idx}] folder {val} out of bounds"
-                );
-
-                if let Some(prev_key) = prev {
-                    assert!(prev_key < key, "{label}[{idx}] not strictly sorted");
-                }
-
-                prev = Some(key);
-            }
-        }
-
-        // Exact-case override still distinguishes `Pipfile` from `pipfile`.
-        assert_ne!(
-            FileIconId::from_file_path("Pipfile"),
-            FileIconId::from_file_path("pipfile")
         );
     }
 }

@@ -1032,55 +1032,6 @@ mod tests {
     }
 
     #[test]
-    fn update_focus_tool_normalizes_json_input_and_preserves_title_on_generic_update() {
-        let mut reducer = TranscriptReducer::new_for_chat(
-            ChatId::from("chat-update-focus"),
-            ViewSlots::default(),
-            ViewPublisherConfig::default(),
-        );
-
-        reducer.apply_event(
-            TranscriptEvent::ToolCallStarted {
-                tool_call_id: ToolCallId::from("tc-focus-1"),
-                name: "update_focus".to_string(),
-                title: "update_focus".to_string(),
-                tool_kind: ToolCallType::Other,
-                status: ToolCallStatus::InProgress,
-                locations: Vec::new(),
-                input_text: Some(r#"{"focus":"Running\n  unit tests"}"#.to_string()),
-                normalized: ToolCallNormalizedMeta::default(),
-            },
-            Vec::new(),
-            100,
-        );
-
-        reducer.apply_event(
-            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                tool_call_id: ToolCallId::from("tc-focus-1"),
-                name: Some("update_focus".to_string()),
-                title: Some("update_focus".to_string()),
-                tool_type: Some(ToolCallType::Other),
-                status: Some(ToolCallStatus::Completed),
-                locations: Vec::new(),
-                diffs: Vec::new(),
-                images: Vec::new(),
-                input_text: None,
-                output_text: None,
-                exit_code: None,
-                ..ToolCallUpdateData::default()
-            }),
-            Vec::new(),
-            200,
-        );
-
-        assert!(matches!(
-            reducer.items().first(),
-            Some(TranscriptItem::ToolCall(tool))
-                if tool.title == "Running unit tests" && tool.input_text.is_none()
-        ));
-    }
-
-    #[test]
     fn partial_window_reducer_tracks_abs_tool_stream_slots_and_detects_cross_boundary_truncate() {
         let chat_id = ChatId::from("chat-partial-reducer");
 

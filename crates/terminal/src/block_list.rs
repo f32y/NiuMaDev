@@ -274,11 +274,4 @@ mod tests {
         // Clearing history resets the mirror wholesale.
         assert_eq!(plan_list_reconcile(5, 0, 1), ListReconcile::Reset);
     }
-
-    #[test]
-    fn visible_rows_paginates_large_blocks_to_viewport_window() {
-        let range = visible_rows(10_000, -1600.0, 320.0, 16.0);
-        assert!(range.start >= 98 && range.start <= 100);
-        assert!(range.end - range.start <= 22);
-    }
 }

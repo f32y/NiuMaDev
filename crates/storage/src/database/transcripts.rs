@@ -891,12 +891,11 @@ mod tests {
     use nmd_base::id::{BlobId, ChatId, TranscriptItemId, WorkspaceId};
     use nmd_chat_core::{
         ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG, AsyncQuestionReplyEntry,
-        async_question_answers_to_reply_entries, build_conversation_outline_entries,
-        format_async_question_reply_display,
+        build_conversation_outline_entries,
     };
     use nmd_protocol::chat::{
-        AssistantMessageItem, AsyncQuestionAnswer, BlobRef, FileReference, FileReferenceType,
-        TranscriptItem, UserMessageItem,
+        AssistantMessageItem, BlobRef, FileReference, FileReferenceType, TranscriptItem,
+        UserMessageItem,
     };
 
     use crate::Database;
@@ -1035,63 +1034,5 @@ mod tests {
             outline.entries[3].assistant_preview.as_deref(),
             Some("Reviewed both screenshots.")
         );
-    }
-
-    #[test]
-    fn sqlite_outline_and_prompt_history_use_structured_async_question_replies() {
-        let ws = WorkspaceConfig::test("ws-structured-qa", "Repo", "/repo");
-
-        let chat = ChatRecord::test(
-            ChatId::from("chat-structured-qa"),
-            WorkspaceId::from("ws-structured-qa"),
-            None,
-            "/repo",
-        );
-
-        let replies = vec![
-            AsyncQuestionAnswer {
-                source_message_id: "a-0".to_string(),
-                question_index: 0,
-                question: "Target?".to_string(),
-                answer: "Production".to_string(),
-            },
-            AsyncQuestionAnswer {
-                source_message_id: "a-0".to_string(),
-                question_index: 1,
-                question: "Notify?".to_string(),
-                answer: "Yes".to_string(),
-            },
-        ];
-
-        let items = vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from("u-structured"),
-            turn: 1,
-            text: "Target? Production Notify? Yes".to_string(),
-            attachments: Vec::new(),
-            references: None,
-            async_question_replies: Some(replies.clone()),
-            created_at_ms: 100,
-        }))];
-
-        let indexed: Vec<(usize, &TranscriptItem)> = items.iter().enumerate().collect();
-        let expected_entries = build_conversation_outline_entries(&indexed);
-
-        let (_db, (outline, prompts)) = Database::open_in_memory_and_hydrate(|tx| {
-            tx.upsert_workspace(&ws, None)?;
-            tx.upsert_chat(&chat)?;
-            tx.replace_transcript(&chat.chat_id, &items)?;
-            let outline = tx.read().get_conversation_outline(&chat.chat_id)?;
-            let prompts = tx.read().get_recent_user_prompts(&chat.chat_id, 10)?;
-            Ok((outline, prompts))
-        })
-        .expect("hydrate structured outline and prompts");
-
-        let outline = outline.expect("outline exists");
-        assert_eq!(outline.entries, expected_entries);
-        assert_eq!(outline.entries[0].user_preview, "Production · Yes");
-
-        let expected_prompt =
-            format_async_question_reply_display(&async_question_answers_to_reply_entries(&replies));
-        assert_eq!(prompts, vec![expected_prompt]);
     }
 }

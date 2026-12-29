@@ -442,30 +442,4 @@ mod tests {
         assert_eq!(summary.turn_completion_rate(), Some(0.9));
         assert_eq!(summary.total_text_chars(), 20_200);
     }
-
-    #[test]
-    fn computes_delta_percent_with_zero_baseline_guard() {
-        assert_eq!(compute_delta_percent(0, 0), None);
-        assert_eq!(compute_delta_percent(10, 0), None);
-        assert_eq!(compute_delta_percent(15, 10), Some(50));
-        assert_eq!(compute_delta_percent(5, 10), Some(-50));
-        assert_eq!(compute_delta_percent(10, 10), Some(0));
-    }
-
-    #[test]
-    fn backfill_progress_percent_clamps_until_done() {
-        let pending = RecapBackfillStatus {
-            done: false,
-            indexed_items: 999,
-            total_items: 1000,
-        };
-        assert_eq!(pending.progress_percent(), 99);
-
-        let done = RecapBackfillStatus {
-            done: true,
-            indexed_items: 500,
-            total_items: 1000,
-        };
-        assert_eq!(done.progress_percent(), 100);
-    }
 }

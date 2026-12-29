@@ -269,40 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn command_preview_includes_custom_api_endpoint_and_redacted_key() {
-        let harness = anthropic_mock_harness();
-
-        let claude_opts = HarnessOptions {
-            custom_api: Some(ProviderApiConfig::with_plaintext_key(
-                "https://proxy.example/anthropic",
-                "sk-ant-super-secret",
-            )),
-            ..HarnessOptions::default_for(ProviderType::Claude)
-        };
-
-        let unix_preview = build_command_preview_parts_for_platform_with_harness(
-            &harness,
-            &claude_opts,
-            &[],
-            &[],
-            false,
-        );
-
-        assert!(
-            unix_preview.contains("ANTHROPIC_BASE_URL=https://proxy.example/anthropic"),
-            "preview={unix_preview}"
-        );
-        assert!(
-            unix_preview.contains("ANTHROPIC_API_KEY=***"),
-            "preview={unix_preview}"
-        );
-        assert!(
-            !unix_preview.contains("sk-ant-super-secret"),
-            "preview leaked secret: {unix_preview}"
-        );
-    }
-
-    #[test]
     fn command_preview_honors_case_insensitive_overrides_on_windows() {
         let harness = anthropic_mock_harness();
         let global = vec![

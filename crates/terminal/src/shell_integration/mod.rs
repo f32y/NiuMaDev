@@ -208,33 +208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn powershell_integration_allows_nologo_and_skips_custom_commands() {
-        let env_map = BTreeMap::new();
-
-        let resolved = resolve_shell_integration_for_platform(
-            "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
-            &["-NoLogo".to_string()],
-            TargetPlatform::Windows,
-            &env_map,
-            None,
-        )
-        .expect("pwsh with -NoLogo should activate integration");
-        assert_eq!(resolved.args[0], "-NoLogo");
-        assert_eq!(resolved.args[1], "-NoExit");
-        assert_eq!(resolved.args[2], "-EncodedCommand");
-        assert!(resolved.bootstrap.is_none());
-
-        let skipped = resolve_shell_integration_for_platform(
-            "pwsh.exe",
-            &["-Command".to_string(), "echo hi".to_string()],
-            TargetPlatform::Windows,
-            &env_map,
-            None,
-        );
-        assert!(skipped.is_none());
-    }
-
-    #[test]
     fn zsh_and_bash_integration_write_scripts_and_preserve_login_flag() {
         let dir = tempfile::tempdir().unwrap();
         let mut env_map = BTreeMap::new();

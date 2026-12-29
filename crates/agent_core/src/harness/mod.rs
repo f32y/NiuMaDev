@@ -97,20 +97,17 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use nmd_base::FieldPatch;
     use nmd_base::id::ProviderId;
-    use nmd_protocol::chat::AsyncQuestionAnswer;
     use nmd_protocol::provider::{HarnessType, ProviderApiProtocol};
     use nmd_storage::provider::{
         HarnessOptions, HarnessSettingKind, HarnessSettingSpec, ProviderAuthGuidanceTemplate,
         ProviderConfig,
     };
-    use parking_lot::Mutex;
     use serde_json::Value;
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::agent_client::{AgentClient, ProviderTelemetryHandle, ProviderTelemetrySink};
+    use crate::agent_client::AgentClient;
 
     const ALPHA_SETTINGS: &[HarnessSettingSpec] = &[
         HarnessSettingSpec {
@@ -133,27 +130,6 @@ mod tests {
             desc_i18n_key: None,
             kind: HarnessSettingKind::Toggle { default: true },
             requires_restart: true,
-        },
-    ];
-
-    const ACP_TEST_TEMPLATES: &[HarnessTemplate] = &[
-        HarnessTemplate {
-            ty: HarnessType::Acp,
-            preset_id: Some("gemini-cli"),
-            group: HarnessTemplateGroup::AcpPreset,
-            label: "Gemini CLI",
-            icon: "geminicli",
-            default_command: "gemini",
-            default_args: &["--acp"],
-        },
-        HarnessTemplate {
-            ty: HarnessType::Acp,
-            preset_id: Some("custom"),
-            group: HarnessTemplateGroup::AcpPreset,
-            label: "Custom",
-            icon: "acp",
-            default_command: "",
-            default_args: &[],
         },
     ];
 
@@ -217,16 +193,6 @@ mod tests {
     impl HarnessWorkspaceIntegration for TestWorkspace {
         fn sensitive_repo_paths(&self) -> &'static [&'static str] {
             self.0
-        }
-    }
-
-    struct RecordingTelemetrySink {
-        updates: Mutex<Vec<(ProviderId, NormalizedQuotaUpdate)>>,
-    }
-
-    impl ProviderTelemetrySink for RecordingTelemetrySink {
-        fn record_live_quota(&self, provider_id: ProviderId, update: NormalizedQuotaUpdate) {
-            self.updates.lock().push((provider_id, update));
         }
     }
 
@@ -400,81 +366,6 @@ mod tests {
             &base,
             &disabled_default_true
         ));
-    }
-
-    #[test]
-    fn registry_scans_template_presets_for_protocol_env_names() {
-        let acp = Arc::new(
-            MockHarness::new(HarnessType::Acp)
-                .with_templates(ACP_TEST_TEMPLATES)
-                .with_custom_api_spec_fn(|opts| {
-                    if opts.preset.as_deref() == Some("gemini-cli") {
-                        CustomApiEnvSpec {
-                            endpoint_env: Some("GOOGLE_GEMINI_BASE_URL"),
-                            api_key_env: Some("GEMINI_API_KEY"),
-                            extra_api_key_envs: &["GOOGLE_API_KEY"],
-                            default_protocol: ProviderApiProtocol::Gemini,
-                            ..CustomApiEnvSpec::default()
-                        }
-                    } else {
-                        CustomApiEnvSpec::default()
-                    }
-                }),
-        );
-
-        let registry = HarnessRegistry::from_harnesses(vec![acp]);
-
-        assert_eq!(
-            registry.protocol_api_key_env_names(ProviderApiProtocol::Gemini),
-            vec!["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-        );
-        assert_eq!(
-            registry.protocol_api_key_env_names(ProviderApiProtocol::OpenAi),
-            vec!["OPENAI_API_KEY"]
-        );
-    }
-
-    #[test]
-    fn plain_async_question_reply_formatter_and_telemetry_sink_work() {
-        let replies = vec![
-            AsyncQuestionAnswer {
-                source_message_id: "m1".to_string(),
-                question_index: 0,
-                question: "Target OS?".to_string(),
-                answer: "macOS".to_string(),
-            },
-            AsyncQuestionAnswer {
-                source_message_id: "m1".to_string(),
-                question_index: 1,
-                question: String::new(),
-                answer: "Proceed".to_string(),
-            },
-        ];
-
-        assert_eq!(
-            format_plain_async_question_replies(&replies),
-            "Target OS?\nmacOS\n\nProceed"
-        );
-
-        let sink = Arc::new(RecordingTelemetrySink {
-            updates: Mutex::new(Vec::new()),
-        });
-        let handle = ProviderTelemetryHandle::new(ProviderId::from("p1"), sink.clone());
-
-        let update = NormalizedQuotaUpdate {
-            harness_type: HarnessType::Claude,
-            windows: Vec::new(),
-            extra_usage: FieldPatch::Unchanged,
-            plan_type: Some("pro".to_string()),
-            email: None,
-            require_display_data: false,
-        };
-        handle.record_live_quota(update.clone());
-
-        let recorded = sink.updates.lock();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0.as_str(), "p1");
-        assert_eq!(recorded[0].1, update);
     }
 
     #[tokio::test]

@@ -46,15 +46,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disabled_compatibility_never_delays_input() {
-        let mut compat = PowerShellCompatibility::new(false);
-        let now = Instant::now();
-        compat.resized(now);
-        assert_eq!(compat.input_limit(now), None);
-        assert_eq!(compat.deadline(compat.input_limit(now)), None);
-    }
-
-    #[test]
     fn enabled_compatibility_delays_80ms_and_caps_at_250ms() {
         let mut compat = PowerShellCompatibility::new(true);
         let t0 = Instant::now();

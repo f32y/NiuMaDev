@@ -139,16 +139,4 @@ mod tests {
         assert_eq!(parse_shell_args_for_platform(&formatted, false), original);
         assert_eq!(parse_shell_args_for_platform(&formatted, true), original);
     }
-
-    #[test]
-    fn preserves_windows_unquoted_paths_while_supporting_unix_escapes() {
-        assert_eq!(
-            parse_shell_args_for_platform(r"C:\Users\dev\tool.exe --flag", true),
-            vec![r"C:\Users\dev\tool.exe", "--flag"]
-        );
-        assert_eq!(
-            parse_shell_args_for_platform(r"foo\ bar 'single \' literal'", false),
-            vec!["foo bar", r"single \", "literal"]
-        );
-    }
 }

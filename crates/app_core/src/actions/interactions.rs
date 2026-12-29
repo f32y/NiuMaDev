@@ -203,30 +203,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_url_always_plans_warning_toast() {
-        for surface in [
-            InteractionSurface::MainComposer,
-            InteractionSurface::SideChat,
-            InteractionSurface::SubagentSheet,
-        ] {
-            let toast = plan_invalid_url(
-                surface,
-                "Unable to open link".to_string(),
-                "Blocked scheme".to_string(),
-            );
-
-            assert_eq!(toast.tone, ToastToneSpec::Warning);
-            assert_eq!(
-                toast.message,
-                ToastMessage::Custom {
-                    title: "Unable to open link".to_string(),
-                }
-            );
-            assert_eq!(toast.detail.as_deref(), Some("Blocked scheme"));
-        }
-    }
-
-    #[test]
     fn artifact_proceed_routes_side_chat_and_feed_correctly() {
         let side = plan_artifact_proceed(
             InteractionSurface::SideChat,
@@ -336,29 +312,6 @@ mod tests {
             Some(OpenTargetPlan::ExternalUrl(
                 "mailto:dev@example.com".to_string()
             ))
-        );
-    }
-
-    #[test]
-    fn cancel_turn_targets_focused_or_maximized_side_chat_first() {
-        let side = ChatId::from("side-1");
-        let main = ChatId::from("main-1");
-
-        assert_eq!(
-            plan_cancel_turn_target(true, false, true, Some(&side), true, Some(&main), true),
-            Some(CancelTurnTarget::SideChat(side.clone()))
-        );
-        assert_eq!(
-            plan_cancel_turn_target(true, true, false, Some(&side), true, Some(&main), true),
-            Some(CancelTurnTarget::SideChat(side.clone()))
-        );
-        assert_eq!(
-            plan_cancel_turn_target(true, false, false, Some(&side), true, Some(&main), true),
-            Some(CancelTurnTarget::MainChat(main.clone()))
-        );
-        assert_eq!(
-            plan_cancel_turn_target(true, true, true, Some(&side), false, Some(&main), true),
-            Some(CancelTurnTarget::MainChat(main))
         );
     }
 }

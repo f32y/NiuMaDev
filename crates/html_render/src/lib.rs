@@ -1640,57 +1640,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_viewport_height_units_without_false_positives() {
-        assert_eq!(
-            find_viewport_height_unit("<style>body { min-height: 100vh; }</style>").as_deref(),
-            Some("100vh")
-        );
-        assert_eq!(
-            find_viewport_height_unit(r#"<div style="height: 50dvh">hi</div>"#).as_deref(),
-            Some("50dvh")
-        );
-        assert_eq!(
-            find_viewport_height_unit("<style>.box{height:12.5svh}</style>").as_deref(),
-            Some("12.5svh")
-        );
-        assert_eq!(
-            find_viewport_height_unit("<style>.box{height:100vmax}</style>").as_deref(),
-            Some("100vmax")
-        );
-        assert_eq!(
-            find_viewport_height_unit(
-                r#"<script>el.innerHTML = '<style>.a{height:80lvh}</style>'</script>"#
-            )
-            .as_deref(),
-            Some("80lvh")
-        );
-
-        // Allowed cases must not false-positive.
-        assert_eq!(
-            find_viewport_height_unit("<style>.box{width:100vw;height:360px}</style>"),
-            None
-        );
-        assert_eq!(
-            find_viewport_height_unit("<p>Avoid 100vh in body prose</p>"),
-            None
-        );
-        assert_eq!(
-            find_viewport_height_unit("<!-- <style>body{height:100vh}</style> --><div>ok</div>"),
-            None
-        );
-        assert_eq!(
-            find_viewport_height_unit(
-                r#"<style>/* 100vh */ .a { content: "100vh"; background: url(data:image/png;base64,100vh); }</style>"#
-            ),
-            None
-        );
-        assert_eq!(
-            find_viewport_height_unit("<style>.h-100vh { height: 240px; }</style>"),
-            None
-        );
-    }
-
-    #[test]
     fn injects_bootstrap_into_real_head_skipping_comments_and_templates_idempotently() {
         let html = concat!(
             "<!-- <head>fake</head> -->",

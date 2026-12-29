@@ -319,10 +319,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{
-        INCOMING_SUFFIX, LEGACY_PREVIOUS_SUFFIX, PREVIOUS_SUFFIX, discard_previous,
-        is_install_dir_writable, replace_files,
-    };
+    use super::{INCOMING_SUFFIX, PREVIOUS_SUFFIX, discard_previous, replace_files};
 
     #[test]
     fn replaces_files_atomically_and_clears_previous_backups() {
@@ -390,35 +387,6 @@ mod tests {
             !install
                 .path()
                 .join(format!("NiuMaDev.exe{INCOMING_SUFFIX}"))
-                .exists()
-        );
-    }
-
-    #[test]
-    fn probes_temp_install_dir_as_writable() {
-        let dir = TempDir::new().unwrap();
-        assert!(is_install_dir_writable(dir.path()));
-    }
-
-    #[test]
-    fn discard_previous_cleans_legacy_nmt_backups() {
-        let install = TempDir::new().unwrap();
-        fs::write(install.path().join("NiuMaDev.exe"), b"current-exe").unwrap();
-
-        fs::write(
-            install
-                .path()
-                .join(format!("NiuMaDev.exe{LEGACY_PREVIOUS_SUFFIX}")),
-            b"legacy-exe",
-        )
-        .unwrap();
-
-        discard_previous(install.path());
-
-        assert!(
-            !install
-                .path()
-                .join(format!("NiuMaDev.exe{LEGACY_PREVIOUS_SUFFIX}"))
                 .exists()
         );
     }

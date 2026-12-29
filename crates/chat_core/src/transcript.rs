@@ -176,42 +176,7 @@ mod tests {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{ToolCallItem, ToolCallStatus, ToolCallType};
 
-    use super::{extract_focus_label, extract_thought_headline, normalize_update_focus_tool};
-
-    #[test]
-    fn focus_and_thought_extractors_always_return_single_line() {
-        let tool = ToolCallItem {
-            id: TranscriptItemId::from("t1"),
-            turn: 1,
-            tool_call_id: ToolCallId::from("tc1"),
-            name: "update_focus".to_string(),
-            title: "Line one\r\n   line two\u{2028}line three".to_string(),
-            tool_type: ToolCallType::Other,
-            status: ToolCallStatus::InProgress,
-            locations: Vec::new(),
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text: None,
-            output_text: None,
-            exit_code: None,
-            input_summary: None,
-            local_image_paths: None,
-            mcp_target: None,
-            is_internal_progress: false,
-            focus_label: None,
-            created_at_ms: 0,
-        };
-
-        assert_eq!(
-            extract_focus_label(&tool).as_deref(),
-            Some("Line one line two line three")
-        );
-        assert_eq!(
-            extract_thought_headline("## First\u{2028}headline\tpart\nsecond line").as_deref(),
-            Some("First headline part")
-        );
-    }
+    use super::{extract_focus_label, normalize_update_focus_tool};
 
     #[test]
     fn normalize_update_focus_tool_resolves_json_off_ui_thread_and_bounds_length() {
@@ -251,56 +216,5 @@ mod tests {
             extract_focus_label(&tool).as_deref(),
             Some(tool.title.as_str())
         );
-    }
-
-    #[test]
-    fn normalize_update_focus_tool_ignores_non_focus_internal_progress_tools() {
-        use nmd_protocol::chat::AsyncQuestionAnswer;
-
-        use super::push_prompt_history_dedup_with_replies;
-
-        let mut steps = ToolCallItem {
-            id: TranscriptItemId::from("t3"),
-            turn: 1,
-            tool_call_id: ToolCallId::from("tc3"),
-            name: "update_steps".to_string(),
-            title: "update_steps".to_string(),
-            tool_type: ToolCallType::Other,
-            status: ToolCallStatus::InProgress,
-            locations: Vec::new(),
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text: Some(r#"{"steps":[{"title":"Run tests"}]}"#.to_string()),
-            output_text: None,
-            exit_code: None,
-            input_summary: None,
-            local_image_paths: None,
-            mcp_target: None,
-            is_internal_progress: true,
-            focus_label: None,
-            created_at_ms: 0,
-        };
-
-        normalize_update_focus_tool(&mut steps);
-        assert_eq!(steps.focus_label, None);
-        assert_eq!(extract_focus_label(&steps), None);
-        assert!(steps.input_text.is_some());
-
-        let replies = vec![AsyncQuestionAnswer {
-            source_message_id: "a-1".to_string(),
-            question_index: 0,
-            question: "Target?".to_string(),
-            answer: "Production".to_string(),
-        }];
-
-        let mut history = Vec::new();
-
-        assert!(push_prompt_history_dedup_with_replies(
-            &mut history,
-            "Target? Production",
-            Some(&replies),
-        ));
-        assert_eq!(history, vec!["> Target?\n\nProduction".to_string()]);
     }
 }

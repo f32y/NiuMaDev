@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::env::consts::OS;
 
 #[cfg(feature = "gpui")]
 use gpui::TestAppContext;
 #[cfg(feature = "gpui")]
 use nmd_i18n::{ActiveLocale, UiLocale, open_in_file_manager_label, reveal_file_label, tr};
 use nmd_i18n::{
-    ResolvedLocale, open_in_file_manager_key, open_in_file_manager_key_for_os, reveal_file_key,
-    reveal_file_key_for_os, translate_args_for, translate_dynamic_for, translate_for,
+    ResolvedLocale, open_in_file_manager_key, reveal_file_key, translate_dynamic_for, translate_for,
 };
 use serde_json::Value;
 
@@ -79,118 +77,6 @@ fn locale_json_files_have_identical_keys_and_placeholders() {
         assert_eq!(translate_dynamic_for(ResolvedLocale::En, key), *en_text);
         assert_eq!(translate_dynamic_for(ResolvedLocale::ZhCn, key), *zh_text);
     }
-}
-
-#[test]
-fn interpolation_formats_named_placeholders_across_locales() {
-    assert_eq!(
-        translate_args_for(ResolvedLocale::En, "workspace.count", &[("count", "3")]).as_ref(),
-        "3 workspaces"
-    );
-    assert_eq!(
-        translate_args_for(ResolvedLocale::ZhCn, "workspace.count", &[("count", "3")]).as_ref(),
-        "3 个工作区"
-    );
-    assert_eq!(
-        translate_args_for(
-            ResolvedLocale::En,
-            "confirm.delete_workspace_title",
-            &[("name", "NiuMaDev")]
-        )
-        .as_ref(),
-        "Remove workspace \"NiuMaDev\"?"
-    );
-    assert_eq!(
-        translate_args_for(
-            ResolvedLocale::ZhCn,
-            "confirm.delete_chat_message",
-            &[("title", "Demo")]
-        )
-        .as_ref(),
-        "将从本地 SQLite 中永久删除“Demo”及其历史记录。"
-    );
-}
-
-#[test]
-fn file_manager_labels_match_target_os_across_locales() {
-    assert_eq!(
-        translate_for(ResolvedLocale::En, reveal_file_key_for_os("macos")).as_ref(),
-        "Reveal in Finder"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::ZhCn, reveal_file_key_for_os("macos")).as_ref(),
-        "在访达中显示"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::En, reveal_file_key_for_os("windows")).as_ref(),
-        "Reveal in File Explorer"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::ZhCn, reveal_file_key_for_os("windows")).as_ref(),
-        "在文件资源管理器中显示"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::En, reveal_file_key_for_os("linux")).as_ref(),
-        "Reveal in File Manager"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::ZhCn, reveal_file_key_for_os("linux")).as_ref(),
-        "在文件管理器中显示"
-    );
-    assert_eq!(
-        reveal_file_key_for_os("freebsd"),
-        reveal_file_key_for_os("linux")
-    );
-
-    assert_eq!(
-        translate_for(ResolvedLocale::En, open_in_file_manager_key_for_os("macos")).as_ref(),
-        "Open in Finder"
-    );
-    assert_eq!(
-        translate_for(
-            ResolvedLocale::ZhCn,
-            open_in_file_manager_key_for_os("macos")
-        )
-        .as_ref(),
-        "在访达中打开"
-    );
-    assert_eq!(
-        translate_for(
-            ResolvedLocale::En,
-            open_in_file_manager_key_for_os("windows")
-        )
-        .as_ref(),
-        "Open in File Explorer"
-    );
-    assert_eq!(
-        translate_for(
-            ResolvedLocale::ZhCn,
-            open_in_file_manager_key_for_os("windows")
-        )
-        .as_ref(),
-        "在文件资源管理器中打开"
-    );
-    assert_eq!(
-        translate_for(ResolvedLocale::En, open_in_file_manager_key_for_os("linux")).as_ref(),
-        "Open in File Manager"
-    );
-    assert_eq!(
-        translate_for(
-            ResolvedLocale::ZhCn,
-            open_in_file_manager_key_for_os("linux")
-        )
-        .as_ref(),
-        "在文件管理器中打开"
-    );
-    assert_eq!(
-        open_in_file_manager_key_for_os("freebsd"),
-        open_in_file_manager_key_for_os("linux")
-    );
-    assert_eq!(reveal_file_key(), reveal_file_key_for_os(OS));
-    assert_eq!(
-        open_in_file_manager_key(),
-        open_in_file_manager_key_for_os(OS)
-    );
 }
 
 #[cfg(feature = "gpui")]

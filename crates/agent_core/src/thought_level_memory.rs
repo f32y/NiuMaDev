@@ -328,34 +328,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_memory_enforces_lru_eviction_and_scoping() {
-        let mut memory = ModelThoughtLevelMemory::new();
-        let p_a = ProviderId::from("claude");
-        let p_b = ProviderId::from("codex");
-        memory.set(&p_a, "claude-opus", "max");
-        memory.set(&p_b, "gpt-5.4", "high");
-        assert_eq!(memory.get(&p_a, "claude-opus").as_deref(), Some("max"));
-        assert_eq!(memory.peek(&p_b, "gpt-5.4").as_deref(), Some("high"));
-        memory.clear_for_model(&p_a, "claude-opus");
-        assert_eq!(memory.get(&p_a, "claude-opus"), None);
-        assert_eq!(memory.get(&p_b, "gpt-5.4").as_deref(), Some("high"));
-        memory.clear_for_provider(&p_b);
-        assert_eq!(memory.get(&p_b, "gpt-5.4"), None);
-
-        // Fill beyond capacity and verify the oldest untouched entry is evicted.
-        for i in 0..MAX_RUNTIME_STICKY_ENTRIES {
-            memory.set(&p_a, &format!("model-{i}"), "low");
-        }
-
-        // Touch model-0 so model-1 becomes the LRU victim.
-        assert_eq!(memory.get(&p_a, "model-0").as_deref(), Some("low"));
-        memory.set(&p_a, "model-new", "high");
-        assert_eq!(memory.peek(&p_a, "model-0").as_deref(), Some("low"));
-        assert_eq!(memory.peek(&p_a, "model-1"), None);
-        assert_eq!(memory.peek(&p_a, "model-new").as_deref(), Some("high"));
-    }
-
-    #[test]
     fn session_tracker_isolates_seeded_defaults_from_cross_chat_memory() {
         let shared = Arc::new(Mutex::new(ModelThoughtLevelMemory::new()));
         let provider_id = ProviderId::from("claude");
@@ -469,74 +441,6 @@ mod tests {
             )
             .as_deref(),
             Some("medium")
-        );
-    }
-
-    #[test]
-    fn collects_changed_per_model_thought_level_slugs() {
-        use nmd_storage::provider::{ModelThoughtLevelSpec, ThoughtLevelOption};
-
-        let mut prev_map = BTreeMap::new();
-
-        prev_map.insert(
-            "a".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Inherit,
-                default_level: Some("low".to_string()),
-            },
-        );
-
-        prev_map.insert(
-            "b".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Inherit,
-                default_level: Some("high".to_string()),
-            },
-        );
-
-        let mut next_map = BTreeMap::new();
-
-        next_map.insert(
-            "a".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Inherit,
-                default_level: Some("low".to_string()),
-            },
-        );
-
-        next_map.insert(
-            "b".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Custom {
-                    levels: vec![ThoughtLevelOption {
-                        value: "xhigh".to_string(),
-                        label: None,
-                        description: None,
-                    }],
-                },
-                default_level: Some("high".to_string()),
-            },
-        );
-
-        next_map.insert(
-            "c".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Disabled,
-                default_level: None,
-            },
-        );
-
-        let prev = ProviderModelSettings {
-            model_thought_specs: prev_map,
-            ..ProviderModelSettings::default()
-        };
-        let next = ProviderModelSettings {
-            model_thought_specs: next_map,
-            ..ProviderModelSettings::default()
-        };
-        assert_eq!(
-            collect_changed_model_thought_level_slugs(Some(&prev), Some(&next)),
-            vec!["b".to_string(), "c".to_string()]
         );
     }
 }

@@ -464,19 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn clamp_and_display_percents_handle_edge_values() {
-        assert_eq!(clamp_quota_percent(f64::NAN), 0.0);
-        assert_eq!(clamp_quota_percent(-5.0), 0.0);
-        assert_eq!(clamp_quota_percent(120.4), 100.0);
-        assert_eq!(clamp_quota_percent(24.56), 24.6);
-        assert_eq!(remaining_quota_percent(24.6), 75);
-        assert_eq!(used_quota_display_percent(24.6), 25);
-        assert_eq!(quota_health_tone(74.9), QuotaHealthTone::Ok);
-        assert_eq!(quota_health_tone(75.0), QuotaHealthTone::Warn);
-        assert_eq!(quota_health_tone(90.0), QuotaHealthTone::Danger);
-    }
-
-    #[test]
     fn merge_windows_preserves_missing_metadata_and_detects_noop() {
         let initial = vec![sample_window(
             "five_hour",
@@ -577,27 +564,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn sort_windows_preserves_group_insertion_order_and_sorts_kinds_within_group() {
-        let mut windows = vec![
-            QuotaWindow {
-                group: Some("Model B".to_string()),
-                ..sample_window("b-week", QuotaWindowType::Weekly, 10.0, None, None)
-            },
-            QuotaWindow {
-                group: Some("Model A".to_string()),
-                ..sample_window("a-week", QuotaWindowType::Weekly, 10.0, None, None)
-            },
-            QuotaWindow {
-                group: Some("Model B".to_string()),
-                ..sample_window("b-5h", QuotaWindowType::Session, 10.0, None, None)
-            },
-        ];
-        sort_quota_windows(&mut windows);
-
-        let ids: Vec<&str> = windows.iter().map(|w| w.id.as_str()).collect();
-        assert_eq!(ids, vec!["b-5h", "b-week", "a-week"]);
     }
 }

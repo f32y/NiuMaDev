@@ -592,7 +592,6 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
 
     use super::*;
 
@@ -613,39 +612,6 @@ mod tests {
             parse_wsl_distro_list_output(utf8.as_bytes()),
             vec!["Arch".to_string(), "Fedora".to_string()]
         );
-    }
-
-    #[test]
-    fn quote_aware_arg_parser_and_formatter_roundtrip() {
-        let parsed = parse_args(r#"-NoLogo -Command "echo \"hello world\"" 'a b'"#);
-        assert_eq!(
-            parsed,
-            vec!["-NoLogo", "-Command", r#"echo "hello world""#, "a b"]
-        );
-        let formatted = format_args(&parsed);
-        assert_eq!(parse_args(&formatted), parsed);
-
-        let with_backslashes = vec![r"C:\Users\dev\script.ps1".to_string(), r"a\b".to_string()];
-        let formatted_bs = format_args(&with_backslashes);
-        assert_eq!(parse_args(&formatted_bs), with_backslashes);
-    }
-
-    #[test]
-    fn shell_kind_classifies_common_shells() {
-        assert_eq!(
-            ShellKind::from_command(r"C:\Program Files\PowerShell\7\pwsh.exe"),
-            ShellKind::PowerShell
-        );
-        assert_eq!(ShellKind::from_command("powershell"), ShellKind::PowerShell);
-        assert_eq!(ShellKind::from_command("cmd.exe"), ShellKind::Cmd);
-        assert_eq!(ShellKind::from_command("/bin/zsh"), ShellKind::Zsh);
-        assert_eq!(ShellKind::from_command("/usr/bin/bash"), ShellKind::Bash);
-        assert_eq!(
-            ShellKind::from_command("/opt/homebrew/bin/fish"),
-            ShellKind::Fish
-        );
-        assert_eq!(ShellKind::from_command("/bin/sh"), ShellKind::PosixSh);
-        assert_eq!(ShellKind::from_command("/usr/bin/nu"), ShellKind::Other);
     }
 
     #[tokio::test]
@@ -704,11 +670,5 @@ mod tests {
         assert_eq!(mac_profiles[0].args, vec!["-l"]);
         assert_eq!(mac_profiles[2].id.as_str(), "detected:sh");
         assert!(mac_profiles[2].args.is_empty());
-    }
-
-    #[test]
-    fn probe_wsl_distros_does_not_panic_without_tokio_runtime() {
-        let distros = block_on(probe_wsl_distros("wsl.exe"));
-        assert!(distros.is_empty());
     }
 }

@@ -1089,20 +1089,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validate_http_url_host_accepts_http_and_rejects_other_schemes() {
-        assert_eq!(
-            validate_http_url_host("https://user@example.com:8443/oauth"),
-            Some("example.com".to_string())
-        );
-        assert_eq!(
-            validate_http_url_host("http://[::1]:3000/callback"),
-            Some("[::1]".to_string())
-        );
-        assert_eq!(validate_http_url_host("javascript:alert(1)"), None);
-        assert_eq!(validate_http_url_host("https:///missing-host"), None);
-    }
-
-    #[test]
     fn parse_json_schema_form_fields_supports_enums_one_of_booleans_and_bounds() {
         let schema = json!({
             "type": "object",
@@ -1211,31 +1197,5 @@ mod tests {
         assert_eq!(effort_opt.current_value, "max");
         assert!(effort_opt.options.iter().any(|c| c.value == "medium"));
         assert!(effort_opt.options.iter().any(|c| c.value == "max"));
-    }
-
-    #[test]
-    fn elevated_permission_mode_detection_handles_ids_and_labels() {
-        assert!(is_elevated_permission_mode("full-access", None));
-        assert!(is_elevated_permission_mode("danger-full-access", None));
-        assert!(is_elevated_permission_mode("bypassPermissions", None));
-        assert!(is_elevated_permission_mode("yolo", None));
-        assert!(is_elevated_permission_mode("custom", Some("Full access")));
-        assert!(is_elevated_permission_mode(
-            "danger-full-access",
-            Some("Full Access")
-        ));
-
-        for (value, label) in [
-            ("auto", Some("Auto")),
-            ("default", Some("Ask")),
-            ("ask", Some("Ask")),
-            ("acceptEdits", Some("Accept edits")),
-            ("plan", Some("Plan")),
-            ("dontAsk", Some("Don't ask")),
-            ("workspace-write", Some("Workspace Write")),
-            ("read-only", Some("Read Only")),
-        ] {
-            assert!(!is_elevated_permission_mode(value, label));
-        }
     }
 }

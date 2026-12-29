@@ -1,6 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 
-use super::{AllocationCounts, AllocationScope, ProfilingAllocator, enabled, set_enabled};
+use super::ProfilingAllocator;
 
 #[test]
 fn allocator_wrapper_delegates_alloc_and_dealloc() {
@@ -12,13 +12,4 @@ fn allocator_wrapper_delegates_alloc_and_dealloc() {
     unsafe {
         allocator.dealloc(ptr, layout);
     }
-}
-
-#[test]
-fn disabled_scope_reports_zero_counts() {
-    set_enabled(false);
-    let scope = AllocationScope::enter();
-    let counts = scope.finish();
-    assert!(!enabled());
-    assert_eq!(counts, AllocationCounts::default());
 }

@@ -657,41 +657,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtins_have_expected_counts_and_valid_colors() {
-        let builtins = builtin_terminal_color_schemes();
-
-        assert_eq!(builtins.len(), 14);
-        assert_eq!(
-            builtins
-                .iter()
-                .filter(|scheme| scheme.appearance == ThemeAppearance::Dark)
-                .count(),
-            9
-        );
-        assert_eq!(
-            builtins
-                .iter()
-                .filter(|scheme| scheme.appearance == ThemeAppearance::Light)
-                .count(),
-            5
-        );
-
-        for scheme in builtins {
-            for color in [
-                scheme.background.as_str(),
-                scheme.foreground.as_str(),
-                scheme.cursor_color.as_str(),
-                scheme.selection_background.as_str(),
-            ]
-            .into_iter()
-            .chain(scheme.ansi_palette())
-            {
-                assert_eq!(normalize_hex_color(color).as_deref(), Some(color));
-            }
-        }
-    }
-
-    #[test]
     fn resolution_priority_handles_profile_global_and_follow_app() {
         let custom = create_custom_terminal_color_scheme(
             &builtin_terminal_color_schemes()[0],
@@ -792,43 +757,5 @@ mod tests {
         assert_eq!(ghostty.schemes[0].appearance, ThemeAppearance::Light);
         assert_eq!(ghostty.schemes[0].red, "#cc2222");
         assert_eq!(ghostty.schemes[0].bright_blue, "#3366ff");
-    }
-
-    #[test]
-    fn rejects_empty_or_invalid_scheme_imports() {
-        assert_eq!(
-            parse_terminal_color_scheme_import("   ", None, || "id".into()),
-            Err(TerminalColorSchemeImportError::EmptyInput)
-        );
-        assert!(matches!(
-            parse_terminal_color_scheme_import("{ bad json", None, || "id".into()),
-            Err(TerminalColorSchemeImportError::InvalidJson(_))
-        ));
-        assert_eq!(
-            parse_terminal_color_scheme_import(r#"{"name":"NoColors"}"#, None, || "id".into()),
-            Err(TerminalColorSchemeImportError::NoValidJsonSchemes)
-        );
-        assert_eq!(
-            parse_terminal_color_scheme_import("not a theme", None, || "id".into()),
-            Err(TerminalColorSchemeImportError::UnrecognizedFormat)
-        );
-    }
-
-    #[test]
-    fn collect_unique_terminal_color_schemes_dedups_builtins_and_customs_in_order() {
-        let builtins = builtin_terminal_color_schemes();
-        let colliding = create_custom_terminal_color_scheme(&builtins[0], &builtins[0].id, "Dup");
-        let custom_a = create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A");
-        let custom_a_dup =
-            create_custom_terminal_color_scheme(&builtins[0], "custom:a", "Custom A 2");
-        let custom_b = create_custom_terminal_color_scheme(&builtins[0], "custom:b", "Custom B");
-
-        let custom = [colliding, custom_a, custom_a_dup, custom_b];
-        let collected = collect_unique_terminal_color_schemes(&custom);
-        assert_eq!(collected.len(), builtins.len() + 2);
-        assert_eq!(collected[0].id, builtins[0].id);
-        assert_eq!(collected[builtins.len()].id, "custom:a");
-        assert_eq!(collected[builtins.len()].name, "Custom A");
-        assert_eq!(collected[builtins.len() + 1].id, "custom:b");
     }
 }

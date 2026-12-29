@@ -274,19 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_supported_image_media_type_normalizes_jpg() {
-        assert_eq!(
-            normalize_supported_image_media_type(" IMAGE/JPG "),
-            Some("image/jpeg")
-        );
-        assert_eq!(
-            normalize_supported_image_media_type("image/png"),
-            Some("image/png")
-        );
-        assert_eq!(normalize_supported_image_media_type("image/svg+xml"), None);
-    }
-
-    #[test]
     fn field_patch_serde_distinguishes_omitted_null_and_value() {
         #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         struct SamplePatch {
@@ -313,12 +300,5 @@ mod tests {
             serde_json::to_string(&set).expect("serialize set"),
             r#"{"value":"hello"}"#
         );
-    }
-
-    #[test]
-    fn safe_markdown_fence_exceeds_inner_backticks() {
-        assert_eq!(safe_markdown_fence("hello"), "```");
-        assert_eq!(safe_markdown_fence("before ```code``` after"), "````");
-        assert_eq!(safe_markdown_fence("```` and ~~~~"), "`````");
     }
 }

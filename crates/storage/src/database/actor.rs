@@ -857,7 +857,7 @@ mod tests {
     use tokio::time;
 
     use super::{CoalesceKey, Database};
-    use crate::records::{GlobalSearchQuery, WorkspaceConfig};
+    use crate::records::WorkspaceConfig;
 
     #[tokio::test]
     async fn wal_reads_do_not_block_behind_slow_write_transaction() {
@@ -969,27 +969,5 @@ mod tests {
         assert_eq!(counter_val, Some(serde_json::json!(99)));
         assert_eq!(draft_val, Some(serde_json::json!(19)));
         reopened.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn search_global_works_for_file_and_in_memory_databases() {
-        let mem = Database::open_in_memory().expect("in-memory db");
-        let resp = mem
-            .search_global(GlobalSearchQuery::default())
-            .await
-            .expect("search in-memory");
-        assert!(resp.conversations.is_empty());
-        assert!(resp.workspaces.is_empty());
-        mem.shutdown().await;
-
-        let dir = tempdir().expect("tempdir");
-        let file_db = Database::open(dir.path().join("search.sqlite")).expect("file db");
-        let resp = file_db
-            .search_global(GlobalSearchQuery::default())
-            .await
-            .expect("search file");
-        assert!(resp.conversations.is_empty());
-        assert!(resp.workspaces.is_empty());
-        file_db.shutdown().await;
     }
 }

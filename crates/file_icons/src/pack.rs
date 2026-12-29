@@ -56,16 +56,6 @@ pub(crate) struct StrTable {
 }
 
 impl StrTable {
-    #[cfg(test)]
-    pub(crate) fn len(self) -> usize {
-        self.count
-    }
-
-    #[cfg(test)]
-    pub(crate) fn entry(self, strings: &'static [u8], idx: usize) -> (&'static [u8], u16) {
-        (self.entry_key_bytes(strings, idx), self.entry_value(idx))
-    }
-
     pub(crate) fn lookup(self, strings: &'static [u8], key: &str) -> Option<u16> {
         if self.count == 0 {
             return None;
@@ -215,16 +205,6 @@ impl Pack {
 
     pub(crate) fn svg_count(&self) -> usize {
         self.svg_blobs_count
-    }
-
-    #[cfg(test)]
-    pub(crate) fn icons_count(&self) -> usize {
-        self.icons_count
-    }
-
-    #[cfg(test)]
-    pub(crate) fn folders_count(&self) -> usize {
-        self.folders_count
     }
 
     pub(crate) fn block(&self, idx: usize) -> Option<BlockDesc> {

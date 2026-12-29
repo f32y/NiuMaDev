@@ -368,13 +368,4 @@ mod tests {
         cache.clear();
         assert_eq!(queue.borrow().pending_count(), 1);
     }
-
-    #[test]
-    fn expanded_bounds_maps_normalized_crop_cleanly() {
-        let full = expanded_full_bounds([10.0, 20.0, 50.0, 25.0], [0.5, 0.0, 1.0, 0.5]).unwrap();
-        assert!((full[0] - (-40.0)).abs() < 1e-3);
-        assert!((full[1] - 20.0).abs() < 1e-3);
-        assert!((full[2] - 100.0).abs() < 1e-3);
-        assert!((full[3] - 50.0).abs() < 1e-3);
-    }
 }

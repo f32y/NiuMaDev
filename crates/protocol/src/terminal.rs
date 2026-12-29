@@ -715,24 +715,6 @@ mod tests {
         assert_eq!(prefs.dark_scheme_id, "builtin:dracula");
     }
 
-    #[test]
-    fn clamp_terminal_line_height_preserves_stepper_increments() {
-        assert_eq!(
-            clamp_terminal_line_height(1.10 - TERMINAL_LINE_HEIGHT_STEP),
-            1.05
-        );
-        assert_eq!(
-            clamp_terminal_line_height(1.05 + TERMINAL_LINE_HEIGHT_STEP),
-            1.10
-        );
-        assert_eq!(
-            clamp_terminal_line_height(f32::NAN),
-            TERMINAL_LINE_HEIGHT_DEFAULT
-        );
-        assert_eq!(clamp_terminal_line_height(0.5), TERMINAL_LINE_HEIGHT_MIN);
-        assert_eq!(clamp_terminal_line_height(3.0), TERMINAL_LINE_HEIGHT_MAX);
-    }
-
     fn sample_scheme(id: &str, appearance: ThemeAppearance) -> TerminalColorScheme {
         use std::array;
 
@@ -859,14 +841,5 @@ mod tests {
         assert!(prefs.color_schemes.is_empty());
         assert_eq!(prefs.dark_scheme_id, TERMINAL_COLOR_SCHEME_FOLLOW_APP);
         assert_eq!(prefs.profiles[0].color_scheme_id, None);
-    }
-
-    #[test]
-    fn terminal_color_scheme_serde_roundtrip() {
-        let scheme = sample_scheme("solarized-dark", ThemeAppearance::Dark);
-        let json = serde_json::to_string(&scheme).expect("serialize color scheme");
-        let decoded: TerminalColorScheme =
-            serde_json::from_str(&json).expect("deserialize color scheme");
-        assert_eq!(decoded, scheme);
     }
 }

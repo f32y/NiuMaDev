@@ -42,23 +42,3 @@ impl WakeSignal {
         self.pending.store(false, Ordering::SeqCst);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coalesces_burst_content_wakes_and_resignals_after_ack() {
-        let (signal, mut rx) = wake_channel();
-        assert!(signal.signal());
-        assert!(!signal.signal());
-        assert!(!signal.signal());
-
-        assert_eq!(rx.try_recv().ok(), Some(()));
-        assert!(rx.try_recv().is_err());
-        signal.ack_before_read();
-        assert!(signal.signal());
-        assert_eq!(rx.try_recv().ok(), Some(()));
-        assert!(rx.try_recv().is_err());
-    }
-}

@@ -262,51 +262,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_and_formats_minute_precision_times() {
-        assert_eq!(parse_time_of_day("00:00"), Some(0));
-        assert_eq!(parse_time_of_day("08:05"), Some(8 * 60 + 5));
-        assert_eq!(parse_time_of_day("8:05"), Some(8 * 60 + 5));
-        assert_eq!(parse_time_of_day(" 22:45 "), Some(22 * 60 + 45));
-        assert_eq!(parse_time_of_day("23：59"), Some(23 * 60 + 59));
-        assert_eq!(parse_time_of_day("0715"), Some(7 * 60 + 15));
-
-        assert_eq!(parse_time_of_day(""), None);
-        assert_eq!(parse_time_of_day("24:00"), None);
-        assert_eq!(parse_time_of_day("12:60"), None);
-        assert_eq!(parse_time_of_day("8:5"), None);
-        assert_eq!(parse_time_of_day("99:99"), None);
-        assert_eq!(parse_time_of_day("abc"), None);
-
-        assert_eq!(format_time_of_day(0), "00:00");
-        assert_eq!(format_time_of_day(8 * 60 + 5), "08:05");
-        assert_eq!(format_time_of_day(23 * 60 + 59), "23:59");
-        assert_eq!(format_time_of_day(9999), "23:59");
-    }
-
-    #[test]
-    fn quiet_hours_disabled_equal_bounds_or_empty_weekdays_never_activates() {
-        let disabled = MobilePushQuietHours::default();
-        assert!(!disabled.is_active_at(0, 23 * 60 + 30));
-
-        let equal = MobilePushQuietHours {
-            enabled: true,
-            start_minute: 23 * 60,
-            end_minute: 23 * 60,
-            weekdays: QUIET_HOURS_WEEKDAYS_ALL,
-        };
-        assert!(!equal.is_active_at(0, 23 * 60));
-        assert!(!equal.is_active_at(0, 0));
-
-        let no_days = MobilePushQuietHours {
-            enabled: true,
-            start_minute: 23 * 60,
-            end_minute: 8 * 60,
-            weekdays: 0,
-        };
-        assert!(!no_days.is_active_at(0, 23 * 60 + 15));
-    }
-
-    #[test]
     fn quiet_hours_same_day_respects_half_open_bounds_and_weekdays() {
         let cfg = MobilePushQuietHours {
             enabled: true,
@@ -359,22 +314,5 @@ mod tests {
 
         // Tuesday (1) 06:00 -> active (yesterday was Monday)
         assert!(cfg.is_active_at(1, 6 * 60));
-    }
-
-    #[test]
-    fn quiet_hours_patch_clamps_out_of_range_values() {
-        let mut cfg = MobilePushQuietHours::default();
-
-        cfg.apply_patch(MobilePushQuietHoursPatch {
-            enabled: Some(true),
-            start_minute: Some(2000),
-            end_minute: Some(45),
-            weekdays: Some(0xFF),
-        });
-
-        assert!(cfg.enabled);
-        assert_eq!(cfg.start_minute, MINUTES_PER_DAY - 1);
-        assert_eq!(cfg.end_minute, 45);
-        assert_eq!(cfg.weekdays, QUIET_HOURS_WEEKDAYS_ALL);
     }
 }

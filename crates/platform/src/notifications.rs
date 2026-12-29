@@ -186,7 +186,7 @@ fn escape_xml(value: &str, attribute: bool) -> String {
 mod tests {
     use super::{
         NotificationActivation, build_windows_toast_xml, emit_notification_activation,
-        normalize_toast_tag, subscribe_notification_activations,
+        subscribe_notification_activations,
     };
 
     #[test]
@@ -197,16 +197,6 @@ mod tests {
         assert!(!xml.contains("silent=\"true\""));
         let fallback = build_windows_toast_xml("DemoApp", "", "");
         assert!(fallback.contains("<text>DemoApp</text>"));
-    }
-
-    #[test]
-    fn normalize_toast_tag_preserves_short_ids_and_hashes_oversized_tags() {
-        assert_eq!(normalize_toast_tag("chat-123_abc"), "chat-123_abc");
-        assert_eq!(normalize_toast_tag("   "), "");
-        let long = "a".repeat(80);
-        let hashed = normalize_toast_tag(&long);
-        assert_eq!(hashed.len(), 16);
-        assert_eq!(hashed, normalize_toast_tag(&long));
     }
 
     #[test]

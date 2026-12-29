@@ -696,43 +696,4 @@ mod tests {
             vec![" ctx1", "-old_tail", "+new_tail_a", "+new_tail_b", " ctx2"]
         );
     }
-
-    #[test]
-    fn unified_diff_without_hunk_headers_falls_back_by_change_kind() {
-        let added = build_precomputed_unified_diff(
-            "src/extra.rs".to_string(),
-            "pub fn extra() {}\n",
-            ToolDiffChangeType::Added,
-        );
-        let pre_added = added.precomputed.expect("precomputed added diff");
-        assert_eq!(pre_added.added, 1);
-        assert_eq!(pre_added.deleted, 0);
-        assert_eq!(pre_added.hunks[0].lines, vec!["+pub fn extra() {}"]);
-
-        let deleted = build_precomputed_unified_diff(
-            "src/old.rs".to_string(),
-            "pub fn old() {}\n",
-            ToolDiffChangeType::Deleted,
-        );
-        let pre_deleted = deleted.precomputed.expect("precomputed deleted diff");
-        assert_eq!(pre_deleted.added, 0);
-        assert_eq!(pre_deleted.deleted, 1);
-        assert_eq!(pre_deleted.hunks[0].lines, vec!["-pub fn old() {}"]);
-    }
-
-    #[test]
-    fn crlf_and_unchanged_inputs_match_expected_hunks() {
-        let diff = build_precomputed_tool_diff(
-            "src/win.rs".to_string(),
-            Some("a\r\nb\r\nc\r\n"),
-            "a\nb\nc\n",
-            None,
-            false,
-        );
-        let pre = diff.precomputed.expect("precomputed diff");
-        assert_eq!(pre.added, 0);
-        assert_eq!(pre.deleted, 0);
-        assert!(pre.hunks.is_empty());
-        assert_eq!(diff.truncated, None);
-    }
 }

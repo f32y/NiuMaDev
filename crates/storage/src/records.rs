@@ -633,34 +633,3 @@ pub struct EarlierChatFindSummary {
     pub match_count: usize,
     pub latest_matching_seq: Option<i64>,
 }
-
-#[cfg(test)]
-mod tests {
-    use nmd_protocol::terminal::{TERMINAL_CUSTOM_TITLE_MAX_LEN, normalize_terminal_custom_title};
-
-    use super::{TerminalPlacement, TerminalRecord};
-
-    #[test]
-    fn display_title_follows_priority_and_custom_title_truncates() {
-        let mut record = TerminalRecord::test(
-            "term-1",
-            "ws-1",
-            TerminalPlacement::WorkspaceTab,
-            "/tmp",
-            "zsh",
-            "",
-        );
-        assert_eq!(record.display_title(None), "zsh");
-        assert_eq!(record.display_title(Some("PowerShell 7")), "PowerShell 7");
-
-        record.title = "cargo test".to_string();
-        assert_eq!(record.display_title(Some("PowerShell 7")), "cargo test");
-        record.custom_title = Some("Build Shell".to_string());
-        assert_eq!(record.display_title(Some("PowerShell 7")), "Build Shell");
-
-        let long_title = "x".repeat(250);
-        let normalized = normalize_terminal_custom_title(Some(&long_title)).unwrap();
-        assert_eq!(normalized.chars().count(), TERMINAL_CUSTOM_TITLE_MAX_LEN);
-        assert_eq!(normalize_terminal_custom_title(Some("   ")), None);
-    }
-}

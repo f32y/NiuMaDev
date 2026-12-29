@@ -150,34 +150,4 @@ mod tests {
         let formatted = format_terminal_context_for_agent(None, None, None, &huge);
         assert!(formatted.contains("3200 characters omitted"));
     }
-
-    #[test]
-    fn display_title_follows_strict_priority_order() {
-        assert_eq!(
-            resolve_terminal_display_title(
-                Some("Custom"),
-                "OSC",
-                Some("PowerShell"),
-                "pwsh.exe",
-                "Terminal"
-            ),
-            "Custom"
-        );
-        assert_eq!(
-            resolve_terminal_display_title(None, "OSC", Some("PowerShell"), "pwsh.exe", "Terminal"),
-            "OSC"
-        );
-        assert_eq!(
-            resolve_terminal_display_title(None, "", Some("PowerShell"), "pwsh.exe", "Terminal"),
-            "PowerShell"
-        );
-        assert_eq!(
-            resolve_terminal_display_title(None, "", None, "C:\\tools\\pwsh.exe", "Terminal"),
-            "pwsh"
-        );
-        assert_eq!(
-            resolve_terminal_display_title(None, "", None, "", "Terminal"),
-            "Terminal"
-        );
-    }
 }

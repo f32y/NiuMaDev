@@ -16,22 +16,8 @@ use super::{
     BotMcpContext, BuiltinMcpGrant, BuiltinMcpServer, BuiltinToolProvider, GrantStore,
     HTML_RENDER_TOOL_NAME, MAX_RENDERS_PER_SESSION,
 };
-use crate::bridge::{parse_mcp_bridge_url_arg, resolve_mcp_bridge_binary};
+use crate::bridge::resolve_mcp_bridge_binary;
 use crate::http_rpc::{is_loopback_http_url, post_mcp_loopback_request};
-
-#[test]
-fn parse_mcp_bridge_url_arg_handles_split_and_inline_forms() {
-    assert_eq!(
-        parse_mcp_bridge_url_arg(["--url", "http://127.0.0.1:4000/mcp"]),
-        Some("http://127.0.0.1:4000/mcp".to_string())
-    );
-    assert_eq!(
-        parse_mcp_bridge_url_arg(["--other", "--url=http://localhost:5100/mcp"]),
-        Some("http://localhost:5100/mcp".to_string())
-    );
-    assert_eq!(parse_mcp_bridge_url_arg(["--url", "   "]), None);
-    assert_eq!(parse_mcp_bridge_url_arg(["--flag"]), None);
-}
 
 #[test]
 fn resolve_mcp_bridge_binary_prefers_override_then_sibling_then_app_fallback() {

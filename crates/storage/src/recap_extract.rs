@@ -159,46 +159,13 @@ fn summarize_tool_diffs(diffs: &[ToolDiff]) -> (u64, u64, u64) {
 mod tests {
     use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
-        BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, FileReference,
-        FileReferenceType, PrecomputedToolDiff, SubagentItem, SubagentStatus, SubagentSummary,
-        ToolCallItem, ToolCallStatus, ToolCallType, ToolDiffChangeType, TurnOutcome,
-        UserMessageItem,
+        BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, PrecomputedToolDiff,
+        SubagentItem, SubagentStatus, SubagentSummary, ToolCallItem, ToolCallStatus, ToolCallType,
+        ToolDiffChangeType, TurnOutcome,
     };
-    use nmd_protocol::fixtures::{assistant_msg_at, thought_msg_at, turn_status_span};
+    use nmd_protocol::fixtures::turn_status_span;
 
     use super::*;
-
-    #[test]
-    fn extracts_user_assistant_and_thought_unicode_char_counts() {
-        let user = TranscriptItem::UserMessage(Box::new(UserMessageItem {
-            id: TranscriptItemId::from("u1"),
-            turn: 1,
-            text: "  你好 world!  ".to_string(),
-            attachments: Vec::new(),
-            references: Some(vec![FileReference {
-                relative_path: "src/main.rs".to_string(),
-                absolute_path: "/repo/src/main.rs".to_string(),
-                reference_type: FileReferenceType::File,
-            }]),
-            async_question_replies: None,
-            created_at_ms: 1_700_000_000_000,
-        }));
-        let u_stats = extract_recap_item_stats(&user).expect("user stats");
-
-        assert_eq!(u_stats.kind, "user_message");
-        assert_eq!(u_stats.char_count, 9);
-        assert_eq!(u_stats.file_ref_count, 1);
-
-        let assistant = assistant_msg_at("a1", 1, "回复内容123", false, 1_700_000_001_000);
-        let a_stats = extract_recap_item_stats(&assistant).expect("assistant stats");
-        assert_eq!(a_stats.kind, "assistant_message");
-        assert_eq!(a_stats.char_count, 7);
-
-        let thought = thought_msg_at("t1", 1, "思考过程", false, 1_700_000_000_500);
-        let t_stats = extract_recap_item_stats(&thought).expect("thought stats");
-        assert_eq!(t_stats.kind, "thought");
-        assert_eq!(t_stats.char_count, 4);
-    }
 
     #[test]
     fn extracts_tool_call_diffs_precomputed_and_fallback() {

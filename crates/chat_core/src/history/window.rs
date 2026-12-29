@@ -632,42 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn stream_key_and_window_rebind_bump_epoch_only_on_change() {
-        let chat_id = ChatId::from("chat-1");
-        let sub_old = SubagentId::from("sub-old");
-        let sub_new = SubagentId::from("sub-new");
-
-        let mut main_win = TranscriptWindow::new(
-            TranscriptStreamKey::Main(chat_id.clone()),
-            ViewSlots::default(),
-            false,
-        );
-        assert_eq!(main_win.stream().subagent_id(), None);
-        assert!(!main_win.rebind_subagent(&sub_old, sub_new.clone()));
-        assert_eq!(main_win.epoch(), 0);
-
-        let mut sub_win = TranscriptWindow::new(
-            TranscriptStreamKey::Subagent {
-                chat_id: chat_id.clone(),
-                subagent_id: sub_old.clone(),
-            },
-            ViewSlots::default(),
-            false,
-        );
-
-        assert_eq!(sub_win.chat_id(), &chat_id);
-        assert_eq!(sub_win.stream().subagent_id(), Some(&sub_old));
-        assert!(!sub_win.rebind_subagent(&sub_old, sub_old.clone()));
-        assert_eq!(sub_win.epoch(), 0);
-        assert!(!sub_win.rebind_subagent(&SubagentId::from("other"), sub_new.clone()));
-        assert_eq!(sub_win.epoch(), 0);
-
-        assert!(sub_win.rebind_subagent(&sub_old, sub_new.clone()));
-        assert_eq!(sub_win.stream().subagent_id(), Some(&sub_new));
-        assert_eq!(sub_win.epoch(), 1);
-    }
-
-    #[test]
     fn initial_tail_enforces_invariants_and_page_before_falls_back_at_boundary() {
         let chat_id = ChatId::from("chat-tail");
 

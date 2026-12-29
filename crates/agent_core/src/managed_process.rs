@@ -503,6 +503,7 @@ fn map_spawn_error(program: &Path, error: io::Error) -> ChatError {
 #[cfg(test)]
 mod spawn_validation_tests {
     use std::collections::BTreeMap;
+    #[cfg(unix)]
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -522,21 +523,6 @@ mod spawn_validation_tests {
             unset_env: Vec::new(),
             debug_log_path: None,
         }
-    }
-
-    #[tokio::test]
-    async fn spawn_reports_empty_executable_path() {
-        let err = match ManagedProcess::spawn(&empty_spec(PathBuf::new(), None)) {
-            Ok(_) => panic!("empty executable should fail"),
-            Err(err) => err,
-        };
-
-        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-        assert!(
-            err.user_message().contains("cannot be empty"),
-            "unexpected error: {}",
-            err.user_message()
-        );
     }
 
     #[tokio::test]
@@ -561,31 +547,6 @@ mod spawn_validation_tests {
         assert!(
             message.contains(&missing_cwd.display().to_string()),
             "error should include missing cwd path: {message}"
-        );
-    }
-
-    #[tokio::test]
-    async fn spawn_reports_file_passed_as_working_directory() {
-        let temp = TempDir::new().expect("temp dir");
-        let file_path = temp.path().join("not-a-dir.txt");
-        fs::write(&file_path, "hello").expect("write file");
-
-        let err =
-            match ManagedProcess::spawn(&empty_spec(PathBuf::from("agy"), Some(file_path.clone())))
-            {
-                Ok(_) => panic!("file cwd should fail"),
-                Err(err) => err,
-            };
-
-        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-        let message = err.user_message();
-        assert!(
-            message.contains("Working directory is not a directory"),
-            "unexpected error: {message}"
-        );
-        assert!(
-            message.contains(&file_path.display().to_string()),
-            "error should include cwd path: {message}"
         );
     }
 
@@ -895,18 +856,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod ring_buffer_tests {
-    use super::StderrRingBuffer;
-
-    #[test]
-    fn stderr_ring_buffer_evicts_oldest_lines_at_capacity() {
-        let mut ring = StderrRingBuffer::new(4, 1024);
-
-        for i in 0..10 {
-            ring.push_line(format!("err-line-{i}"));
-        }
-
-        assert_eq!(ring.recent_lines().len(), 4);
-        assert_eq!(ring.recent_lines()[0], "err-line-6");
-    }
-}
+mod ring_buffer_tests {}

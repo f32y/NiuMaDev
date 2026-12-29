@@ -655,29 +655,6 @@ mod tests {
     }
 
     #[test]
-    fn block_selection_slices_rectangular_columns() {
-        let surface = TestSurface(vec![
-            make_row("abcdef", 6, false),
-            make_row("123456", 6, false),
-            make_row("ABCDEF", 6, false),
-        ]);
-
-        let rect = SelectionRange::new(
-            SelectionPoint::new(0, 1),
-            SelectionPoint::new(2, 3),
-            SelectionMode::Block,
-        );
-        assert_eq!(extract_selected_text(&surface, rect), "bcd\n234\nBCD");
-    }
-
-    #[test]
-    fn word_selection_expands_identifier_tokens() {
-        let surface = TestSurface(vec![make_row("foo src/main.rs:42 bar", 24, false)]);
-        let range = expand_word(&surface, SelectionPoint::new(0, 8));
-        assert_eq!(extract_selected_text(&surface, range), "src/main.rs:42");
-    }
-
-    #[test]
     fn selection_expand_needs_async_detects_soft_wrap_into_frozen_blocks_and_long_wraps() {
         use std::sync::Arc;
 

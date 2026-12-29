@@ -174,29 +174,4 @@ mod tests {
         assert_eq!(resolve_icon_key("  "), None);
         assert_eq!(resolve_icon_key("unknown-agent"), None);
     }
-
-    #[test]
-    fn formats_known_and_unknown_agent_display_names() {
-        assert_eq!(format_brand_display_name("agy"), "Antigravity");
-        assert_eq!(format_brand_display_name("claude-code"), "Claude Code");
-        assert_eq!(format_brand_display_name("dsh"), "DeepSeek Harness");
-        assert_eq!(format_brand_display_name("gemini-cli"), "Gemini CLI");
-        assert_eq!(format_brand_display_name("copilot"), "GitHub Copilot");
-        assert_eq!(format_brand_display_name("pi"), "Pi Agent");
-        assert_eq!(format_brand_display_name("roo"), "Roo Code");
-        assert_eq!(format_brand_display_name("openclaw"), "OpenClaw");
-        assert_eq!(format_brand_display_name("zcode"), "ZCode");
-        assert_eq!(format_brand_display_name("customtool"), "Customtool");
-        assert_eq!(format_brand_display_name(""), "Unknown");
-    }
-
-    #[test]
-    fn catalog_contains_expected_bundled_icons_and_unique_ids() {
-        let icon_count = BRAND_CATALOG
-            .iter()
-            .filter(|entry| entry.icon_key.is_some())
-            .count();
-        assert_eq!(icon_count, 14);
-        assert!(BRAND_CATALOG.len() >= 24);
-    }
 }

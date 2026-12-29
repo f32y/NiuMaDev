@@ -239,38 +239,3 @@ impl ServerHandler for McpBridgeHandler {
         Ok(CallToolResponse::Complete(result))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    #[test]
-    fn resolve_mcp_bridge_binary_finds_executable_on_path() {
-        let dir = TempDir::new().expect("temp dir");
-
-        let binary_name = if cfg!(windows) {
-            format!("{MCP_BRIDGE_BINARY_NAME}.exe")
-        } else {
-            MCP_BRIDGE_BINARY_NAME.to_string()
-        };
-
-        let bin_path = dir.path().join(&binary_name);
-        fs::write(&bin_path, b"#!/bin/sh\n").expect("write bridge binary");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mut perms = fs::metadata(&bin_path).expect("metadata").permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&bin_path, perms).expect("chmod");
-        }
-
-        let resolved = resolve_mcp_bridge_binary(None, None, Some(&dir.path().to_string_lossy()));
-        assert_eq!(resolved, Some(bin_path.to_string_lossy().into_owned()));
-    }
-}

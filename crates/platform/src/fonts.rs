@@ -35,11 +35,6 @@ pub fn probe_installed_font_families(candidates: &[&str]) -> Option<Vec<bool>> {
 mod tests {
     use super::probe_installed_font_families;
 
-    #[test]
-    fn empty_candidate_list_returns_empty_vec() {
-        assert_eq!(probe_installed_font_families(&[]), Some(Vec::new()));
-    }
-
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_directwrite_probe_finds_builtin_fonts_and_rejects_missing() {

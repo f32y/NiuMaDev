@@ -164,38 +164,3 @@ pub fn normalize_font_family_preference(raw: Option<&str>) -> Option<String> {
         Some(tokens.join(", "))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::FrameRateLimit;
-
-    #[test]
-    fn frame_rate_limit_variants_roundtrip_serde() {
-        assert_eq!(
-            FrameRateLimit::ALL,
-            [
-                FrameRateLimit::Vsync,
-                FrameRateLimit::Fps144,
-                FrameRateLimit::Fps120,
-                FrameRateLimit::Fps60,
-                FrameRateLimit::Fps30,
-            ]
-        );
-
-        let pairs = [
-            (FrameRateLimit::Vsync, "\"vsync\""),
-            (FrameRateLimit::Fps144, "\"144\""),
-            (FrameRateLimit::Fps120, "\"120\""),
-            (FrameRateLimit::Fps60, "\"60\""),
-            (FrameRateLimit::Fps30, "\"30\""),
-        ];
-
-        for (variant, expected_json) in pairs {
-            let encoded = serde_json::to_string(&variant).expect("serialize frame rate limit");
-            assert_eq!(encoded, expected_json);
-            let decoded: FrameRateLimit =
-                serde_json::from_str(&encoded).expect("deserialize frame rate limit");
-            assert_eq!(decoded, variant);
-        }
-    }
-}

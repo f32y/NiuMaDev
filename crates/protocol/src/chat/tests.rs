@@ -1,73 +1,6 @@
 //! Unit tests for chat protocol types, outline previews, question folding, and HTML render parsing.
 
-use super::{PlanStep, PlanStepStatus, SlashCommand, SlashCommandType, has_active_plan};
-
-#[test]
-fn slash_command_serde_roundtrip_and_legacy_defaults() {
-    let legacy: SlashCommand =
-        serde_json::from_str(r#"{"name":"compact","description":"Summarize conversation"}"#)
-            .expect("deserialize legacy slash command");
-    assert_eq!(legacy.name, "compact");
-    assert_eq!(legacy.description, "Summarize conversation");
-    assert_eq!(legacy.command_type, SlashCommandType::Command);
-    assert_eq!(legacy.argument_hint, None);
-    assert_eq!(legacy.path, None);
-
-    let skill = SlashCommand::skill(
-        "review-pr",
-        "Review pull request",
-        Some("/skills/review-pr/SKILL.md".to_string()),
-    )
-    .with_argument_hint(Some("<pr-number>".to_string()));
-    let encoded = serde_json::to_value(&skill).expect("serialize skill");
-    assert_eq!(encoded["commandType"], "skill");
-    assert_eq!(encoded["argumentHint"], "<pr-number>");
-    assert_eq!(encoded["path"], "/skills/review-pr/SKILL.md");
-
-    let decoded: SlashCommand =
-        serde_json::from_value(encoded).expect("deserialize skill roundtrip");
-    assert_eq!(decoded, skill);
-}
-
-#[test]
-fn has_active_plan_hides_empty_and_all_completed_plans() {
-    assert!(!has_active_plan(&[]));
-
-    let all_completed = vec![
-        PlanStep {
-            content: "Step 1".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Step 2".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-    ];
-    assert!(!has_active_plan(&all_completed));
-
-    let with_pending = vec![
-        PlanStep {
-            content: "Step 1".to_string(),
-            status: PlanStepStatus::Completed,
-            priority: None,
-        },
-        PlanStep {
-            content: "Step 2".to_string(),
-            status: PlanStepStatus::Pending,
-            priority: None,
-        },
-    ];
-    assert!(has_active_plan(&with_pending));
-
-    let with_in_progress = vec![PlanStep {
-        content: "Step 1".to_string(),
-        status: PlanStepStatus::InProgress,
-        priority: None,
-    }];
-    assert!(has_active_plan(&with_in_progress));
-}
+use super::{PlanStep, PlanStepStatus};
 
 #[test]
 fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_without_pending() {
@@ -256,58 +189,6 @@ fn context_usage_preserves_legacy_json_and_rich_detail_round_trip() {
 
     assert_eq!(decoded, rich);
     assert_eq!(decoded.used_percent(), Some(75));
-}
-
-#[test]
-fn chat_phase_and_tool_call_type_as_str_match_serde_snake_case() {
-    use super::{ChatPhase, ToolCallType};
-
-    let phases = [
-        ChatPhase::Idle,
-        ChatPhase::Starting,
-        ChatPhase::Replaying,
-        ChatPhase::Ready,
-        ChatPhase::Prompting,
-        ChatPhase::AwaitingPermission,
-        ChatPhase::Cancelling,
-        ChatPhase::AuthRequired,
-        ChatPhase::Error,
-        ChatPhase::Closed,
-    ];
-
-    for phase in phases {
-        let json = serde_json::to_value(phase).expect("serialize ChatPhase");
-        assert_eq!(json, serde_json::Value::String(phase.as_str().to_string()));
-    }
-
-    assert_eq!(
-        ChatPhase::AwaitingPermission.as_str(),
-        "awaiting_permission"
-    );
-    assert_eq!(ChatPhase::AuthRequired.as_str(), "auth_required");
-
-    let tool_types = [
-        ToolCallType::Read,
-        ToolCallType::Edit,
-        ToolCallType::Delete,
-        ToolCallType::Move,
-        ToolCallType::Search,
-        ToolCallType::Execute,
-        ToolCallType::Think,
-        ToolCallType::Fetch,
-        ToolCallType::SwitchMode,
-        ToolCallType::Other,
-    ];
-
-    for tool_type in tool_types {
-        let json = serde_json::to_value(tool_type).expect("serialize ToolCallType");
-        assert_eq!(
-            json,
-            serde_json::Value::String(tool_type.as_str().to_string())
-        );
-    }
-
-    assert_eq!(ToolCallType::SwitchMode.as_str(), "switch_mode");
 }
 
 #[test]

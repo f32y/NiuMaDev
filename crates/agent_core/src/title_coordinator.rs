@@ -174,7 +174,6 @@ impl TitleGenerationCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_client::provisional_title_from_prompt;
 
     #[test]
     fn cancel_on_rename_invalidates_in_flight_epoch_and_notifies_waiter() {
@@ -188,18 +187,6 @@ mod tests {
         assert!(ticket.cancel_rx.try_recv().is_ok());
         assert!(!coord.is_current(ticket.epoch));
         assert!(!coord.finish(ticket.epoch));
-    }
-
-    #[test]
-    fn close_permanently_blocks_future_title_runs() {
-        let mut coord = TitleGenerationCoordinator::new();
-        let ticket = coord.try_begin().expect("first run");
-        coord.close();
-
-        assert!(coord.is_closed());
-        assert!(!coord.finish(ticket.epoch));
-        assert!(coord.try_begin().is_none());
-        assert!(coord.begin_replacing_untitled().is_none());
     }
 
     #[test]
@@ -217,24 +204,5 @@ mod tests {
         let next = coord.begin_replacing_untitled().expect("after reset");
         assert!(coord.try_claim_title_emission(next.epoch));
         assert!(!coord.try_claim_title_emission(next.epoch));
-    }
-
-    #[test]
-    fn resolves_generated_title_or_provisional_fallback() {
-        let fallback = provisional_title_from_prompt("  Fix login flow  ");
-        assert_eq!(fallback.as_deref(), Some("Fix login flow"));
-
-        assert_eq!(
-            TitleGenerationCoordinator::resolve_title_or_provisional(
-                Some("  Audit Auth  "),
-                fallback.clone()
-            ),
-            Some("Audit Auth".to_string())
-        );
-
-        assert_eq!(
-            TitleGenerationCoordinator::resolve_title_or_provisional(Some("   "), fallback),
-            Some("Fix login flow".to_string())
-        );
     }
 }

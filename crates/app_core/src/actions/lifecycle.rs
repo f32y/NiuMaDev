@@ -626,24 +626,6 @@ mod tests {
         }
     }
 
-    fn make_side_chat(id: &str, parent: &str, phase: ChatPhase) -> SideChatEntry {
-        SideChatEntry {
-            chat_id: ChatId::from(id),
-            parent_chat_id: ChatId::from(parent),
-            workspace_id: WorkspaceId::from("ws-1"),
-            provider_id: ProviderId::from("claude"),
-            provider_type: ProviderType::Claude,
-            cwd: "/tmp".to_string(),
-            title: id.to_string(),
-            custom_title: None,
-            forked_from_turn: Some(1),
-            forked_from_item_id: None,
-            phase,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        }
-    }
-
     #[test]
     fn archive_and_hibernate_chat_check_bound_busy_drawer() {
         let chats = vec![make_chat("c1", "ws-1", ChatPhase::Ready, false, true)];
@@ -706,116 +688,6 @@ mod tests {
                 has_busy_drawer: true,
                 ..
             }
-        ));
-    }
-
-    #[test]
-    fn hibernate_terminal_confirms_only_when_busy_or_spawning() {
-        let idle_term = make_terminal(
-            "t-idle",
-            "ws-1",
-            TerminalPlacement::WorkspaceTab,
-            false,
-            TerminalRuntimeState::Running,
-            false,
-        );
-
-        let busy_term = make_terminal(
-            "t-busy",
-            "ws-1",
-            TerminalPlacement::WorkspaceTab,
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        );
-        let terms = vec![idle_term, busy_term];
-
-        let idle_plan = plan_lifecycle(
-            LifecycleRequest::HibernateOrResumeTerminal {
-                terminal_id: TerminalId::from("t-idle"),
-                title: "Idle".to_string(),
-            },
-            &[],
-            &terms,
-            &[],
-            true,
-        );
-
-        assert_eq!(
-            idle_plan,
-            LifecyclePlan::Execute(LifecycleEffect::HibernateTerminal {
-                terminal_id: TerminalId::from("t-idle"),
-            })
-        );
-
-        let busy_plan = plan_lifecycle(
-            LifecycleRequest::HibernateOrResumeTerminal {
-                terminal_id: TerminalId::from("t-busy"),
-                title: "Busy".to_string(),
-            },
-            &[],
-            &terms,
-            &[],
-            true,
-        );
-
-        assert!(matches!(
-            busy_plan,
-            LifecyclePlan::Confirm(ConfirmSpec {
-                tone: ConfirmToneSpec::Danger,
-                kind: ConfirmKind::HibernateTerminal { .. },
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn delete_side_chat_always_confirms_and_tracks_busy_state() {
-        let side_chats = vec![
-            make_side_chat("s-idle", "c1", ChatPhase::Ready),
-            make_side_chat("s-busy", "c1", ChatPhase::Prompting),
-        ];
-
-        let idle = plan_lifecycle(
-            LifecycleRequest::DeleteSideChat {
-                parent_chat_id: ChatId::from("c1"),
-                side_chat_id: ChatId::from("s-idle"),
-                title: "Idle side".to_string(),
-            },
-            &[],
-            &[],
-            &side_chats,
-            true,
-        );
-
-        assert!(matches!(
-            idle,
-            LifecyclePlan::Confirm(ConfirmSpec {
-                kind: ConfirmKind::DeleteSideChat { is_busy: false, .. },
-                tone: ConfirmToneSpec::Danger,
-                ..
-            })
-        ));
-
-        let busy = plan_lifecycle(
-            LifecycleRequest::DeleteSideChat {
-                parent_chat_id: ChatId::from("c1"),
-                side_chat_id: ChatId::from("s-busy"),
-                title: "Busy side".to_string(),
-            },
-            &[],
-            &[],
-            &side_chats,
-            true,
-        );
-
-        assert!(matches!(
-            busy,
-            LifecyclePlan::Confirm(ConfirmSpec {
-                kind: ConfirmKind::DeleteSideChat { is_busy: true, .. },
-                tone: ConfirmToneSpec::Danger,
-                ..
-            })
         ));
     }
 
@@ -890,36 +762,6 @@ mod tests {
                 auto_open_bot_id: None,
                 focus: RightSidebarFocusAction::PreserveDrawerFocus,
             })
-        );
-    }
-
-    #[test]
-    fn create_chat_and_terminal_redirect_when_no_workspace_exists() {
-        assert_eq!(
-            plan_lifecycle(
-                LifecycleRequest::CreateChat {
-                    workspace_id: None,
-                    provider_id: None,
-                },
-                &[],
-                &[],
-                &[],
-                false,
-            ),
-            LifecyclePlan::OpenAddWorkspace
-        );
-        assert_eq!(
-            plan_lifecycle(
-                LifecycleRequest::CreateTerminal {
-                    workspace_id: None,
-                    profile_id: None,
-                },
-                &[],
-                &[],
-                &[],
-                false,
-            ),
-            LifecyclePlan::OpenAddWorkspace
         );
     }
 

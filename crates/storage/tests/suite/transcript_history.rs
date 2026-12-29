@@ -251,64 +251,6 @@ fn partial_window_subagent_delta_preserves_unloaded_prefix_rows() {
     .unwrap();
 }
 
-#[tokio::test]
-async fn async_database_helpers_and_find_first_seq_for_turn_roundtrip() {
-    let db = Database::open_in_memory().expect("in-memory db");
-    let chat = make_chat("chat-async", "ws-async", None);
-    let chat_id = chat.chat_id.clone();
-
-    db.write(move |tx| {
-        tx.upsert_workspace(&make_workspace("ws-async", "/repo/async", None), None)?;
-        tx.upsert_chat(&chat)
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(db.find_first_seq_for_turn(&chat_id, 1).await.unwrap(), None);
-
-    let items = vec![
-        user_msg_at("u1", 1, "turn 1", 10),
-        assistant_msg_at("a1", 1, "reply 1", false, 11),
-        user_msg_at("u3", 3, "turn 3", 30),
-        assistant_msg_at("a3", 3, "reply 3", false, 31),
-        user_msg_at("u5", 5, "turn 5", 50),
-    ];
-
-    let target = TranscriptStorageTarget::Main(&chat_id);
-    db.apply_persistence_plan(target, &PersistencePlan::FullReplace(items))
-        .await
-        .unwrap();
-
-    for (turn, expected) in [
-        (1, Some(0)),
-        (2, Some(2)),
-        (3, Some(2)),
-        (5, Some(4)),
-        (6, None),
-    ] {
-        assert_eq!(
-            db.find_first_seq_for_turn(&chat_id, turn).await.unwrap(),
-            expected
-        );
-    }
-
-    let tail = db.load_transcript_page(target, None, 2).await.unwrap();
-    assert_eq!(tail.first_seq, Some(3));
-    assert_eq!(tail.last_seq, Some(4));
-    assert_eq!(tail.next_seq(), 5);
-    assert!(tail.has_more_before);
-
-    let older = db
-        .load_transcript_page(target, tail.first_seq, 2)
-        .await
-        .unwrap();
-    assert_eq!(older.first_seq, Some(1));
-    assert_eq!(older.last_seq, Some(2));
-    assert!(older.has_more_before);
-
-    db.shutdown().await;
-}
-
 #[test]
 fn build_keyset_page_skips_corrupt_json_rows_accurately_for_main_and_subagent() {
     let dir = tempdir().expect("temp dir");

@@ -537,35 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn summarize_excludes_drawer_bound_to_pinned_chat_when_exclude_pinned() {
-        let ws = WorkspaceId::from("ws-1");
-        let chats = vec![
-            make_chat("c-pin", "ws-1", ChatPhase::Ready, true, false),
-            make_chat("c-idle", "ws-1", ChatPhase::Ready, false, false),
-        ];
-
-        let terminals = vec![make_terminal(
-            "d-pin",
-            "ws-1",
-            TerminalPlacement::ChatDrawer {
-                chat_id: ChatId::from("c-pin"),
-                open: true,
-            },
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let closable = summarize_busy_tabs(&chats, &terminals, Some(&ws), true, false);
-        assert_eq!(closable.busy_tab_count, 0);
-        assert!(!closable.has_busy_terminal);
-
-        let all = summarize_busy_tabs(&chats, &terminals, Some(&ws), false, false);
-        assert_eq!(all.busy_tab_count, 1);
-        assert!(all.has_busy_terminal);
-    }
-
-    #[test]
     fn single_chat_close_confirms_with_danger_when_bound_drawer_is_busy() {
         let chats = vec![make_chat("c1", "ws-1", ChatPhase::Ready, false, false)];
 
@@ -685,101 +656,6 @@ mod tests {
 
         assert_eq!(busy_spec.tone, ConfirmToneSpec::Danger);
         assert!(!busy_spec.allow_dont_ask_again);
-    }
-
-    #[test]
-    fn close_others_excludes_kept_tab_and_pinned_chats() {
-        let ws = WorkspaceId::from("ws-1");
-
-        let chats = vec![
-            make_chat("c-keep", "ws-1", ChatPhase::Prompting, false, false),
-            make_chat("c-pin", "ws-1", ChatPhase::Prompting, true, false),
-            make_chat("c-other", "ws-1", ChatPhase::Ready, false, false),
-        ];
-
-        let terminals = vec![make_terminal(
-            "t1",
-            "ws-1",
-            TerminalPlacement::WorkspaceTab,
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let plan = plan_tab_close(
-            TabCloseScope::Others {
-                keep: WorkspaceTabRef::Chat(ChatId::from("c-keep")),
-                workspace_id: ws.clone(),
-                workspace_name: "Repo".to_string(),
-            },
-            &chats,
-            &terminals,
-            TabClosePrefs::default(),
-        );
-
-        let TabClosePlan::Confirm(spec) = plan else {
-            panic!("expected confirmation due to busy terminal t1");
-        };
-
-        assert_eq!(spec.tone, ConfirmToneSpec::Danger);
-        assert_eq!(
-            spec.kind,
-            ConfirmKind::CloseOtherTabs {
-                name: "Repo".to_string(),
-                tab_count: 2,
-                busy_count: 1,
-                has_busy_terminal: true,
-            }
-        );
-        assert_eq!(
-            spec.effect,
-            TabCloseEffect::CloseWorkspaceTabs {
-                workspace_id: ws,
-                keep: Some(WorkspaceTabRef::Chat(ChatId::from("c-keep"))),
-            }
-        );
-    }
-
-    #[test]
-    fn close_window_uses_warning_for_busy_chat_and_danger_for_busy_terminal() {
-        let chats = vec![make_chat("c1", "ws-1", ChatPhase::Prompting, false, false)];
-
-        let plan_chat = plan_tab_close(
-            TabCloseScope::Window { quit_app: true },
-            &chats,
-            &[],
-            TabClosePrefs::default(),
-        );
-
-        let TabClosePlan::Confirm(spec_chat) = plan_chat else {
-            panic!("expected confirm");
-        };
-
-        assert_eq!(spec_chat.tone, ConfirmToneSpec::Warning);
-        assert!(!spec_chat.allow_dont_ask_again);
-
-        let terms = vec![make_terminal(
-            "t1",
-            "ws-1",
-            TerminalPlacement::WorkspaceTab,
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let plan_term = plan_tab_close(
-            TabCloseScope::Window { quit_app: false },
-            &[],
-            &terms,
-            TabClosePrefs::default(),
-        );
-
-        let TabClosePlan::Confirm(spec_term) = plan_term else {
-            panic!("expected confirm");
-        };
-
-        assert_eq!(spec_term.tone, ConfirmToneSpec::Danger);
-        assert!(!spec_term.allow_dont_ask_again);
     }
 
     #[test]

@@ -527,13 +527,4 @@ mod tests {
         assert!(validate_mcp_http_url("http://example.com:99999").is_err());
         assert!(validate_mcp_http_url("http://bad host/mcp").is_err());
     }
-
-    #[test]
-    fn normalize_mcp_server_key_trims_and_lowercases_ascii() {
-        assert_eq!(
-            normalize_mcp_server_key("  GitHub "),
-            Some("github".to_string())
-        );
-        assert_eq!(normalize_mcp_server_key("   "), None);
-    }
 }

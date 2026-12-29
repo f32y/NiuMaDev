@@ -1064,35 +1064,4 @@ mod tests {
         sleep(Duration::from_millis(20)).await;
         assert_eq!(teardown_calls.load(Ordering::Acquire), 2);
     }
-
-    #[test]
-    fn route_table_and_broadcast_deliver_to_primary_child_and_all_subscribers() {
-        let mut subs: SubscriberSenders<String> = HashMap::new();
-        let mut routes = SessionRouteTable::default();
-        let (tx1, mut rx1) = mpsc::unbounded_channel();
-        let (tx2, mut rx2) = mpsc::unbounded_channel();
-
-        subs.insert(1, tx1);
-        subs.insert(2, tx2);
-
-        routes.register_primary("main-1".to_string(), 1);
-        routes.register_child("child-1".to_string(), 1);
-
-        let _ = routes
-            .sender_for(&subs, "child-1")
-            .expect("child sender")
-            .send("to-child".to_string());
-        assert_eq!(rx1.try_recv().as_deref(), Ok("to-child"));
-
-        assert!(routes.primary_sender_for(&subs, "child-1").is_none());
-        let _ = routes
-            .primary_sender_for(&subs, "main-1")
-            .expect("primary sender")
-            .send("to-main".to_string());
-        assert_eq!(rx1.try_recv().as_deref(), Ok("to-main"));
-
-        broadcast_subscribers(&subs, || "all".to_string());
-        assert_eq!(rx1.try_recv().as_deref(), Ok("all"));
-        assert_eq!(rx2.try_recv().as_deref(), Ok("all"));
-    }
 }

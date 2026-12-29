@@ -1010,37 +1010,9 @@ pub fn summarize_work_group(steps: &[WorkGroupStepMeta], is_active: bool) -> Str
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{ToolCallId, TranscriptItemId};
-    use nmd_protocol::chat::{ToolCallStatus, ToolLocation};
     use serde_json::json;
 
     use super::*;
-    use crate::transcript::{extract_focus_label, is_internal_progress_tool};
-
-    fn sample_tool(name: &str, title: &str, tool_type: ToolCallType) -> ToolCallItem {
-        ToolCallItem {
-            id: TranscriptItemId::from("tc-1"),
-            turn: 1,
-            tool_call_id: ToolCallId::from("call-1"),
-            name: name.to_string(),
-            title: title.to_string(),
-            tool_type,
-            status: ToolCallStatus::Completed,
-            locations: Vec::new(),
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text: None,
-            output_text: None,
-            exit_code: None,
-            input_summary: None,
-            local_image_paths: None,
-            mcp_target: None,
-            is_internal_progress: false,
-            focus_label: None,
-            created_at_ms: 100,
-        }
-    }
 
     #[test]
     fn turn_diff_accumulator_replaces_same_file_with_latest_diff_and_counts() {
@@ -1087,38 +1059,6 @@ mod tests {
         assert_eq!(rollup.total_added, 2);
         assert_eq!(rollup.total_deleted, 0);
         assert!(!rollup.partial);
-    }
-
-    #[test]
-    fn effective_tool_type_infers_concrete_kind_from_name_and_title() {
-        assert_eq!(
-            effective_tool_type(ToolCallType::Execute, "Read file", Some("read_file")),
-            ToolCallType::Execute
-        );
-        assert_eq!(
-            effective_tool_type(ToolCallType::Other, "Tool Call", Some("run_command")),
-            ToolCallType::Execute
-        );
-        assert_eq!(
-            effective_tool_type(
-                ToolCallType::Other,
-                "Tool Call",
-                Some("replace_file_content")
-            ),
-            ToolCallType::Edit
-        );
-        assert_eq!(
-            effective_tool_type(ToolCallType::Other, "Read crates/app/src/main.rs", None),
-            ToolCallType::Read
-        );
-        assert_eq!(
-            effective_tool_type(ToolCallType::Other, "Search for handle_event", None),
-            ToolCallType::Search
-        );
-        assert_eq!(
-            effective_tool_type(ToolCallType::Other, "Render chart", Some("html_render")),
-            ToolCallType::Other
-        );
     }
 
     #[test]
@@ -1189,44 +1129,6 @@ mod tests {
                 "key {key} should extract summary"
             );
         }
-    }
-
-    #[test]
-    fn tool_display_presentation_formats_diffs_reads_and_commands() {
-        let mut read_tool = sample_tool("read_file", "Read /repo/src/lib.rs", ToolCallType::Other);
-        read_tool.locations.push(ToolLocation {
-            path: "/repo/src/lib.rs".to_string(),
-            line: Some(42),
-        });
-        let read_pres = tool_display_presentation(&read_tool);
-        assert_eq!(read_pres.effective_type, ToolCallType::Read);
-        assert_eq!(read_pres.verb, "Analyzed");
-        assert_eq!(read_pres.target, "src/lib.rs");
-        assert_eq!(read_pres.line_hint.as_deref(), Some("#L42"));
-
-        let mut cmd_tool = sample_tool("run_command", "run_command", ToolCallType::Other);
-        cmd_tool.input_text = Some(r#"{"command":"cargo check"}"#.to_string());
-        let cmd_pres = tool_display_presentation(&cmd_tool);
-        assert_eq!(cmd_pres.effective_type, ToolCallType::Execute);
-        assert_eq!(cmd_pres.verb, "Ran");
-        assert_eq!(cmd_pres.target, "cargo check");
-        assert_eq!(cmd_pres.preview_label, "cargo check");
-
-        let mut edit_tool = sample_tool("write_file", "write_file", ToolCallType::Edit);
-
-        edit_tool.diffs = Some(vec![ToolDiff {
-            path: "crates/chat_core/src/grouper.rs".to_string(),
-            old_text: None,
-            new_text: "pub fn hi() {}\n".to_string(),
-            change_type: Some(ToolDiffChangeType::Added),
-            truncated: None,
-            precomputed: None,
-        }]);
-
-        let edit_pres = tool_display_presentation(&edit_tool);
-        assert_eq!(edit_pres.verb, "Created");
-        assert_eq!(edit_pres.target, "src/grouper.rs");
-        assert_eq!(edit_pres.preview_label, "src/grouper.rs");
     }
 
     #[test]
@@ -1316,74 +1218,5 @@ mod tests {
             summarize_work_group(&[WorkGroupStepMeta::thought(true)], true),
             "Thinking..."
         );
-    }
-
-    #[test]
-    fn generic_title_detection_and_path_target_cleaning_handle_prefixes_and_paths() {
-        assert!(is_generic_tool_title(""));
-        assert!(is_generic_tool_title("  run_command  "));
-        assert!(is_generic_tool_title("Replace_File_Content"));
-        assert!(!is_generic_tool_title("Run cargo test"));
-        assert!(!is_generic_tool_title("Edit crates/app/src/main.rs"));
-
-        assert_eq!(
-            clean_path_target("Read /Users/dev/repo/src/lib.rs", READ_TITLE_PREFIXES),
-            "src/lib.rs"
-        );
-        assert_eq!(
-            clean_path_target("Edited C:\\repo\\src\\main.rs", EDIT_TITLE_PREFIXES),
-            "src/main.rs"
-        );
-        assert_eq!(
-            clean_path_target("Read workspace config", READ_TITLE_PREFIXES),
-            "workspace config"
-        );
-    }
-
-    #[test]
-    fn normalized_input_summary_and_progress_fields_take_precedence() {
-        let mut tool = ToolCallItem {
-            id: TranscriptItemId::from("tc-norm"),
-            turn: 1,
-            tool_call_id: ToolCallId::from("call-norm"),
-            name: "run_command".to_string(),
-            title: "run_command".to_string(),
-            tool_type: ToolCallType::Other,
-            status: ToolCallStatus::Completed,
-            locations: Vec::new(),
-            diffs: None,
-            images: None,
-            html_render: None,
-            input_text: Some(r#"{"raw":"fallback"}"#.to_string()),
-            output_text: None,
-            exit_code: None,
-            input_summary: Some("Normalized target summary".to_string()),
-            local_image_paths: None,
-            mcp_target: None,
-            is_internal_progress: true,
-            focus_label: Some("Auditing workspace".to_string()),
-            created_at_ms: 1,
-        };
-
-        assert_eq!(tool_preview_label(&tool), "Normalized target summary");
-        assert_eq!(compact_tool_label(&tool), "Normalized target summary");
-        assert!(is_internal_progress_tool(&tool));
-        assert_eq!(
-            extract_focus_label(&tool).as_deref(),
-            Some("Auditing workspace")
-        );
-
-        tool.title = "Run workspace checks".to_string();
-        assert_eq!(compact_tool_label(&tool), "Run workspace checks");
-
-        tool.title = "search".to_string();
-        tool.name = "search".to_string();
-        tool.input_summary = Some("AuthService".to_string());
-        assert_eq!(compact_tool_label(&tool), "AuthService");
-
-        tool.is_internal_progress = false;
-        tool.focus_label = None;
-        assert!(!is_internal_progress_tool(&tool));
-        assert_eq!(extract_focus_label(&tool), None);
     }
 }

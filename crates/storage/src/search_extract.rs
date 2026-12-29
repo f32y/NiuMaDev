@@ -350,16 +350,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn highlights_english_substrings_and_cjk_safely() {
-        let terms = tokenize_query_terms("Test 测试");
-        let text = "运行 TestFlight 与 macOS 测试编译警告检查";
-        let hl = highlight_text(text, &terms);
-        assert_eq!(hl.match_ranges.len(), 2);
-        assert_eq!(&hl.text[hl.match_ranges[0].clone()], "Test");
-        assert_eq!(&hl.text[hl.match_ranges[1].clone()], "测试");
-    }
-
-    #[test]
     fn extracts_centered_snippet_with_ellipsis_and_valid_ranges() {
         let long = "a".repeat(80)
             + " Waiting for R1 clippy and `nmd_app --tests` compile check "

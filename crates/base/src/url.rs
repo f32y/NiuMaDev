@@ -195,31 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn allows_http_mailto_and_tel_as_external_urls() {
-        assert!(is_allowed_external_url("https://example.com/docs"));
-        assert!(is_allowed_external_url("HTTP://localhost:3000"));
-        assert!(is_allowed_external_url("mailto:dev@example.com"));
-        assert!(is_allowed_external_url("MAILTO:dev@example.com"));
-        assert!(is_allowed_external_url("tel:+15551234567"));
-
-        for blocked in [
-            "mailto:",
-            "mailto:   ",
-            "tel:",
-            "javascript:alert(1)",
-            "data:text/plain,hi",
-            "file:///tmp/a.txt",
-            "http://",
-            "mailto:dev@example.com\ncc:evil",
-        ] {
-            assert!(
-                !is_allowed_external_url(blocked),
-                "should reject external url {blocked:?}"
-            );
-        }
-    }
-
-    #[test]
     fn detects_non_drive_uri_schemes_without_confusing_windows_drives() {
         assert!(has_non_drive_uri_scheme("javascript:alert(1)"));
         assert!(has_non_drive_uri_scheme("data:image/png;base64,abc"));

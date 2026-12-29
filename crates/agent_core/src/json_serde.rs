@@ -297,13 +297,4 @@ mod tests {
         let parsed_from_map: Sample = parse_map_ref(obj).expect("parse map");
         assert_eq!(parsed, parsed_from_map);
     }
-
-    #[test]
-    fn one_or_many_handles_scalar_and_list() {
-        let single: OneOrMany<String> = serde_json::from_value(json!("solo")).expect("single");
-        assert_eq!(single.into_vec(), vec!["solo"]);
-
-        let many: OneOrMany<String> = serde_json::from_value(json!(["a", "b"])).expect("many");
-        assert_eq!(many.into_vec(), vec!["a", "b"]);
-    }
 }

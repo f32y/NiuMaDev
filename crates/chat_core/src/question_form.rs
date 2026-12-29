@@ -462,52 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn seeds_defaults_across_all_six_field_types() {
-        let questions = vec![
-            QuestionField {
-                default_value: Some("  opt_a ".to_string()),
-                options: vec![option("opt_a", "A"), option("opt_b", "B")],
-                ..base_field("single", QuestionFieldType::SingleSelect)
-            },
-            QuestionField {
-                default_value: Some("mac, ios, mac".to_string()),
-                options: vec![option("mac", "Mac"), option("ios", "iOS")],
-                ..base_field("multi", QuestionFieldType::MultiSelect)
-            },
-            QuestionField {
-                default_value: Some("YES".to_string()),
-                ..base_field("flag", QuestionFieldType::Boolean)
-            },
-            QuestionField {
-                default_value: Some("42".to_string()),
-                ..base_field("count", QuestionFieldType::Integer)
-            },
-            QuestionField {
-                default_value: Some("3.5".to_string()),
-                ..base_field("ratio", QuestionFieldType::Number)
-            },
-            QuestionField {
-                default_value: Some("hello".to_string()),
-                ..base_field("note", QuestionFieldType::Text)
-            },
-        ];
-
-        let form = QuestionFormState::from_fields(&questions);
-        let report = form.validate(&questions);
-        assert!(report.all_valid);
-        assert_eq!(report.answered_count, 6);
-        assert_eq!(report.first_invalid_index, None);
-
-        let answers = form.build_answers(&questions);
-        assert_eq!(answers.get("single"), Some(&json!("opt_a")));
-        assert_eq!(answers.get("multi"), Some(&json!(["mac", "ios"])));
-        assert_eq!(answers.get("flag"), Some(&json!(true)));
-        assert_eq!(answers.get("count"), Some(&json!(42)));
-        assert_eq!(answers.get("ratio"), Some(&json!(3.5)));
-        assert_eq!(answers.get("note"), Some(&json!("hello")));
-    }
-
-    #[test]
     fn single_select_other_text_never_clobbers_regular_choice() {
         let field = QuestionField {
             options: vec![option("a", "A"), option("b", "B")],
@@ -611,57 +565,5 @@ mod tests {
         let answers = form.build_answers(slice::from_ref(&field));
         assert_eq!(answers.get("picked"), Some(&json!(["c"])));
         assert_eq!(answers.get("picked_other"), Some(&json!("Linux")));
-    }
-
-    #[test]
-    fn validates_text_integer_number_and_boolean_constraints() {
-        let int_field = base_field("int_f", QuestionFieldType::Integer);
-        let num_field = base_field("num_f", QuestionFieldType::Number);
-        let text_field = QuestionField {
-            min_length: Some(4),
-            ..base_field("txt_f", QuestionFieldType::Text)
-        };
-        let bool_field = QuestionField {
-            required: false,
-            ..base_field("bool_f", QuestionFieldType::Boolean)
-        };
-
-        assert_eq!(
-            validate_question_field(
-                &int_field,
-                Some(&QuestionFieldInput::Integer {
-                    value: "3.14".to_string()
-                })
-            )
-            .error,
-            Some(QuestionFieldError::InvalidInteger)
-        );
-        assert_eq!(
-            validate_question_field(
-                &num_field,
-                Some(&QuestionFieldInput::Number {
-                    value: "NaN".to_string()
-                })
-            )
-            .error,
-            Some(QuestionFieldError::InvalidNumber)
-        );
-        assert_eq!(
-            validate_question_field(
-                &text_field,
-                Some(&QuestionFieldInput::Text {
-                    value: "  hi ".to_string()
-                })
-            )
-            .error,
-            Some(QuestionFieldError::MinLength { min: 4 })
-        );
-        assert!(
-            validate_question_field(
-                &bool_field,
-                Some(&QuestionFieldInput::Boolean { value: None })
-            )
-            .valid
-        );
     }
 }

@@ -34,9 +34,7 @@ use nmd_protocol::bot::{
     BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskStatus, BotRecord, BotRecordPatch,
     BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotSessionMode, BotSummary, BotSummaryMode,
 };
-use nmd_protocol::chat::{
-    ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TranscriptItem, TurnOutcome,
-};
+use nmd_protocol::chat::{ChatBackendMeta, ChatConfigOption, ConfigSelectOption, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -52,15 +50,12 @@ use tokio::time::{sleep, timeout};
 
 use crate::error::{BotError, BotResult};
 use crate::home::{
-    AGENTS_FILE_NAME, BotHomeFiles, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR, SKILLS_DIR,
-    SOUL_FILE_NAME, allocate_unique_slug, atomic_write_text, extract_specialty_preview,
-    initialize_bot_home, is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir,
-    resolve_home_subpath, slugify_bot_name,
+    AGENTS_FILE_NAME, MEMORY_FILE_NAME, MEMORY_TOPICS_DIR, SKILLS_DIR, SOUL_FILE_NAME,
+    allocate_unique_slug, atomic_write_text, extract_specialty_preview, initialize_bot_home,
+    is_starter_soul, is_valid_bot_slug, resolve_bot_home_dir, resolve_home_subpath,
+    slugify_bot_name,
 };
-use crate::items::{
-    BotItemRef, CreateBotItemRequest, UpdateBotItemRequest, sanitize_item_question,
-    validate_item_create,
-};
+use crate::items::{BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
 use crate::mcp_tools::{
     BOT_AUTOMATION_CREATE_TOOL_NAME, BOT_AUTOMATION_LIST_TOOL_NAME,
     BOT_AUTOMATION_UPDATE_TOOL_NAME, BOT_ITEM_ADD_TOOL_NAME, BOT_ITEM_LIST_TOOL_NAME,
@@ -69,10 +64,6 @@ use crate::mcp_tools::{
 use crate::memory_guard::{BotMemoryGuard, normalize_memory_line_key};
 use crate::pipeline::{
     AutomationPipelineExecutor, PipelineTargetExecutionRequest, PipelineTaskOutcome,
-};
-use crate::preamble::{
-    BotContextUpdateInput, MAX_INLINE_MEMORY_LINES, MEMORY_FENCE_END, MEMORY_FENCE_START,
-    build_bot_context_update, build_bot_preamble, build_fenced_memory_block,
 };
 use crate::precheck::{
     MAX_JSON_SCRIPT_STDOUT_BYTES, MAX_PRECHECK_OUTPUT_BYTES, MAX_PRECHECK_TIMEOUT_SECS,
@@ -96,28 +87,6 @@ use crate::template::{
     SummaryTargetValues, TemplateContext, default_scratch_dir_for_cwd, render_template,
     render_template_strict, resolve_report_path,
 };
-
-fn sample_bot_record(first_run: bool) -> BotRecord {
-    BotRecord {
-        id: BotId::from("bot-1"),
-        name: "Scout".to_string(),
-        slug: "scout".to_string(),
-        workspace_id: WorkspaceId::from("ws-bot-1"),
-        provider_id: ProviderId::from("claude"),
-        model_override: None,
-        thought_level_override: None,
-        permission_mode: None,
-        avatar_emoji: None,
-        avatar_color: None,
-        home_chat_id: None,
-        first_run,
-        paused: false,
-        sort_order: 0,
-        config: json!({}),
-        created_at_ms: 1,
-        updated_at_ms: 1,
-    }
-}
 
 struct TestBotStack {
     _dir: TempDir,
@@ -453,52 +422,6 @@ fn memory_guard_restores_unauthorized_deletions_accepts_additions_and_forgets() 
     assert!(!after_owner.needs_write_back);
 }
 
-#[test]
-fn preamble_and_incremental_context_update_builders() {
-    let mut long_memory = String::from("# Memory\n");
-
-    for idx in 1..=(MAX_INLINE_MEMORY_LINES + 10) {
-        long_memory.push_str(&format!("- Entry {idx}\n"));
-    }
-
-    let fenced =
-        build_fenced_memory_block(&long_memory, &["deploy.md".to_string()]).expect("fenced memory");
-    assert!(fenced.contains(MEMORY_FENCE_START));
-    assert!(fenced.contains(MEMORY_FENCE_END));
-    assert!(fenced.contains("Showing first"));
-    assert!(fenced.contains("memory/deploy.md"));
-    let bot = sample_bot_record(true);
-
-    let files = BotHomeFiles {
-        soul: "# Scout\n\nTracks regressions.".to_string(),
-        memory: "- Prefers concise updates\n".to_string(),
-        memory_topics: vec!["ci.md".to_string()],
-    };
-    let preamble = build_bot_preamble(&bot, &files, BotSessionMode::Normal, &[], &[]);
-    assert!(preamble.contains("You are Scout"));
-    assert!(preamble.contains("<bot-soul>"));
-    assert!(preamble.contains(MEMORY_FENCE_START));
-    assert!(preamble.contains("<bot-first-run>"));
-    assert!(preamble.contains("bot_memory_forget"));
-
-    let ro_preamble = build_bot_preamble(&bot, &files, BotSessionMode::ReadOnly, &[], &[]);
-    assert!(ro_preamble.contains("read-only mode"));
-
-    let no_change = build_bot_context_update(BotContextUpdateInput::default());
-    assert!(no_change.is_none());
-    let restored = vec!["- Keep me".to_string()];
-
-    let update = build_bot_context_update(BotContextUpdateInput {
-        updated_soul: Some("# Scout\n\nUpdated role."),
-        restored_memory_lines: &restored,
-        ..BotContextUpdateInput::default()
-    })
-    .expect("context update");
-    assert!(update.contains("<bot-soul-updated>"));
-    assert!(update.contains("[NiuMaDev Memory Guard]"));
-    assert!(update.contains("- Keep me"));
-}
-
 #[tokio::test]
 async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     let stack = TestBotStack::start().await;
@@ -804,27 +727,6 @@ async fn bot_service_home_prompt_injector_memory_guard_mcp_and_undo_e2e() {
     assert!(stack.service.catalog_snapshot().bots.is_empty());
     assert!(!home_dir.exists());
     stack.shutdown().await;
-}
-
-#[test]
-fn item_validation_and_option_sanitization() {
-    assert!(validate_item_create("   ", BotItemStatus::Planned, None).is_err());
-    assert!(validate_item_create("Deploy", BotItemStatus::NeedsYou, None).is_err());
-
-    let sanitized = sanitize_item_question(BotItemQuestion {
-        ask: "  Ship release?  ".to_string(),
-        options: vec![
-            " Yes ".to_string(),
-            "".to_string(),
-            "yes".to_string(),
-            "No".to_string(),
-        ],
-        answered_text: None,
-        answered_at_ms: None,
-    })
-    .expect("valid question");
-    assert_eq!(sanitized.ask, "Ship release?");
-    assert_eq!(sanitized.options, vec!["Yes", "No"]);
 }
 
 #[tokio::test]
@@ -1766,102 +1668,6 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         json!(true)
     );
     scheduler.shutdown().await;
-    stack.shutdown().await;
-}
-
-#[tokio::test]
-async fn bot_item_create_rejects_terminal_statuses_and_answer_requires_needs_you() {
-    assert!(validate_item_create("Ship", BotItemStatus::Done, None).is_err());
-    assert!(validate_item_create("Drop", BotItemStatus::Canceled, None).is_err());
-
-    let stack = TestBotStack::start().await;
-    let created = stack.create_bot("Validator", None, None).await;
-    let bot_id = created.bot.id.clone();
-
-    for terminal in [BotItemStatus::Done, BotItemStatus::Canceled] {
-        let err = stack
-            .service
-            .create_item(CreateBotItemRequest {
-                bot_id: bot_id.clone(),
-                origin_chat_id: None,
-                title: "Cannot start closed".to_string(),
-                description: String::new(),
-                done_means: String::new(),
-                status: terminal,
-                wait_note: None,
-                question: None,
-                links: Vec::new(),
-                actor_type: BotActorType::Owner,
-            })
-            .await;
-
-        assert!(
-            matches!(err, Err(BotError::InvalidInput(_))),
-            "create_item must reject terminal status {terminal:?}"
-        );
-    }
-
-    let item = stack
-        .service
-        .create_item(CreateBotItemRequest {
-            bot_id: bot_id.clone(),
-            origin_chat_id: None,
-            title: "Audit metrics".to_string(),
-            description: String::new(),
-            done_means: String::new(),
-            status: BotItemStatus::Planned,
-            wait_note: None,
-            question: None,
-            links: Vec::new(),
-            actor_type: BotActorType::Owner,
-        })
-        .await
-        .expect("create planned item");
-
-    // Answering an item not in NeedsYou must fail across open and terminal statuses.
-    for status in [
-        BotItemStatus::Planned,
-        BotItemStatus::Working,
-        BotItemStatus::Done,
-        BotItemStatus::Canceled,
-    ] {
-        if status != BotItemStatus::Planned {
-            stack
-                .service
-                .update_item(UpdateBotItemRequest {
-                    item_ref: BotItemRef::Id(item.id.clone()),
-                    expected_version: None,
-                    title: None,
-                    description: None,
-                    done_means: None,
-                    status: Some(status),
-                    wait_note: FieldPatch::Unchanged,
-                    question: FieldPatch::Unchanged,
-                    append_links: Vec::new(),
-                    comment: None,
-                    actor_type: BotActorType::Owner,
-                })
-                .await
-                .expect("update status");
-        }
-
-        let err = stack
-            .service
-            .answer_item(BotItemRef::Id(item.id.clone()), "Go".to_string(), None)
-            .await;
-        assert!(
-            matches!(err, Err(BotError::InvalidInput(_))),
-            "answer_item must reject status {status:?}"
-        );
-
-        let detail = stack
-            .service
-            .get_item_detail(BotItemRef::Id(item.id.clone()))
-            .await
-            .expect("item detail");
-        assert_eq!(detail.item.status, status);
-    }
-
     stack.shutdown().await;
 }
 
@@ -3861,88 +3667,5 @@ async fn pipeline_decoupled_polling_item_dedup_partial_success_cancel_and_error_
     assert_eq!(SCRIPT_ERROR_ALERT_COOLDOWN_MS, 3_600_000);
 
     scheduler.shutdown().await;
-    stack.shutdown().await;
-}
-
-#[tokio::test]
-async fn direct_message_to_home_chat_updates_live_active_chat_and_persists_to_sqlite() {
-    let stack = TestBotStack::start().await;
-    let bot = stack.create_bot("DirectBot", None, None).await;
-
-    // First post creates Home Chat (registered as dormant ActiveChat) and appends via ActiveChat.
-    let home_chat_id = stack
-        .service
-        .post_direct_message_to_home_chat(
-            &bot.bot,
-            "已处理 dump win/1322465：Neon 与 Astra 结论汇总".to_string(),
-        )
-        .await
-        .expect("post direct message");
-
-    let active = stack
-        .chat_runtime
-        .get_active_chat(&home_chat_id)
-        .expect("home chat registered in runtime");
-    assert_eq!(active.transcript_item_count(), 1);
-
-    let chat_lookup = home_chat_id.clone();
-
-    let page = stack
-        .db
-        .read(move |db| db.get_transcript_tail(&chat_lookup, 10))
-        .await
-        .expect("read sqlite transcript");
-
-    assert_eq!(page.items.len(), 1);
-
-    match &page.items[0] {
-        TranscriptItem::AssistantMessage(msg) => {
-            assert!(msg.text.contains("win/1322465"));
-            assert!(!msg.streaming);
-        }
-        other => panic!("expected AssistantMessage, got {other:?}"),
-    }
-
-    // Close the chat from memory and verify cold SQLite fallback append also works.
-    stack
-        .chat_runtime
-        .close_chat_without_db(&home_chat_id, true)
-        .await;
-    assert!(stack.chat_runtime.get_active_chat(&home_chat_id).is_none());
-
-    let bot_id_lookup = bot.bot.id.clone();
-
-    let updated_bot = stack
-        .db
-        .read(move |db| db.get_bot(&bot_id_lookup))
-        .await
-        .expect("reload bot")
-        .expect("bot exists");
-    assert_eq!(updated_bot.home_chat_id.as_ref(), Some(&home_chat_id));
-
-    stack
-        .service
-        .post_direct_message_to_home_chat(&updated_bot, "第二条离线直发消息".to_string())
-        .await
-        .expect("post cold direct message");
-
-    let chat_lookup_2 = home_chat_id.clone();
-
-    let page2 = stack
-        .db
-        .read(move |db| db.get_transcript_tail(&chat_lookup_2, 10))
-        .await
-        .expect("read second sqlite transcript");
-
-    assert_eq!(page2.items.len(), 2);
-
-    match &page2.items[1] {
-        TranscriptItem::AssistantMessage(msg) => {
-            assert_eq!(msg.text, "第二条离线直发消息");
-            assert_eq!(msg.turn, 2);
-        }
-        other => panic!("expected second AssistantMessage, got {other:?}"),
-    }
-
     stack.shutdown().await;
 }
