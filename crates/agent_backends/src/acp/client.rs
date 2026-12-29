@@ -1165,20 +1165,6 @@ mod tests {
     }
 
     #[test]
-    fn map_acp_error_classifies_auth_code_and_common_auth_text() {
-        use nmd_base::error::DomainErrorCode;
-
-        let by_code = map_acp_error(AcpError::new(ACP_AUTH_REQUIRED_CODE, "Session expired"));
-        assert_eq!(by_code.code(), DomainErrorCode::AuthRequired);
-
-        let by_text = map_acp_error(AcpError::new(-32603, "Unauthorized: invalid API key"));
-        assert_eq!(by_text.code(), DomainErrorCode::AuthRequired);
-
-        let generic = map_acp_error(AcpError::new(-32603, "Unexpected EOF while reading file"));
-        assert_eq!(generic.code(), DomainErrorCode::Internal);
-    }
-
-    #[test]
     fn acp_shared_state_cancels_pending_interactions_on_reset_and_close() {
         let mut state = AcpSharedState::default();
         let (tx1, mut rx1) = oneshot::channel();

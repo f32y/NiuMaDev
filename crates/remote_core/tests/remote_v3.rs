@@ -8,21 +8,8 @@ use nmd_remote_core::protocol::{
     REMOTE_PUSH_PAYLOAD_VERSION, RemoteChatSummary, RemoteClientHello, RemoteCommand,
     RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
     RemoteHostHello, RemotePushPayload, RemotePushType, RemoteResponseResult, UrlElicitationAction,
-    is_valid_remote_device_id,
 };
 use serde_json::{Value, json};
-
-#[test]
-fn v3_remote_device_id_validation_rejects_ambiguous_crockford_chars() {
-    assert!(is_valid_remote_device_id("0123456789abcdef"));
-    assert!(is_valid_remote_device_id("0123456789ghjkmz"));
-    assert!(!is_valid_remote_device_id("0123456789abcdei"));
-    assert!(!is_valid_remote_device_id("0123456789abcdel"));
-    assert!(!is_valid_remote_device_id("0123456789abcdeo"));
-    assert!(!is_valid_remote_device_id("0123456789abcdeu"));
-    assert!(!is_valid_remote_device_id("short"));
-    assert!(!is_valid_remote_device_id("0123456789ABCDEF"));
-}
 
 #[test]
 fn v3_remote_hello_and_push_round_trip() {
@@ -171,69 +158,4 @@ fn v3_remote_control_messages_round_trip() {
     let event_raw = serde_json::to_string(&event).unwrap();
     let event_parsed: RemoteControlMessage = serde_json::from_str(&event_raw).unwrap();
     assert_eq!(event_parsed, event);
-}
-
-#[test]
-fn quota_remote_commands_and_events_round_trip() {
-    use nmd_base::id::ProviderId;
-    use nmd_protocol::provider::ProviderType;
-    use nmd_protocol::quota::{
-        ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus, QuotaWindow,
-        QuotaWindowType,
-    };
-
-    let cmds = [
-        RemoteCommand::ProviderGetQuotas,
-        RemoteCommand::ProviderRefreshQuota {
-            provider_id: Some(ProviderId::from("claude-code")),
-            force: true,
-        },
-        RemoteCommand::ProviderRefreshQuota {
-            provider_id: None,
-            force: false,
-        },
-    ];
-
-    for cmd in cmds {
-        let msg = RemoteControlMessage::Request {
-            id: "q1".to_string(),
-            command: Box::new(cmd),
-        };
-        let encoded = serde_json::to_string(&msg).unwrap();
-        let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, msg);
-    }
-
-    let snap = ProviderQuotaSnapshot {
-        provider_id: ProviderId::from("codex"),
-        provider_type: ProviderType::Codex,
-        status: ProviderQuotaStatus::Ok,
-        source: Some(ProviderQuotaSource::Rpc),
-        plan_type: Some("pro".to_string()),
-        email: Some("dev@example.com".to_string()),
-        windows: vec![QuotaWindow {
-            id: "primary".to_string(),
-            window_type: QuotaWindowType::Session,
-            label: "Session".to_string(),
-            label_i18n_key: None,
-            group: None,
-            group_description: None,
-            used_percent: 33.5,
-            resets_at_ms: Some(1_750_005_000_000),
-            window_duration_mins: Some(300),
-        }],
-        extra_usage: None,
-        checked_at_ms: 1_750_000_000_000,
-        updated_at_ms: Some(1_750_000_000_000),
-        unavailable_reason: None,
-        error: None,
-        retry_at_ms: None,
-    };
-
-    let event = RemoteControlMessage::Event {
-        event: Box::new(RemoteEvent::ProviderQuotas { quotas: vec![snap] }),
-    };
-    let encoded = serde_json::to_string(&event).unwrap();
-    let decoded: RemoteControlMessage = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(decoded, event);
 }

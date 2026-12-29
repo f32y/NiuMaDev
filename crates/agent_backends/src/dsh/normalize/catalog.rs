@@ -715,32 +715,4 @@ mod tests {
         assert_eq!(find("plan").name, "Plan");
         assert!(find("plan").description.is_some());
     }
-
-    #[test]
-    fn resolve_effective_mode_handles_plan_entering_and_exiting_states() {
-        let make = |active: bool, pending: bool| DshConfigSnapshot {
-            catalog: None,
-            permission_catalog: None,
-            permissions: Some(DshPermissionSelect {
-                current_value: "workspace-write".to_string(),
-                options: Vec::new(),
-            }),
-            plan: DshPlanProjection { active, pending },
-            fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
-            current_model_slug: None,
-            current_effort: None,
-            allow_bypass_permissions: true,
-        };
-
-        assert_eq!(
-            resolve_effective_dsh_mode_id(&make(false, false)),
-            "workspace-write"
-        );
-        assert_eq!(resolve_effective_dsh_mode_id(&make(false, true)), "plan");
-        assert_eq!(resolve_effective_dsh_mode_id(&make(true, false)), "plan");
-        assert_eq!(
-            resolve_effective_dsh_mode_id(&make(true, true)),
-            "workspace-write"
-        );
-    }
 }

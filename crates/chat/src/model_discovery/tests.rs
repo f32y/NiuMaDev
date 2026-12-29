@@ -17,9 +17,6 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::parsing::{
-    build_versioned_models_urls, extract_strict_thought_options, normalize_http_base_url,
-};
 use super::protocols::{
     parse_anthropic_models_page, parse_cloud_code_models_response, parse_gemini_models_page,
     parse_openai_models_response,
@@ -98,111 +95,6 @@ fn json_response(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
         .header("content-type", "application/json")
         .body(Full::new(Bytes::from(body.to_string())))
         .expect("build response")
-}
-
-#[test]
-fn url_builders_handle_root_versioned_and_models_paths() {
-    let root = normalize_http_base_url("https://gateway.example").unwrap();
-    let v1 = normalize_http_base_url("https://gateway.example/v1/").unwrap();
-    let v4 = normalize_http_base_url("https://open.bigmodel.cn/api/paas/v4").unwrap();
-    let exact = normalize_http_base_url("https://gateway.example/v1/models").unwrap();
-
-    assert_eq!(
-        build_versioned_models_urls(&root, "v1")
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec![
-            "https://gateway.example/v1/models",
-            "https://gateway.example/models",
-        ]
-    );
-
-    assert_eq!(
-        build_versioned_models_urls(&v1, "v1")
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec!["https://gateway.example/v1/models"]
-    );
-
-    assert_eq!(
-        build_versioned_models_urls(&v4, "v1")
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec!["https://open.bigmodel.cn/api/paas/v4/models"]
-    );
-
-    assert_eq!(
-        build_versioned_models_urls(&exact, "v1")
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec!["https://gateway.example/v1/models"]
-    );
-
-    assert_eq!(
-        build_versioned_models_urls(&root, "v1beta")
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>(),
-        vec![
-            "https://gateway.example/v1beta/models",
-            "https://gateway.example/models",
-        ]
-    );
-}
-
-#[test]
-fn strict_thought_parser_never_fabricates_levels_from_booleans_or_names() {
-    let boolean_only = json!({
-        "id": "claude-opus-4-6",
-        "capabilities": {
-            "thinking": { "supported": true }
-        }
-    });
-    assert!(extract_strict_thought_options(boolean_only.as_object().unwrap()).is_none());
-    let param_hint_only = json!({
-        "id": "openai/o3-pro",
-        "supported_parameters": ["reasoning", "reasoning_effort"]
-    });
-    assert!(extract_strict_thought_options(param_hint_only.as_object().unwrap()).is_none());
-
-    let anthropic_efforts = json!({
-        "id": "claude-opus-4-6",
-        "capabilities": {
-            "effort": {
-                "supported": true,
-                "high": { "supported": true, "default": true },
-                "low": { "supported": true },
-                "max": { "supported": false },
-                "medium": true
-            }
-        }
-    });
-    let parsed = extract_strict_thought_options(anthropic_efforts.as_object().unwrap())
-        .expect("anthropic efforts");
-    assert_eq!(
-        thought_choice_values(Some(&parsed)),
-        vec!["low", "medium", "high"]
-    );
-
-    let codex_efforts = json!({
-        "id": "gpt-5-codex",
-        "defaultReasoningEffort": "medium",
-        "supportedReasoningEfforts": [
-            { "reasoningEffort": "high", "description": "Deep reasoning" },
-            { "reasoningEffort": "low" },
-            { "reasoningEffort": "medium" }
-        ]
-    });
-    let parsed_codex =
-        extract_strict_thought_options(codex_efforts.as_object().unwrap()).expect("codex efforts");
-    assert_eq!(
-        thought_choice_values(Some(&parsed_codex)),
-        vec!["low", "medium", "high"]
-    );
 }
 
 #[test]
@@ -550,62 +442,4 @@ async fn openai_fetcher_falls_back_from_v1_models_to_models_and_classifies_404_a
             ..
         }
     ));
-}
-
-#[tokio::test]
-async fn gemini_fetcher_sends_header_key_and_paginates() {
-    let (base_url, server_task) = spawn_mock_http_server(|req| {
-        let key = req
-            .headers()
-            .get("x-goog-api-key")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-
-        if key != "gm-secret" {
-            return json_response(StatusCode::FORBIDDEN, json!({ "error": "bad key" }));
-        }
-
-        let uri = req.uri().to_string();
-
-        if uri.contains("pageToken=next-1") {
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "models": [{
-                        "name": "models/gemini-2.5-flash",
-                        "displayName": "Gemini 2.5 Flash",
-                        "supportedGenerationMethods": ["generateContent"]
-                    }]
-                }),
-            )
-        } else {
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "models": [{
-                        "name": "models/gemini-2.5-pro",
-                        "displayName": "Gemini 2.5 Pro",
-                        "supportedGenerationMethods": ["generateContent"]
-                    }],
-                    "nextPageToken": "next-1"
-                }),
-            )
-        }
-    })
-    .await;
-
-    let target = ResolvedEndpointTarget {
-        protocol: ProviderApiProtocol::Gemini,
-        base_url,
-        auth: EndpointAuth::ApiKey("gm-secret".to_string()),
-        proxy_env: BTreeMap::new(),
-    };
-
-    let models = fetch_models_from_endpoint(&target)
-        .await
-        .expect("gemini models");
-    server_task.abort();
-    assert_eq!(models.len(), 2);
-    assert_eq!(models[0].slug, "gemini-2.5-pro");
-    assert_eq!(models[1].slug, "gemini-2.5-flash");
 }

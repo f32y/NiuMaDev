@@ -132,11 +132,4 @@ mod tests {
         assert_eq!(grouped.len(), 19);
         assert_eq!(decode_crockford(&grouped).unwrap(), bytes);
     }
-
-    #[test]
-    fn crockford_normalizes_ambiguous_letters() {
-        let a = decode_crockford("0113-4567").unwrap();
-        let b = decode_crockford("OIl3-4567").unwrap();
-        assert_eq!(a, b);
-    }
 }

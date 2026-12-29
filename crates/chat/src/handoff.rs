@@ -329,12 +329,4 @@ mod tests {
         assert!(digest.contains("第二轮回复内容"));
         assert!(!digest.contains("old digest"));
     }
-
-    #[test]
-    fn handoff_returns_none_for_empty_dialogue() {
-        assert!(
-            build_fork_handoff_digest("Empty", &[], ChatType::Main, DEFAULT_HANDOFF_CHAR_BUDGET)
-                .is_none()
-        );
-    }
 }

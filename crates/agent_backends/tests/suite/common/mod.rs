@@ -37,7 +37,6 @@ pub struct BackendTestHarness<S> {
     _temp: TempDir,
     pub workspace_id: WorkspaceId,
     pub workspace_dir: PathBuf,
-    pub blobs: Arc<BlobStore>,
     pub html_renders: Arc<HtmlRenderStore>,
     pub runtime: Arc<ChatRuntime>,
     pub provider: ProviderConfig,
@@ -138,7 +137,6 @@ impl<S> BackendTestHarness<S> {
             _temp: temp,
             workspace_id,
             workspace_dir,
-            blobs,
             html_renders,
             runtime,
             provider,
@@ -252,34 +250,11 @@ impl<S> BackendTestHarness<S> {
             .await
     }
 
-    pub async fn set_additional_dirs(&self, name: &str, additional_dirs: Vec<String>) {
-        let ws = make_workspace_config(
-            self.workspace_id.clone(),
-            name,
-            self.cwd(),
-            additional_dirs,
-            None,
-            2,
-        );
-
-        self.runtime
-            .upsert_workspace(&ws, None)
-            .await
-            .expect("update workspace with additional_dirs");
-    }
-
     pub async fn set_mode(&self, chat_id: &ChatId, mode: &str) {
         self.runtime
             .set_mode(chat_id, mode.to_string())
             .await
             .unwrap_or_else(|err| panic!("set_mode({mode:?}) failed: {err}"));
-    }
-
-    pub async fn set_option(&self, chat_id: &ChatId, id: &str, value: &str) {
-        self.runtime
-            .set_config_option(chat_id, id.to_string(), value.to_string())
-            .await
-            .unwrap_or_else(|err| panic!("set_config_option({id:?}, {value:?}) failed: {err}"));
     }
 
     pub async fn submit(&self, chat_id: &ChatId, prompt: &str) {

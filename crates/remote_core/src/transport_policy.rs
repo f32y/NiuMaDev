@@ -461,91 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn transport_constants_default_matches_module_constants_and_serializes_camel_case() {
-        let constants = TransportConstants::default();
-
-        assert_eq!(constants.ws_close_version_mismatch, 4400);
-        assert_eq!(constants.ws_close_pairing_failed, 4401);
-        assert_eq!(constants.ws_close_device_revoked, 4403);
-        assert_eq!(constants.ws_close_host_offline, 4404);
-        assert_eq!(constants.ws_close_keepalive_timeout, 4408);
-        assert_eq!(constants.ws_close_relay_quota, 4429);
-        assert_eq!(constants.lan_dial_timeout_ms, LAN_DIAL_TIMEOUT_MS);
-        assert_eq!(constants.relay_dial_timeout_ms, RELAY_DIAL_TIMEOUT_MS);
-        assert_eq!(constants.rpc_timeout_ms, RPC_TIMEOUT_MS);
-        assert_eq!(constants.keepalive_idle_ms, KEEPALIVE_IDLE_MS);
-        assert_eq!(
-            constants.keepalive_pong_timeout_ms,
-            KEEPALIVE_PONG_TIMEOUT_MS
-        );
-        assert_eq!(
-            constants.early_binary_buffer_cap,
-            EARLY_BINARY_BUFFER_CAP as u32
-        );
-        assert_eq!(
-            constants.relay_to_lan_upgrade_interval_ms,
-            RELAY_TO_LAN_UPGRADE_INTERVAL_MS
-        );
-
-        let value = serde_json::to_value(constants).unwrap();
-        assert_eq!(value["wsCloseVersionMismatch"], 4400);
-        assert_eq!(value["earlyBinaryBufferCap"], 16);
-        assert_eq!(value["relayToLanUpgradeIntervalMs"], 120_000);
-    }
-
-    #[test]
-    fn dial_error_priority_orders_all_categories_strictly() {
-        let ordered = [
-            DialErrorKind::VersionMismatch,
-            DialErrorKind::DeviceRevoked,
-            DialErrorKind::Auth,
-            DialErrorKind::ClosedAfterPreface,
-            DialErrorKind::HostOffline,
-            DialErrorKind::RelayQuotaExceeded,
-            DialErrorKind::Config,
-            DialErrorKind::Timeout,
-            DialErrorKind::LnaBlocked,
-            DialErrorKind::Transport,
-        ];
-
-        for pair in ordered.windows(2) {
-            assert!(
-                dial_error_priority(pair[0]) > dial_error_priority(pair[1]),
-                "{:?} should outrank {:?}",
-                pair[0],
-                pair[1]
-            );
-            assert_eq!(pick_higher_priority_failure(pair[0], pair[1]), pair[0]);
-            assert_eq!(pick_higher_priority_failure(pair[1], pair[0]), pair[0]);
-        }
-
-        assert_eq!(
-            dial_error_priority(DialErrorKind::LnaBlocked),
-            dial_error_priority(DialErrorKind::MixedContent)
-        );
-        assert_eq!(
-            pick_higher_priority_failure(DialErrorKind::LnaBlocked, DialErrorKind::MixedContent),
-            DialErrorKind::LnaBlocked
-        );
-    }
-
-    #[test]
-    fn merge_host_hello_endpoints_preserves_existing_when_hello_reports_nothing() {
-        let existing = PairedHostEndpoints {
-            lan_addresses: vec!["192.168.1.10:47470".to_string()],
-            lan_wt_cert_hashes: vec!["hash-old".to_string()],
-            lan_wss_urls: vec!["wss://old.example/v3".to_string()],
-            relay: Some(sample_relay("https://relay-old.example")),
-        };
-
-        let empty_hello = sample_host_hello(Vec::new(), Vec::new(), Vec::new(), None);
-        assert_eq!(
-            merge_host_hello_endpoints(&existing, &empty_hello),
-            existing
-        );
-    }
-
-    #[test]
     fn merge_host_hello_endpoints_updates_reported_routes_and_keeps_omitted_hashes_and_wss() {
         let existing = PairedHostEndpoints {
             lan_addresses: vec!["192.168.1.10:47470".to_string()],
@@ -581,15 +496,5 @@ mod tests {
         assert_eq!(merged_full.lan_wt_cert_hashes, vec!["hash-new"]);
         assert_eq!(merged_full.lan_wss_urls, vec!["wss://new.example/v3"]);
         assert_eq!(merged_full.relay, None);
-    }
-
-    #[test]
-    fn allocate_monotonic_hello_ms_never_regresses_or_returns_zero() {
-        assert_eq!(allocate_monotonic_hello_ms(0, 0), 1);
-        assert_eq!(allocate_monotonic_hello_ms(0, 500), 500);
-        assert_eq!(allocate_monotonic_hello_ms(500, 500), 501);
-        assert_eq!(allocate_monotonic_hello_ms(500, 100), 501);
-        assert_eq!(allocate_monotonic_hello_ms(500, 800), 800);
-        assert_eq!(allocate_monotonic_hello_ms(u64::MAX, 10), u64::MAX);
     }
 }

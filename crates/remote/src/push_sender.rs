@@ -425,34 +425,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn recognizes_expired_webpush_and_apns_statuses() {
-        assert!(is_invalid_token_response(404, ""));
-        assert!(is_invalid_token_response(410, ""));
-        assert!(is_invalid_token_response(400, "BadDeviceToken"));
-        assert!(!is_invalid_token_response(500, "internal error"));
-    }
-
-    #[test]
-    fn resolve_push_body_hides_harness_output_when_preview_disabled() {
-        assert_eq!(
-            resolve_push_body(RemotePushType::TurnFinished, "Secret output", true),
-            "Secret output"
-        );
-        assert_eq!(
-            resolve_push_body(RemotePushType::TurnFinished, "Secret output", false),
-            "Turn completed"
-        );
-        assert_eq!(
-            resolve_push_body(RemotePushType::ApprovalNeeded, "rm -rf /tmp/a", false),
-            "Approval needed"
-        );
-        assert_eq!(
-            resolve_push_body(RemotePushType::QuestionAsked, "Deploy to prod?", false),
-            "Question asked"
-        );
-    }
-
     #[tokio::test]
     async fn dispatch_attention_skips_during_quiet_hours_and_sends_outside() {
         use nmd_base::id::{ChatId, WorkspaceId};

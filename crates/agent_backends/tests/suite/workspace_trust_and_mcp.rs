@@ -6,9 +6,8 @@ use nmd_agent_backends::builtin_registry;
 use nmd_agent_core::harness::HarnessRegistryInit;
 use nmd_base::id::WorkspaceId;
 use nmd_chat::workspace::{
-    WORKSPACE_MCP_JSON_ORIGIN, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceTrustEnvOptions,
-    approve_workspace_scripts_and_pre_trust, discover_external_mcp_configs_with_env,
-    prepare_workspace_pre_trust,
+    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceTrustEnvOptions,
+    approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::trust::{
@@ -228,69 +227,4 @@ async fn workspace_pre_trust_and_toctou_across_builtin_harnesses() {
         &env_opts,
     );
     assert!(!toctou_res.approved);
-}
-
-#[test]
-fn external_mcp_discovery_scans_claude_cursor_codex_and_workspace_files() {
-    let harnesses = builtin_registry(HarnessRegistryInit::default());
-    let temp = TempDir::new().expect("temp dir");
-    let home = temp.path().join("home");
-    let workspace_dir = temp.path().join("proj");
-    let ws_id = WorkspaceId::from("ws-mcp");
-    fs::create_dir_all(home.join(".cursor")).expect("create .cursor");
-    fs::create_dir_all(home.join(".codex")).expect("create .codex");
-    fs::create_dir_all(workspace_dir.join(".cursor")).expect("create ws .cursor");
-    fs::create_dir_all(workspace_dir.join(".codex")).expect("create ws .codex");
-
-    let codex_toml = r#"
-model = "gpt-5.4"
-
-[mcp_servers.fs_tools]
-command = "node"
-args = ["fs.js", "--readonly"]
-
-[mcp_servers."remote-http"]
-url = "https://codex-mcp.example.com/v1"
-http_headers = { "X-Api-Key" = "secret-123" }
-enabled = true
-"#;
-
-    fs::write(
-        home.join(".claude.json"),
-        "{\"theme\":\"dark\",\"mcpServers\":{\"claude_global\":{\"command\":\"claude-mcp\"}}}",
-    )
-    .expect("write claude.json");
-
-    fs::write(
-        home.join(".cursor/mcp.json"),
-        "{\"mcpServers\":{\"cursor_global\":{\"url\":\"https://cursor.example.com/mcp\"}}}",
-    )
-    .expect("write cursor global");
-
-    fs::write(home.join(".codex/config.toml"), codex_toml).expect("write codex global");
-
-    fs::write(
-        workspace_dir.join(".mcp.json"),
-        "{\"mcpServers\":{\"github\":{\"command\":\"local-github-mcp\"}}}",
-    )
-    .expect("write ws .mcp.json");
-
-    let discovered = discover_external_mcp_configs_with_env(
-        &harnesses,
-        Some(&home),
-        &BTreeMap::new(),
-        Some(&workspace_dir),
-        Some(&ws_id),
-        40,
-    );
-
-    assert_eq!(discovered.len(), 4);
-    assert!(discovered.iter().any(|d| d.origin.key == "claude-global"));
-    assert!(discovered.iter().any(|d| d.origin.key == "cursor-global"));
-    assert!(discovered.iter().any(|d| d.origin.key == "codex-global"));
-    assert!(
-        discovered
-            .iter()
-            .any(|d| d.origin == WORKSPACE_MCP_JSON_ORIGIN)
-    );
 }

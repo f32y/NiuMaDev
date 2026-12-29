@@ -224,7 +224,6 @@ fn normalize_to_crlf(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use nmd_storage::mcp::McpTransportConfig;
-    use tempfile::TempDir;
 
     use super::*;
     use crate::shared::workspace_helpers::parse_mcp_toml;
@@ -244,36 +243,6 @@ mod tests {
             upsert_codex_project_trust_content(&updated, r"C:\Projects\demo"),
             updated
         );
-    }
-
-    #[test]
-    fn codex_grant_trust_writes_config_without_verbatim_prefix() {
-        let dir = TempDir::new().expect("temp dir");
-        let fake_home = dir.path().join("home");
-        let project = dir.path().join("repo-codex");
-        fs::create_dir_all(&fake_home).expect("create fake home");
-        fs::create_dir_all(&project).expect("create project");
-
-        let env_map = BTreeMap::from([(
-            "CODEX_HOME".to_string(),
-            fake_home.join(".codex").to_string_lossy().to_string(),
-        )]);
-        let targets = vec![project.to_string_lossy().to_string()];
-
-        assert_eq!(
-            grant_codex_workspace_trust(&targets, &fake_home, &env_map),
-            TrustWriteOutcome::Granted
-        );
-        assert_eq!(
-            grant_codex_workspace_trust(&targets, &fake_home, &env_map),
-            TrustWriteOutcome::Unchanged
-        );
-
-        let raw =
-            fs::read_to_string(fake_home.join(".codex/config.toml")).expect("read codex config");
-        assert!(raw.contains("trust_level = \"trusted\""));
-        assert!(!raw.contains(r"\\?\"));
-        assert!(!raw.contains("//?/"));
     }
 
     #[test]

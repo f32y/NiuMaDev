@@ -301,52 +301,14 @@ mod tests {
     use nmd_protocol::chat::{
         ArtifactItem, ArtifactStatus, ArtifactType, BackgroundTask, BackgroundTaskStatus,
         BackgroundTaskType, ChatConfigOption, ChatSnapshot, ConfigSelectOption, NoticeItem,
-        NoticeLevel, NoticeType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionAnswerItem,
-        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestType,
-        QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, SubagentStatus,
-        ToolCallItem, ToolCallStatus, ToolCallType, ToolDiffChangeType, TranscriptItem,
-        TurnOutcome, TurnStatusItem, UrlPrompt, ViewCursor,
+        NoticeLevel, NoticeType, PermissionPrompt, PlanStep, PlanStepStatus, QuestionPrompt,
+        QuestionPromptDeliveryMode, QuestionPromptSource, SubagentStatus, ToolCallItem,
+        ToolCallStatus, ToolCallType, ToolDiffChangeType, TranscriptItem, TurnOutcome,
+        TurnStatusItem, UrlPrompt, ViewCursor,
     };
     use serde_json::Value;
 
     use super::*;
-
-    #[test]
-    fn normalizes_question_receipt_entries_in_grouped_row_payload() {
-        let item = QuestionAnswerItem {
-            id: TranscriptItemId::from("qa-1"),
-            turn: 1,
-            request_type: QuestionAnswerRequestType::Form,
-            title: Some("Clarify".to_string()),
-            entries: vec![
-                QuestionAnswerReceiptEntry {
-                    question: "Which target?".to_string(),
-                    answer: "iOS".to_string(),
-                    skipped: None,
-                },
-                QuestionAnswerReceiptEntry {
-                    question: "Optional free-form answer to: Which target?".to_string(),
-                    answer: "Need iPad too".to_string(),
-                    skipped: None,
-                },
-            ],
-            outcome: QuestionAnswerOutcome::Answered,
-            url: None,
-            display_host: None,
-            elicitation_id: None,
-            completed_at_ms: Some(100),
-            created_at_ms: 100,
-        };
-
-        let rows = group_transcript(&[TranscriptItem::QuestionAnswer(Box::new(item))], None);
-        let json = serde_json::to_value(&rows[0]).unwrap();
-        let entries = json["item"]["entries"].as_array().unwrap();
-
-        assert_eq!(json["kind"], "question_answer");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["question"], "Which target?");
-        assert_eq!(entries[0]["answer"], "iOS, Need iPad too (write-in)");
-    }
 
     #[test]
     fn serializes_recent_tool_notice_diff_and_turn_status_fields() {

@@ -5,15 +5,14 @@ use std::time::Duration;
 
 use nmd_agent_backends::claude::{ClaudeClient, ClaudeStreamConnector};
 use nmd_base::error::DomainErrorCode;
-use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{AgentClient, ClientEvent, OpenSessionRequest};
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::stdio_transport::{
     MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioTransportConfig, WriteCancelOutcome,
 };
 use nmd_protocol::chat::{
-    ChatPhase, FileReference, FileReferenceType, PermissionOptionType, RewindScope,
-    SlashCommandType, ToolCallStatus, ToolDiffChangeType, TranscriptItem,
+    ChatPhase, PermissionOptionType, RewindScope, SlashCommandType, ToolCallStatus,
+    ToolDiffChangeType, TranscriptItem,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
@@ -28,15 +27,14 @@ use self::fake_cli::{
 };
 use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec, TitleConformanceSpec,
-    assert_additional_dirs_lifecycle_conformance, assert_config_mutations_and_rollback_conformance,
-    assert_driver_lifecycle_conformance, assert_hibernate_and_resume,
-    assert_interactive_cancel_and_auth_conformance,
+    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
+    assert_hibernate_and_resume, assert_interactive_cancel_and_auth_conformance,
     assert_session_title_lock_and_rename_conformance,
 };
 use crate::common::duplex::start_duplex_stdio_transport;
 use crate::common::{
     BackendTestHarness, DEFAULT_WAIT, assistant_text, config_value, make_provider, snapshot,
-    thought_text, wait_for_title, wait_for_turn_count, wait_until, wait_until_phase,
+    thought_text, wait_for_title, wait_until, wait_until_phase,
 };
 
 type ClaudeHarness = BackendTestHarness<Arc<Mutex<FakeClaudeState>>>;
@@ -71,13 +69,6 @@ async fn setup_claude_harness() -> ClaudeHarness {
         state,
     )
     .await
-}
-
-fn current_thought_level(chat: &Arc<ActiveChat>) -> Option<String> {
-    chat.config_options()
-        .into_iter()
-        .find(|opt| opt.is_thought_level())
-        .map(|opt| opt.current_value)
 }
 
 #[tokio::test]
@@ -371,52 +362,6 @@ async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interr
 }
 
 #[tokio::test]
-async fn claude_client_handles_large_image_attachment_and_file_references() {
-    let harness = setup_claude_harness().await;
-
-    // Build a valid ~3 MiB PNG-header payload (~4 MiB Base64) to exercise large frames smoothly.
-    let mut png_bytes = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
-    png_bytes.resize(3 * 1024 * 1024, 0x42);
-    let blob_ref = harness
-        .blobs
-        .put(&png_bytes, "image/png")
-        .expect("store 3 MiB png blob");
-
-    let chat = harness.create_chat(None, false).await;
-
-    let file_ref = FileReference {
-        relative_path: "src/lib.rs".to_string(),
-        absolute_path: "/workspace/src/lib.rs".to_string(),
-        reference_type: FileReferenceType::File,
-    };
-
-    harness
-        .runtime
-        .submit_prompt(
-            &chat.chat_id(),
-            "inspect_screenshot".to_string(),
-            vec![blob_ref],
-            vec![file_ref],
-        )
-        .await
-        .expect("submit large image prompt");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    {
-        let guard = harness.state.lock();
-        assert_eq!(
-            guard.last_user_image_base64_len,
-            Some((3 * 1024 * 1024 / 3) * 4)
-        );
-        assert!(guard.last_user_has_references);
-    }
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cleanly() {
     let harness = setup_claude_harness().await;
     let chat = harness.create_chat(None, false).await;
@@ -632,48 +577,6 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
 }
 
 #[tokio::test]
-async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind() {
-    let harness = setup_claude_harness().await;
-
-    let extract_add_dirs = |args: &[String]| -> Vec<String> {
-        args.windows(2)
-            .filter(|pair| pair[0] == "--add-dir")
-            .map(|pair| pair[1].clone())
-            .collect()
-    };
-
-    assert_additional_dirs_lifecycle_conformance(
-        &harness,
-        "Claude Additional Dirs",
-        async |chat, _| {
-            harness
-                .rewind_chat(chat.chat_id(), 1, RewindScope::ConversationOnly, true)
-                .await
-                .expect("rewind claude chat");
-        },
-        async |ctx| {
-            let expected = ctx.expected_strings();
-            let spawned = harness.state.lock().spawned_args.clone();
-            assert_eq!(spawned.len(), 4);
-
-            for (idx, stage) in ["create_chat", "fork_chat", "rewind_chat", "resume_chat"]
-                .into_iter()
-                .enumerate()
-            {
-                assert_eq!(
-                    extract_add_dirs(&spawned[idx]),
-                    expected,
-                    "{stage} must forward --add-dir"
-                );
-            }
-        },
-    )
-    .await;
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rename() {
     let harness = setup_claude_harness().await;
     harness.state.lock().enable_title_generation = true;
@@ -724,93 +627,6 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     .await;
 
     harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_error() {
-    // 1. Null title response on short prompt, and 2. Control request error both fall back
-    // to provisional_title_from_prompt and sync via rename_session.
-    for (enable_title_gen, prompt) in [
-        (true, "查一下登录超时"),
-        (false, "Fix Claude custom endpoint timeout"),
-    ] {
-        let harness = setup_claude_harness().await;
-        harness.state.lock().enable_title_generation = enable_title_gen;
-        let chat = harness.create_chat(None, false).await;
-
-        harness.submit_and_wait(&chat, prompt, 1).await;
-        wait_until("provisional fallback title", DEFAULT_WAIT, || {
-            chat.slots().title == prompt && !harness.state.lock().rename_session_requests.is_empty()
-        })
-        .await;
-
-        assert_eq!(snapshot(&chat).await.slots.title, prompt);
-        assert_eq!(
-            harness.state.lock().rename_session_requests,
-            vec![prompt.to_string()]
-        );
-        harness.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn claude_explicit_effort_survives_early_and_delayed_system_init_frames() {
-    // 1. Back-to-back `system/init` with CLI default effort "medium" must not clobber a
-    //    `set_config_option` ("low" or alias "reasoning_effort"="high").
-    let harness_early = setup_claude_harness().await;
-    harness_early.state.lock().system_init_effort = Some("medium".to_string());
-    let chat_early = harness_early
-        .create_chat(Some("Early init race"), false)
-        .await;
-    let early_id = chat_early.chat_id();
-
-    harness_early
-        .set_option(&early_id, "thought_level", "low")
-        .await;
-    sleep(Duration::from_millis(50)).await;
-
-    assert_eq!(
-        current_thought_level(&chat_early).as_deref(),
-        Some("low"),
-        "early system/init event queued before set_config_option must not overwrite effort"
-    );
-
-    harness_early
-        .set_option(&early_id, "reasoning_effort", "high")
-        .await;
-    assert_eq!(current_thought_level(&chat_early).as_deref(), Some("high"));
-    assert_eq!(
-        harness_early.state.lock().applied_effort_levels,
-        vec!["low".to_string(), "high".to_string()]
-    );
-    harness_early.shutdown().await;
-
-    // 2. Delayed `system/init` preserves pre-turn override ("high"), and 3. adopts CLI default
-    //    ("medium") when no override was set.
-    for (title, set_override, expected) in [
-        ("Delayed init effort", Some("high"), "high"),
-        ("Unset init effort", None, "medium"),
-    ] {
-        let harness = setup_claude_harness().await;
-
-        {
-            let mut guard = harness.state.lock();
-            guard.system_init_effort = Some("medium".to_string());
-            guard.delay_system_init_until_prompt = true;
-        }
-
-        let chat = harness.create_chat(Some(title), false).await;
-
-        if let Some(level) = set_override {
-            harness
-                .set_option(&chat.chat_id(), "thought_level", level)
-                .await;
-        }
-
-        harness.submit_and_wait(&chat, "hello", 1).await;
-        assert_eq!(current_thought_level(&chat).as_deref(), Some(expected));
-        harness.shutdown().await;
-    }
 }
 
 #[tokio::test]

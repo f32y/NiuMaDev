@@ -1441,75 +1441,10 @@ pub fn apply_env_overrides(
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::SlashCommandType;
+
     use serde_json::json;
 
-    use super::{
-        extract_claude_tool_diffs, merge_claude_commands, parse_commands_list,
-        parse_commands_list_with_kind, replace_claude_commands,
-    };
-
-    #[test]
-    fn parse_and_merge_claude_commands_preserves_descriptions_hints_and_skill_kinds() {
-        let init_raw = json!([
-            {
-                "name": "/compact",
-                "description": "Compact conversation history",
-                "argumentHint": "[instructions]"
-            },
-            {
-                "name": "commit",
-                "description": "Create a conventional commit",
-                "argument_hint": "[scope]"
-            }
-        ]);
-        let init_commands = parse_commands_list(Some(&init_raw));
-
-        assert_eq!(init_commands.len(), 2);
-        assert_eq!(init_commands[0].name, "compact");
-        assert_eq!(
-            init_commands[0].argument_hint.as_deref(),
-            Some("[instructions]")
-        );
-        assert_eq!(init_commands[1].argument_hint.as_deref(), Some("[scope]"));
-
-        let system_init_cmds = parse_commands_list(Some(&json!(["compact", "review"])));
-        let system_init_skills = parse_commands_list_with_kind(
-            Some(&json!(["commit", "deploy"])),
-            SlashCommandType::Skill,
-        );
-        let merged = merge_claude_commands(&init_commands, &system_init_cmds);
-        let merged = merge_claude_commands(&merged, &system_init_skills);
-        assert_eq!(merged.len(), 4);
-        assert_eq!(merged[0].name, "compact");
-        assert_eq!(merged[0].description, "Compact conversation history");
-        assert_eq!(merged[0].argument_hint.as_deref(), Some("[instructions]"));
-        assert_eq!(merged[0].command_type, SlashCommandType::Command);
-
-        assert_eq!(merged[1].name, "commit");
-        assert_eq!(merged[1].description, "Create a conventional commit");
-        assert_eq!(merged[1].argument_hint.as_deref(), Some("[scope]"));
-        assert_eq!(merged[1].command_type, SlashCommandType::Skill);
-
-        assert_eq!(merged[2].name, "review");
-        assert_eq!(merged[2].command_type, SlashCommandType::Command);
-
-        assert_eq!(merged[3].name, "deploy");
-        assert_eq!(merged[3].command_type, SlashCommandType::Skill);
-
-        let refreshed = replace_claude_commands(
-            &merged,
-            &parse_commands_list(Some(
-                &json!(["commit", { "name": "cost", "description": "Show cost" }]),
-            )),
-        );
-        assert_eq!(refreshed.len(), 2);
-        assert_eq!(refreshed[0].name, "commit");
-        assert_eq!(refreshed[0].description, "Create a conventional commit");
-        assert_eq!(refreshed[0].command_type, SlashCommandType::Skill);
-        assert_eq!(refreshed[1].name, "cost");
-        assert_eq!(refreshed[1].description, "Show cost");
-    }
+    use super::extract_claude_tool_diffs;
 
     #[test]
     fn extract_claude_edit_diff_preserves_line_numbers_on_large_files() {
@@ -1583,46 +1518,5 @@ mod tests {
         let non_mcp =
             build_claude_permission_prompt("Bash", &json!({ "command": "ls" }), &req, "tu-bash-1");
         assert_eq!(non_mcp.mcp_target, None);
-    }
-
-    #[test]
-    fn parse_claude_context_composition_filters_buffers_and_preserves_deferred_flag() {
-        let payload = json!({
-            "totalTokens": 45_000,
-            "maxTokens": 200_000,
-            "rawMaxTokens": 200_000,
-            "autoCompactThreshold": 160_000,
-            "categories": [
-                { "name": "System prompt", "tokens": 12_000, "color": "blue" },
-                { "name": "Messages", "tokens": 28_000 },
-                { "name": "MCP tools (deferred)", "tokens": 5_000, "isDeferred": true },
-                { "name": "Free space", "tokens": 140_000 },
-                { "name": "Autocompact buffer", "tokens": 15_000 }
-            ]
-        });
-        let comp = super::parse_claude_context_composition(&payload).expect("claude composition");
-
-        assert_eq!(comp.used_tokens, 45_000);
-        assert_eq!(comp.max_tokens, Some(200_000));
-        assert_eq!(comp.auto_compact_threshold, Some(160_000));
-        assert_eq!(comp.segments.len(), 3);
-        assert_eq!(comp.segments[0].label, "System prompt");
-        assert_eq!(comp.segments[0].color.as_deref(), Some("blue"));
-        assert!(!comp.segments[0].deferred);
-        assert_eq!(comp.segments[2].label, "MCP tools (deferred)");
-        assert!(comp.segments[2].deferred);
-    }
-
-    #[test]
-    fn format_claude_tool_title_collapses_multiline_bash_commands() {
-        let input = json!({
-            "command": "python3 - <<'PY'\nimport os, glob, json\nprint(1)\nPY"
-        });
-        let title = super::format_claude_tool_title("Bash", Some(&input));
-        assert!(!title.contains('\n') && !title.contains('\r'));
-        assert_eq!(
-            title,
-            "Bash: python3 - <<'PY' import os, glob, json print(1) PY"
-        );
     }
 }

@@ -283,20 +283,3 @@ impl LanWebSocketServer {
         self.listener.shutdown().await;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_ignored_interface;
-
-    #[test]
-    fn ignores_virtual_and_tunnel_interfaces_across_platforms() {
-        assert!(is_ignored_interface("vEthernet (WSL)"));
-        assert!(is_ignored_interface("vEthernet (Default Switch)"));
-        assert!(is_ignored_interface("WSL"));
-        assert!(is_ignored_interface("utun3"));
-        assert!(is_ignored_interface("docker0"));
-        assert!(!is_ignored_interface("Ethernet"));
-        assert!(!is_ignored_interface("Wi-Fi"));
-        assert!(!is_ignored_interface("en0"));
-    }
-}

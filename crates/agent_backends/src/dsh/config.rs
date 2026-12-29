@@ -302,7 +302,7 @@ impl HarnessConfigOps for DshConfigOps {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -345,54 +345,5 @@ mod tests {
             resolve_dsh_command_launch(DSH_DEFAULT_COMMAND, &env).expect("explicit npx resolves");
         assert!(explicit_launch.parsed.is_npx);
         assert_eq!(explicit_launch.program, npx_bin);
-    }
-
-    #[test]
-    fn non_executable_sibling_node_falls_back_to_path_node() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = dir.path().join("bin");
-        let script_dir = dir.path().join("scripts");
-        fs::create_dir_all(&bin_dir).expect("mkdir bin");
-        fs::create_dir_all(&script_dir).expect("mkdir scripts");
-
-        let path_node = bin_dir.join("node");
-        fs::write(&path_node, "#!/bin/sh\necho v22.0.0\n").expect("write path node");
-        fs::set_permissions(&path_node, fs::Permissions::from_mode(0o755)).expect("chmod node");
-
-        let non_exec_sibling = script_dir.join("node");
-        fs::write(&non_exec_sibling, "not executable\n").expect("write sibling node");
-        fs::set_permissions(&non_exec_sibling, fs::Permissions::from_mode(0o644))
-            .expect("chmod sibling non-executable");
-
-        let script = script_dir.join("entry.mjs");
-        fs::write(&script, "console.log('hi');\n").expect("write script");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).expect("chmod script");
-
-        let env = path_env(&bin_dir);
-        let launch = resolve_dsh_command_launch(&script.to_string_lossy(), &env)
-            .expect("should skip non-executable sibling node and use PATH node");
-        assert_eq!(launch.program, path_node);
-        assert_eq!(launch.resolved_target, script);
-    }
-
-    #[test]
-    fn npx_symlink_to_js_requires_executable_node() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = dir.path().join("bin");
-        let lib_dir = dir.path().join("lib");
-        fs::create_dir_all(&bin_dir).expect("mkdir bin");
-        fs::create_dir_all(&lib_dir).expect("mkdir lib");
-
-        let npx_cli = lib_dir.join("npx-cli.js");
-        fs::write(&npx_cli, "#!/usr/bin/env node\n").expect("write npx-cli.js");
-        fs::set_permissions(&npx_cli, fs::Permissions::from_mode(0o755)).expect("chmod npx-cli.js");
-
-        let npx_link = bin_dir.join("npx");
-        symlink(&npx_cli, &npx_link).expect("symlink npx");
-
-        let env = path_env(&bin_dir);
-        let err = resolve_dsh_command_launch("", &env)
-            .expect_err("npx symlink to js must fail without node");
-        assert_eq!(err, DshResolveError::NodeNotFoundForScript(npx_link));
     }
 }

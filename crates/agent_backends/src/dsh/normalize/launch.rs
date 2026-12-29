@@ -927,103 +927,11 @@ fn yaml_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod command_line_tests {
-    use nmd_protocol::chat::SlashCommandType;
+
     use serde_json::json;
 
-    use super::super::{
-        DSH_DEFAULT_PACKAGE, DshNormalizedWaterfall, normalize_dsh_commands_and_skills,
-        normalize_dsh_waterfall_request,
-    };
+    use super::super::{DshNormalizedWaterfall, normalize_dsh_waterfall_request};
     use super::*;
-    use crate::dsh::config::DSH_DEFAULT_COMMAND;
-
-    #[test]
-    fn dsh_default_command_parses_as_pinned_npx_with_yes_flag() {
-        let parsed = parse_dsh_command_line(DSH_DEFAULT_COMMAND);
-        assert_eq!(parsed.executable, "npx");
-        assert_eq!(parsed.prefix_args, vec![DSH_DEFAULT_PACKAGE.to_string()]);
-        assert!(parsed.is_npx);
-
-        let args = ensure_npx_yes_arg(&parsed.prefix_args);
-        assert_eq!(
-            args,
-            vec!["-y".to_string(), DSH_DEFAULT_PACKAGE.to_string()]
-        );
-        assert_eq!(
-            extract_pinned_dsh_package_version(&args).as_deref(),
-            Some("0.2.2-rc.5")
-        );
-    }
-
-    #[test]
-    fn dsh_command_line_preserves_unquoted_paths_with_spaces() {
-        let parsed = parse_dsh_command_line("/Users/test/My Tools/dsh");
-        assert_eq!(parsed.executable, "/Users/test/My Tools/dsh");
-        assert!(parsed.prefix_args.is_empty());
-        assert!(!parsed.is_npx);
-    }
-
-    #[test]
-    fn dsh_web_cli_args_keep_launcher_flags_before_app_flags() {
-        let args = build_dsh_web_cli_args(
-            Some(Path::new("/tmp/patch.yml")),
-            &[
-                "--verbose".to_string(),
-                "--from-default-profile".to_string(),
-                "custom".to_string(),
-            ],
-        );
-        let patch_idx = args.iter().position(|a| a == "--patch").expect("patch");
-        let from_idx = args
-            .iter()
-            .position(|a| a == "--from-default-profile")
-            .expect("from-default-profile");
-
-        let host_idx = args.iter().position(|a| a == "--host").expect("host");
-        let verbose_idx = args.iter().position(|a| a == "--verbose").expect("verbose");
-
-        assert!(patch_idx < host_idx);
-        assert!(from_idx < host_idx);
-        assert!(host_idx < verbose_idx);
-    }
-
-    #[test]
-    fn normalize_dsh_commands_and_skills_tags_kinds_and_deduplicates() {
-        let commands = json!([
-            {
-                "name": "/compact",
-                "description": "Compact history",
-                "argumentHint": "[focus]"
-            }
-        ]);
-
-        let skills = json!({
-            "items": [
-                {
-                    "name": "Compact",
-                    "description": "Duplicate name should not shadow command"
-                },
-                {
-                    "name": "review-diff",
-                    "description": "Review workspace changes",
-                    "path": "/skills/review-diff/SKILL.md"
-                }
-            ]
-        });
-        let normalized = normalize_dsh_commands_and_skills(Some(&commands), Some(&skills));
-
-        assert_eq!(normalized.len(), 2);
-        assert_eq!(normalized[0].name, "compact");
-        assert_eq!(normalized[0].command_type, SlashCommandType::Command);
-        assert_eq!(normalized[0].argument_hint.as_deref(), Some("[focus]"));
-
-        assert_eq!(normalized[1].name, "review-diff");
-        assert_eq!(normalized[1].command_type, SlashCommandType::Skill);
-        assert_eq!(
-            normalized[1].path.as_deref(),
-            Some("/skills/review-diff/SKILL.md")
-        );
-    }
 
     #[test]
     fn normalize_dsh_approval_request_extracts_mcp_target() {

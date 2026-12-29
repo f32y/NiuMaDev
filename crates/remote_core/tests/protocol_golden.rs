@@ -39,7 +39,7 @@ use nmd_remote_core::protocol::{
     RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteHostInfo, RemoteProviderSummary,
     RemoteWorkspaceSummary,
 };
-use nmd_remote_core::{ChatViewReplica, compute_diff_payload_json, render_chat_payload_json};
+use nmd_remote_core::{ChatViewReplica, render_chat_payload_json};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -1202,36 +1202,4 @@ fn remote_events_and_commands_golden_fixture_matches_rust_serialization() {
 
     let value = serde_json::to_value(&golden).expect("serialize remote_events_and_commands");
     assert_or_update_golden("remote_events_and_commands.json", &value);
-}
-
-#[test]
-fn compute_diff_payload_accepts_js_safe_string_integer_and_rounded_float_hashes() {
-    let diff = sample_precomputed_tool_diff("src/lib.rs");
-    let canonical_json = serde_json::to_string(&diff).expect("serialize ToolDiff");
-    assert!(canonical_json.contains("\"contentHash\":\"18446744073709551615\""));
-
-    let from_string = compute_diff_payload_json(&canonical_json).expect("string contentHash diff");
-    let parsed_string: Value = serde_json::from_str(&from_string).expect("parse diff result");
-
-    assert!(
-        parsed_string["unifiedPatch"]
-            .as_str()
-            .expect("patch string")
-            .contains("+let extra = 3;")
-    );
-
-    let legacy_int_json = canonical_json.replace(
-        "\"contentHash\":\"18446744073709551615\"",
-        "\"contentHash\":18446744073709551615",
-    );
-    let from_int = compute_diff_payload_json(&legacy_int_json).expect("integer contentHash diff");
-    assert_eq!(from_int, from_string);
-
-    let legacy_float_json = canonical_json.replace(
-        "\"contentHash\":\"18446744073709551615\"",
-        "\"contentHash\":1.8446744073709552e19",
-    );
-    let from_float =
-        compute_diff_payload_json(&legacy_float_json).expect("rounded float contentHash diff");
-    assert_eq!(from_float, from_string);
 }

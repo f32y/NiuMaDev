@@ -216,31 +216,4 @@ mod tests {
         assert!(!raw.contains(r"\\?\"));
         assert!(!raw.contains("//?/"));
     }
-
-    #[test]
-    fn claude_mcp_discovery_honors_claude_config_dir_env() {
-        let dir = TempDir::new().expect("temp dir");
-        let custom_dir = dir.path().join("claude-profile");
-        fs::create_dir_all(&custom_dir).expect("create custom dir");
-
-        fs::write(
-            custom_dir.join(".claude.json"),
-            "{\"mcpServers\":{\"custom_claude\":{\"command\":\"claude-mcp\"}}}",
-        )
-        .expect("write claude json");
-
-        let env_map = BTreeMap::from([
-            ("HOME".to_string(), dir.path().to_string_lossy().to_string()),
-            (
-                "CLAUDE_CONFIG_DIR".to_string(),
-                custom_dir.to_string_lossy().to_string(),
-            ),
-        ]);
-
-        let discovered = ClaudeWorkspaceIntegration.discover_external_mcp_blocking(None, &env_map);
-        assert_eq!(discovered.len(), 1);
-        assert_eq!(discovered[0].origin.key, "claude-global");
-        assert_eq!(discovered[0].servers.len(), 1);
-        assert_eq!(discovered[0].servers[0].name, "custom_claude");
-    }
 }

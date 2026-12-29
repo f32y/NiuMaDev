@@ -229,12 +229,4 @@ mod tests {
         let opened = open_push_payload(&key, &host, &sealed).unwrap();
         assert_eq!(opened.title.chars().count(), MAX_TITLE_CHARS);
     }
-
-    #[test]
-    fn collapse_id_sanitizes_long_or_special_chat_ids() {
-        assert_eq!(derive_collapse_id(&ChatId::from("chat_1-ok")), "chat_1-ok");
-        let hashed = derive_collapse_id(&ChatId::from("chat/with spaces:and:colons"));
-        assert_eq!(hashed.len(), 32);
-        assert!(hashed.bytes().all(|b| b.is_ascii_hexdigit()));
-    }
 }

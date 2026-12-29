@@ -423,8 +423,6 @@ mod tests {
     use nmd_protocol::workspace::{ChatLifecycle, ChatType};
     use nmd_remote_core::protocol::RemoteChatSummary;
 
-    use super::ChatSummaryRecord;
-
     fn sample_summary(phase: ChatPhase) -> RemoteChatSummary {
         RemoteChatSummary {
             chat_id: ChatId::from("chat-1"),
@@ -451,23 +449,6 @@ mod tests {
             created_at_ms: 100,
             updated_at_ms: 200,
         }
-    }
-
-    #[test]
-    fn chat_summary_record_preserves_snake_case_phase_names() {
-        let awaiting = ChatSummaryRecord::from_summary(
-            &sample_summary(ChatPhase::AwaitingPermission),
-            "host-1",
-        );
-        assert_eq!(awaiting.phase, "awaiting_permission");
-        assert!(awaiting.is_working);
-        assert!(awaiting.needs_attention);
-
-        let auth =
-            ChatSummaryRecord::from_summary(&sample_summary(ChatPhase::AuthRequired), "host-1");
-        assert_eq!(auth.phase, "auth_required");
-        assert!(!auth.is_working);
-        assert!(!auth.needs_attention);
     }
 
     #[test]

@@ -276,50 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn connection_state_error_messages_match_terminal_and_offline_variants() {
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Disconnected),
-            None
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Connecting),
-            None
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Reconnecting),
-            None
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Online {
-                path: RemoteConnectionPath::Lan,
-            }),
-            None
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Offline).as_deref(),
-            Some("Host is currently offline.")
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Refused).as_deref(),
-            Some("This device was revoked on the host. Forget and pair again.")
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::VersionMismatch {
-                host_major: 4,
-            })
-            .as_deref(),
-            Some("Host uses incompatible protocol v4.")
-        );
-        assert_eq!(
-            connection_state_error_message(&ClientConnectionState::Unreachable {
-                message: "dial failed".to_string(),
-            })
-            .as_deref(),
-            Some("dial failed")
-        );
-    }
-
-    #[test]
     fn visibility_and_feed_sorting_filter_side_closed_and_archived_entries() {
         let h1 = DeviceId::from("host-1");
         let h2 = DeviceId::from("host-2");

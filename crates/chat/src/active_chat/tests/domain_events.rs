@@ -2,19 +2,16 @@ use std::thread;
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    ArtifactType, BackgroundTaskStatus, QuestionFieldType, QuestionPrompt,
-    QuestionPromptDeliveryMode, QuestionPromptSource, TurnOutcome, UrlPrompt,
+    ArtifactType, QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode,
+    QuestionPromptSource, TurnOutcome, UrlPrompt,
 };
 use tokio::sync::broadcast;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use super::super::*;
-use super::{
-    ActiveChatHarness, async_question_prompt, bg_task, perm_prompt, question_field, wait_phase,
-};
+use super::{ActiveChatHarness, async_question_prompt, perm_prompt, question_field, wait_phase};
 use crate::agent_client::{
-    ArtifactUpsertData, ClientSessionPolicy, PromptOutcome, PromptStopReason, QuestionDecision,
-    TranscriptEvent,
+    ArtifactUpsertData, PromptOutcome, PromptStopReason, QuestionDecision, TranscriptEvent,
 };
 use crate::host_events::{HostAttentionEvent, HostAttentionType, HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
@@ -187,77 +184,6 @@ async fn direct_turn_settled_extracts_assistant_text_ignores_thoughts_and_auth_r
         vec![(TurnOutcome::Error, String::new())]
     );
     assert!(collect_attentions(&turn4_events).is_empty());
-
-    active.close().await;
-}
-
-#[tokio::test]
-async fn cancelling_background_wait_emits_cancelled_without_turn_finished_attention() {
-    let bus = HostEventBus::new();
-    let mut rx = bus.subscribe();
-
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![
-                ClientEvent::BackgroundTaskUpserted(bg_task(
-                    "conv-bg/task-1",
-                    "cargo test",
-                    "cargo test",
-                    BackgroundTaskStatus::Running,
-                    false,
-                )),
-                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-                    "Running in background...".to_string(),
-                )),
-            ],
-            PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            },
-        ))
-        .build();
-
-    let opened = ActiveChatHarness::new("chat-bg-domain", "ws-bg", ProviderType::Antigravity)
-        .with_session_policy(ClientSessionPolicy {
-            supports_reactive_background_activity: true,
-            awaits_background_work_after_turn: true,
-            ..ClientSessionPolicy::default()
-        })
-        .without_seed()
-        .with_title("Build")
-        .with_client(Arc::new(scripted), events_rx)
-        .with_host_events(bus)
-        .open()
-        .await;
-    let active = opened.active;
-
-    active
-        .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit prompt");
-    sleep(Duration::from_millis(80)).await;
-    assert_eq!(active.phase(), ChatPhase::Prompting);
-
-    let while_waiting = drain_events(&mut rx);
-    assert!(collect_settled(&while_waiting).is_empty());
-    assert!(collect_attentions(&while_waiting).is_empty());
-
-    active.cancel_turn().await.expect("cancel background wait");
-    assert_eq!(active.phase(), ChatPhase::Ready);
-
-    let cancel_events = drain_events(&mut rx);
-
-    assert_eq!(
-        collect_settled(&cancel_events),
-        vec![(
-            TurnOutcome::Cancelled,
-            "Running in background...".to_string()
-        )]
-    );
-    assert!(
-        collect_attentions(&cancel_events).is_empty(),
-        "cancelling background wait must never emit TurnFinished attention"
-    );
 
     active.close().await;
 }

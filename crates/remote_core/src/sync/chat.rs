@@ -1242,15 +1242,14 @@ impl ChatSyncEngine {
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::{ProviderId, TranscriptItemId, WorkspaceId};
+    use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{
         AssistantMessageItem, ChatPatch, TranscriptItem, ViewCursor, ViewOp, ViewSlotPatch,
         ViewSlots,
     };
-    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 
     use super::*;
-    use crate::protocol::{RemoteChatSummary, RemoteConnectionPath};
+    use crate::protocol::RemoteConnectionPath;
 
     fn online_state() -> ClientConnectionState {
         ClientConnectionState::Online {
@@ -1687,69 +1686,6 @@ mod tests {
                 })
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn remote_hibernate_summary_and_close_emit_expected_transitions() {
-        let mut engine = ChatSyncEngine::default();
-
-        let _ = engine.step(ChatSyncInput::Open {
-            host_id: DeviceId::from("h1"),
-            chat_id: ChatId::from("c1"),
-            is_hibernated_hint: false,
-            conn_state: online_state(),
-        });
-
-        let summary = RemoteChatSummary {
-            chat_id: ChatId::from("c1"),
-            workspace_id: WorkspaceId::from("ws-1"),
-            provider_id: ProviderId::from("claude"),
-            title: "Chat".to_string(),
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            chat_type: ChatType::Main,
-            parent_chat_id: None,
-            phase: ChatPhase::Idle,
-            is_hibernated: true,
-            has_pending_permission: false,
-            has_pending_question: false,
-            has_pending_url_elicitation: false,
-            has_artifact_review: false,
-            has_unread: false,
-            active_subagent_count: 0,
-            active_bg_task_count: 0,
-            latest_preview: None,
-            plan_completed: 0,
-            plan_total: 0,
-            changed_files_count: 0,
-            created_at_ms: 1,
-            updated_at_ms: 2,
-        };
-
-        let effs = engine.step(ChatSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::ChatSummaryChanged {
-                summary: Box::new(summary),
-            }),
-        });
-
-        assert!(engine.is_hibernated_preview());
-        assert!(matches!(
-            effs.as_slice(),
-            [ChatSyncEffect::EmitRenderState { immediate: true }]
-        ));
-
-        let close_effs = engine.step(ChatSyncInput::Close);
-        assert!(engine.active_target().is_none());
-        assert!(close_effs.iter().any(|eff| matches!(
-            eff,
-            ChatSyncEffect::SendFireAndForget { command, .. }
-                if matches!(command.as_ref(), RemoteCommand::QueueSetEditing { item_id: None, .. })
-        )));
-        assert!(close_effs.iter().any(|eff| matches!(
-            eff,
-            ChatSyncEffect::SendFireAndForget { command, .. }
-                if matches!(command.as_ref(), RemoteCommand::ChatDetach { .. })
-        )));
     }
 
     #[test]

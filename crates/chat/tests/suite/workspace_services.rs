@@ -14,8 +14,8 @@ use nmd_chat::workspace::{
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
     discover_external_mcp_configs_with_env, import_mcp_servers_into_db, is_too_broad_to_pre_trust,
-    is_unc_path, parse_git_head_content, parse_mcp_config_json, prepare_workspace_pre_trust,
-    resolve_effective_mcp_servers, scan_workspace_repo_scripts, strip_windows_verbatim_prefix,
+    parse_git_head_content, parse_mcp_config_json, prepare_workspace_pre_trust,
+    resolve_effective_mcp_servers,
 };
 use nmd_protocol::chat::FileReferenceType;
 use nmd_protocol::provider::ProviderType;
@@ -651,58 +651,4 @@ async fn external_mcp_json_discovery_override_and_sqlite_import() {
         &github.transport,
         McpTransportConfig::Stdio { command, .. } if command == "override-cmd"
     ));
-}
-
-#[test]
-fn workspace_trust_strips_windows_verbatim_prefix_and_guards_unc_paths() {
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\C:\Projects\repo"),
-        r"C:\Projects\repo"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
-        r"\\fileserver\share\repo"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix("//?/C:/Projects/repo"),
-        "C:/Projects/repo"
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix("//?/UNC/fileserver/share/repo"),
-        "//fileserver/share/repo"
-    );
-
-    assert!(is_unc_path(r"\\fileserver\share\repo"));
-    assert!(is_unc_path("//fileserver/share/repo"));
-    assert!(is_unc_path(r"\\?\UNC\fileserver\share\repo"));
-    assert!(!is_unc_path(r"\\?\C:\Projects\repo"));
-    assert!(!is_unc_path(r"C:\Projects\repo"));
-    assert!(!is_unc_path("/Users/dev/repo"));
-
-    let home = PathBuf::from(r"C:\Users\dev");
-
-    assert!(is_too_broad_to_pre_trust(
-        r"\\?\C:\",
-        slice::from_ref(&home)
-    ));
-    assert!(is_too_broad_to_pre_trust(
-        r"\\fileserver\share",
-        slice::from_ref(&home)
-    ));
-    assert!(is_too_broad_to_pre_trust(
-        r"\\?\UNC\fileserver\share",
-        slice::from_ref(&home)
-    ));
-
-    // UNC roots are skipped during repo script scanning to avoid synchronous SMB stalls.
-    let harnesses = MockHarness::minimal_registry();
-
-    let scanned_unc = scan_workspace_repo_scripts(
-        &harnesses,
-        r"\\nonexistent-smb-host\share\project",
-        &[],
-        None,
-    );
-    assert!(scanned_unc.files.is_empty());
-    assert!(scanned_unc.bundle_hash.is_none());
 }

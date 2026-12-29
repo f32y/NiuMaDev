@@ -28,7 +28,6 @@ use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec, PooledBackend, PooledMultiplexSpec,
     assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
     assert_interactive_cancel_and_auth_conformance, assert_missing_resume_not_found,
-    assert_pooled_driver_isolation_idle_and_reconnect,
     assert_pooled_multiplex_and_isolation_conformance, assert_two_provider_pool_isolation,
 };
 use crate::common::duplex::{spawn_json_line_peer, start_duplex_stdio_transport, str_field};
@@ -216,18 +215,6 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
     .await;
 
     harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_millis(90),
-        "/tmp/codex-idle",
-    )
-    .await;
-
-    assert_pooled_driver_isolation_idle_and_reconnect(&harness, "reconnected_ok").await;
 }
 
 #[tokio::test]

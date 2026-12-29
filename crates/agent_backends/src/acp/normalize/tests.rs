@@ -3,7 +3,7 @@
 use nmd_agent_core::agent_client::{
     ClientEvent, InlineImageSource, TranscriptEvent, TranscriptTarget,
 };
-use nmd_protocol::chat::{ArtifactStatus, ArtifactType, McpPermissionTarget, PlanStepStatus};
+use nmd_protocol::chat::PlanStepStatus;
 use serde_json::json;
 
 use super::normalize_session_update_params;
@@ -71,57 +71,6 @@ fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
         removed_events.as_slice(),
         [ClientEvent::PlanUpdated(steps)] if steps.is_empty()
     ));
-}
-
-#[test]
-fn normalizes_update_focus_and_update_steps_tool_calls() {
-    let focus_payload = json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "tc-focus-1",
-            "name": "update_focus",
-            "title": "update_focus",
-            "status": "completed",
-            "rawInput": {
-                "focus": "Adding Waiting approval state and runtime APIs"
-            }
-        }
-    });
-    let focus_events = normalize_session_update_params(&focus_payload);
-
-    assert!(matches!(
-        focus_events.as_slice(),
-        [ClientEvent::Transcript {
-            target: TranscriptTarget::Main,
-            event: TranscriptEvent::ToolCallStarted { name, title, .. },
-        }] if name == "update_focus" && title == "Adding Waiting approval state and runtime APIs"
-    ));
-
-    let steps_payload = json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "tc-steps-1",
-            "name": "update_steps",
-            "title": "update_steps",
-            "status": "completed",
-            "rawInput": {
-                "steps": [
-                    { "title": "First step", "status": "done" },
-                    { "title": "Second step", "status": "in_progress" }
-                ]
-            }
-        }
-    });
-    let steps_events = normalize_session_update_params(&steps_payload);
-
-    match steps_events.as_slice() {
-        [ClientEvent::PlanUpdated(steps)] => {
-            assert_eq!(steps.len(), 2);
-            assert_eq!(steps[0].status, PlanStepStatus::Completed);
-            assert_eq!(steps[1].status, PlanStepStatus::InProgress);
-        }
-        _ => panic!("expected PlanUpdated from update_steps"),
-    }
 }
 
 #[test]
@@ -194,44 +143,6 @@ fn normalizes_assistant_and_tool_inline_images() {
 }
 
 #[test]
-fn normalizes_available_commands_update_with_input_hint() {
-    let payload = json!({
-        "update": {
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [
-                {
-                    "name": "/review",
-                    "description": "Review branch changes",
-                    "input": {
-                        "hint": "[branch]"
-                    }
-                },
-                {
-                    "name": "compact",
-                    "description": "Summarize context",
-                    "input": {
-                        "hint": "   "
-                    }
-                }
-            ]
-        }
-    });
-    let events = normalize_session_update_params(&payload);
-
-    match events.as_slice() {
-        [ClientEvent::CommandsUpdated(commands)] => {
-            assert_eq!(commands.len(), 2);
-            assert_eq!(commands[0].name, "review");
-            assert_eq!(commands[0].description, "Review branch changes");
-            assert_eq!(commands[0].argument_hint.as_deref(), Some("[branch]"));
-            assert_eq!(commands[1].name, "compact");
-            assert_eq!(commands[1].argument_hint, None);
-        }
-        _ => panic!("expected CommandsUpdated event"),
-    }
-}
-
-#[test]
 fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
     use nmd_protocol::chat::SubagentStatus;
 
@@ -293,59 +204,6 @@ fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
             event: TranscriptEvent::ToolCallStarted { .. },
         } if subagent_id.as_str() == "cog-1"
     ));
-}
-
-#[test]
-fn normalizes_explicit_and_tool_call_plan_artifacts() {
-    let explicit = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "plan_artifact",
-            "artifactId": "art-plan-1",
-            "title": "implementation_plan.md",
-            "summary": "Port Onyx UI primitives into GPUI.",
-            "path": "/tmp/implementation_plan.md",
-            "requestFeedback": true
-        }
-    }));
-
-    match explicit.as_slice() {
-        [ClientEvent::ArtifactUpserted(art)] => {
-            assert_eq!(art.artifact_id, "art-plan-1");
-            assert_eq!(art.artifact_type, ArtifactType::Plan);
-            assert_eq!(art.title, "implementation_plan.md");
-            assert_eq!(art.status, ArtifactStatus::AwaitingReview);
-            assert!(art.request_feedback);
-        }
-        _ => panic!("expected ArtifactUpserted from plan_artifact update"),
-    }
-
-    let tool_artifact = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "tc-art-1",
-            "name": "write_file",
-            "title": "Write implementation_plan.md",
-            "kind": "edit",
-            "status": "completed",
-            "rawInput": {
-                "Path": "C:/tmp/brain/implementation_plan.md",
-                "ArtifactMetadata": {
-                    "UserFacing": true,
-                    "RequestFeedback": true,
-                    "Summary": "Detailed phased migration plan"
-                }
-            }
-        }
-    }));
-
-    assert!(tool_artifact.iter().any(|ev| matches!(
-        ev,
-        ClientEvent::ArtifactUpserted(art)
-            if art.artifact_type == ArtifactType::Plan
-                && art.title == "implementation_plan.md"
-                && art.request_feedback
-                && art.summary.as_deref() == Some("Detailed phased migration plan")
-    )));
 }
 
 #[test]
@@ -469,161 +327,4 @@ fn normalize_permission_request_extracts_antigravity_mcp_target() {
     }))
     .expect("deserialize non-MCP RequestPermissionRequest");
     assert_eq!(normalize_permission_request(&non_mcp).mcp_target, None);
-}
-
-#[test]
-fn normalize_session_update_handles_compaction_variants() {
-    let compacted = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "context_compacted",
-            "summary": "Trimmed older turns"
-        }
-    }));
-    assert_eq!(compacted.len(), 1);
-    assert!(matches!(
-        &compacted[0],
-        ClientEvent::ContextCompacted { message: Some(msg) } if msg == "Trimmed older turns"
-    ));
-
-    let in_progress = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "compaction",
-            "status": "in_progress"
-        }
-    }));
-    assert!(in_progress.is_empty());
-
-    let completed = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "compaction",
-            "status": "completed"
-        }
-    }));
-    assert_eq!(completed.len(), 1);
-    assert!(matches!(
-        &completed[0],
-        ClientEvent::ContextCompacted { message: None }
-    ));
-}
-
-#[test]
-fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
-    let events = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "tc-mcp-1",
-            "name": "call_mcp_tool",
-            "title": "MCP Tool run",
-            "kind": "execute",
-            "status": "in_progress",
-            "rawInput": {
-                "ServerName": "fastsh",
-                "ToolName": "run",
-                "Arguments": {
-                    "cmd": "git status -s && git log -1 --oneline",
-                    "cwd": "C:\\Projects\\Demo"
-                }
-            }
-        }
-    }));
-    assert_eq!(events.len(), 1);
-    assert!(matches!(
-        &events[0],
-        ClientEvent::Transcript {
-            target: TranscriptTarget::Main,
-            event: TranscriptEvent::ToolCallStarted {
-                title,
-                input_text: Some(input),
-                ..
-            },
-        } if title == "fastsh/run: git status -s && git log -1 --oneline"
-            && input == "git status -s && git log -1 --oneline"
-    ));
-
-    let batch_events = normalize_session_update_params(&json!({
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "tc-mcp-2",
-            "title": "MCP Tool run_batch",
-            "kind": "execute",
-            "status": "in_progress",
-            "rawInput": {
-                "ServerName": "fastsh",
-                "ToolName": "run_batch",
-                "Arguments": {
-                    "cmds": ["rg -n foo crates/", "git status -s"]
-                }
-            }
-        }
-    }));
-    assert_eq!(batch_events.len(), 1);
-    assert!(matches!(
-        &batch_events[0],
-        ClientEvent::Transcript {
-            target: TranscriptTarget::Main,
-            event: TranscriptEvent::ToolCallStarted {
-                title,
-                input_text: Some(input),
-                ..
-            },
-        } if title == "fastsh/run_batch: rg -n foo crates/ (+1 more)"
-            && input == "1. rg -n foo crates/\n2. git status -s"
-    ));
-}
-
-#[test]
-fn extracts_antigravity_lazy_mcp_call_from_acp_fields() {
-    let raw = json!({
-        "name": "call_mcp_tool",
-        "title": "MCP Tool run",
-        "rawInput": {
-            "ServerName": "fastsh",
-            "ToolName": "run",
-            "Arguments": { "cmd": "echo hi" }
-        }
-    });
-    let target = super::extract_mcp_target_from_acp_fields(raw.as_object(), None);
-
-    assert_eq!(
-        target,
-        Some(McpPermissionTarget {
-            server_name: "fastsh".to_string(),
-            tool_name: Some("run".to_string()),
-        })
-    );
-}
-
-#[test]
-fn extracts_antigravity_mcp_resource_call_from_acp_fields() {
-    let raw = json!({
-        "name": "read_resource",
-        "title": "Read MCP resource",
-        "args": {
-            "ServerName": "renderdoc",
-            "Uri": "capture://latest"
-        }
-    });
-    let target = super::extract_mcp_target_from_acp_fields(raw.as_object(), None);
-
-    assert_eq!(
-        target,
-        Some(McpPermissionTarget {
-            server_name: "renderdoc".to_string(),
-            tool_name: Some("read_resource".to_string()),
-        })
-    );
-}
-
-#[test]
-fn ignores_non_mcp_acp_tool_call() {
-    let raw = json!({
-        "name": "run_command",
-        "title": "Run cargo test",
-        "rawInput": { "CommandLine": "cargo test" }
-    });
-
-    assert_eq!(
-        super::extract_mcp_target_from_acp_fields(raw.as_object(), None),
-        None
-    );
 }

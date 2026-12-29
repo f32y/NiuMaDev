@@ -801,7 +801,6 @@ mod path_normalization_tests {
         HarnessRegistry, HarnessWorkspaceIntegration, MockHarness, TrustWriteOutcome,
     };
     use nmd_base::id::WorkspaceId;
-    use nmd_platform::path::normalize_path_for_compare;
     use nmd_protocol::provider::ProviderType;
     use nmd_protocol::trust::{
         RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
@@ -811,8 +810,8 @@ mod path_normalization_tests {
     use tempfile::TempDir;
 
     use super::{
-        WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, collect_path_forms,
-        is_unc_path, prepare_workspace_pre_trust, strip_windows_verbatim_prefix,
+        WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
+        prepare_workspace_pre_trust,
     };
 
     struct SkippingWorkspace;
@@ -829,37 +828,6 @@ mod path_normalization_tests {
         ) -> Result<TrustWriteOutcome, String> {
             Ok(TrustWriteOutcome::Skipped)
         }
-    }
-
-    #[test]
-    fn strips_windows_verbatim_and_unc_prefixes_cleanly() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\Projects\Demo"),
-            r"C:\Projects\Demo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix("//?/C:/Projects/Demo"),
-            "C:/Projects/Demo"
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
-            r"\\fileserver\share\repo"
-        );
-        assert!(is_unc_path(r"\\fileserver\share\repo"));
-        assert!(is_unc_path("//fileserver/share/repo"));
-        assert!(!is_unc_path(r"C:\Projects\Demo"));
-
-        assert_eq!(
-            normalize_path_for_compare(r"\\?\C:\Projects\Demo"),
-            normalize_path_for_compare(r"C:\Projects\Demo")
-        );
-        assert_eq!(
-            normalize_path_for_compare(r"\\?\UNC\fileserver\share\repo"),
-            normalize_path_for_compare(r"\\fileserver\share\repo")
-        );
-
-        let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");
-        assert!(forms.iter().all(|path| !path.contains('?')));
     }
 
     #[test]

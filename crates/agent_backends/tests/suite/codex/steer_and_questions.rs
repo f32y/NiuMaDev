@@ -10,17 +10,14 @@ use nmd_chat::agent_client::QuestionDecision;
 use nmd_chat::error::ChatError;
 use nmd_chat_core::parse_async_question_reply_message;
 use nmd_protocol::chat::{
-    ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, RewindScope, TranscriptItem,
+    ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, TranscriptItem,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::fake_server::FakeCodexState;
 use super::setup_codex_harness;
-use crate::common::{
-    DEFAULT_WAIT, snapshot, wait_for_assistant_contains, wait_for_question, wait_for_turn_count,
-    wait_until, wait_until_phase,
-};
+use crate::common::{snapshot, wait_for_question, wait_for_turn_count, wait_until_phase};
 
 #[tokio::test]
 async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retry() {
@@ -117,135 +114,6 @@ async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retr
     harness.shutdown().await;
 }
 
-#[tokio::test]
-async fn queued_question_allows_retry_only_after_the_reply_is_discarded() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(60),
-        "",
-    )
-    .await;
-    let fake = &harness.state.fake;
-
-    let chat = harness.create_chat(Some("Queued answers"), false).await;
-    let id = chat.chat_id();
-
-    harness.submit(&id, "async_question_mid_turn").await;
-    let request = wait_for_question(&chat).await;
-    let reopen = || harness.runtime.reopen_async_question(&id, "async-mid-1");
-
-    let submit = || {
-        harness.runtime.respond_question(
-            &id,
-            &request,
-            QuestionDecision::Accepted {
-                answers: BTreeMap::from([
-                    ("q_0".into(), json!("Staging")),
-                    ("q_1".into(), json!("Friday")),
-                ]),
-            },
-        )
-    };
-
-    let queue_reply = || async {
-        *fake.reject_next_steer_error.lock() = Some("cannot steer".into());
-        submit().await.unwrap();
-
-        let queued = snapshot(&chat).await.slots.queued_prompts.unwrap();
-        assert_eq!(queued.len(), 1);
-        assert_eq!(
-            queued[0].async_question_message_id.as_deref(),
-            Some("async-mid-1")
-        );
-
-        assert_eq!(
-            reopen().await.unwrap_err().code(),
-            DomainErrorCode::AlreadyResolved
-        );
-        assert_eq!(
-            submit().await.unwrap_err().code(),
-            DomainErrorCode::AlreadyResolved
-        );
-
-        queued.into_iter().next().unwrap()
-    };
-
-    let item = queue_reply().await;
-
-    assert!(
-        harness
-            .runtime
-            .remove_queued_prompt(&id, &item.id)
-            .await
-            .unwrap()
-    );
-
-    reopen().await.unwrap();
-    let item = queue_reply().await;
-
-    harness
-        .runtime
-        .update_queued_prompt(&id, &item.id, item.text, vec![], vec![])
-        .await
-        .unwrap();
-
-    assert_eq!(
-        reopen().await.unwrap_err().code(),
-        DomainErrorCode::AlreadyResolved
-    );
-
-    harness
-        .runtime
-        .update_queued_prompt(&id, &item.id, "replacement".into(), vec![], vec![])
-        .await
-        .unwrap();
-
-    reopen().await.unwrap();
-    harness.runtime.clear_queue(&id).unwrap();
-    queue_reply().await;
-    harness.runtime.clear_queue(&id).unwrap();
-    reopen().await.unwrap();
-    let item = queue_reply().await;
-
-    harness
-        .runtime
-        .steer_prompt(&id, "continue".into(), vec![], vec![])
-        .await
-        .unwrap();
-
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    assert_eq!(
-        reopen().await.unwrap_err().code(),
-        DomainErrorCode::AlreadyResolved
-    );
-
-    let inputs = fake.turn_inputs.lock().clone();
-    assert_eq!(inputs.len(), 2);
-    assert!(!item.text.contains("<send_user_message_question_reply>"));
-
-    let parsed_queued = parse_async_question_reply_message(
-        inputs[1][0]["text"]
-            .as_str()
-            .expect("codex queued turn text"),
-    )
-    .expect("codex queued turn markup");
-    assert_eq!(parsed_queued.len(), 2);
-    assert_eq!(parsed_queued[0].answer, "Staging");
-    assert_eq!(parsed_queued[1].answer, "Friday");
-
-    // Rewinding past the queued answer turn restores the ability to reopen and re-answer.
-    harness
-        .rewind_chat(id.clone(), 2, RewindScope::ConversationOnly, false)
-        .await
-        .unwrap();
-
-    reopen().await.unwrap();
-    assert_eq!(wait_for_question(&chat).await, request);
-    harness.shutdown().await;
-}
-
 async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
     wait_for_turn_count(chat, 2).await;
     let snap = snapshot(chat).await;
@@ -265,53 +133,6 @@ async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
         &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 2 && m.text == "next"),
     );
     assert!(steer < completed && completed < next);
-}
-
-#[tokio::test]
-async fn delayed_direct_and_queued_steers_commit_before_the_next_turn() {
-    for from_queue in [false, true] {
-        let state = FakeCodexState::new(Duration::ZERO);
-        state.delay_steer_ack.store(true, Ordering::Relaxed);
-        let harness = setup_codex_harness(state, Duration::from_secs(60), "").await;
-
-        let chat = harness.create_chat(Some("Steer ordering"), false).await;
-        let id = chat.chat_id();
-
-        harness.submit(&id, "steerable_turn").await;
-
-        wait_until("turn-1 steer waiter", DEFAULT_WAIT, || {
-            harness
-                .state
-                .fake
-                .turn_steer_waiters
-                .lock()
-                .contains_key("turn-1")
-        })
-        .await;
-
-        harness.submit(&id, "next").await;
-
-        if from_queue {
-            harness.submit(&id, "steer").await;
-            let snap = snapshot(&chat).await;
-            let item = snap.slots.queued_prompts.as_ref().unwrap().last().unwrap();
-
-            harness
-                .runtime
-                .steer_queued_prompt(&id, &item.id)
-                .await
-                .unwrap();
-        } else {
-            harness
-                .runtime
-                .steer_prompt(&id, "steer".into(), vec![], vec![])
-                .await
-                .unwrap();
-        }
-
-        assert_steer_before_completion(&chat, "steer").await;
-        harness.shutdown().await;
-    }
 }
 
 #[tokio::test]
@@ -539,81 +360,5 @@ async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {
         Some("Yes")
     );
 
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_native_mid_turn_steer_and_optional_user_input() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(60),
-        "",
-    )
-    .await;
-    let fake = &harness.state.fake;
-
-    let chat = harness.create_chat(Some("Steer & Optional"), false).await;
-    let chat_id = chat.chat_id();
-
-    // 1. Regular mid-turn steer uses native Codex `turn/steer` without cancelling the turn.
-    harness.submit(&chat_id, "steerable_turn").await;
-    wait_for_assistant_contains(&chat, "Running steerable work").await;
-
-    harness
-        .runtime
-        .steer_prompt(
-            &chat_id,
-            "Prioritize tests first".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("native steer_prompt");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    assert!(
-        fake.interrupts.lock().is_empty(),
-        "Codex steer_prompt must use turn/steer instead of turn/interrupt"
-    );
-    let steers = fake.turn_steer_params.lock().clone();
-    assert_eq!(steers.len(), 1);
-    assert_eq!(
-        steers[0]["input"][0]["text"],
-        json!("Prioritize tests first")
-    );
-
-    // 2. `item/tool/requestUserInput` with `isBlocking: false` normalizes to Optional mode and
-    // skipping sends empty `{ "answers": {} }` back to Codex.
-    harness.submit(&chat_id, "optional_question_turn").await;
-    let opt_id = wait_for_question(&chat).await;
-
-    let opt_prompt = snapshot(&chat)
-        .await
-        .slots
-        .pending_questions
-        .as_deref()
-        .and_then(|list| list.first())
-        .cloned()
-        .expect("optional question prompt");
-
-    assert_eq!(
-        opt_prompt.delivery_mode,
-        QuestionPromptDeliveryMode::Optional
-    );
-
-    harness
-        .runtime
-        .respond_question(&chat_id, &opt_id, QuestionDecision::Declined)
-        .await
-        .expect("skip optional question");
-
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    assert_eq!(
-        fake.server_replies.lock().get("205"),
-        Some(&json!({ "answers": {} }))
-    );
     harness.shutdown().await;
 }

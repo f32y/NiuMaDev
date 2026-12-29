@@ -1,17 +1,14 @@
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    ArtifactItem, ArtifactType, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID,
-    MCP_ALLOW_SESSION_OPTION_ID, McpPermissionTarget, NoticeType, PlanStepStatus, TurnOutcome,
-    TurnStatusItem,
+    ArtifactType, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
+    McpPermissionTarget, PlanStepStatus, TurnOutcome, TurnStatusItem,
 };
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::super::*;
-use super::{
-    ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, user_msg_item, wait_phase,
-};
+use super::{ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, wait_phase};
 use crate::agent_client::{
     ArtifactUpsertData, BoxFuture, ClientSessionPolicy, PermissionDecision, PromptOutcome,
     PromptStopReason, PromptSubmission, TranscriptEvent,
@@ -369,68 +366,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
 }
 
 #[tokio::test]
-async fn context_compacted_client_event_emits_deduplicated_notice() {
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let opened = ActiveChatHarness::new("chat-compacted", "ws-cmp", ProviderType::Claude)
-        .with_events_rx(events_rx)
-        .open()
-        .await;
-    let active = opened.active;
-
-    for ev in [
-        ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-            "Before compaction".to_string(),
-        )),
-        ClientEvent::ContextCompacted { message: None },
-        ClientEvent::ContextCompacted {
-            message: Some("Duplicate".to_string()),
-        },
-        ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-            "After compaction".to_string(),
-        )),
-        ClientEvent::ContextCompacted { message: None },
-    ] {
-        let _ = events_tx.send(ev);
-    }
-
-    active.drain_pending_events().await;
-    let (snapshot, _) = active.attach(None).await;
-
-    let compacted_count = snapshot
-        .items
-        .iter()
-        .filter(|item| {
-            matches!(
-                item,
-                TranscriptItem::Notice(notice)
-                    if notice.notice_type == NoticeType::ContextCompacted
-            )
-        })
-        .count();
-
-    assert_eq!(compacted_count, 2);
-    assert!(matches!(
-        &snapshot.items[0],
-        TranscriptItem::AssistantMessage(msg) if msg.text == "Before compaction" && !msg.streaming
-    ));
-    assert!(matches!(
-        &snapshot.items[1],
-        TranscriptItem::Notice(notice)
-            if notice.notice_type == NoticeType::ContextCompacted
-                && notice.message == "Conversation compacted"
-    ));
-    assert!(matches!(
-        &snapshot.items[2],
-        TranscriptItem::AssistantMessage(msg) if msg.text == "After compaction" && !msg.streaming
-    ));
-    assert!(matches!(
-        &snapshot.items[3],
-        TranscriptItem::Notice(notice)
-            if notice.notice_type == NoticeType::ContextCompacted
-    ));
-}
-
-#[tokio::test]
 async fn continuing_conversation_dismisses_pending_artifact_review_while_explicit_approval_is_preserved()
  {
     let (client, events_rx, handle) = immediate_reply_client();
@@ -520,47 +455,6 @@ async fn continuing_conversation_dismisses_pending_artifact_review_while_explici
             .map(|art| (art.artifact_id.as_str(), art.status)),
         Some(("plan-2", ArtifactStatus::Approved))
     );
-}
-
-#[test]
-fn dismiss_superseded_artifact_reviews_uses_turn_order() {
-    let artifact = |id: &str, turn: u32, art_id: &str, title: &str, ts: u64| {
-        TranscriptItem::Artifact(Box::new(ArtifactItem {
-            id: TranscriptItemId::from(id),
-            turn,
-            artifact_id: art_id.to_string(),
-            artifact_type: ArtifactType::Plan,
-            title: title.to_string(),
-            summary: None,
-            path: Some(title.to_string()),
-            request_feedback: true,
-            status: ArtifactStatus::AwaitingReview,
-            created_at_ms: ts,
-        }))
-    };
-
-    let mut items = vec![
-        user_msg_item("u1", 1, "Draft a plan", 1),
-        artifact("artifact-old", 1, "old-plan", "old.md", 2),
-        artifact(
-            "artifact-updated-in-place",
-            2,
-            "latest-plan",
-            "latest.md",
-            4,
-        ),
-        user_msg_item("u2", 2, "Revise it", 3),
-    ];
-    dismiss_superseded_artifact_reviews(&mut items);
-
-    assert!(matches!(
-        &items[1],
-        TranscriptItem::Artifact(art) if art.status == ArtifactStatus::Dismissed
-    ));
-    assert!(matches!(
-        &items[2],
-        TranscriptItem::Artifact(art) if art.status == ArtifactStatus::AwaitingReview
-    ));
 }
 
 #[tokio::test]

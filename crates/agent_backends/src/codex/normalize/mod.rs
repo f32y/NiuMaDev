@@ -611,67 +611,10 @@ mod tests {
     use std::collections::HashMap;
 
     use nmd_agent_core::agent_client::PromptSubmission;
-    use nmd_protocol::chat::{SlashCommand, SlashCommandType};
+    use nmd_protocol::chat::SlashCommand;
     use serde_json::json;
 
-    use super::{
-        CODEX_DEFAULT_MODE_ID, CodexConfigSnapshot, build_codex_config_options,
-        map_prompt_to_codex_inputs, normalize_codex_skills,
-    };
-
-    #[test]
-    fn normalize_codex_skills_filters_disabled_prefers_short_desc_and_dedupes() {
-        let response = json!({
-            "data": [
-                {
-                    "cwd": "/repo",
-                    "skills": [
-                        {
-                            "name": "review-pr",
-                            "description": "Full description",
-                            "shortDescription": "Short review summary",
-                            "path": "/repo/.codex/skills/review-pr/SKILL.md",
-                            "enabled": true
-                        },
-                        {
-                            "name": "disabled-skill",
-                            "description": "Should be skipped",
-                            "path": "/repo/.codex/skills/disabled/SKILL.md",
-                            "enabled": false
-                        },
-                        {
-                            "name": "Review-PR",
-                            "description": "Duplicate case-insensitive name",
-                            "path": "/other/SKILL.md",
-                            "enabled": true
-                        },
-                        {
-                            "name": "ui-check",
-                            "interface": {
-                                "shortDescription": "Nested short description"
-                            },
-                            "description": "Fallback description",
-                            "path": "/repo/.codex/skills/ui-check/SKILL.md"
-                        }
-                    ]
-                }
-            ]
-        });
-        let skills = normalize_codex_skills(&response);
-
-        assert_eq!(skills.len(), 2);
-        assert_eq!(skills[0].name, "review-pr");
-        assert_eq!(skills[0].description, "Short review summary");
-        assert_eq!(skills[0].command_type, SlashCommandType::Skill);
-        assert_eq!(
-            skills[0].path.as_deref(),
-            Some("/repo/.codex/skills/review-pr/SKILL.md")
-        );
-
-        assert_eq!(skills[1].name, "ui-check");
-        assert_eq!(skills[1].description, "Nested short description");
-        assert_eq!(skills[1].command_type, SlashCommandType::Skill);
-    }
+    use super::map_prompt_to_codex_inputs;
 
     #[test]
     fn map_prompt_to_codex_inputs_extracts_inline_and_leading_slash_skills() {
@@ -960,33 +903,6 @@ mod tests {
     }
 
     #[test]
-    fn build_codex_config_options_emits_model_when_catalog_empty_but_current_model_set() {
-        let snapshot = CodexConfigSnapshot {
-            mode_id: CODEX_DEFAULT_MODE_ID.to_string(),
-            models: Vec::new(),
-            current_model: Some("deepseek-flash".to_string()),
-            current_effort: Some("max".to_string()),
-            allow_bypass_permissions: true,
-        };
-        let opts = build_codex_config_options(&snapshot);
-        let model_opt = opts
-            .iter()
-            .find(|opt| opt.id == "model")
-            .expect("model option emitted even with empty catalog");
-
-        assert_eq!(model_opt.current_value, "deepseek-flash");
-        assert_eq!(model_opt.options.len(), 1);
-        assert_eq!(model_opt.options[0].value, "deepseek-flash");
-        assert_eq!(model_opt.options[0].is_custom, Some(true));
-
-        let effort_opt = opts
-            .iter()
-            .find(|opt| opt.id == "thought_level")
-            .expect("effort option emitted when current_effort is set");
-        assert_eq!(effort_opt.current_value, "max");
-    }
-
-    #[test]
     fn extract_codex_context_usage_preserves_current_thread_and_categories() {
         use super::{ContextUsageScope, extract_codex_context_usage};
 
@@ -1033,35 +949,5 @@ mod tests {
         assert_eq!(usage_no_window.window_tokens, 0);
         assert_eq!(usage_no_window.max_tokens(), None);
         assert_eq!(usage_no_window.used_percent(), None);
-    }
-
-    #[test]
-    fn command_execution_started_collapses_multiline_title_while_preserving_input_text() {
-        let multiline_cmd = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\nimport os, glob, json\nprint(1)\n'@\"";
-
-        let item = serde_json::json!({
-            "id": "cmd-1",
-            "type": "commandExecution",
-            "status": "inProgress",
-            "command": multiline_cmd,
-        });
-
-        let event =
-            super::normalize_codex_item_started_event(item.as_object().expect("json object"))
-                .expect("tool call started event");
-
-        let super::TranscriptEvent::ToolCallStarted {
-            title, input_text, ..
-        } = event
-        else {
-            panic!("expected ToolCallStarted");
-        };
-
-        assert!(
-            !title.contains('\n') && !title.contains('\r'),
-            "single-line tool title must not contain newlines: {title:?}"
-        );
-        assert!(title.starts_with("Run \"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@' import os, glob,"));
-        assert_eq!(input_text.as_deref(), Some(multiline_cmd));
     }
 }

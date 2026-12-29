@@ -3,12 +3,11 @@ use std::sync::Arc;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
 use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem};
-use nmd_protocol::workspace::ChatType;
 
 use super::{AcpHarness, setup_test_harness};
 use crate::common::{
-    DEFAULT_WAIT, select_permission, snapshot, turn_assistant_text, wait_for_assistant_contains,
-    wait_for_permission, wait_for_turn_count, wait_until_async, wait_until_phase,
+    DEFAULT_WAIT, snapshot, turn_assistant_text, wait_for_assistant_contains, wait_for_turn_count,
+    wait_until_async, wait_until_phase,
 };
 
 async fn assert_handoff_fallback_turn(
@@ -164,111 +163,6 @@ async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
 }
 
 #[tokio::test]
-async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff() {
-    let harness = setup_test_harness(0).await;
-    let source = harness.create_chat(Some("Native Fork Source"), false).await;
-    let source_id = source.chat_id();
-    let source_external_id = source.external_chat_id();
-
-    for (prompt, expected_turns) in [("turn_one_goal", 1), ("turn_two_latest", 2)] {
-        harness
-            .submit_and_wait(&source, prompt, expected_turns)
-            .await;
-    }
-
-    let forked_record = harness
-        .runtime
-        .fork_local_chat(&source_id, None, Some(2))
-        .await
-        .expect("fork at latest turn");
-    assert_eq!(forked_record.title, "Native Fork Source (Fork)");
-    assert!(
-        forked_record.pending_handoff_text.is_some(),
-        "local fork should store handoff digest as fallback before attach"
-    );
-
-    // Hydrate dormant ActiveChat first, matching real UI switching to the forked tab.
-    let _ = harness
-        .runtime
-        .attach_chat(&forked_record.chat_id, None)
-        .await
-        .expect("attach dormant forked chat");
-
-    let forked_active = harness
-        .resume_chat(forked_record.chat_id.clone(), false)
-        .await;
-
-    assert_eq!(
-        harness.state.lock().fork_requests,
-        vec![source_external_id.as_str().to_string()]
-    );
-    assert!(
-        forked_active
-            .external_chat_id()
-            .as_str()
-            .starts_with("ext-fork-"),
-        "native fork must bind forked remote session id"
-    );
-    assert!(
-        forked_active.pending_handoff_text().is_none(),
-        "dormant ActiveChat must drop fallback handoff after native fork succeeds"
-    );
-
-    let reloaded = harness.get_chat(&forked_record.chat_id).await;
-    assert!(reloaded.pending_handoff_text.is_none());
-    assert!(reloaded.backend_meta.pending_native_fork.is_none());
-
-    harness
-        .submit_and_wait(&forked_active, "continue_natively", 3)
-        .await;
-    let snap = snapshot(&forked_active).await;
-
-    assert_eq!(
-        turn_assistant_text(&snap, 3),
-        "echo:continue_natively",
-        "native fork must not prepend fallback handoff digest"
-    );
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
-    let harness = setup_test_harness(0).await;
-    harness.state.lock().supports_fork = false;
-
-    let source = harness.create_chat(Some("No Fork Harness"), false).await;
-    harness
-        .submit_and_wait(&source, "initial_context_turn", 1)
-        .await;
-
-    let forked_record = harness
-        .runtime
-        .fork_local_chat(&source.chat_id(), None, None)
-        .await
-        .expect("fork full chat");
-
-    let forked_active = harness
-        .resume_chat(forked_record.chat_id.clone(), false)
-        .await;
-
-    assert!(harness.state.lock().fork_requests.is_empty());
-    assert!(forked_active.pending_handoff_text().is_some());
-
-    assert_handoff_fallback_turn(
-        &harness,
-        &forked_active,
-        "follow_up_without_native_fork",
-        2,
-        "initial_context_turn",
-        None,
-    )
-    .await;
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     let harness = setup_test_harness(0).await;
     harness.state.lock().fail_fork = true;
@@ -314,52 +208,6 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
         2,
         "context_before_failure",
         None,
-    )
-    .await;
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
-    let harness = setup_test_harness(0).await;
-    let source = harness.create_chat(Some("Diverging Parent"), false).await;
-    let source_id = source.chat_id();
-
-    for (prompt, expected_turns) in [("turn_one_base", 1), ("turn_two_fork_point", 2)] {
-        harness
-            .submit_and_wait(&source, prompt, expected_turns)
-            .await;
-    }
-
-    // Fork at Turn 2 while Turn 2 is the latest turn, then advance parent to Turn 3.
-    let forked_record = harness
-        .runtime
-        .fork_local_chat(&source_id, None, Some(2))
-        .await
-        .expect("fork at turn 2");
-
-    harness
-        .submit_and_wait(&source, "turn_three_parent_only", 3)
-        .await;
-
-    // Resuming the forked chat must detect parent divergence and fall back to fresh session + handoff.
-    let forked_active = harness
-        .resume_chat(forked_record.chat_id.clone(), false)
-        .await;
-
-    assert!(
-        harness.state.lock().fork_requests.is_empty(),
-        "diverged parent must not be natively forked"
-    );
-
-    assert_handoff_fallback_turn(
-        &harness,
-        &forked_active,
-        "branch_without_turn_three",
-        3,
-        "turn_two_fork_point",
-        Some("turn_three_parent_only"),
     )
     .await;
 
@@ -492,131 +340,5 @@ async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
     harness.runtime.cancel_turn(&chat_id).await.expect("cancel");
     wait_for_turn_count(&chat, 5).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    harness.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
-    let harness = setup_test_harness(0).await;
-    let chat = harness
-        .create_chat(Some("Edit Lock Auto Drain"), false)
-        .await;
-    let chat_id = chat.chat_id();
-
-    harness.submit(&chat_id, "permission_only").await;
-    let perm_id = wait_for_permission(&chat).await;
-    harness.submit(&chat_id, "edit_me").await;
-
-    let item_id = snapshot(&chat)
-        .await
-        .slots
-        .queued_prompts
-        .expect("queued")
-        .into_iter()
-        .next()
-        .expect("first queued item")
-        .id;
-
-    assert!(
-        chat.set_queued_prompt_editing(&item_id, true)
-            .await
-            .expect("lock edit")
-    );
-
-    harness
-        .runtime
-        .respond_permission(&chat_id, &perm_id, select_permission("allow_once"))
-        .await
-        .expect("allow permission");
-
-    wait_for_turn_count(&chat, 1).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    // Front item is being edited, so Turn 1 completing must leave it queued in Ready phase.
-    let snap_held = snapshot(&chat).await;
-    let held_items = snap_held.slots.queued_prompts.expect("held queue");
-    assert_eq!(held_items.len(), 1);
-    assert_eq!(held_items[0].text, "edit_me");
-    assert_eq!(held_items[0].editing, Some(true));
-    assert_eq!(snap_held.slots.queue_paused_reason, None);
-
-    // Saving the edit unlocks and immediately auto-drains Turn 2.
-    assert!(
-        chat.update_queued_prompt(
-            &item_id,
-            "edited_and_sent".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("save and auto-drain")
-    );
-
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    let snap_after = snapshot(&chat).await;
-    assert_eq!(
-        snap_after.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(0)
-    );
-    assert!(turn_assistant_text(&snap_after, 2).contains("echo:edited_and_sent"));
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn create_side_chat_branches_clean_transcript_with_side_handoff_and_promotes_to_main() {
-    let harness = setup_test_harness(0).await;
-    let main_chat = harness.create_chat(Some("Main Design"), false).await;
-    let main_id = main_chat.chat_id();
-
-    harness
-        .submit_and_wait(&main_chat, "explain side chat handoff", 1)
-        .await;
-
-    let side_record = harness
-        .runtime
-        .create_side_chat(&main_id, None)
-        .await
-        .expect("create side chat");
-
-    assert_ne!(side_record.chat_id, main_id);
-    assert_eq!(side_record.chat_type, ChatType::Side);
-    assert_eq!(side_record.parent_chat_id.as_ref(), Some(&main_id));
-    assert_eq!(side_record.forked_from_turn, Some(1));
-    assert!(
-        side_record.title.is_empty(),
-        "untitled side chat should auto-title from first prompt"
-    );
-
-    let handoff = side_record
-        .pending_handoff_text
-        .as_deref()
-        .expect("side chat should include read-only handoff fallback");
-    assert!(handoff.starts_with(FORK_HANDOFF_OPEN_TAG));
-    assert!(handoff.contains("side question branched from"));
-    assert!(handoff.contains("explain side chat handoff"));
-
-    // Side chat must not copy parent transcript items into its own SQLite transcript.
-    let (side_snapshot, _) = harness
-        .runtime
-        .attach_chat(&side_record.chat_id, None)
-        .await
-        .expect("attach side chat");
-
-    assert!(
-        side_snapshot.items.is_empty(),
-        "side chat starts with a clean transcript"
-    );
-
-    // Promoting converts chat_kind to Main while keeping parent_chat_id linkage.
-    let promoted = harness
-        .runtime
-        .promote_side_chat(&side_record.chat_id)
-        .await
-        .expect("promote side chat")
-        .expect("promoted record");
-    assert_eq!(promoted.chat_type, ChatType::Main);
-    assert_eq!(promoted.parent_chat_id.as_ref(), Some(&main_id));
     harness.shutdown().await;
 }

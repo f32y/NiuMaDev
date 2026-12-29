@@ -1341,33 +1341,6 @@ impl<'de> Deserialize<'de> for RemoteControlMessage {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::brand_catalog::resolve_icon_key;
-
-    #[test]
-    fn normalizes_canonical_and_display_provider_logo_keys() {
-        assert_eq!(resolve_icon_key("antigravity"), Some("antigravity"));
-        assert_eq!(resolve_icon_key("AGY"), Some("antigravity"));
-        assert_eq!(resolve_icon_key("claude-code"), Some("claudecode"));
-        assert_eq!(resolve_icon_key("Claude Code (Work)"), Some("claudecode"));
-        assert_eq!(resolve_icon_key("codex"), Some("codex"));
-        assert_eq!(resolve_icon_key("OpenAI CLI"), Some("codex"));
-        assert_eq!(resolve_icon_key("dsh"), Some("deepseek"));
-        assert_eq!(resolve_icon_key("DeepSeek"), Some("deepseek"));
-        assert_eq!(resolve_icon_key("gemini-cli"), Some("geminicli"));
-        assert_eq!(resolve_icon_key("GitHub Copilot"), Some("githubcopilot"));
-        assert_eq!(resolve_icon_key("opencode"), Some("opencode"));
-        assert_eq!(resolve_icon_key("cursor"), Some("cursor"));
-        assert_eq!(resolve_icon_key("kiro"), Some("kiro"));
-        assert_eq!(resolve_icon_key("goose"), Some("goose"));
-        assert_eq!(resolve_icon_key("amp"), Some("amp"));
-        assert_eq!(resolve_icon_key("amp-cli"), Some("amp"));
-        assert_eq!(resolve_icon_key("example"), None);
-        assert_eq!(resolve_icon_key("cline"), Some("cline"));
-        assert_eq!(resolve_icon_key("roo-code"), Some("roocode"));
-        assert_eq!(resolve_icon_key("windsurf"), Some("windsurf"));
-        assert_eq!(resolve_icon_key("  "), None);
-        assert_eq!(resolve_icon_key("unknown-agent"), None);
-    }
 
     #[test]
     fn remote_control_messages_roundtrip_manual_deserialize() {

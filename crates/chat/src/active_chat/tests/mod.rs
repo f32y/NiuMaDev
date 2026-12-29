@@ -148,11 +148,6 @@ impl ActiveChatHarness {
         }
     }
 
-    pub(super) fn with_disk_db(mut self) -> Self {
-        self.db = Database::open(self.dir.path().join("db.sqlite")).expect("open disk db");
-        self
-    }
-
     pub(super) fn without_seed(mut self) -> Self {
         self.seed_db = false;
         self
@@ -160,11 +155,6 @@ impl ActiveChatHarness {
 
     pub(super) fn with_provider_id(mut self, id: &str) -> Self {
         self.record.provider_id = Some(ProviderId::from(id));
-        self
-    }
-
-    pub(super) fn with_harnesses(mut self, harnesses: Arc<HarnessRegistry>) -> Self {
-        self.harnesses = harnesses;
         self
     }
 

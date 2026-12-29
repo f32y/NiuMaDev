@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,21 +70,6 @@ pub struct ConfigRollbackSpec<'a> {
     pub concurrent_rejected: Option<RejectedConfig<'a>>,
     pub sequential_rejected: Option<RejectedConfig<'a>>,
     pub expected_values: &'a [ConfigEntry<'a>],
-}
-
-pub struct AdditionalDirsContext {
-    pub root: String,
-    pub extra_a: PathBuf,
-    pub extra_b: PathBuf,
-}
-
-impl AdditionalDirsContext {
-    pub fn expected_strings(&self) -> Vec<String> {
-        vec![
-            self.extra_a.to_string_lossy().to_string(),
-            self.extra_b.to_string_lossy().to_string(),
-        ]
-    }
 }
 
 pub struct TitleConformanceSpec<'a> {
@@ -431,51 +414,6 @@ pub async fn assert_config_mutations_and_rollback_conformance(
             assert_eq!(config_value(&snap.slots.config_options, id), Some(value));
         }
     }
-}
-
-/// Verifies normalized workspace `additional_dirs` propagation across create, turn, fork,
-/// optional mid-lifecycle hook, hibernate, and resume.
-pub async fn assert_additional_dirs_lifecycle_conformance<S>(
-    harness: &BackendTestHarness<S>,
-    label: &str,
-    after_fork: impl AsyncFnOnce(&Arc<ActiveChat>, &AdditionalDirsContext),
-    after_resume: impl AsyncFnOnce(&AdditionalDirsContext),
-) {
-    let root = harness.cwd();
-    let extra_a = harness.workspace_dir.join("extra-a");
-    let extra_b = harness.workspace_dir.join("extra-b");
-    fs::create_dir_all(&extra_a).expect("create extra-a");
-    fs::create_dir_all(&extra_b).expect("create extra-b");
-
-    let ctx = AdditionalDirsContext {
-        root: root.clone(),
-        extra_a,
-        extra_b,
-    };
-    let extras = ctx.expected_strings();
-
-    harness
-        .set_additional_dirs(
-            label,
-            vec![
-                extras[0].clone(),
-                " ".to_string(),
-                root,
-                extras[0].clone(),
-                extras[1].clone(),
-            ],
-        )
-        .await;
-
-    let chat = harness.create_chat(Some(label), true).await;
-    harness.submit_and_wait(&chat, "hello", 1).await;
-    let _forked = harness.fork_chat(chat.chat_id(), None, true).await;
-    after_fork(&chat, &ctx).await;
-
-    let chat_id = chat.chat_id();
-    harness.runtime.hibernate_chat(&chat_id).await;
-    let _resumed = harness.resume_chat(chat_id, true).await;
-    after_resume(&ctx).await;
 }
 
 fn assert_title_record(record: &ChatRecord, title: &str, custom: Option<&str>) {

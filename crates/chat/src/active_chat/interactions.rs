@@ -7,8 +7,6 @@ use std::sync::Arc;
 
 use nmd_agent_core::harness::format_plain_async_question_replies;
 use nmd_base::id::{SubagentId, TranscriptItemId};
-#[cfg(test)]
-use nmd_chat_core::{AsyncQuestionReplyEntry, async_question_answers_to_reply_entries};
 use nmd_chat_core::{
     build_async_question_prompt, is_async_question_message_answered,
     normalize_question_receipt_entries,
@@ -898,16 +896,6 @@ pub(super) fn build_async_question_answers(
     }
 
     Ok(entries)
-}
-
-#[cfg(test)]
-pub(super) fn build_async_question_reply_entries(
-    source_message_id: &str,
-    prompt: &QuestionPrompt,
-    answers: &BTreeMap<String, Value>,
-) -> Result<Vec<AsyncQuestionReplyEntry>, ChatError> {
-    build_async_question_answers(source_message_id, prompt, answers)
-        .map(|items| async_question_answers_to_reply_entries(&items))
 }
 
 fn validate_async_field_value(ty: QuestionFieldType, value: &Value) -> Result<(), ChatError> {

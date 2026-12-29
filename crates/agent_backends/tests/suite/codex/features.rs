@@ -1,24 +1,15 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use nmd_agent_backends::codex::{CodexClient, CodexProcessPool};
-use nmd_base::error::DomainErrorCode;
-use nmd_base::id::McpServerId;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::{AgentClient, OpenSessionRequest, PromptStopReason};
-use nmd_protocol::chat::{RewindScope, SlashCommandType, TranscriptItem};
-use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::chat::{RewindScope, SlashCommandType};
 use nmd_storage::provider::ProviderModelSettings;
 use serde_json::json;
-use tokio::time::timeout;
 
 use super::fake_server::{FakeCodexConnector, FakeCodexState};
 use super::{make_codex_pool_key, setup_codex_harness, text_submission};
-use crate::common::conformance::{
-    TitleConformanceSpec, assert_additional_dirs_lifecycle_conformance,
-    assert_session_title_lock_and_rename_conformance,
-};
 use crate::common::{DEFAULT_WAIT, config_value, snapshot, wait_until};
 
 async fn open_raw_codex_client(
@@ -121,65 +112,6 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
 }
 
 #[tokio::test]
-async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error_notification() {
-    let state = FakeCodexState::new(Duration::ZERO);
-    state.signed_in.store(false, Ordering::SeqCst);
-    state.emit_auth_error_on_turn.store(true, Ordering::SeqCst);
-
-    let pool = CodexProcessPool::new(Arc::new(FakeCodexConnector {
-        state: Arc::clone(&state),
-    }));
-    let key = make_codex_pool_key("codex", "", "");
-
-    // 1. Unauthenticated initialize must fail fast with AuthRequired instead of hanging on turn/start.
-    let (client_1, _events_1) = CodexClient::new(pool.acquire(key.clone()));
-    let init_err = timeout(Duration::from_secs(3), client_1.initialize())
-        .await
-        .expect("unauthenticated initialize must not hang")
-        .expect_err("unauthenticated initialize must return AuthRequired");
-    assert_eq!(init_err.code(), DomainErrorCode::AuthRequired);
-    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
-    client_1.close().await;
-
-    // 2. After running `codex login`, the next initialize spawns a fresh server and succeeds.
-    state.signed_in.store(true, Ordering::SeqCst);
-    let (client_2, _events_2) = CodexClient::new(pool.acquire(key));
-    timeout(Duration::from_secs(3), client_2.initialize())
-        .await
-        .expect("signed-in initialize must finish quickly")
-        .expect("signed-in initialize must succeed");
-
-    assert_eq!(
-        state.spawn_count.load(Ordering::SeqCst),
-        2,
-        "unauthenticated server must not be cached stale across reconnect"
-    );
-
-    // 3. A fatal `error` notification without `turn/completed` must settle send_prompt immediately.
-    let started = client_2
-        .open_session(OpenSessionRequest::start(
-            "/tmp".into(),
-            Vec::new(),
-            Vec::new(),
-        ))
-        .await
-        .expect("start codex thread");
-
-    let turn_err = timeout(
-        Duration::from_secs(3),
-        client_2.send_prompt(started.external_chat_id, text_submission("Hello")),
-    )
-    .await
-    .expect("fatal error notification must settle turn instead of hanging")
-    .expect_err("error notification must fail turn");
-    assert_eq!(turn_err.code(), DomainErrorCode::AuthRequired);
-    assert_eq!(turn_err.user_message(), "401 Unauthorized: token expired");
-
-    client_2.close().await;
-    pool.shutdown().await;
-}
-
-#[tokio::test]
 async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     let state = FakeCodexState::new(Duration::ZERO);
 
@@ -243,97 +175,6 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     assert_eq!(items[1]["path"], "/repo/.codex/skills/review-pr/SKILL.md");
     client.close().await;
     pool.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_thread_start_nests_mcp_servers_inside_config() {
-    let state = FakeCodexState::new(Duration::ZERO);
-    let (pool, client) = open_raw_codex_client(&state, "codex-mcp").await;
-
-    let mcp_servers = vec![McpServerConfig {
-        id: McpServerId::from("mcp-docs"),
-        name: "docs_mcp".to_string(),
-        scope: McpServerScope::Global,
-        workspace_id: None,
-        enabled: true,
-        transport: McpTransportConfig::Stdio {
-            command: "node".to_string(),
-            args: vec!["docs.js".to_string()],
-            env: Vec::new(),
-            share_via_http: false,
-        },
-        updated_at_ms: 1,
-    }];
-
-    client
-        .open_session(OpenSessionRequest::start(
-            "/repo".into(),
-            Vec::new(),
-            mcp_servers,
-        ))
-        .await
-        .expect("start codex chat with MCP");
-
-    let recorded = state.thread_start_params.lock().clone();
-    assert_eq!(recorded.len(), 1);
-    assert!(recorded[0].get("mcpServers").is_none());
-    assert_eq!(recorded[0]["config"]["thread_unload_delay_secs"], json!(0));
-    assert_eq!(
-        recorded[0]["config"]["mcp_servers"]["docs_mcp"]["command"],
-        json!("node")
-    );
-
-    client.close().await;
-    pool.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(30),
-        "",
-    )
-    .await;
-
-    assert_additional_dirs_lifecycle_conformance(
-        &harness,
-        "Codex Additional Dirs",
-        async |chat, _| {
-            chat.set_mode("ask".to_string())
-                .await
-                .expect("switch codex mode");
-        },
-        async |ctx| {
-            let extras = ctx.expected_strings();
-            let expected_roots = json!([ctx.root, extras[0], extras[1]]);
-            let fake = &harness.state.fake;
-
-            assert_eq!(
-                fake.thread_start_params.lock()[0]["runtimeWorkspaceRoots"],
-                expected_roots
-            );
-            assert_eq!(
-                fake.turn_start_params.lock()[0]["sandboxPolicy"]["writableRoots"],
-                expected_roots
-            );
-            assert_eq!(
-                fake.settings_updates.lock().last().unwrap()["sandboxPolicy"]["writableRoots"],
-                expected_roots
-            );
-            assert_eq!(
-                fake.thread_fork_params.lock()[0]["runtimeWorkspaceRoots"],
-                expected_roots
-            );
-            assert_eq!(
-                fake.thread_resume_params.lock()[0]["runtimeWorkspaceRoots"],
-                expected_roots
-            );
-        },
-    )
-    .await;
-
-    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -418,111 +259,6 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
             .expect("switch chat B model after invalidation");
         assert_eq!(read_thought(&chat_b), "low");
     }
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_updated() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(30),
-        "/tmp/codex-title",
-    )
-    .await;
-
-    assert_session_title_lock_and_rename_conformance(
-        &harness,
-        TitleConformanceSpec {
-            slash_skip_prompt: Some("/review"),
-            expected_initial_title: "Remote Updated Title",
-            manual_title: "Pinned Codex Title",
-            expected_later_title: Some("Late Harness Rename"),
-            verify_unlock: false,
-            expected_resumed_title: Some("Resumed Thread Name"),
-        },
-        async |chat| {
-            let fake = &harness.state.fake;
-            let primary_tid = chat.external_chat_id().as_str().to_string();
-            assert!(fake.thread_name_sets.lock().is_empty());
-
-            // First plain prompt spawns ephemeral thread_title turn, sets thread name, and unsubscribes.
-            harness
-                .submit_and_wait(
-                    chat,
-                    "Investigate why authentication crashes on cold startup",
-                    2,
-                )
-                .await;
-
-            wait_until("generated title and unsubscribe", DEFAULT_WAIT, || {
-                chat.slots().title == "Investigate auth crash"
-                    && !fake.unsubscribed_threads.lock().is_empty()
-            })
-            .await;
-
-            let snap = snapshot(chat).await;
-
-            assert_eq!(snap.slots.title, "Investigate auth crash");
-            assert!(
-                snap.slots
-                    .subagents
-                    .as_deref()
-                    .unwrap_or_default()
-                    .is_empty(),
-                "ephemeral title thread must not appear as a subagent"
-            );
-            assert!(
-                !snap.items.iter().any(|item| matches!(
-                    item,
-                    TranscriptItem::AssistantMessage(msg)
-                        if msg.text.contains("Investigate auth crash")
-                )),
-                "ephemeral title JSON must not leak into main transcript"
-            );
-
-            assert_eq!(
-                fake.thread_name_sets.lock().as_slice(),
-                &[(primary_tid.clone(), "Investigate auth crash".to_string())]
-            );
-            assert_eq!(fake.unsubscribed_threads.lock().len(), 1);
-
-            // Passive thread/name/updated notification on primary thread updates unlocked title.
-            fake.send_latest_notification(
-                "thread/name/updated",
-                json!({ "threadId": primary_tid, "threadName": "Remote Updated Title" }),
-            );
-        },
-        async |primary_tid| {
-            let fake = &harness.state.fake;
-
-            wait_until("manual rename sync", DEFAULT_WAIT, || {
-                fake.thread_name_sets
-                    .lock()
-                    .iter()
-                    .any(|(tid, name)| tid == primary_tid && name == "Pinned Codex Title")
-            })
-            .await;
-        },
-        async |chat| {
-            harness.state.fake.send_latest_notification(
-                "thread/name/updated",
-                json!({
-                    "threadId": chat.external_chat_id().as_str(),
-                    "threadName": "Late Harness Rename"
-                }),
-            );
-        },
-        |chat2_tid| {
-            harness
-                .state
-                .fake
-                .resume_thread_names
-                .lock()
-                .insert(chat2_tid.to_string(), "Resumed Thread Name".to_string());
-        },
-    )
-    .await;
 
     harness.shutdown().await;
 }

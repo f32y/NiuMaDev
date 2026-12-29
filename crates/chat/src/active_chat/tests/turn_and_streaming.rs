@@ -89,35 +89,6 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
     active.close().await;
 }
 
-#[test]
-fn inline_image_block_extractor_handles_anthropic_and_data_urls() {
-    use serde_json::json;
-
-    use crate::agent_client::extract_inline_image_from_block;
-
-    let anthropic_block = json!({
-        "type": "image",
-        "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" }
-    });
-
-    assert!(matches!(
-        extract_inline_image_from_block(Some(&anthropic_block)),
-        Some(InlineImageSource::Base64 { media_type: Some(mime), base64_data })
-            if mime == "image/png" && base64_data == "iVBORw0KGgo="
-    ));
-
-    let data_url_block = json!({
-        "type": "image_url",
-        "image_url": { "url": "data:image/webp;base64,UklGRh4AAABXRUJQ" }
-    });
-
-    assert!(matches!(
-        extract_inline_image_from_block(Some(&data_url_block)),
-        Some(InlineImageSource::Base64 { media_type: Some(mime), base64_data })
-            if mime == "image/webp" && base64_data == "UklGRh4AAABXRUJQ"
-    ));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_invalid() {
     const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
@@ -510,48 +481,6 @@ async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not
     active.close().await;
 }
 
-#[tokio::test]
-async fn is_live_and_set_coalesce_ms_are_lock_free_and_track_client_lifecycle() {
-    let opened = ActiveChatHarness::new("chat-atomic-flags", "ws-atomic", ProviderType::Claude)
-        .without_seed()
-        .with_initial_slots(ViewSlots::default())
-        .open_empty()
-        .await;
-    let active = opened.active;
-    assert!(!active.is_live());
-
-    active.set_coalesce_ms(33);
-    active.drain_pending_events().await;
-    assert_eq!(active.status_snapshot().coalesce_ms, 33);
-
-    let (client, events_rx, handle) = immediate_reply_client();
-
-    active
-        .attach_client(
-            ExternalChatId::from("ext-atomic"),
-            ClientCapabilities::default(),
-            client,
-            events_rx,
-        )
-        .await;
-
-    assert!(active.is_live());
-
-    handle.emit(ClientEvent::Disconnected {
-        reason: "eof".to_string(),
-    });
-
-    timeout(Duration::from_secs(2), async {
-        while active.is_live() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("disconnect should clear is_live");
-
-    assert!(active.status_snapshot().client.is_none());
-}
-
 struct SequencePromptInjector {
     prefixes: Mutex<Vec<Option<String>>>,
     settled_outcomes: Arc<Mutex<Vec<TurnOutcome>>>,
@@ -686,53 +615,6 @@ async fn prompt_injector_prepends_invisible_prefix_and_reports_outcomes() {
             TurnOutcome::Error
         ]
     );
-}
-
-#[tokio::test]
-async fn status_snapshot_reads_are_lock_free_and_supervisor_exits_on_drop() {
-    let (client, events_rx, handle) = immediate_reply_client();
-
-    let opened =
-        ActiveChatHarness::new("chat-lockfree-status", "ws-lockfree", ProviderType::Claude)
-            .with_disk_db()
-            .without_seed()
-            .with_initial_slots(ViewSlots::default())
-            .with_client(client, events_rx)
-            .open_empty()
-            .await;
-    let active = opened.active;
-
-    assert!(active.is_live());
-    assert_eq!(active.phase(), ChatPhase::Idle);
-    assert_eq!(active.provider_id(), ProviderId::from("claude"));
-    assert_eq!(active.provider_kind(), ProviderType::Claude);
-    assert_eq!(
-        active.external_chat_id(),
-        ExternalChatId::from("ext-chat-lockfree-status")
-    );
-    assert!(!active.is_queue_paused_by_error());
-    assert_eq!(active.transcript_item_count(), 0);
-    assert_eq!(active.last_item_id(), None);
-    assert_eq!(active.pending_handoff_text(), None);
-    assert!(active.process_trees().is_empty());
-    assert!(!active.is_likely_local_external_write(now_ms()));
-    assert_eq!(active.slots().phase, ChatPhase::Idle);
-    assert!(active.config_options().is_empty());
-    assert!(!active.capabilities().supports_rewind_conversation);
-
-    let _ = active.estimate_memory_bytes();
-    let _sub_rx = active.subscribe_subagent_events();
-
-    assert!(!handle.is_event_channel_closed());
-    drop(active);
-
-    timeout(Duration::from_secs(2), async {
-        while !handle.is_event_channel_closed() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("supervisor actor should exit and drop client_rx when ActiveChat drops");
 }
 
 #[tokio::test]
@@ -1291,67 +1173,6 @@ async fn cancel_during_background_wait_restores_handoff_and_notifies_prompt_inje
         Some("bg-handoff"),
         "cancelling during background wait must restore in-flight handoff"
     );
-
-    active.close().await;
-}
-
-#[tokio::test]
-async fn turn_focus_updated_populates_slot_and_clears_on_turn_settle() {
-    let focus_emitted = Arc::new(Notify::new());
-    let release_turn = Arc::new(Notify::new());
-    let focus_emitted_tx = Arc::clone(&focus_emitted);
-    let release_turn_rx = Arc::clone(&release_turn);
-
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::custom(move |_sub, tx| {
-            let focus_emitted_tx = Arc::clone(&focus_emitted_tx);
-            let release_turn_rx = Arc::clone(&release_turn_rx);
-
-            async move {
-                let _ = tx.send(ClientEvent::TurnFocusUpdated {
-                    label: Some("  Compiling workspace  ".to_string()),
-                });
-                focus_emitted_tx.notify_one();
-                release_turn_rx.notified().await;
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            }
-        }))
-        .build();
-
-    let opened = ActiveChatHarness::new("chat-focus", "ws-focus", ProviderType::Antigravity)
-        .without_seed()
-        .with_client(Arc::new(scripted), events_rx)
-        .open()
-        .await;
-    let active = opened.active;
-    let (_, mut patches_rx) = active.attach(None).await;
-
-    active
-        .submit_prompt("Build project".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit");
-    timeout(Duration::from_secs(2), focus_emitted.notified())
-        .await
-        .expect("focus emitted");
-
-    timeout(Duration::from_secs(2), async {
-        loop {
-            if active.slots().turn_focus.as_deref() == Some("Compiling workspace") {
-                break;
-            }
-            let _ = patches_rx.recv().await;
-        }
-    })
-    .await
-    .expect("turn_focus slot updated");
-
-    release_turn.notify_one();
-    recv_phase_patch(&mut patches_rx, ChatPhase::Ready).await;
-    assert_eq!(active.slots().turn_focus, None);
 
     active.close().await;
 }

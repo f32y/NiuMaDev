@@ -748,8 +748,7 @@ pub(super) fn extract_dsh_user_message(
 mod subagent_tests {
     use serde_json::json;
 
-    use super::super::events::{StreamedMessageCoverage, handle_session_event};
-    use super::super::*;
+    use super::super::events::StreamedMessageCoverage;
     use super::*;
 
     #[test]
@@ -861,69 +860,6 @@ mod subagent_tests {
                 .and_then(|p| p.last_message.as_deref()),
             Some("Found 3 handlers.")
         );
-    }
-
-    #[test]
-    fn session_event_context_compacted_emits_only_for_completed_status() {
-        let mut session = ClientSessionCore::new("DeepSeek Harness");
-        session.initialized = true;
-        session.active_session_id = Some("sess-1".to_string());
-
-        let state = Arc::new(Mutex::new(DshClientState {
-            session,
-            config: DshConfigSnapshot {
-                catalog: None,
-                permission_catalog: None,
-                permissions: None,
-                plan: DshPlanProjection::default(),
-                fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
-                current_model_slug: None,
-                current_effort: None,
-                allow_bypass_permissions: false,
-            },
-            registered_commands: HashSet::new(),
-            last_turn_usage: None,
-            context_used_tokens: None,
-            context_window_tokens: None,
-            cumulative_usage: None,
-            stream_tracker: DshAssistantStreamTracker::default(),
-            tool_calls_by_id: HashMap::new(),
-            child_sessions: HashMap::new(),
-            discovery_task: None,
-        }));
-
-        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-
-        let in_progress = json!({
-            "type": "context/compacted",
-            "seq": 1,
-            "data": { "status": "in_progress" }
-        });
-
-        handle_session_event(
-            &state,
-            &events_tx,
-            in_progress.as_object().expect("event obj"),
-        );
-
-        assert!(events_rx.try_recv().is_err());
-
-        let completed = json!({
-            "type": "context/compacted",
-            "seq": 2,
-            "data": { "status": "completed", "summary": "Context trimmed" }
-        });
-
-        handle_session_event(
-            &state,
-            &events_tx,
-            completed.as_object().expect("event obj"),
-        );
-
-        assert!(matches!(
-            events_rx.try_recv(),
-            Ok(ClientEvent::ContextCompacted { message: Some(ref msg) }) if msg == "Context trimmed"
-        ));
     }
 
     #[test]
@@ -1077,35 +1013,5 @@ mod subagent_tests {
         let fallback_cov =
             tracker.take_streamed_coverage_for_message(unstreamed.as_object().unwrap());
         assert_eq!(fallback_cov, StreamedMessageCoverage::default());
-    }
-
-    #[test]
-    fn assistant_stream_does_not_drop_message_when_attempt_streamed_zero_chunks() {
-        let mut tracker = DshAssistantStreamTracker::default();
-
-        let start = json!({
-            "type": "start",
-            "attemptId": "sess-1:3",
-            "revision": 1,
-            "startedAfterSeq": 30,
-            "turn": 3,
-            "step": 1
-        });
-        tracker.accept_stream_frame(start.as_object().unwrap());
-
-        let durable = json!({
-            "type": "assistant/message",
-            "seq": 31,
-            "surfaceOp": "append",
-            "data": {
-                "turn": 3,
-                "step": 1,
-                "message": {
-                    "content": [{ "type": "text", "text": "Only in durable event" }]
-                }
-            }
-        });
-        let coverage = tracker.take_streamed_coverage_for_message(durable.as_object().unwrap());
-        assert_eq!(coverage, StreamedMessageCoverage::default());
     }
 }

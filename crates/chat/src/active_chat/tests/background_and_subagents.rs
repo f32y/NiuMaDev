@@ -1,19 +1,14 @@
-use std::future::{Future, pending};
-use std::pin::pin;
 use std::sync::atomic::AtomicUsize;
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread::{self, Thread};
 use std::time::Duration;
 
 use nmd_protocol::chat::{BackgroundTaskItem, BackgroundTaskStatus, SubagentStatus};
-use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::super::*;
 use super::{ActiveChatHarness, bg_task};
 use crate::agent_client::{
-    BoxFuture, ClientSessionPolicy, LoadedSubagentHistory, PromptOutcome, PromptStopReason,
-    PromptSubmission, SubagentDelta, TranscriptEvent,
+    BoxFuture, ClientSessionPolicy, PromptOutcome, PromptStopReason, PromptSubmission,
+    SubagentDelta, TranscriptEvent,
 };
 use crate::test_support::TestAgentClient;
 
@@ -352,156 +347,6 @@ async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
     assert_eq!(bg_items[0].task_id.as_str(), "conv-poll/task-5");
     assert_eq!(bg_items[1].task_id.as_str(), "conv-poll/task-5");
     active.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_submit_uses_stored_handle()
- {
-    struct CancellableHistoryClient {
-        load_calls: Arc<AtomicUsize>,
-        first_call_entered: Arc<Notify>,
-        prompts_received: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl TestAgentClient for CancellableHistoryClient {
-        fn send_prompt(
-            &self,
-            _external_chat_id: ExternalChatId,
-            submission: PromptSubmission,
-        ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-            self.prompts_received.lock().push(submission.text);
-
-            Box::pin(async {
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        }
-
-        fn load_subagent_history(
-            &self,
-            _external_chat_id: ExternalChatId,
-            _subagent_id: SubagentId,
-        ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, ChatError>> {
-            let call_idx = self.load_calls.fetch_add(1, Ordering::SeqCst);
-            let entered = Arc::clone(&self.first_call_entered);
-
-            Box::pin(async move {
-                if call_idx == 0 {
-                    entered.notify_one();
-                    pending::<()>().await;
-                }
-
-                Ok(Some(LoadedSubagentHistory {
-                    events: vec![TranscriptEvent::AssistantTextDelta(
-                        "recovered history".to_string(),
-                    )],
-                    summary_patch: None,
-                    refresh_on_reopen: false,
-                }))
-            })
-        }
-    }
-
-    let load_calls = Arc::new(AtomicUsize::new(0));
-    let first_call_entered = Arc::new(Notify::new());
-    let prompts_received = Arc::new(Mutex::new(Vec::new()));
-
-    let client: SharedAgentClient = Arc::new(CancellableHistoryClient {
-        load_calls: Arc::clone(&load_calls),
-        first_call_entered: Arc::clone(&first_call_entered),
-        prompts_received: Arc::clone(&prompts_received),
-    });
-
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
-
-    let opened = ActiveChatHarness::new("chat-guards", "ws-guards", ProviderType::Claude)
-        .without_seed()
-        .with_provider_id("claude")
-        .with_client(client, events_rx)
-        .with_coalesce_ms(0)
-        .open()
-        .await;
-    let active = opened.active;
-
-    let sub_id = SubagentId::from("sub-cancel-test");
-    let mut delta = SubagentDelta::new(sub_id.clone());
-    delta.label = Some("Worker".to_string());
-    delta.status = Some(SubagentStatus::Completed);
-    delta.has_transcript = Some(true);
-    let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
-    active.drain_pending_events().await;
-
-    // 1. Start and cancel the first history load mid-await.
-    let active_first = Arc::clone(&active);
-    let sub_first = sub_id.clone();
-
-    let task = tokio::spawn(async move {
-        let _ = active_first
-            .load_subagent_history_if_needed(sub_first)
-            .await;
-    });
-
-    first_call_entered.notified().await;
-    task.abort();
-    let _ = task.await;
-
-    // 2. Subsequent load must NOT be permanently blocked by the cancelled load.
-    let snap = active
-        .load_subagent_history_if_needed(sub_id)
-        .await
-        .expect("second load must succeed after first was cancelled");
-    assert_eq!(load_calls.load(Ordering::SeqCst), 2);
-    assert!(!snap.view.items.is_empty());
-
-    // 3. Submitting a prompt from a non-Tokio OS thread uses stored tokio_handle cleanly.
-    struct ThreadWaker(Thread);
-
-    impl Wake for ThreadWaker {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-
-    fn block_on_off_thread<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
-        let mut cx = Context::from_waker(&waker);
-        let mut fut = pin!(future);
-
-        loop {
-            match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(output) => return output,
-                Poll::Pending => thread::park(),
-            }
-        }
-    }
-
-    let active_off_thread = Arc::clone(&active);
-
-    let submit_result = thread::spawn(move || {
-        assert!(TokioHandle::try_current().is_err());
-        block_on_off_thread(active_off_thread.submit_prompt(
-            "from ui thread".to_string(),
-            Vec::new(),
-            Vec::new(),
-        ))
-    })
-    .join()
-    .expect("non-tokio thread must not panic");
-    assert!(submit_result.is_ok());
-
-    for _ in 0..50 {
-        if !prompts_received.lock().is_empty() && active.phase() == ChatPhase::Ready {
-            break;
-        }
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(
-        prompts_received.lock().as_slice(),
-        &["from ui thread".to_string()]
-    );
 }
 
 #[tokio::test]

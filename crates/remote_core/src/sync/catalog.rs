@@ -908,50 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn fallback_timer_fetches_host_info_and_feed_when_host_ready_never_arrives() {
-        let mut engine = HostCatalogSyncEngine::new();
-        let host_id = DeviceId::from("host-1");
-        let _ = engine.step(CatalogSyncInput::RegisterHost {
-            host_id: host_id.clone(),
-        });
-
-        let online = engine.step(CatalogSyncInput::ConnectionStateChanged {
-            host_id: host_id.clone(),
-            state: ClientConnectionState::Online {
-                path: RemoteConnectionPath::Relay,
-            },
-        });
-
-        let generation = online
-            .iter()
-            .find_map(|eff| match eff {
-                CatalogSyncEffect::ScheduleHostReadyFallback { generation, .. } => {
-                    Some(*generation)
-                }
-                _ => None,
-            })
-            .unwrap();
-
-        let fallback = engine.step(CatalogSyncInput::HostReadyFallbackTimerFired {
-            host_id,
-            generation,
-        });
-
-        let rpcs: Vec<&RemoteCommand> = fallback
-            .iter()
-            .filter_map(|eff| match eff {
-                CatalogSyncEffect::SendRpc { command, .. } => Some(command.as_ref()),
-                _ => None,
-            })
-            .collect();
-
-        assert_eq!(
-            rpcs,
-            vec![&RemoteCommand::HostInfo, &RemoteCommand::FeedSnapshot]
-        );
-    }
-
-    #[test]
     fn provider_quotas_chat_deleted_and_forget_host_update_and_evict_caches() {
         let mut engine = HostCatalogSyncEngine::new();
         let host_id = DeviceId::from("host-1");

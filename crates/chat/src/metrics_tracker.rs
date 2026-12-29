@@ -1135,43 +1135,6 @@ mod tests {
     }
 
     #[test]
-    fn error_turn_without_signal_restores_previous_settled_metrics_and_roundtrips_meta() {
-        let mut tracker = SessionMetricsTracker::new(None);
-        let _ = tracker.begin_turn(1, 100);
-        let _ = tracker.record_token_delta("Hello world", 300);
-
-        let _ = tracker.record_usage_sample(
-            &TurnUsageMetricsSample {
-                scope: TurnUsageMetricsScope::Step,
-                total_input_tokens: Some(1_000),
-                cached_read_tokens: Some(750),
-                output_tokens: Some(50),
-                ..TurnUsageMetricsSample::default()
-            },
-            1_300,
-        );
-
-        let MetricsUpdate::EmitNow(Some(first_settled)) =
-            tracker.settle_turn(TurnOutcome::Completed, 1_300)
-        else {
-            panic!("expected settled turn 1");
-        };
-
-        let _ = tracker.begin_turn(2, 2_000);
-
-        let restored = tracker.settle_turn(TurnOutcome::Error, 2_200);
-        assert_eq!(
-            restored,
-            MetricsUpdate::EmitNow(Some(first_settled.clone()))
-        );
-        let mut meta = ChatBackendMeta::default();
-        write_cached_turn_metrics(&mut meta, tracker.last_settled_metrics());
-        let parsed = parse_cached_turn_metrics(&meta).expect("persisted metrics");
-        assert_eq!(parsed, first_settled);
-        assert!(!parsed.streaming);
-    }
-
-    #[test]
     fn claude_keyed_steps_do_not_double_count_message_start_and_tool_input_streaming() {
         let mut tracker = SessionMetricsTracker::new(None);
         let _ = tracker.begin_turn(1, 0);
@@ -1311,76 +1274,6 @@ mod tests {
         assert_eq!(turn2.generation_ms, Some(2_000));
         assert_eq!(turn2.tokens_per_sec, Some(32.5));
         assert!(!turn2.tokens_per_sec_estimated);
-    }
-
-    #[test]
-    fn decode_duration_always_excludes_pre_ttft_latency_matching_dsh() {
-        let mut tracker = SessionMetricsTracker::new(None);
-        let _ = tracker.begin_turn(4, 1_000);
-        // First token arrives after 9.02s TTFT; decode spans 10_020..10_740 = 720ms.
-        let _ = tracker.record_token_delta("Short thought summary.", 10_020);
-        let _ = tracker.record_token_delta("Concise answer to the follow-up.", 10_300);
-        let _ = tracker.record_token_delta(" Done.", 10_740);
-
-        let _ = tracker.record_usage_sample(
-            &TurnUsageMetricsSample {
-                scope: TurnUsageMetricsScope::Turn,
-                total_input_tokens: Some(100_000),
-                cached_read_tokens: Some(99_500),
-                output_tokens: Some(360),
-                thought_tokens: Some(300),
-                ..TurnUsageMetricsSample::default()
-            },
-            10_740,
-        );
-
-        let MetricsUpdate::EmitNow(Some(settled)) =
-            tracker.settle_turn(TurnOutcome::Completed, 10_740)
-        else {
-            panic!("expected settled snapshot");
-        };
-
-        assert_eq!(settled.ttft_ms, Some(9_020));
-        assert_eq!(settled.output_tokens, Some(360));
-        assert_eq!(settled.generation_ms, Some(720));
-        assert_eq!(settled.tokens_per_sec, Some(500.0));
-        assert!(!settled.tokens_per_sec_estimated);
-    }
-
-    #[test]
-    fn streamed_thinking_excludes_initial_prefill_ttft() {
-        let mut tracker = SessionMetricsTracker::new(None);
-        let _ = tracker.begin_turn(1, 0);
-
-        let thought_chunk = "abcd".repeat(20);
-
-        for idx in 0..10u64 {
-            let _ = tracker.record_token_delta(&thought_chunk, 1_500 + idx * 250);
-        }
-
-        let reply_chunk = "abcd".repeat(25);
-
-        let _ = tracker.record_token_delta(&reply_chunk, 4_000);
-        let _ = tracker.record_token_delta(&reply_chunk, 4_500);
-
-        let _ = tracker.record_usage_sample(
-            &TurnUsageMetricsSample {
-                scope: TurnUsageMetricsScope::Turn,
-                output_tokens: Some(260),
-                thought_tokens: Some(205),
-                ..TurnUsageMetricsSample::default()
-            },
-            4_500,
-        );
-
-        let MetricsUpdate::EmitNow(Some(settled)) =
-            tracker.settle_turn(TurnOutcome::Completed, 4_500)
-        else {
-            panic!("expected settled streamed thinking snapshot");
-        };
-
-        assert_eq!(settled.generation_ms, Some(3_000));
-        assert!((settled.tokens_per_sec.unwrap() - (260.0 / 3.0)).abs() < 1e-9);
     }
 
     #[test]

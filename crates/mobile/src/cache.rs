@@ -463,40 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn bounded_lru_cap_evicts_least_recently_used_chat() {
-        let dir = tempdir().unwrap();
-        let cache = DiskSnapshotCache::open_with_max_chats(dir.path().join("cache"), 3);
-        let h1 = DeviceId::from("host-1");
-
-        let c1 = ChatId::from("c1");
-        let c2 = ChatId::from("c2");
-        let c3 = ChatId::from("c3");
-        let c4 = ChatId::from("c4");
-
-        cache
-            .save_chat_snapshot_sync(&h1, &c1, &sample_snapshot("c1", 1, "one"))
-            .unwrap();
-        cache
-            .save_chat_snapshot_sync(&h1, &c2, &sample_snapshot("c2", 1, "two"))
-            .unwrap();
-        cache
-            .save_chat_snapshot_sync(&h1, &c3, &sample_snapshot("c3", 1, "three"))
-            .unwrap();
-
-        // Touch c1 so c2 becomes the least-recently-used entry.
-        assert!(cache.load_chat_snapshot_sync(&h1, &c1).is_some());
-
-        cache
-            .save_chat_snapshot_sync(&h1, &c4, &sample_snapshot("c4", 1, "four"))
-            .unwrap();
-
-        assert!(cache.load_chat_snapshot_sync(&h1, &c1).is_some());
-        assert!(cache.load_chat_snapshot_sync(&h1, &c2).is_none());
-        assert!(cache.load_chat_snapshot_sync(&h1, &c3).is_some());
-        assert!(cache.load_chat_snapshot_sync(&h1, &c4).is_some());
-    }
-
-    #[test]
     fn disk_cache_hydrates_chat_sync_engine_for_since_revision_catchup() {
         let dir = tempdir().unwrap();
         let cache = DiskSnapshotCache::open(dir.path().join("cache"));

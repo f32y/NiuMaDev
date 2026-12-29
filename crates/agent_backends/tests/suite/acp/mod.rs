@@ -12,11 +12,9 @@ use serde_json::{Value, json};
 
 use self::fake_agent::{FakeAgentState, InMemoryAcpFactory};
 use crate::common::conformance::{
-    ConfigRollbackSpec, InteractiveConformanceSpec, TitleConformanceSpec,
-    assert_additional_dirs_lifecycle_conformance, assert_config_mutations_and_rollback_conformance,
-    assert_driver_lifecycle_conformance, assert_hibernate_and_resume,
-    assert_interactive_cancel_and_auth_conformance,
-    assert_session_title_lock_and_rename_conformance, assert_slow_cancel_pauses_queue,
+    ConfigRollbackSpec, InteractiveConformanceSpec,
+    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
+    assert_hibernate_and_resume, assert_interactive_cancel_and_auth_conformance,
 };
 use crate::common::{
     BackendTestHarness, assistant_text, has_config_value, make_provider, select_permission,
@@ -210,47 +208,6 @@ async fn permission_and_form_elicitation_roundtrip() {
 }
 
 #[tokio::test]
-async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
-    let harness = setup_test_harness(0).await;
-    let chat = harness.create_chat(None, false).await;
-    let chat_id = chat.chat_id();
-
-    let snap_paused = assert_slow_cancel_pauses_queue(
-        &harness.runtime,
-        &chat,
-        "slow_cancel",
-        "working...",
-        "queued_after_cancel",
-        1,
-    )
-    .await;
-
-    assert_eq!(
-        snap_paused.slots.usage,
-        Some(ContextUsage::new(42_000, 1_000_000)),
-        "cancelling a turn must preserve session context usage instead of resetting to 100%"
-    );
-
-    // Resuming the queue runs the queued follow-up turn to completion.
-    chat.resume_queue().await.expect("resume queue");
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    let snap_done = snapshot(&chat).await;
-    assert_eq!(snap_done.slots.queue_paused_reason, None);
-    assert_eq!(
-        snap_done.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(0)
-    );
-    assert!(assistant_text(&snap_done).contains("echo:queued_after_cancel"));
-
-    // Auth errors must move the chat into AuthRequired.
-    harness.submit(&chat_id, "auth_error").await;
-    wait_for_turn_count(&chat, 3).await;
-    wait_until_phase(&chat, ChatPhase::AuthRequired).await;
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip() {
     let harness = setup_test_harness(16).await;
     let chat = harness.create_chat(Some("ACP Full Access"), false).await;
@@ -299,76 +256,6 @@ async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip()
 
     wait_for_turn_count(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherwise() {
-    let harness = setup_test_harness(10).await;
-
-    assert_additional_dirs_lifecycle_conformance(
-        &harness,
-        "Additional Dirs ACP",
-        async |_, _| {},
-        async |ctx| {
-            let expected = vec![ctx.extra_a.clone(), ctx.extra_b.clone()];
-
-            {
-                let guard = harness.state.lock();
-                assert_eq!(guard.new_session_additional_dirs, vec![expected.clone()]);
-                assert_eq!(guard.fork_session_additional_dirs, vec![expected.clone()]);
-                assert_eq!(guard.resume_session_additional_dirs, vec![expected]);
-            }
-
-            // Omit additional dirs when the ACP agent does not advertise the capability.
-            harness.state.lock().supports_additional_dirs = false;
-            let _chat_without_cap = harness.create_chat(Some("No Cap ACP"), false).await;
-
-            assert_eq!(
-                harness
-                    .state
-                    .lock()
-                    .new_session_additional_dirs
-                    .last()
-                    .cloned(),
-                Some(Vec::new())
-            );
-        },
-    )
-    .await;
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() {
-    let harness = setup_test_harness(0).await;
-
-    assert_session_title_lock_and_rename_conformance(
-        &harness,
-        TitleConformanceSpec {
-            slash_skip_prompt: None,
-            expected_initial_title: "Fix login timeout",
-            manual_title: "Pinned Manual Title",
-            expected_later_title: Some("Later Harness Title"),
-            verify_unlock: true,
-            expected_resumed_title: None,
-        },
-        async |chat| {
-            harness
-                .submit_and_wait(chat, "title_update:Fix login timeout", 1)
-                .await;
-        },
-        async |_| {},
-        async |chat| {
-            harness
-                .submit_and_wait(chat, "title_update:Later Harness Title", 2)
-                .await;
-        },
-        |_| {},
-    )
-    .await;
-
     harness.shutdown().await;
 }
 

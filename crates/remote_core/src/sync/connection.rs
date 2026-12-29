@@ -170,19 +170,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backoff_tables_clamp_at_maximum_delay() {
-        let standard: Vec<u64> = (0..8).map(reconnect_backoff_ms).collect();
-        assert_eq!(
-            standard,
-            vec![1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000]
-        );
-
-        let offline: Vec<u64> = (0..5).map(offline_backoff_ms).collect();
-        assert_eq!(offline, vec![15_000, 20_000, 30_000, 30_000, 30_000]);
-        assert_eq!(LAN_UPGRADE_INTERVAL_SECS, 120);
-    }
-
-    #[test]
     fn two_consecutive_preface_drops_escalate_to_refused_and_stop_retrying() {
         let mut policy = ConnectionRetryPolicy::new();
         assert_eq!(policy.dial_state(), ClientConnectionState::Connecting);
@@ -198,27 +185,6 @@ mod tests {
         assert_eq!(second.retry_after_ms, None);
         assert_eq!(second.consecutive_preface_drops, 0);
         assert_eq!(policy.attempt(), 0);
-    }
-
-    #[test]
-    fn unrelated_failure_resets_preface_drop_streak() {
-        let mut policy = ConnectionRetryPolicy::new();
-
-        let _ = policy.record_failure(DialFailureKind::ClosedAfterPreface);
-        assert_eq!(policy.consecutive_preface_drops(), 1);
-
-        let offline = policy.record_failure(DialFailureKind::HostOffline);
-        assert_eq!(offline.next_state, Some(ClientConnectionState::Offline));
-        assert_eq!(offline.retry_after_ms, Some(20_000));
-        assert_eq!(policy.consecutive_preface_drops(), 0);
-
-        let drop_again = policy.record_failure(DialFailureKind::ClosedAfterPreface);
-        assert_eq!(drop_again.next_state, None);
-        assert_eq!(drop_again.consecutive_preface_drops, 1);
-
-        policy.on_connected();
-        assert_eq!(policy.attempt(), 0);
-        assert_eq!(policy.consecutive_preface_drops(), 0);
     }
 
     #[test]

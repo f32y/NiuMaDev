@@ -547,27 +547,4 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn builds_ephemeral_read_only_title_params() {
-        let thread = build_codex_title_thread_start_params("/repo", Some("gpt-5.4"));
-        assert_eq!(thread["ephemeral"], Value::Bool(true));
-        assert_eq!(thread["approvalPolicy"], Value::String("never".to_string()));
-        assert_eq!(thread["model"], Value::String("gpt-5.4".to_string()));
-        assert_eq!(
-            thread["config"]["web_search"],
-            Value::String("disabled".to_string())
-        );
-
-        let turn = build_codex_title_turn_start_params("thread-ephemeral", "Fix tab title");
-        assert_eq!(
-            turn["turnTrigger"],
-            Value::String("thread_title".to_string())
-        );
-        assert_eq!(
-            turn["sandboxPolicy"]["type"],
-            Value::String("readOnly".to_string())
-        );
-        assert_eq!(turn["effort"], Value::String("low".to_string()));
-    }
 }

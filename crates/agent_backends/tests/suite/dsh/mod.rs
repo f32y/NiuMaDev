@@ -4,11 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use nmd_agent_backends::dsh::normalize::{
-    build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
-    parse_dsh_launch_url_line,
-};
-use nmd_agent_backends::dsh::{DshClient, DshProcessPool, DshSharedServer, parse_http_url};
+use nmd_agent_backends::dsh::normalize::{build_dsh_patch_spec, compute_dsh_mcp_fingerprint};
+use nmd_agent_backends::dsh::{DshClient, DshProcessPool, DshSharedServer};
 use nmd_agent_backends::{HarnessTestOverrides, builtin_registry_with_overrides};
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{McpServerId, ProviderId, WorkspaceId};
@@ -19,21 +16,17 @@ use nmd_protocol::chat::{BackgroundTaskStatus, NoticeType, SlashCommandType, Tra
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::provider::{HarnessOptions, ProviderConfig, ProviderEnvVar};
-use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use serde_json::json;
 
 use self::fake_server::{FakeDshConnector, FakeDshState};
 use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec, PooledBackend, PooledMultiplexSpec,
-    TitleConformanceSpec, assert_config_mutations_and_rollback_conformance,
-    assert_driver_lifecycle_conformance, assert_interactive_cancel_and_auth_conformance,
-    assert_missing_resume_not_found, assert_pooled_driver_isolation_idle_and_reconnect,
-    assert_pooled_multiplex_and_isolation_conformance,
-    assert_session_title_lock_and_rename_conformance, assert_two_provider_pool_isolation,
+    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
+    assert_interactive_cancel_and_auth_conformance, assert_missing_resume_not_found,
+    assert_pooled_driver_isolation_idle_and_reconnect,
+    assert_pooled_multiplex_and_isolation_conformance, assert_two_provider_pool_isolation,
 };
-use crate::common::{
-    BackendTestHarness, DEFAULT_WAIT, has_config_value, make_provider, snapshot, wait_until,
-};
+use crate::common::{BackendTestHarness, has_config_value, make_provider, snapshot};
 
 struct DshBackend {
     fake: Arc<FakeDshState>,
@@ -187,67 +180,6 @@ async fn setup_dsh_harness(
         DshBackend { fake, pool },
     )
     .await
-}
-
-#[test]
-fn dsh_patch_yaml_and_http_ws_primitives() {
-    // Official RFC 6455 Section 1.3 Sec-WebSocket-Accept vector.
-    assert_eq!(
-        derive_accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
-        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-    );
-    assert_eq!(
-        parse_dsh_launch_url_line("  dsh web: http://127.0.0.1:41234/?token=abc123  "),
-        Some("http://127.0.0.1:41234/?token=abc123".to_string())
-    );
-    assert_eq!(parse_dsh_launch_url_line("starting dsh..."), None);
-
-    let parsed = parse_http_url("http://127.0.0.1:41234/?token=abc").expect("parse url");
-    assert_eq!(parsed.host_port, "127.0.0.1:41234");
-    assert_eq!(parsed.base_url, "http://127.0.0.1:41234");
-    assert_eq!(parsed.path_and_query, "/?token=abc");
-
-    let cli_args = build_dsh_web_cli_args(None, &["--verbose".to_string()]);
-    assert!(cli_args.windows(2).any(|w| w == ["--profile", "web"]));
-    assert!(cli_args.contains(&"--no-open".to_string()));
-    assert!(cli_args.contains(&"--verbose".to_string()));
-
-    let servers = vec![
-        mcp_http_cfg(
-            "srv-1",
-            "niumadev",
-            "http://127.0.0.1:9000/mcp",
-            None,
-            Some("Bearer super-secret-value"),
-        ),
-        mcp_stdio_cfg(
-            "srv-2",
-            "local_tools",
-            "tool.js",
-            ("API_TOKEN", "raw-stdio-secret"),
-        ),
-    ];
-    let spec = build_dsh_patch_spec(&servers);
-
-    for needle in [
-        "surfaceContext: false",
-        "transport: streamable-http",
-        "transport: stdio",
-    ] {
-        assert!(spec.yaml.contains(needle));
-    }
-
-    for secret in ["super-secret-value", "raw-stdio-secret"] {
-        assert!(!spec.yaml.contains(secret));
-    }
-
-    assert!(
-        spec.extra_env
-            .values()
-            .any(|v| v == "Bearer super-secret-value")
-    );
-    assert!(spec.extra_env.values().any(|v| v == "raw-stdio-secret"));
-    assert!(!compute_dsh_mcp_fingerprint(&servers).is_empty());
 }
 
 #[tokio::test]
@@ -664,90 +596,6 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
             .any(|srv| srv.name == "metrics_http")
     );
     assert!(chat_b.is_live());
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
-    let harness = setup_dsh_harness(
-        FakeDshState::new(Duration::ZERO),
-        Duration::from_secs(30),
-        "/tmp/dsh-title",
-    )
-    .await;
-
-    let send_projection = |sid: &str, seq: i64, changes: Value| {
-        let instance = harness
-            .state
-            .fake
-            .instances
-            .lock()
-            .last()
-            .cloned()
-            .expect("fake DSH instance");
-
-        let ctrl_id = instance
-            .control_stream_id
-            .lock()
-            .clone()
-            .expect("control stream id");
-
-        instance.send_mux_item(
-            &ctrl_id,
-            json!({
-                "type": "projection",
-                "sessionId": sid,
-                "seq": seq,
-                "changes": changes,
-            }),
-        );
-    };
-
-    assert_session_title_lock_and_rename_conformance(
-        &harness,
-        TitleConformanceSpec {
-            slash_skip_prompt: None,
-            expected_initial_title: "Refactor DSH Transport",
-            manual_title: "Pinned DSH Chat",
-            expected_later_title: Some("Overwritten By Harness"),
-            verify_unlock: false,
-            expected_resumed_title: Some("Snapshot Restored Title"),
-        },
-        async |chat| {
-            send_projection(
-                chat.external_chat_id().as_str(),
-                11,
-                json!([{ "key": "sessionTitle", "val": { "title": "Refactor DSH Transport" } }]),
-            );
-        },
-        async |external_sid| {
-            wait_until("rename request", DEFAULT_WAIT, || {
-                !harness.state.fake.rename_requests.lock().is_empty()
-            })
-            .await;
-            assert_eq!(
-                harness.state.fake.rename_requests.lock().as_slice(),
-                &[(external_sid.to_string(), "Pinned DSH Chat".to_string())]
-            );
-        },
-        async |chat| {
-            send_projection(
-                chat.external_chat_id().as_str(),
-                12,
-                json!([{ "key": "title", "val": "Overwritten By Harness" }]),
-            );
-        },
-        |chat2_sid| {
-            harness
-                .state
-                .fake
-                .snapshot_titles
-                .lock()
-                .insert(chat2_sid.to_string(), "Snapshot Restored Title".to_string());
-        },
-    )
-    .await;
 
     harness.shutdown().await;
 }

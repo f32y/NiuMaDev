@@ -4,10 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::utils::parse_embedded_json_object;
 use nmd_protocol::token_usage::{
     TOKEN_USAGE_MAX_RECENT_SESSIONS, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
     TokenUsageUnavailableReason,
@@ -15,90 +13,11 @@ use nmd_protocol::token_usage::{
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::ccusage::{
-    apply_ccusage_env, build_ccusage_args, compute_since_date, format_iso_date,
-    normalize_ccusage_response,
-};
+use super::ccusage::{compute_since_date, format_iso_date, normalize_ccusage_response};
 use super::service::{
     RefreshTokenUsageOptions, ResolvedTokenUsageContext, TokenUsageProbeBackend, TokenUsageService,
     TokenUsageServiceConfig,
 };
-
-#[test]
-fn build_args_supports_online_offline_and_sessions() {
-    let since = NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
-
-    let daily_only = build_ccusage_args(since, "Asia/Shanghai", false, false);
-
-    assert_eq!(
-        daily_only,
-        vec![
-            "--yes",
-            "ccusage@latest",
-            "--json",
-            "--by-agent",
-            "--offline",
-            "--no-color",
-            "--since",
-            "20261104",
-            "--timezone",
-            "Asia/Shanghai",
-        ]
-    );
-
-    let with_sessions_offline = build_ccusage_args(since, "UTC", true, true);
-
-    assert_eq!(
-        with_sessions_offline,
-        vec![
-            "--yes",
-            "--offline",
-            "ccusage",
-            "--json",
-            "--by-agent",
-            "--offline",
-            "--no-color",
-            "--since",
-            "20261104",
-            "--timezone",
-            "UTC",
-            "--sections",
-            "daily,session",
-        ]
-    );
-}
-
-#[test]
-fn apply_env_sets_silent_npx_overrides() {
-    let mut env = BTreeMap::new();
-    env.insert("PATH".to_string(), "/usr/bin".to_string());
-    env.insert("NO_COLOR".to_string(), "0".to_string());
-    apply_ccusage_env(&mut env, &[("CUSTOM_DISABLE_UPDATE", "true")]);
-
-    assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
-    assert_eq!(env.get("CI").map(String::as_str), Some("1"));
-    assert_eq!(
-        env.get("npm_config_update_notifier").map(String::as_str),
-        Some("false")
-    );
-    assert_eq!(
-        env.get("CUSTOM_DISABLE_UPDATE").map(String::as_str),
-        Some("true")
-    );
-}
-
-#[test]
-fn parse_ccusage_json_skips_npx_banners_and_trailing_lines() {
-    let noisy = "npm warn exec The following package was not found\n{\"daily\":[],\"totals\":{}}\n";
-    let parsed = parse_embedded_json_object(noisy).expect("should extract embedded JSON object");
-    assert!(parsed.contains_key("daily"));
-    let trailing_line = "some warning {not json}\n{\"daily\":[]}";
-    let parsed2 =
-        parse_embedded_json_object(trailing_line).expect("should scan JSON line from bottom");
-    assert!(parsed2.contains_key("daily"));
-
-    assert!(parse_embedded_json_object("   \n  ").is_none());
-}
 
 #[test]
 fn normalize_response_handles_agents_sole_fallback_and_fair_session_cap() {

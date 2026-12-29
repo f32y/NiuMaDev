@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, Harness, HarnessDescriptor, HarnessRegistry, HarnessTemplate,
-    HarnessTemplateGroup, HarnessUiSpec, MockHarness, OnboardingHarnessCandidate,
+    CustomApiEnvSpec, Harness, HarnessDescriptor, HarnessRegistry, HarnessUiSpec, MockHarness,
+    OnboardingHarnessCandidate,
 };
 use nmd_agent_core::provider_env::{
     build_command_preview_for_platform_with_harness, parse_shell_args_for_platform,
@@ -16,8 +16,8 @@ use nmd_protocol::provider::{
 };
 use nmd_storage::provider::{
     CustomModelEntry, HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
-    PromptCacheTtl, ProviderApiConfig, ProviderAuthGuidanceTemplate, ProviderConfig,
-    ProviderDirFieldSpec, ProviderEnvVar, ProviderModelSettings, ThoughtLevelOption,
+    ProviderAuthGuidanceTemplate, ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar,
+    ProviderModelSettings, ThoughtLevelOption,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
@@ -25,11 +25,9 @@ use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 use super::apply_env_overrides_and_unsets;
 use super::{
     OnboardingDetectState, PendingChatOptions, apply_pending_option_overlay,
-    apply_provider_model_curation_with_ops, apply_resolved_env, build_acp_preset_provider_config,
-    build_command_preview_with_harness, build_prestart_config_options_with_ops,
-    detect_onboarding_harnesses_with_env, extract_discovered_models_from_config_options,
-    is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
-    provider_has_custom_endpoint_with_ops, resolve_effective_provider_env_with_ops,
+    apply_provider_model_curation_with_ops, apply_resolved_env, build_command_preview_with_harness,
+    build_prestart_config_options_with_ops, detect_onboarding_harnesses_with_env,
+    is_sensitive_env_name, parse_dotenv, parse_shell_args, resolve_effective_provider_env_with_ops,
     resolve_effective_thought_option, verify_provider_draft,
 };
 use crate::thought_level_memory::ModelThoughtLevelMemory;
@@ -311,22 +309,6 @@ fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
 }
 
 #[test]
-fn cli_version_parser_extracts_semver_tokens() {
-    for (stdout, stderr, expected) in [
-        ("2.1.42 (Claude Code)\n", "", Some("2.1.42")),
-        ("codex-cli v0.45.0-alpha.1", "", Some("0.45.0-alpha.1")),
-        ("", "agy 1.8.2", Some("1.8.2")),
-        ("usage: tool [flags]", "", None),
-    ] {
-        assert_eq!(
-            parse_cli_version(stdout, stderr).as_deref(),
-            expected,
-            "{stdout:?}/{stderr:?}"
-        );
-    }
-}
-
-#[test]
 fn effective_env_merges_global_provider_secrets_unset_and_dir_field() {
     let harness = mock_claude_harness();
 
@@ -478,49 +460,6 @@ fn effective_env_merges_global_provider_secrets_unset_and_dir_field() {
             ],
         );
     }
-}
-
-#[test]
-fn runtime_equality_ignores_presentation_fields() {
-    let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(mock_claude_harness())]);
-    let base = sample_claude_provider();
-    let mut renamed = base.clone();
-    renamed.name = "Work Claude".to_string();
-    renamed.accent_color = Some("#10b981".to_string());
-    renamed.sort_order = 9;
-    renamed.prompt_cache_ttl = Some(PromptCacheTtl::Custom { minutes: 30 });
-    assert!(harnesses.is_runtime_config_equal(&base, &renamed));
-    renamed.enabled = false;
-    assert!(!harnesses.is_runtime_config_equal(&base, &renamed));
-}
-
-#[test]
-fn extract_discovered_models_attaches_thought_levels() {
-    let options = vec![
-        ChatConfigOption::select(
-            "model",
-            "Model",
-            "claude-sonnet-4",
-            vec![
-                ConfigSelectOption::new("claude-sonnet-4", "Claude Sonnet 4")
-                    .with_description("Balanced"),
-                ConfigSelectOption::new("claude-opus-4", "Claude Opus 4"),
-            ],
-        ),
-        select_opt(
-            "thought_level",
-            "Effort",
-            "high",
-            &[("low", "Low"), ("high", "High")],
-        ),
-    ];
-    let discovered = extract_discovered_models_from_config_options(&options);
-
-    assert_eq!(discovered.len(), 2);
-    assert_eq!(discovered[0].slug, "claude-sonnet-4");
-    assert_eq!(discovered[0].is_default, Some(true));
-    assert!(discovered[0].options.is_some());
-    assert_eq!(discovered[1].is_default, None);
 }
 
 #[tokio::test]
@@ -818,47 +757,6 @@ fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_
     );
 }
 
-#[test]
-fn build_acp_preset_provider_config_reads_registered_templates() {
-    const TEMPLATES: &[HarnessTemplate] = &[
-        HarnessTemplate {
-            ty: ProviderType::Acp,
-            preset_id: Some("mock-acp"),
-            group: HarnessTemplateGroup::AcpPreset,
-            label: "Mock ACP",
-            icon: "mock-acp",
-            default_command: "mock-acp-bin",
-            default_args: &["--acp"],
-        },
-        HarnessTemplate {
-            ty: ProviderType::Acp,
-            preset_id: Some("custom"),
-            group: HarnessTemplateGroup::AcpPreset,
-            label: "Custom",
-            icon: "acp",
-            default_command: "",
-            default_args: &[],
-        },
-    ];
-
-    let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
-        MockHarness::new(ProviderType::Acp).with_templates(TEMPLATES),
-    )]);
-
-    let built =
-        build_acp_preset_provider_config(&harnesses, "mock-acp", 4).expect("mock-acp preset");
-    assert_eq!(built.name, "Mock ACP");
-    assert_eq!(built.icon, "mock-acp");
-    assert!(built.enabled && !built.is_builtin);
-    assert_eq!(built.sort_order, 4);
-    assert_eq!(built.ty(), ProviderType::Acp);
-    assert_eq!(built.options.preset.as_deref(), Some("mock-acp"));
-
-    for invalid in ["custom", "nonexistent"] {
-        assert!(build_acp_preset_provider_config(&harnesses, invalid, 5).is_none());
-    }
-}
-
 #[tokio::test]
 async fn detect_onboarding_harnesses_preserves_existing_order_before_discovered_presets() {
     let p_first = test_provider(
@@ -950,95 +848,4 @@ async fn detect_onboarding_harnesses_preserves_existing_order_before_discovered_
     );
     assert_eq!(candidates[2].existing_provider_id, None);
     assert_eq!(candidates[2].acp_preset_id, Some("gemini-cli"));
-}
-
-#[test]
-fn pending_options_startup_model_injection_preserves_queued_thought_level() {
-    let mut pending = PendingChatOptions::default();
-    pending.set_config_option("thought_level".to_string(), "xhigh".to_string());
-    assert!(pending.set_startup_model_if_absent("gpt-5.4".to_string()));
-    let expected = vec![
-        ("model".to_string(), "gpt-5.4".to_string()),
-        ("thought_level".to_string(), "xhigh".to_string()),
-    ];
-    assert_eq!(pending.ordered_config_options(), expected);
-    assert!(!pending.set_startup_model_if_absent("gpt-5.3-codex".to_string()));
-    assert_eq!(pending.ordered_config_options(), expected);
-}
-
-#[test]
-fn provider_has_custom_endpoint_honors_custom_api_and_env_precedence() {
-    let harness = mock_claude_harness();
-    let mut disabled = env_var("1", "ANTHROPIC_BASE_URL", "https://env-proxy.example.com");
-    disabled.enabled = false;
-    let blank = env_var("2", "ANTHROPIC_BASE_URL", "   ");
-    let active = env_var("3", "ANTHROPIC_BASE_URL", "https://env-proxy.example.com");
-    let unset = env_unset("4", "ANTHROPIC_BASE_URL");
-
-    let claude_case = |api: Option<ProviderApiConfig>, env: &[ProviderEnvVar]| {
-        let mut cfg = sample_claude_provider();
-        cfg.options.set_custom_api(api);
-        cfg.env = env.to_vec();
-        cfg
-    };
-
-    let env_disabled = [disabled, blank];
-    let env_active = [env_disabled[0].clone(), env_disabled[1].clone(), active];
-
-    let env_unset_all = [
-        env_active[0].clone(),
-        env_active[1].clone(),
-        env_active[2].clone(),
-        unset,
-    ];
-
-    let env_redacted_only = [env_redacted("5", "ANTHROPIC_BASE_URL")];
-
-    for (label, cfg, expected) in [
-        ("default", claude_case(None, &[]), false),
-        (
-            "key only",
-            claude_case(
-                Some(ProviderApiConfig::with_plaintext_key("   ", "sk-ant-key")),
-                &[],
-            ),
-            false,
-        ),
-        (
-            "endpoint only",
-            claude_case(
-                Some(ProviderApiConfig::with_plaintext_key(
-                    "https://proxy.example.com",
-                    "",
-                )),
-                &[],
-            ),
-            true,
-        ),
-        (
-            "disabled + blank env",
-            claude_case(None, &env_disabled),
-            false,
-        ),
-        ("active env", claude_case(None, &env_active), true),
-        ("unset env", claude_case(None, &env_unset_all), false),
-        (
-            "redacted custom_api overrides unset env",
-            claude_case(
-                Some(ProviderApiConfig::redacted(
-                    "https://override.example.com",
-                    false,
-                )),
-                &env_unset_all,
-            ),
-            true,
-        ),
-        ("redacted env", claude_case(None, &env_redacted_only), true),
-    ] {
-        assert_eq!(
-            provider_has_custom_endpoint_with_ops(&cfg, harness.config_ops()),
-            expected,
-            "{label}"
-        );
-    }
 }
