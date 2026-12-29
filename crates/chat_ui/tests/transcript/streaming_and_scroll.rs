@@ -334,6 +334,15 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
 ) {
     let mut h = ChatViewHarness::mount(cx, "chat-hover-actions", "NiuMaDev");
 
+    let latest_diff = ToolDiff {
+        path: "src/lib.rs".to_string(),
+        old_text: Some("pub fn old() {}\n".to_string()),
+        new_text: "pub fn updated() {}\n".to_string(),
+        change_type: Some(ToolDiffChangeType::Edited),
+        truncated: None,
+        precomputed: None,
+    };
+
     h.apply_items(
         vec![
             user_item("u1", 1, "First question", 1_750_000_000_000),
@@ -346,6 +355,15 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
                 1_750_000_002_000,
             ),
             user_item("u2", 2, "Second question", 1_750_000_010_000),
+            tool_item(
+                "t2",
+                2,
+                ToolCallType::Edit,
+                ToolCallStatus::Completed,
+                "Edit src/lib.rs",
+                Some(vec![latest_diff]),
+                1_750_000_010_500,
+            ),
             assistant_item("a2", 2, "Second answer", false, 1_750_000_011_000),
             turn_status_span(
                 "ts2",
@@ -358,23 +376,18 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
         ChatPhase::Ready,
     );
 
-    // Idle state: only the latest message (turn 2 footer) shows its quick-action bar.
+    // Idle state: all agent turns (including the latest turn with a diff summary) and user
+    // bubbles hide their quick-action bar until hovered.
     h.read(|pane| {
-        assert_eq!(pane.row_count(), 6);
-        assert_eq!(pane.latest_action_row_index(), Some(5));
-        assert_eq!(
-            pane.active_action_target(),
-            Some(MessageActionTarget::AgentTurn(2))
-        );
+        assert_eq!(pane.row_count(), 7);
+        assert_eq!(pane.active_action_target(), None);
     });
 
-    assert!(h.bounds("turn-actions:turn-footer-2").is_some());
+    assert!(h.bounds("turn-actions:turn-footer-2").is_none());
     assert!(h.bounds("turn-actions:turn-footer-1").is_none());
     assert!(h.bounds("user-actions:user-u1").is_none());
 
-    // Hovering the latest turn triggers zero extra redraws since it already owns the action bar.
-    let renders_before_latest_hover = h.read(|pane| pane.render_count());
-
+    // Hovering the latest turn fades in its action bar and settles with zero idle frames.
     h.update(|pane, cx| {
         pane.set_message_row_hover(
             "assistant-a2".into(),
@@ -385,17 +398,17 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     });
 
     h.visual_cx.run_until_parked();
+    h.advance_frames(1, 500);
 
-    h.read(|pane| {
-        assert_eq!(
-            pane.active_action_target(),
-            Some(MessageActionTarget::AgentTurn(2))
-        );
-        assert_eq!(pane.render_count(), renders_before_latest_hover);
-    });
+    assert_eq!(
+        h.read(|pane| pane.active_action_target()),
+        Some(MessageActionTarget::AgentTurn(2))
+    );
+    assert!(h.bounds("turn-actions:turn-footer-2").is_some());
+    assert!(h.bounds("turn-actions:turn-footer-1").is_none());
 
-    // Hovering a historical agent message transfers the exclusive action bar to turn 1
-    // and cross-fades turn 1 in while fading the latest turn (turn 2) out.
+    // Moving hover directly to historical turn 1 transfers the exclusive action bar and
+    // cross-fades turn 1 in while fading turn 2 out.
     h.update(|pane, cx| {
         pane.set_message_row_hover(
             "assistant-a1".into(),
@@ -429,7 +442,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     assert!(h.bounds("turn-actions:turn-footer-1").is_some());
     assert!(h.bounds("turn-actions:turn-footer-2").is_some());
 
-    // Once settled, turn 1 is visible, latest turn 2 is hidden, and no idle frames remain.
+    // Once settled, turn 1 is visible, turn 2 is hidden, and no idle frames remain.
     h.advance_frames(1, 500);
 
     let settled_callbacks = h
@@ -472,7 +485,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
         assert_eq!(pane.render_count(), renders_before_same_turn_move);
     });
 
-    // Leaving historical turn 1 restores the latest message's action bar.
+    // Leaving historical turn 1 hides every action bar instead of pinning the latest turn.
     h.update(|pane, cx| {
         pane.set_message_row_hover(
             "turn-footer-1".into(),
@@ -485,14 +498,45 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     h.visual_cx.run_until_parked();
     h.advance_frames(1, 500);
 
+    assert_eq!(h.read(|pane| pane.active_action_target()), None);
+    assert!(h.bounds("turn-actions:turn-footer-2").is_none());
+    assert!(h.bounds("turn-actions:turn-footer-1").is_none());
+
+    // Hovering and leaving the diff-bearing latest turn footer reveals and hides its action bar.
+    h.update(|pane, cx| {
+        pane.set_message_row_hover(
+            "turn-footer-2".into(),
+            MessageActionTarget::AgentTurn(2),
+            true,
+            cx,
+        );
+    });
+
+    h.visual_cx.run_until_parked();
+    h.advance_frames(1, 500);
+
     assert_eq!(
         h.read(|pane| pane.active_action_target()),
         Some(MessageActionTarget::AgentTurn(2))
     );
     assert!(h.bounds("turn-actions:turn-footer-2").is_some());
-    assert!(h.bounds("turn-actions:turn-footer-1").is_none());
 
-    // Hovering a historical user bubble also hides the latest agent footer while fading in copy.
+    h.update(|pane, cx| {
+        pane.set_message_row_hover(
+            "turn-footer-2".into(),
+            MessageActionTarget::AgentTurn(2),
+            false,
+            cx,
+        );
+    });
+
+    h.visual_cx.run_until_parked();
+    h.advance_frames(1, 500);
+
+    assert_eq!(h.read(|pane| pane.active_action_target()), None);
+    assert!(h.bounds("turn-actions:turn-footer-2").is_none());
+
+    // Hovering a historical user bubble fades in its copy bar and leaving hides it.
     h.update(|pane, cx| {
         pane.set_message_row_hover(
             "user-u1".into(),
@@ -512,7 +556,6 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     assert!(h.bounds("user-actions:user-u1").is_some());
     assert!(h.bounds("turn-actions:turn-footer-2").is_none());
 
-    // Leaving the historical user bubble restores the latest agent footer.
     h.update(|pane, cx| {
         pane.set_message_row_hover(
             "user-u1".into(),
@@ -525,10 +568,9 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     h.visual_cx.run_until_parked();
     h.advance_frames(1, 500);
     assert!(h.bounds("user-actions:user-u1").is_none());
-    assert!(h.bounds("turn-actions:turn-footer-2").is_some());
+    assert!(h.bounds("turn-actions:turn-footer-2").is_none());
 
-    // Sending a new optimistic user prompt clears the previous turn footer pin without keeping
-    // the new user bubble's action bar always visible; hovering it still reveals its actions.
+    // Sending a new optimistic user prompt keeps all action bars hidden until hovered.
     h.update(|pane, cx| {
         pane.push_optimistic_user_message(
             "Third question".to_string(),
@@ -541,12 +583,11 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     h.advance_frames(1, 500);
 
     let latest_user_key = h.read(|pane| {
-        assert_eq!(pane.latest_action_row_index(), None);
         assert_eq!(pane.active_action_target(), None);
 
-        match pane.rows().get(6).map(|row| row.as_ref()) {
+        match pane.rows().get(7).map(|row| row.as_ref()) {
             Some(PreparedRow::UserMessage(user)) => user.key.clone(),
-            other => panic!("expected optimistic user row at index 6, got {other:?}"),
+            other => panic!("expected optimistic user row at index 7, got {other:?}"),
         }
     });
 

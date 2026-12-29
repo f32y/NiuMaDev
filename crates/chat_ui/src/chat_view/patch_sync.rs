@@ -302,19 +302,9 @@ impl ChatView {
         self.stream.render_count.get()
     }
 
-    pub fn latest_action_row_index(&self) -> Option<usize> {
-        self.row_cache.latest_action_row_index
-    }
-
-    pub fn latest_action_target(&self) -> Option<MessageActionTarget> {
-        self.row_cache
-            .latest_action_target(&self.transcript.grouper)
-    }
-
     /// Returns the single message that should display its bottom quick-action bar.
     ///
-    /// User bubbles only reveal their action bar while hovered. When idle after a completed
-    /// assistant turn, that latest turn footer keeps its bar visible until another row is hovered.
+    /// Both user bubbles and completed assistant turns reveal their action bar only while hovered.
     pub fn active_action_target(&self) -> Option<MessageActionTarget> {
         self.row_cache.active_action_target.clone()
     }
@@ -354,12 +344,7 @@ impl ChatView {
             return;
         }
 
-        let next_active = self
-            .row_cache
-            .compute_active_action_target(&self.transcript.grouper);
-
-        if self.row_cache.active_action_target != next_active {
-            self.row_cache.active_action_target = next_active;
+        if self.row_cache.active_action_target.take().is_some() {
             cx.notify();
         }
     }
@@ -1010,6 +995,7 @@ impl ChatView {
         self.transcript.rebuild_attention_subagents();
         self.transcript.optimistic_previous_phase = None;
         self.row_cache.hovered_message_row = None;
+        self.row_cache.active_action_target = None;
         self.viewport.loading_older_history_epoch = None;
 
         if !self.disclosures.bg_task_outputs.is_empty() {

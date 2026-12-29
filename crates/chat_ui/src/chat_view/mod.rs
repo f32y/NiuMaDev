@@ -450,7 +450,6 @@ pub(super) struct RowIndexCache {
     pub(super) find_content_generation: u64,
     pub(super) inline_plan_row_index: Option<usize>,
     pub(super) active_subagent_row_indices: SmallVec<[usize; 4]>,
-    pub(super) latest_action_row_index: Option<usize>,
     pub(super) active_action_target: Option<MessageActionTarget>,
 }
 
@@ -475,18 +474,6 @@ impl RowIndexCache {
                 self.user_seq_by_id
                     .insert(user.id.clone(), start_index + from_local_idx + offset);
             }
-        }
-    }
-
-    pub(super) fn latest_action_target(
-        &self,
-        grouper: &TranscriptGrouper,
-    ) -> Option<MessageActionTarget> {
-        let idx = self.latest_action_row_index?;
-
-        match grouper.get(idx)?.as_ref() {
-            PreparedRow::TurnFooter(footer) => Some(MessageActionTarget::AgentTurn(footer.turn)),
-            _ => None,
         }
     }
 
@@ -515,13 +502,11 @@ impl RowIndexCache {
         &self,
         grouper: &TranscriptGrouper,
     ) -> Option<MessageActionTarget> {
-        if let Some((_, target)) = &self.hovered_message_row
-            && self.target_has_actions(grouper, target)
-        {
-            return Some(target.clone());
-        }
-
-        self.latest_action_target(grouper)
+        self.hovered_message_row
+            .as_ref()
+            .map(|(_, target)| target)
+            .filter(|target| self.target_has_actions(grouper, target))
+            .cloned()
     }
 
     pub(super) fn refresh(&mut self, grouper: &TranscriptGrouper) {
@@ -552,7 +537,6 @@ impl RowIndexCache {
             }
         }
 
-        self.latest_action_row_index = latest_message_action_index(rows);
         self.active_action_target = self.compute_active_action_target(grouper);
     }
 }
@@ -2393,20 +2377,6 @@ fn row_turn(row: &PreparedRow) -> Option<u32> {
         PreparedRow::BackgroundTaskGroup(r) => Some(r.turn),
         _ => None,
     }
-}
-
-pub(super) fn latest_message_action_index(rows: &[Rc<PreparedRow>]) -> Option<usize> {
-    for (idx, row) in rows.iter().enumerate().rev() {
-        match row.as_ref() {
-            PreparedRow::TurnFooter(_) => return Some(idx),
-            PreparedRow::UserMessage(_)
-            | PreparedRow::AssistantMarkdown(_)
-            | PreparedRow::WorkGroup(_) => return None,
-            _ => continue,
-        }
-    }
-
-    None
 }
 
 fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
