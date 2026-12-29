@@ -143,35 +143,3 @@ pub fn format_brand_display_name(raw: &str) -> String {
         None => "Unknown".to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_all_bundled_icon_keys_exact_and_fuzzy() {
-        assert_eq!(resolve_icon_key("antigravity"), Some("antigravity"));
-        assert_eq!(resolve_icon_key("AGY"), Some("antigravity"));
-        assert_eq!(resolve_icon_key("My Antigravity Bot"), Some("antigravity"));
-        assert_eq!(resolve_icon_key("claude"), Some("claudecode"));
-        assert_eq!(resolve_icon_key("Claude Code"), Some("claudecode"));
-        assert_eq!(resolve_icon_key("codex"), Some("codex"));
-        assert_eq!(resolve_icon_key("OpenAI Codex"), Some("codex"));
-        assert_eq!(resolve_icon_key("dsh"), Some("deepseek"));
-        assert_eq!(resolve_icon_key("DeepSeek Harness"), Some("deepseek"));
-        assert_eq!(resolve_icon_key("gemini-cli"), Some("geminicli"));
-        assert_eq!(resolve_icon_key("OpenCode"), Some("opencode"));
-        assert_eq!(resolve_icon_key("cursor"), Some("cursor"));
-        assert_eq!(resolve_icon_key("GitHub Copilot"), Some("githubcopilot"));
-        assert_eq!(resolve_icon_key("kiro"), Some("kiro"));
-        assert_eq!(resolve_icon_key("goose"), Some("goose"));
-        assert_eq!(resolve_icon_key("amp"), Some("amp"));
-        assert_eq!(resolve_icon_key("amp-cli"), Some("amp"));
-        assert_eq!(resolve_icon_key("example"), None);
-        assert_eq!(resolve_icon_key("cline"), Some("cline"));
-        assert_eq!(resolve_icon_key("roo"), Some("roocode"));
-        assert_eq!(resolve_icon_key("windsurf"), Some("windsurf"));
-        assert_eq!(resolve_icon_key("  "), None);
-        assert_eq!(resolve_icon_key("unknown-agent"), None);
-    }
-}

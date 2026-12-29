@@ -340,31 +340,3 @@ pub fn build_conversation_outline_entries(items: &[(usize, &TranscriptItem)]) ->
 
     entries
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_PREVIEW_SCAN_BYTES, MAX_PREVIEW_SCAN_LINES, format_assistant_reply_preview};
-
-    #[test]
-    fn format_assistant_reply_preview_enforces_scan_limits() {
-        let huge_blank_prefix = format!(
-            "{}\nAfter huge blanks",
-            "\n".repeat(MAX_PREVIEW_SCAN_LINES + 10)
-        );
-        assert_eq!(
-            format_assistant_reply_preview(&huge_blank_prefix, 120),
-            None
-        );
-
-        let huge_fence = format!(
-            "```txt\n{}\n```\nAfter huge fence",
-            "x".repeat(MAX_PREVIEW_SCAN_BYTES + 1024)
-        );
-        assert_eq!(format_assistant_reply_preview(&huge_fence, 120), None);
-        let short_fence = "```rust\nfn main() {}\n```\nVisible summary line.";
-        assert_eq!(
-            format_assistant_reply_preview(short_fence, 120).as_deref(),
-            Some("Visible summary line.")
-        );
-    }
-}

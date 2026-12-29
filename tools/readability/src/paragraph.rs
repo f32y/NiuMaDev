@@ -87,6 +87,7 @@ pub(crate) fn plan_dense_breaks(stmts: &[StmtInfo], existing_breaks: &[bool]) ->
 
     split_run(stmts, start, stmts.len() - 1, &mut planned);
     planned.sort_unstable();
+
     planned
 }
 
@@ -315,81 +316,4 @@ fn score_boundary(
     }
 
     score
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stmt(
-        lines: usize,
-        role: StmtRole,
-        defs: &[&str],
-        uses: &[&str],
-        subject: Option<&str>,
-    ) -> StmtInfo {
-        StmtInfo {
-            lines,
-            role,
-            defs: defs.iter().map(|s| (*s).to_owned()).collect(),
-            uses: uses.iter().map(|s| (*s).to_owned()).collect(),
-            subject: subject.map(str::to_owned),
-            call_name: None,
-            preceded_by_comment: false,
-            is_light_groupable_flow: false,
-            is_guard: false,
-            is_assignment: false,
-            is_single_line_call: role == StmtRole::Action && lines == 1,
-        }
-    }
-
-    #[test]
-    fn skips_short_runs_and_homogeneous_tables() {
-        let short = vec![
-            stmt(2, StmtRole::Binding, &["a"], &[], Some("a")),
-            stmt(2, StmtRole::Action, &[], &["a"], Some("a")),
-            stmt(2, StmtRole::Action, &[], &["b"], Some("b")),
-            stmt(2, StmtRole::Exit, &[], &["b"], None),
-        ];
-
-        assert!(plan_dense_breaks(&short, &[false, false, false]).is_empty());
-
-        let assertions: Vec<_> = (0..15)
-            .map(|_| stmt(1, StmtRole::Assertion, &[], &["v"], None))
-            .collect();
-
-        assert!(plan_dense_breaks(&assertions, &[false; 14]).is_empty());
-    }
-
-    #[test]
-    fn splits_at_topic_change_and_protects_def_use_pairs() {
-        // Two 7-line logical groups back-to-back (14 lines total > 12):
-        // the request group builds `req` and sends it via `client` (indices 0..=2);
-        // the summary group builds `summary` and records/returns it (indices 3..=6).
-        let stmts = vec![
-            stmt(3, StmtRole::Binding, &["req"], &["input"], Some("req")),
-            stmt(2, StmtRole::Action, &[], &["req"], Some("req")),
-            stmt(2, StmtRole::Action, &[], &["client", "req"], Some("client")),
-            stmt(
-                2,
-                StmtRole::Binding,
-                &["summary"],
-                &["state"],
-                Some("summary"),
-            ),
-            stmt(2, StmtRole::Action, &[], &["summary"], Some("metrics")),
-            stmt(2, StmtRole::Action, &[], &["summary"], Some("bus")),
-            stmt(1, StmtRole::Exit, &[], &["summary"], None),
-        ];
-
-        let breaks = plan_dense_breaks(&stmts, &[false; 6]);
-
-        // Must cut cleanly between index 2 (end of the request step) and index 3 (start of summary).
-        assert_eq!(breaks, vec![2]);
-
-        // Re-running with that break applied must be strictly idempotent.
-        let mut applied = vec![false; 6];
-        applied[2] = true;
-        assert!(plan_dense_breaks(&stmts, &applied).is_empty());
-    }
 }

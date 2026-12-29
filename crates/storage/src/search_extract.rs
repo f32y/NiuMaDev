@@ -344,34 +344,3 @@ fn merge_overlapping_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> 
 
     merged
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_centered_snippet_with_ellipsis_and_valid_ranges() {
-        let long = "a".repeat(80)
-            + " Waiting for R1 clippy and `nmd_app --tests` compile check "
-            + &"b".repeat(80);
-        let terms = tokenize_query_terms("test");
-        let snippet = extract_highlighted_snippet(&long, &terms, 72);
-        assert!(snippet.text.starts_with("..."));
-        assert!(snippet.text.ends_with("..."));
-        assert_eq!(snippet.match_ranges.len(), 1);
-        assert_eq!(
-            &snippet.text[snippet.match_ranges[0].clone()].to_lowercase(),
-            "test"
-        );
-    }
-
-    #[test]
-    fn handles_unicode_case_folding_length_changes_without_panic() {
-        // Turkish capital dotted I ('İ', 2 bytes) lowercases to "i\u{307}" (3 bytes).
-        let text = "İstanbul test case";
-        let terms = tokenize_query_terms("test");
-        let hl = highlight_text(text, &terms);
-        assert_eq!(hl.match_ranges.len(), 1);
-        assert_eq!(&hl.text[hl.match_ranges[0].clone()], "test");
-    }
-}

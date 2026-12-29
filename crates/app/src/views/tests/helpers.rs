@@ -3,23 +3,23 @@ pub(super) use nmd_protocol::fixtures::TINY_PNG;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_base::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_base::id::{ExternalChatId, ToolCallId};
 use nmd_chat::agent_client::{
-    BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, OpenSessionMode, PromptOutcome,
+    ChatSessionStart, ClientCapabilities, ClientEvent, OpenSessionMode, PromptOutcome,
     PromptStopReason, PromptSubmission, SharedAgentClient, ToolCallNormalizedMeta,
     ToolCallUpdateData, TranscriptEvent,
 };
 use nmd_chat::error::ChatError;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::test_support::{
-    ScriptedAgentClient, ScriptedAgentFactoryExt, TestAgentClient, TurnScript, fn_client_factory,
+    ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
 };
 use nmd_protocol::chat::{
-    ChatConfigOption, SlashCommand, SubagentStopOutcome, ToolCallStatus, ToolCallType, ToolDiff,
-    ToolDiffChangeType, ToolLocation,
+    ChatConfigOption, SlashCommand, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType,
+    ToolLocation,
 };
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::sleep;
 
 pub(super) fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
@@ -118,63 +118,6 @@ pub(super) fn mock_capture_factory(
         .build_factory();
 
     factory
-}
-
-pub(super) struct ScriptedSubagentState {
-    pub(super) events_tx: Mutex<Option<mpsc::UnboundedSender<ClientEvent>>>,
-    pub(super) turn_release: Mutex<Option<oneshot::Sender<()>>>,
-    pub(super) stopped_subagents: Mutex<Vec<SubagentId>>,
-}
-
-pub(super) struct ScriptedSubagentClient {
-    pub(super) state: Arc<ScriptedSubagentState>,
-}
-
-impl TestAgentClient for ScriptedSubagentClient {
-    fn send_prompt(
-        &self,
-        _external_chat_id: ExternalChatId,
-        _prompt: PromptSubmission,
-    ) -> BoxFuture<'_, Result<PromptOutcome, ChatError>> {
-        let state = Arc::clone(&self.state);
-
-        Box::pin(async move {
-            let (release_tx, release_rx) = oneshot::channel();
-            *state.turn_release.lock() = Some(release_tx);
-            let _ = release_rx.await;
-
-            Ok(PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            })
-        })
-    }
-
-    fn cancel_turn(
-        &self,
-        _external_chat_id: ExternalChatId,
-    ) -> BoxFuture<'_, Result<(), ChatError>> {
-        let state = Arc::clone(&self.state);
-
-        Box::pin(async move {
-            if let Some(tx) = state.turn_release.lock().take() {
-                let _ = tx.send(());
-            }
-            Ok(())
-        })
-    }
-
-    fn stop_subagent(
-        &self,
-        _external_chat_id: ExternalChatId,
-        subagent_id: SubagentId,
-    ) -> BoxFuture<'_, Result<SubagentStopOutcome, ChatError>> {
-        let state = Arc::clone(&self.state);
-        Box::pin(async move {
-            state.stopped_subagents.lock().push(subagent_id);
-            Ok(SubagentStopOutcome::Stopped)
-        })
-    }
 }
 
 pub(super) struct RecordingClientSpec {

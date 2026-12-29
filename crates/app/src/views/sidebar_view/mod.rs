@@ -27,8 +27,6 @@ use gpui::{
 use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
-#[cfg(test)]
-use nmd_ui::TextInputView;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, Divider, DragPreviewPill, Icon,
@@ -511,21 +509,8 @@ impl SidebarView {
         self.render_count.get()
     }
 
-    #[cfg(test)]
-    pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
-        self.inline_rename.input()
-    }
-
     pub(crate) fn is_renaming(&self) -> bool {
         self.inline_rename.is_editing()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_renaming_workspace(&self) -> bool {
-        matches!(
-            self.inline_rename.target(),
-            Some(SidebarInlineEdit::Workspace(_))
-        )
     }
 
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {

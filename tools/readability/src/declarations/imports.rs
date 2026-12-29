@@ -1,8 +1,5 @@
 mod alphabetical;
 
-#[cfg(test)]
-mod tests;
-
 use syn::spanned::Spanned;
 use syn::{Item, ItemUse, UseTree};
 

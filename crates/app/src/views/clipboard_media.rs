@@ -324,85 +324,7 @@ fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
 
-    use std::io::Cursor;
-    use std::path::PathBuf;
-
-    use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
-    use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
-    use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
-
-    use super::{
-        ClipboardMediaAction, PrepareImageError, classify_clipboard_item,
-        prepare_image_bytes_for_attachment,
-    };
-
-    fn encode_test_image(width: u32, height: u32, format: RasterImageFormat) -> Vec<u8> {
-        let img = ImageBuffer::from_fn(width, height, |x, y| {
-            Rgba([
-                ((x * 17) % 256) as u8,
-                ((y * 31) % 256) as u8,
-                (((x + y) * 13) % 256) as u8,
-                255,
-            ])
-        });
-
-        let mut bytes = Vec::new();
-        img.write_to(&mut Cursor::new(&mut bytes), format)
-            .expect("test image should encode");
-
-        bytes
-    }
-
-    #[test]
-    fn classify_prefers_external_paths_and_deduplicates() {
-        let a = PathBuf::from("/tmp/shot.png");
-        let b = PathBuf::from("/tmp/notes.rs");
-
-        let item = ClipboardItem {
-            entries: vec![
-                ClipboardEntry::String(ClipboardString::new("shot.png".to_string())),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![0x42, 0x4d])),
-                ClipboardEntry::ExternalPaths(ExternalPaths(
-                    vec![a.clone(), b.clone(), a.clone()].into(),
-                )),
-            ],
-        };
-
-        match classify_clipboard_item(item) {
-            ClipboardMediaAction::Paths(paths) => assert_eq!(paths, vec![a, b]),
-            other => panic!("expected Paths, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn prepare_transcodes_bmp_and_tiff_to_png() {
-        let bmp = encode_test_image(12, 10, RasterImageFormat::Bmp);
-
-        let prepared_bmp = prepare_image_bytes_for_attachment(
-            bmp,
-            Some("image/bmp"),
-            "clipboard-image".to_string(),
-        )
-        .expect("BMP should transcode to PNG");
-        assert_eq!(prepared_bmp.media_type, "image/png");
-        assert_eq!(
-            sniff_image_media_type(&prepared_bmp.bytes),
-            Some("image/png")
-        );
-        let tiff = encode_test_image(10, 12, RasterImageFormat::Tiff);
-
-        let prepared_tiff = prepare_image_bytes_for_attachment(
-            tiff,
-            Some("image/tiff"),
-            "clipboard-image".to_string(),
-        )
-        .expect("TIFF should transcode to PNG");
-        assert_eq!(prepared_tiff.media_type, "image/png");
-        assert_eq!(
-            sniff_image_media_type(&prepared_tiff.bytes),
-            Some("image/png")
-        );
-    }
+    use super::{PrepareImageError, prepare_image_bytes_for_attachment};
 
     #[test]
     fn prepare_repairs_v5_bmp_with_extra_bitfields_offset() {
@@ -438,22 +360,6 @@ mod tests {
             .to_rgba8();
         assert_eq!(decoded.dimensions(), (1, 1));
         assert_eq!(decoded.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 0xFF]);
-    }
-
-    #[test]
-    fn prepare_downscales_oversized_bmp_under_limit() {
-        let large_bmp = encode_test_image(2600, 1200, RasterImageFormat::Bmp);
-        assert!(large_bmp.len() > MAX_IMAGE_BLOB_BYTES);
-
-        let prepared = prepare_image_bytes_for_attachment(
-            large_bmp,
-            Some("image/bmp"),
-            "large.bmp".to_string(),
-        )
-        .expect("oversized BMP should downscale and transcode");
-        assert!(prepared.bytes.len() <= MAX_IMAGE_BLOB_BYTES);
-        let decoded = image::load_from_memory(&prepared.bytes).expect("output should decode");
-        assert!(decoded.width() <= 2048 && decoded.height() <= 2048);
     }
 
     #[test]

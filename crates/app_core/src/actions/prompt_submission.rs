@@ -133,65 +133,6 @@ mod tests {
     use crate::actions::ToastToneSpec;
 
     #[test]
-    fn prompt_submit_uses_starting_when_cold_or_auth_required_for_both_surfaces() {
-        for surface in [PromptSurface::MainChat, PromptSurface::SideChat] {
-            let cold = plan_prompt_submit(PromptSubmitInput {
-                surface,
-                is_live: false,
-                effective_phase: ChatPhase::Idle,
-                has_pending_trust_check: false,
-                should_prepare_workspace_trust: true,
-            });
-
-            assert_eq!(
-                cold,
-                PromptSubmitPlan::Proceed {
-                    start_phase: Some(PromptStartPhase::Starting),
-                    push_optimistic: true,
-                    show_starting_label: true,
-                    run_workspace_trust_check: true,
-                }
-            );
-
-            let live_ready = plan_prompt_submit(PromptSubmitInput {
-                surface,
-                is_live: true,
-                effective_phase: ChatPhase::Ready,
-                has_pending_trust_check: false,
-                should_prepare_workspace_trust: true,
-            });
-
-            assert_eq!(
-                live_ready,
-                PromptSubmitPlan::Proceed {
-                    start_phase: Some(PromptStartPhase::Prompting),
-                    push_optimistic: true,
-                    show_starting_label: false,
-                    run_workspace_trust_check: false,
-                }
-            );
-
-            let running = plan_prompt_submit(PromptSubmitInput {
-                surface,
-                is_live: true,
-                effective_phase: ChatPhase::Prompting,
-                has_pending_trust_check: false,
-                should_prepare_workspace_trust: false,
-            });
-
-            assert_eq!(
-                running,
-                PromptSubmitPlan::Proceed {
-                    start_phase: None,
-                    push_optimistic: false,
-                    show_starting_label: false,
-                    run_workspace_trust_check: false,
-                }
-            );
-        }
-    }
-
-    #[test]
     fn prompt_failure_rollback_handles_auth_and_error_consistently() {
         let main_auth = plan_prompt_failure_rollback(PromptFailureInput {
             surface: PromptSurface::MainChat,

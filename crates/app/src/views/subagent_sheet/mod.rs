@@ -262,11 +262,6 @@ impl SubagentSheet {
         sheet
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_subagent_id(&self) -> &SubagentId {
-        &self.active_subagent_id
-    }
-
     pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
         &self.chat_view
     }

@@ -38,8 +38,6 @@ use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::harness::{HarnessRegistry, HarnessRegistryInit};
-#[cfg(test)]
-use nmd_chat::provider_ops::OnboardingHarnessCandidate;
 use nmd_chat::provider_ops::PendingChatOptions;
 use nmd_chat::runtime::{
     AgentClientFactory, ChatRuntime, ChatRuntimeConfig, ClientIdentity, CommitMode,
@@ -272,8 +270,6 @@ struct AppRuntimeInner {
     provider_option_templates: ProviderOptionTemplateCache,
     #[cfg(test)]
     external_scan_roots_override: Mutex<Option<ExternalScanRootsOverride>>,
-    #[cfg(test)]
-    onboarding_candidates_override: Mutex<Option<Vec<OnboardingHarnessCandidate>>>,
 }
 
 /// Runs a fallible Tokio future off GPUI's main thread and returns a `'static` future for callers.
@@ -687,8 +683,6 @@ impl AppRuntime {
                 provider_option_templates: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 external_scan_roots_override: Mutex::new(None),
-                #[cfg(test)]
-                onboarding_candidates_override: Mutex::new(None),
             }),
         })
     }

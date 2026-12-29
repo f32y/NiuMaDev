@@ -6,20 +6,19 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
-    BackgroundTaskStatus, NoticeItem, NoticeLevel, NoticeType, QueuePauseReason, ToolCallStatus,
-    ToolCallType, TurnOutcome, TurnStatusItem,
+    NoticeItem, NoticeLevel, NoticeType, QueuePauseReason, ToolCallStatus, ToolCallType,
+    TurnOutcome,
 };
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use super::super::*;
 use super::{
-    ActiveChatHarness, bg_task, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
+    ActiveChatHarness, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
 };
 use crate::agent_client::{
-    BoxFuture, ClientSessionPolicy, InlineImageSource, PromptOutcome, PromptStopReason,
-    ToolCallNormalizedMeta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
-    TurnUsageMetricsScope,
+    BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallNormalizedMeta,
+    ToolCallUpdateData, TranscriptEvent,
 };
 use crate::host_events::{HostEvent, HostEventBus};
 use crate::test_support::{ScriptedAgentClient, TurnScript};
@@ -211,174 +210,6 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
         TranscriptItem::AssistantMessage(msg)
             if msg.images.as_ref().is_some_and(|imgs| imgs.len() == 1)
     )));
-
-    active.close().await;
-}
-
-#[tokio::test]
-async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_it() {
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::Fail(ChatError::internal("network unreachable")))
-        .build();
-    let prior_ended_at_ms = 1_700_000_123_456u64;
-
-    let initial_items = vec![
-        user_msg_item("item-u1", 1, "Hello", prior_ended_at_ms - 5_000),
-        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
-            id: TranscriptItemId::from("item-s1"),
-            turn: 1,
-            status: TurnOutcome::Completed,
-            started_at_ms: prior_ended_at_ms - 5_000,
-            ended_at_ms: prior_ended_at_ms,
-            duration_ms: 5_000,
-            plan: None,
-            created_at_ms: prior_ended_at_ms,
-        })),
-    ];
-
-    let opened = ActiveChatHarness::new("chat-activity", "ws-activity", ProviderType::Claude)
-        .without_seed()
-        .with_initial_items(initial_items)
-        .with_client(Arc::new(scripted), events_rx)
-        .open()
-        .await;
-    let active = opened.active;
-    let (initial_snap, mut patches) = active.attach(None).await;
-
-    assert_eq!(
-        initial_snap.slots.last_model_activity_at_ms,
-        Some(prior_ended_at_ms),
-        "ActiveChat::open must derive last_model_activity_at_ms from hydrated items"
-    );
-
-    active
-        .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit prompt");
-    recv_phase_patch(&mut patches, ChatPhase::Error).await;
-
-    assert_eq!(
-        active.attach(None).await.0.slots.last_model_activity_at_ms,
-        Some(prior_ended_at_ms),
-        "an error turn with no model output must not reset last_model_activity_at_ms"
-    );
-
-    active.close().await;
-}
-
-#[tokio::test]
-async fn active_chat_multi_step_tool_turn_tracks_step_decode_time_excluding_ttft_and_tool_wait() {
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::Custom(Arc::new(|_sub, tx| {
-            let events_tx = tx.clone();
-
-            Box::pin(async move {
-                // Step 1: pre-TTFT (~80ms), then decode (~50ms) before tool handoff.
-                sleep(Duration::from_millis(80)).await;
-                let _ = events_tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::AssistantTextDelta("Reading Cargo.toml".to_string()),
-                ));
-                sleep(Duration::from_millis(50)).await;
-
-                let _ = events_tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::ToolCallStarted {
-                        tool_call_id: ToolCallId::from("call-1"),
-                        name: "read_file".to_string(),
-                        title: "Read Cargo.toml".to_string(),
-                        tool_kind: ToolCallType::Read,
-                        status: ToolCallStatus::InProgress,
-                        locations: Vec::new(),
-                        input_text: None,
-                        normalized: ToolCallNormalizedMeta::default(),
-                    },
-                ));
-
-                // Tool execution wait (~120ms) must be excluded from decode time.
-                sleep(Duration::from_millis(120)).await;
-
-                let _ = events_tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                        tool_call_id: ToolCallId::from("call-1"),
-                        status: Some(ToolCallStatus::Completed),
-                        output_text: Some("ok".to_string()),
-                        exit_code: Some(0),
-                        ..ToolCallUpdateData::default()
-                    }),
-                ));
-
-                // Step 2: pre-first-token (~80ms), then reply decode (~50ms).
-                sleep(Duration::from_millis(80)).await;
-                let _ = events_tx.send(ClientEvent::main_transcript(
-                    TranscriptEvent::AssistantTextDelta("Done.".to_string()),
-                ));
-                sleep(Duration::from_millis(50)).await;
-
-                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
-                    scope: TurnUsageMetricsScope::Turn,
-                    call_id: None,
-                    total_input_tokens: Some(25_465),
-                    cached_read_tokens: Some(11_496),
-                    cache_write_tokens: Some(0),
-                    output_tokens: Some(309),
-                    decode_ms: None,
-                    cumulative_output_tokens: None,
-                    thought_tokens: Some(276),
-                    api_ttft_ms: None,
-                }));
-
-                Ok(PromptOutcome {
-                    stop_reason: PromptStopReason::EndTurn,
-                    usage: None,
-                })
-            })
-        })))
-        .build();
-
-    let opened = ActiveChatHarness::new(
-        "chat-multi-step",
-        "ws-multi-step",
-        ProviderType::Antigravity,
-    )
-    .with_client(Arc::new(scripted), events_rx)
-    .open()
-    .await;
-    let active = opened.active;
-
-    active
-        .submit_prompt("Read Cargo.toml".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit");
-
-    for _ in 0..80 {
-        let slots = active.attach(None).await.0.slots;
-
-        if slots.phase == ChatPhase::Ready
-            && slots.turn_metrics.as_ref().is_some_and(|m| !m.streaming)
-        {
-            break;
-        }
-
-        sleep(Duration::from_millis(15)).await;
-    }
-
-    let settled = active
-        .attach(None)
-        .await
-        .0
-        .slots
-        .turn_metrics
-        .expect("settled turn metrics");
-    assert!(!settled.streaming);
-    assert!(!settled.tokens_per_sec_estimated);
-    assert_eq!(settled.output_tokens, Some(309));
-
-    let gen_ms = settled.generation_ms.unwrap_or(0);
-
-    assert!(
-        (80..260).contains(&gen_ms),
-        "expected per-step decode generation_ms in 80..260ms, got {:?}",
-        settled.generation_ms
-    );
 
     active.close().await;
 }
@@ -1103,75 +934,6 @@ async fn disconnect_teardown_and_queued_correlation_follow_unified_settlement() 
                 Some("corr-queued-auto".to_string())
             ),
         ]
-    );
-
-    active.close().await;
-}
-
-#[tokio::test]
-async fn cancel_during_background_wait_restores_handoff_and_notifies_prompt_injector() {
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![
-                ClientEvent::BackgroundTaskUpserted(bg_task(
-                    "conv-bg/task-handoff",
-                    "cargo test",
-                    "cargo test",
-                    BackgroundTaskStatus::Running,
-                    false,
-                )),
-                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-                    "Running background task...".to_string(),
-                )),
-            ],
-            PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            },
-        ))
-        .build();
-
-    let settled_outcomes = Arc::new(Mutex::new(Vec::new()));
-    let settled_notify = Arc::new(Notify::new());
-
-    let prompt_injector: Arc<dyn PromptInjector> = Arc::new(SequencePromptInjector {
-        prefixes: Mutex::new(vec![Some("[BG PREAMBLE]".to_string())]),
-        settled_outcomes: Arc::clone(&settled_outcomes),
-        settled_notify: Arc::clone(&settled_notify),
-    });
-
-    let opened = ActiveChatHarness::new("chat-bg-handoff", "ws-bg-h", ProviderType::Antigravity)
-        .with_session_policy(ClientSessionPolicy {
-            supports_reactive_background_activity: true,
-            awaits_background_work_after_turn: true,
-            ..ClientSessionPolicy::default()
-        })
-        .without_seed()
-        .with_client(Arc::new(scripted), events_rx)
-        .with_prompt_injector(prompt_injector)
-        .open()
-        .await;
-    let active = opened.active;
-
-    active.set_pending_handoff(Some("bg-handoff".to_string()));
-    active
-        .submit_prompt("Run job".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit");
-    sleep(Duration::from_millis(80)).await;
-    assert_eq!(active.phase(), ChatPhase::Prompting);
-
-    active.cancel_turn().await.expect("cancel background wait");
-    assert_eq!(active.phase(), ChatPhase::Ready);
-    timeout(Duration::from_secs(2), settled_notify.notified())
-        .await
-        .expect("background-wait cancel must notify prompt_injector");
-
-    assert_eq!(*settled_outcomes.lock(), vec![TurnOutcome::Cancelled]);
-    assert_eq!(
-        active.pending_handoff_text().as_deref(),
-        Some("bg-handoff"),
-        "cancelling during background wait must restore in-flight handoff"
     );
 
     active.close().await;

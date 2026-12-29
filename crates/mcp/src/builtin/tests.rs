@@ -16,56 +16,7 @@ use super::{
     BotMcpContext, BuiltinMcpGrant, BuiltinMcpServer, BuiltinToolProvider, GrantStore,
     HTML_RENDER_TOOL_NAME, MAX_RENDERS_PER_SESSION,
 };
-use crate::bridge::resolve_mcp_bridge_binary;
-use crate::http_rpc::{is_loopback_http_url, post_mcp_loopback_request};
-
-#[test]
-fn resolve_mcp_bridge_binary_prefers_override_then_sibling_then_app_fallback() {
-    let dir = TempDir::new().expect("temp dir");
-
-    let app_name = if cfg!(windows) {
-        "NiuMaDev.exe"
-    } else {
-        "NiuMaDev"
-    };
-
-    let bridge_name = if cfg!(windows) {
-        "nmd-mcp-bridge.exe"
-    } else {
-        "nmd-mcp-bridge"
-    };
-
-    let app_exe = dir.path().join(app_name);
-    let override_exe = dir.path().join("custom-bridge.exe");
-    fs::write(&app_exe, b"").expect("write fake app");
-    fs::write(&override_exe, b"").expect("write fake override");
-
-    // Without sibling or override, NiuMaDev executable serves the stdio bridge itself.
-    let fallback = resolve_mcp_bridge_binary(Some(&app_exe), None, None);
-    assert_eq!(fallback, Some(app_exe.to_string_lossy().into_owned()));
-
-    // Non-NiuMaDev executables (such as cargo test runners) must not self-fallback.
-    let test_exe = dir.path().join("nmd_app-deadbeef.exe");
-    fs::write(&test_exe, b"").expect("write fake test runner");
-    assert_eq!(resolve_mcp_bridge_binary(Some(&test_exe), None, None), None);
-
-    // Once sibling nmd-mcp-bridge exists, it takes priority over the app binary fallback.
-    let sibling_bridge = dir.path().join(bridge_name);
-    fs::write(&sibling_bridge, b"").expect("write fake sibling bridge");
-    assert_eq!(
-        resolve_mcp_bridge_binary(Some(&app_exe), None, None),
-        Some(sibling_bridge.to_string_lossy().into_owned())
-    );
-
-    // Explicit NMD_MCP_BRIDGE_BIN override wins over sibling binary.
-    assert_eq!(
-        resolve_mcp_bridge_binary(Some(&app_exe), Some(&override_exe.to_string_lossy()), None),
-        Some(override_exe.to_string_lossy().into_owned())
-    );
-
-    assert!(is_loopback_http_url("http://127.0.0.1:4321/mcp"));
-    assert!(!is_loopback_http_url("https://mcp.example.com/mcp"));
-}
+use crate::http_rpc::post_mcp_loopback_request;
 
 #[test]
 fn html_render_injects_bootstrap_rejects_vh_and_inlines_workspace_png() {

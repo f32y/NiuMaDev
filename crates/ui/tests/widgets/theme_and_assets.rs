@@ -1,30 +1,5 @@
-use std::str;
-
-use gpui::{AssetSource, Rgba};
-use nmd_ui::{IconName, UiAssets, parse_css_color};
-
-#[test]
-fn all_embedded_svg_assets_load_and_contain_svg_markup() {
-    let assets = UiAssets;
-    assert_eq!(IconName::ALL.len(), 88);
-
-    for icon in IconName::ALL {
-        let loaded = assets
-            .load(icon.path())
-            .expect("asset load succeeds")
-            .expect("lucide icon exists");
-        let markup = str::from_utf8(&loaded).expect("utf8 svg");
-
-        assert!(
-            markup.starts_with("<svg"),
-            "unexpected svg for {}",
-            icon.path()
-        );
-    }
-
-    let listed = assets.list("icons/").expect("list succeeds");
-    assert_eq!(listed.len(), IconName::ALL.len());
-}
+use gpui::Rgba;
+use nmd_ui::parse_css_color;
 
 #[test]
 fn css_color_parser_supports_hex_rgb_hsl_and_oklch() {

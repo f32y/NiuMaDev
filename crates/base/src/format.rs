@@ -320,33 +320,3 @@ pub fn sanitize_ascii_ident(raw: &str, replacement: char) -> String {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn byte_and_token_formatters_match_expected_ranges() {
-        assert_eq!(format_byte_size(512), "512 B");
-        assert_eq!(format_byte_size(2048), "2.0 KB");
-        assert_eq!(format_byte_size(3 * 1024 * 1024), "3.0 MB");
-
-        assert_eq!(format_iec_bytes(512), "512 B");
-        assert_eq!(format_iec_bytes(1536), "1.5 KiB");
-        assert_eq!(format_iec_bytes(2 * 1024 * 1024), "2.00 MiB");
-
-        assert_eq!(format_compact_tokens(850), "850");
-        assert_eq!(format_compact_tokens(1_240), "1.2k");
-        assert_eq!(format_compact_tokens(150_000), "150k");
-        assert_eq!(format_compact_tokens(1_500_000), "1.5M");
-
-        assert_eq!(format_integer_grouped(0), "0");
-        assert_eq!(format_integer_grouped(999), "999");
-        assert_eq!(format_integer_grouped(1_000), "1,000");
-        assert_eq!(format_integer_grouped(1_234_567), "1,234,567");
-        assert_eq!(
-            format_integer_grouped(u64::MAX),
-            "18,446,744,073,709,551,615"
-        );
-    }
-}

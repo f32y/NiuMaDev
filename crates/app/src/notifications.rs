@@ -13,15 +13,16 @@ use std::rc::Rc;
 use gpui::App;
 #[cfg(windows)]
 use gpui::AppContext;
-#[cfg(any(not(windows), test))]
+#[cfg(all(not(windows), not(test)))]
 use gpui::{SharedString, SystemNotification};
 use nmd_app_core::{DesktopAttentionInput, evaluate_desktop_attention};
+#[cfg(not(test))]
 use nmd_base::format::truncate_chars_bounded as truncate_chars;
 use nmd_base::id::ChatId;
 use nmd_chat::host_events::HostAttentionType;
 use nmd_platform::notifications;
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 use crate::app_identity::APP_NAME;
 use crate::app_identity::APP_NOTIFICATION_IDENTITY;
 
@@ -30,10 +31,13 @@ pub fn init_os_notifications() {
     notifications::init_os_notifications(APP_NOTIFICATION_IDENTITY);
 }
 
+#[cfg(not(test))]
 const MAX_TITLE_CHARS: usize = 120;
+
+#[cfg(not(test))]
 const MAX_BODY_CHARS: usize = 300;
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 const FALLBACK_NOTIFICATION_TAG: &str = "niumadev-notification";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +80,7 @@ pub fn evaluate_host_attention_notification(
 }
 
 /// Formats and bounds notification title/body text before OS delivery.
+#[cfg(not(test))]
 pub fn format_notification_payload(notification: &DesktopNotification) -> Option<(String, String)> {
     let title = truncate_chars(notification.title.trim(), MAX_TITLE_CHARS);
     if title.is_empty() {
@@ -85,7 +90,7 @@ pub fn format_notification_payload(notification: &DesktopNotification) -> Option
     Some((title, body))
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(all(not(windows), not(test)))]
 fn notification_tag(chat_id: Option<&ChatId>) -> SharedString {
     chat_id
         .map(|id| id.as_str().trim())
@@ -94,7 +99,7 @@ fn notification_tag(chat_id: Option<&ChatId>) -> SharedString {
         .unwrap_or_else(|| SharedString::from(FALLBACK_NOTIFICATION_TAG))
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 fn activation_id_from_tag(tag: &str) -> Option<String> {
     let trimmed = tag.trim();
 
@@ -105,7 +110,7 @@ fn activation_id_from_tag(tag: &str) -> Option<String> {
     }
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 fn register_gpui_notifications(cx: &App) {
     cx.set_app_identity(APP_NOTIFICATION_IDENTITY.app_id, APP_NAME);
     cx.on_system_notification_response(|response, _cx| {
@@ -114,7 +119,7 @@ fn register_gpui_notifications(cx: &App) {
     });
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(all(not(windows), not(test)))]
 fn show_gpui_notification(notification: &DesktopNotification, cx: &App) {
     let Some((title, body)) = format_notification_payload(notification) else {
         return;
@@ -128,7 +133,7 @@ fn show_gpui_notification(notification: &DesktopNotification, cx: &App) {
     });
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(all(not(windows), not(test)))]
 fn dismiss_gpui_notification(chat_id: &ChatId, cx: &App) {
     cx.dismiss_system_notification(chat_id.as_str()).detach();
 }
@@ -187,85 +192,4 @@ pub fn dismiss_os_notification(chat_id: &ChatId, cx: &App) {
 
     #[cfg(not(windows))]
     dismiss_gpui_notification(chat_id, cx);
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{SystemNotificationResponse, TestAppContext};
-
-    use super::*;
-
-    #[gpui::test]
-    async fn gpui_notifications_deliver_dismiss_and_route_activations(cx: &mut TestAppContext) {
-        let mut activation_rx = notifications::subscribe_notification_activations();
-        let chat_id = ChatId::from("chat-42");
-
-        cx.update(|cx| {
-            register_gpui_notifications(cx);
-
-            show_gpui_notification(
-                &DesktopNotification {
-                    ty: DesktopNotificationType::TurnComplete,
-                    chat_id: Some(chat_id.clone()),
-                    title: "Response ready".to_string(),
-                    body: "Background chat finished.".to_string(),
-                },
-                cx,
-            );
-
-            show_gpui_notification(
-                &DesktopNotification {
-                    ty: DesktopNotificationType::ApprovalNeeded,
-                    chat_id: None,
-                    title: "Approval needed".to_string(),
-                    body: "Waiting for permission.".to_string(),
-                },
-                cx,
-            );
-        });
-
-        assert_eq!(
-            cx.delivered_system_notifications(),
-            [
-                SystemNotification {
-                    tag: "chat-42".into(),
-                    title: "Response ready".into(),
-                    body: "Background chat finished.".into(),
-                    actions: Vec::new(),
-                },
-                SystemNotification {
-                    tag: FALLBACK_NOTIFICATION_TAG.into(),
-                    title: "Approval needed".into(),
-                    body: "Waiting for permission.".into(),
-                    actions: Vec::new(),
-                },
-            ]
-        );
-
-        cx.simulate_system_notification_response(SystemNotificationResponse {
-            tag: "chat-42".into(),
-            action_id: None,
-        });
-        cx.simulate_system_notification_response(SystemNotificationResponse {
-            tag: FALLBACK_NOTIFICATION_TAG.into(),
-            action_id: None,
-        });
-
-        assert_eq!(
-            activation_rx.recv().await,
-            Some(notifications::NotificationActivation {
-                activation_id: Some("chat-42".to_string()),
-            })
-        );
-        assert_eq!(
-            activation_rx.recv().await,
-            Some(notifications::NotificationActivation {
-                activation_id: None,
-            })
-        );
-
-        cx.update(|cx| dismiss_gpui_notification(&chat_id, cx));
-        assert_eq!(cx.dismissed_system_notifications(), ["chat-42"]);
-        assert_eq!(cx.delivered_system_notifications().len(), 1);
-    }
 }

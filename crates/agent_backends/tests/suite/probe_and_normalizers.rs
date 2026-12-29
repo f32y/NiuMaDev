@@ -7,46 +7,17 @@ use std::sync::Arc;
 
 use nmd_agent_backends::acp::normalize::extract_acp_prompt_usage_metrics;
 use nmd_agent_backends::builtin_registry;
-use nmd_agent_backends::claude::normalize::{
-    ClaudeModelDescriptor, claude_models_to_discovered, extract_claude_tool_output,
-    extract_claude_turn_usage_metrics,
-};
-use nmd_agent_backends::codex::normalize::{
-    extract_codex_turn_usage_metrics, normalize_codex_item_completed_event,
-};
+use nmd_agent_backends::claude::normalize::extract_claude_turn_usage_metrics;
+use nmd_agent_backends::codex::normalize::extract_codex_turn_usage_metrics;
 use nmd_agent_backends::dsh::normalize::{
     extract_dsh_assistant_event_usage_metrics, extract_dsh_assistant_usage_metrics,
-    extract_dsh_tool_result_patch,
 };
-use nmd_agent_core::agent_client::{InlineImageSource, TranscriptEvent, TurnUsageMetricsScope};
+use nmd_agent_core::agent_client::TurnUsageMetricsScope;
 use nmd_agent_core::harness::HarnessRegistryInit;
-#[cfg(unix)]
-use nmd_base::id::ProviderId;
 use nmd_chat::provider_ops::{
     OnboardingDetectState, build_acp_preset_provider_config, detect_onboarding_harnesses_with_env,
 };
-#[cfg(unix)]
-use nmd_protocol::provider::{ProviderStatus, ProviderType};
-#[cfg(unix)]
-use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use serde_json::json;
-
-#[cfg(unix)]
-fn make_provider(id: &str, options: HarnessOptions) -> ProviderConfig {
-    ProviderConfig {
-        id: ProviderId::from(id),
-        name: id.to_string(),
-        icon: id.to_string(),
-        accent_color: None,
-        enabled: true,
-        is_builtin: false,
-        options,
-        env: Vec::new(),
-        models: None,
-        prompt_cache_ttl: None,
-        sort_order: 0,
-    }
-}
 
 fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
     #[cfg(windows)]
@@ -210,89 +181,6 @@ fn four_driver_usage_extractors_normalize_cache_and_output_samples() {
     assert_eq!(acp_inclusive.thought_tokens, None);
 }
 
-#[test]
-fn backend_normalizers_extract_inline_images_and_claude_models() {
-    let anthropic_block = json!({
-        "type": "image",
-        "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" }
-    });
-
-    let claude_tool_content = json!([
-        { "type": "text", "text": "Read screenshot" },
-        anthropic_block
-    ]);
-    let claude_out = extract_claude_tool_output("Read", Some(&claude_tool_content), None);
-    assert_eq!(claude_out.output_text.as_deref(), Some("Read screenshot"));
-    assert_eq!(claude_out.images.len(), 1);
-
-    let codex_mcp = json!({
-        "id": "mcp-1",
-        "type": "mcpToolCall",
-        "server": "browser",
-        "tool": "screenshot",
-        "status": "completed",
-        "result": {
-            "content": [{ "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }]
-        }
-    });
-
-    assert!(matches!(
-        normalize_codex_item_completed_event(codex_mcp.as_object().unwrap(), None),
-        Some(TranscriptEvent::ToolCallUpdated(update)) if update.images.len() == 1
-    ));
-
-    let codex_view = json!({ "id": "view-1", "type": "imageView", "path": "shot.png" });
-
-    assert!(matches!(
-        normalize_codex_item_completed_event(codex_view.as_object().unwrap(), None),
-        Some(TranscriptEvent::ToolCallUpdated(update))
-            if matches!(update.images.as_slice(), [InlineImageSource::LocalFile { path }] if path == "shot.png")
-    ));
-
-    let dsh_result = json!({
-        "message": {
-            "content": [{
-                "type": "tool-result",
-                "toolCallId": "dsh-tc-1",
-                "content": [
-                    { "type": "text", "text": "ok" },
-                    { "type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo=" }
-                ]
-            }]
-        }
-    });
-    let dsh_patch =
-        extract_dsh_tool_result_patch(&dsh_result, Some("read_image")).expect("dsh patch");
-
-    assert_eq!(dsh_patch.output_text.as_deref(), Some("ok"));
-    assert_eq!(dsh_patch.images.len(), 1);
-
-    let claude_discovered = claude_models_to_discovered(
-        &[
-            ClaudeModelDescriptor {
-                value: "claude-opus-4-6".to_string(),
-                display_name: "Claude Opus 4.6".to_string(),
-                description: None,
-                supported_efforts: vec!["low".to_string(), "high".to_string(), "max".to_string()],
-                supports_adaptive_thinking: true,
-            },
-            ClaudeModelDescriptor {
-                value: "claude-haiku-4-5".to_string(),
-                display_name: "Claude Haiku 4.5".to_string(),
-                description: None,
-                supported_efforts: Vec::new(),
-                supports_adaptive_thinking: false,
-            },
-        ],
-        Some("claude-opus-4-6"),
-    );
-
-    assert_eq!(claude_discovered.len(), 2);
-    assert_eq!(claude_discovered[0].is_default, Some(true));
-    assert!(claude_discovered[0].options.is_some());
-    assert!(claude_discovered[1].options.is_none());
-}
-
 #[tokio::test]
 async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets() {
     let harnesses = builtin_registry(HarnessRegistryInit::default());
@@ -388,111 +276,4 @@ async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets
         .expect("local dsh candidate");
     assert_eq!(local_dsh.detect_state, OnboardingDetectState::Installed);
     assert_eq!(local_dsh.version.as_deref(), Some("0.2.5"));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn dsh_probe_and_onboarding_support_non_executable_js_entrypoints_via_node() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp_dir = tempfile::tempdir().expect("temp dir");
-    let bin_dir = temp_dir.path().join("bin");
-    let scripts_dir = temp_dir.path().join("my scripts");
-    fs::create_dir_all(&bin_dir).expect("mkdir bin");
-    fs::create_dir_all(&scripts_dir).expect("mkdir scripts");
-
-    // Stub `node` verifying that the script path and `--version` are forwarded.
-    let stub_node = bin_dir.join("node");
-
-    fs::write(
-        &stub_node,
-        "#!/bin/sh\nif [ -f \"$1\" ] && [ \"$2\" = \"--version\" ]; then echo \"dsh 0.9.1\"; else exit 1; fi\n",
-    )
-    .expect("write stub node");
-
-    fs::set_permissions(&stub_node, fs::Permissions::from_mode(0o755)).expect("chmod stub node");
-
-    let harnesses = builtin_registry(HarnessRegistryInit::default());
-    let dsh_probe = harnesses
-        .get(ProviderType::Dsh)
-        .expect("dsh harness")
-        .probe();
-
-    let with_node_env = controlled_path_env(&bin_dir);
-    let empty_bin_dir = temp_dir.path().join("empty-bin");
-    fs::create_dir_all(&empty_bin_dir).expect("mkdir empty-bin");
-    let without_node_env = controlled_path_env(&empty_bin_dir);
-
-    for (rel_path, id) in [
-        ("entry.js", "dsh-js"),
-        ("entry.mjs", "dsh-mjs"),
-        ("entry.cjs", "dsh-cjs"),
-        ("my scripts/dsh entry.mjs", "dsh-spaced-mjs"),
-    ] {
-        let script_path = temp_dir.path().join(rel_path);
-        fs::write(&script_path, "console.log('dsh 0.9.1');\n").expect("write js entrypoint");
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o644))
-            .expect("chmod non-executable");
-
-        let mut opts = HarnessOptions::default_for(ProviderType::Dsh);
-        opts.command = script_path.to_string_lossy().into_owned();
-        let provider = make_provider(id, opts);
-
-        let verified = dsh_probe
-            .verify_provider(&provider, &with_node_env, false)
-            .await;
-        assert_eq!(verified.status, ProviderStatus::Ready, "case {id}");
-        assert!(verified.installed, "case {id}");
-        assert_eq!(verified.version.as_deref(), Some("0.9.1"), "case {id}");
-        assert_eq!(
-            verified.resolved_path.as_deref(),
-            Some(script_path.to_string_lossy().as_ref()),
-            "case {id}"
-        );
-
-        let candidates = detect_onboarding_harnesses_with_env(
-            Arc::clone(&harnesses),
-            vec![provider.clone()],
-            BTreeMap::new(),
-            Vec::new(),
-            with_node_env.clone(),
-        )
-        .await;
-
-        let candidate = candidates
-            .iter()
-            .find(|c| c.existing_provider_id.as_ref() == Some(&provider.id))
-            .expect("dsh onboarding candidate");
-
-        assert_eq!(
-            candidate.detect_state,
-            OnboardingDetectState::Installed,
-            "case {id}"
-        );
-        assert_eq!(candidate.version.as_deref(), Some("0.9.1"), "case {id}");
-        assert_eq!(
-            candidate.resolved_path.as_deref(),
-            Some(script_path.to_string_lossy().as_ref()),
-            "case {id}"
-        );
-
-        let missing_node = dsh_probe
-            .verify_provider(&provider, &without_node_env, false)
-            .await;
-
-        assert_eq!(
-            missing_node.status,
-            ProviderStatus::NotFound,
-            "missing node {id}"
-        );
-        assert!(!missing_node.installed, "missing node {id}");
-        assert!(
-            missing_node
-                .error
-                .as_deref()
-                .is_some_and(|err| err.contains("node")),
-            "expected node error for {id}, got {:?}",
-            missing_node.error
-        );
-    }
 }

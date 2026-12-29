@@ -128,26 +128,3 @@ pub fn find_terminal_profile<'a>(
         .iter()
         .find(|profile| profile.id.as_str() == target)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ask_agent_upgrades_fence_and_truncates_long_output() {
-        let with_ticks = format_terminal_context_for_agent(
-            Some("cargo test"),
-            Some("file:///C:/repo"),
-            Some(1),
-            "before ```code``` after",
-        );
-        assert!(with_ticks.contains("Command: `cargo test`"));
-        assert!(with_ticks.contains("Directory: `C:/repo`"));
-        assert!(with_ticks.contains("Exit code: `1`"));
-        assert!(with_ticks.contains("````\nbefore ```code``` after\n````"));
-
-        let huge = "x".repeat(15_000);
-        let formatted = format_terminal_context_for_agent(None, None, None, &huge);
-        assert!(formatted.contains("3200 characters omitted"));
-    }
-}

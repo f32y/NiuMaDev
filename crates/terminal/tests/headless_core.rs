@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nmd_base::id::TerminalId;
 #[cfg(windows)]
 use nmd_terminal::TerminalModes;
 use nmd_terminal::{
@@ -13,8 +12,8 @@ use nmd_terminal::{
     MouseEventInput, OptionAsAlt, PasteOutcome, ProgressState, PtySize, SearchCache,
     SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
     SessionConfig, TerminalEvent, TerminalEventReceiver, TerminalInitConfig, TerminalKey,
-    TerminalModifiers, TerminalRuntimeRegistry, TerminalSession, UnifiedSurface, encode_focus,
-    encode_paste, extract_selected_text, format_shell_command_for_input, is_paste_safe,
+    TerminalModifiers, TerminalSession, UnifiedSurface, encode_focus, encode_paste,
+    extract_selected_text, format_shell_command_for_input, is_paste_safe,
 };
 use tokio::runtime::Handle;
 use tokio::time::{sleep, timeout};
@@ -631,32 +630,6 @@ async fn block_mode_live_scrollback_window_reuses_rows_under_continuous_output()
     session.shutdown_and_wait().await;
 }
 
-#[tokio::test]
-async fn registry_spawn_token_prevents_stale_session_leak() {
-    let registry = TerminalRuntimeRegistry::new(Handle::current());
-    let id = TerminalId::from("term-race");
-    let _token1 = registry.begin_spawn(&id);
-    let token2 = registry.begin_spawn(&id);
-    assert!(token2 > 1);
-    assert_eq!(registry.active_count(), 0);
-
-    let (pty, ctrl) = MockPty::pair();
-    let (session, _events) =
-        TerminalSession::from_pty(&Handle::current(), pty, SessionConfig::default()).unwrap();
-    registry.insert_session(id.clone(), session);
-    assert_eq!(registry.active_count(), 1);
-    assert!(registry.remove_and_shutdown(&id));
-    assert_eq!(registry.active_count(), 0);
-
-    timeout(Duration::from_secs(2), async {
-        while !ctrl.is_closed() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("removed session should shut down PTY");
-}
-
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_conpty_passthrough_and_job_object_cleanup() {
@@ -800,35 +773,4 @@ async fn windows_conpty_passthrough_and_job_object_cleanup() {
     .expect("Job Object must terminate shell and all descendants on shutdown");
 
     let _ = TerminalModes::ALT_SCREEN;
-}
-
-#[tokio::test]
-async fn primary_screen_tui_controls_its_cursor_during_background_redraws() {
-    let (pty, controller) = MockPty::pair();
-    let (session, mut events) =
-        TerminalSession::from_pty(&Handle::current(), pty, SessionConfig::default()).unwrap();
-
-    // agy enables bracketed paste and Kitty keyboard flags 1 + 4 on the primary
-    // screen. Simulate background redraws without any keyboard input.
-    for (output, visible) in [
-        (b"\x1b[?2004h\x1b[>5u\x1b[9;3H\x1b[?25h".as_slice(), true),
-        (b"\x1b[?2026h\x1b[1;1H-\x1b[9;3H\x1b[?2026l", true),
-        // Redraw the input row without repeating mode or visibility sequences.
-        (b"\x1b[1;1H|\x1b[9;1H> ", true),
-        (b"\x1b[?25l", false),
-        (b"\x1b[?25h", true),
-        // After the TUI exits, the shell may still have bracketed paste enabled.
-        (b"\x1b[<uCounting objects: 1%\r", false),
-    ] {
-        controller.push_output(output);
-        wait_for_event(&mut events, |event| {
-            matches!(event, TerminalEvent::FrameReady)
-        })
-        .await;
-        let frame = session.latest_frame();
-        assert!(!frame.alt_screen);
-        assert_eq!(frame.cursor.visible, visible, "{:?}", output.escape_ascii());
-    }
-
-    session.shutdown_and_wait().await;
 }

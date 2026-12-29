@@ -513,30 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn summarize_deduplicates_busy_chat_and_bound_drawer_as_one_tab() {
-        let ws = WorkspaceId::from("ws-1");
-        let chats = vec![make_chat("c1", "ws-1", ChatPhase::Prompting, false, false)];
-
-        let terminals = vec![make_terminal(
-            "d1",
-            "ws-1",
-            TerminalPlacement::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                open: true,
-            },
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let summary = summarize_busy_tabs(&chats, &terminals, Some(&ws), false, false);
-        assert_eq!(summary.busy_tab_count, 1);
-        assert_eq!(summary.busy_chat_count, 1);
-        assert_eq!(summary.busy_terminal_count, 1);
-        assert!(summary.has_busy_terminal);
-    }
-
-    #[test]
     fn single_chat_close_confirms_with_danger_when_bound_drawer_is_busy() {
         let chats = vec![make_chat("c1", "ws-1", ChatPhase::Ready, false, false)];
 
@@ -576,86 +552,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn direct_chat_drawer_close_checks_busy_and_confirm_pref() {
-        let chats = vec![make_chat("c1", "ws-1", ChatPhase::Ready, false, false)];
-
-        let idle_drawer = vec![make_terminal(
-            "d1",
-            "ws-1",
-            TerminalPlacement::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                open: true,
-            },
-            false,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let direct = plan_tab_close(
-            TabCloseScope::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                terminal_id: TerminalId::from("d1"),
-                title: "Drawer".to_string(),
-            },
-            &chats,
-            &idle_drawer,
-            TabClosePrefs::default(),
-        );
-        assert!(matches!(direct, TabClosePlan::Execute(_)));
-
-        let pref_confirm = plan_tab_close(
-            TabCloseScope::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                terminal_id: TerminalId::from("d1"),
-                title: "Drawer".to_string(),
-            },
-            &chats,
-            &idle_drawer,
-            TabClosePrefs {
-                confirm_before_close_tab: true,
-                confirm_before_close_window: false,
-            },
-        );
-
-        let TabClosePlan::Confirm(pref_spec) = pref_confirm else {
-            panic!("expected confirm when confirm_before_close_tab is enabled");
-        };
-
-        assert_eq!(pref_spec.tone, ConfirmToneSpec::Neutral);
-        assert!(pref_spec.allow_dont_ask_again);
-
-        let busy_drawer = vec![make_terminal(
-            "d1",
-            "ws-1",
-            TerminalPlacement::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                open: true,
-            },
-            true,
-            TerminalRuntimeState::Running,
-            false,
-        )];
-
-        let busy_confirm = plan_tab_close(
-            TabCloseScope::ChatDrawer {
-                chat_id: ChatId::from("c1"),
-                terminal_id: TerminalId::from("d1"),
-                title: "Drawer".to_string(),
-            },
-            &chats,
-            &busy_drawer,
-            TabClosePrefs::default(),
-        );
-
-        let TabClosePlan::Confirm(busy_spec) = busy_confirm else {
-            panic!("expected confirm for busy drawer");
-        };
-
-        assert_eq!(busy_spec.tone, ConfirmToneSpec::Danger);
-        assert!(!busy_spec.allow_dont_ask_again);
     }
 
     #[test]

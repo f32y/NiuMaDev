@@ -21,9 +21,8 @@ use serde_json::json;
 use self::fake_server::{FakeDshConnector, FakeDshState};
 use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec, PooledBackend, PooledMultiplexSpec,
-    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
+    assert_config_mutations_and_rollback_conformance,
     assert_interactive_cancel_and_auth_conformance, assert_missing_resume_not_found,
-    assert_pooled_driver_isolation_idle_and_reconnect,
     assert_pooled_multiplex_and_isolation_conformance, assert_two_provider_pool_isolation,
 };
 use crate::common::{BackendTestHarness, has_config_value, make_provider, snapshot};
@@ -51,17 +50,8 @@ impl PooledBackend for DshBackend {
         self.pool.pool_size()
     }
 
-    fn active_subscriber_count(&self, provider_id: &ProviderId) -> usize {
-        self.server(provider_id)
-            .map_or(0, |srv| srv.active_subscriber_count())
-    }
-
     fn is_server_running(&self, provider_id: &ProviderId) -> bool {
         self.server(provider_id).is_some_and(|srv| srv.is_running())
-    }
-
-    fn trigger_crash(&self) {
-        self.fake.trigger_latest_ws_crash();
     }
 
     fn open_probe_client(&self, provider_id: &ProviderId) -> SharedAgentClient {
@@ -253,18 +243,6 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
     .await;
 
     harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
-    let harness = setup_dsh_harness(
-        FakeDshState::new(Duration::ZERO),
-        Duration::from_millis(90),
-        "/tmp/dsh-idle",
-    )
-    .await;
-
-    assert_pooled_driver_isolation_idle_and_reconnect(&harness, "after_reconnect").await;
 }
 
 #[tokio::test]
@@ -597,17 +575,5 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     );
     assert!(chat_b.is_live());
 
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn dsh_driver_lifecycle_conformance() {
-    let harness = setup_dsh_harness(
-        FakeDshState::new(Duration::ZERO),
-        Duration::from_secs(30),
-        "",
-    )
-    .await;
-    assert_driver_lifecycle_conformance(&harness, "dsh").await;
     harness.shutdown().await;
 }

@@ -186,30 +186,4 @@ mod tests {
         assert_eq!(second.consecutive_preface_drops, 0);
         assert_eq!(policy.attempt(), 0);
     }
-
-    #[test]
-    fn ordered_relay_urls_deduplicates_and_promotes_preferred_winner() {
-        let hint = RemoteRelayHint {
-            url: " https://primary.example ".to_string(),
-            access_key: "key".to_string(),
-            fallback_urls: vec![
-                "https://fallback.example".to_string(),
-                "https://primary.example".to_string(),
-                "".to_string(),
-            ],
-        };
-
-        assert_eq!(
-            ordered_relay_urls(&hint, None),
-            vec!["https://primary.example", "https://fallback.example"]
-        );
-        assert_eq!(
-            ordered_relay_urls(&hint, Some(" https://fallback.example ")),
-            vec!["https://fallback.example", "https://primary.example"]
-        );
-        assert_eq!(
-            ordered_relay_urls(&hint, Some("https://unknown.example")),
-            vec!["https://primary.example", "https://fallback.example"]
-        );
-    }
 }

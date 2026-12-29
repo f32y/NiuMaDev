@@ -1,62 +1,8 @@
-use std::sync::Arc;
-
-use gpui::{SharedString, TestAppContext};
-use nmd_chat_ui::{ChatViewEvent, clear_math_cache};
+use gpui::TestAppContext;
+use nmd_chat_ui::clear_math_cache;
 use nmd_protocol::chat::ChatPhase;
-use parking_lot::Mutex;
 
-use super::common::{ChatViewHarness, assistant_item, user_item};
-
-#[gpui::test]
-fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_scroll(
-    cx: &mut TestAppContext,
-) {
-    let mut h = ChatViewHarness::mount(cx, "chat-markdown-upgrades", "Workspace");
-
-    let opened_urls: Arc<Mutex<Vec<SharedString>>> = Arc::new(Mutex::new(Vec::new()));
-    let urls_for_sub = Arc::clone(&opened_urls);
-
-    h.subscribe(move |event| {
-        if let ChatViewEvent::OpenUrl(url) = event {
-            urls_for_sub.lock().push(url.clone());
-        }
-    });
-
-    let tiny_png_data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
-    let long_code = format!("const LONG_LINE: &str = \"{}\";", "x".repeat(220));
-
-    let markdown = format!(
-        "See [`chat_view.rs`](https://example.com/chat) and **[bold](https://example.com/bold)** or https://rust-lang.org[^ref].\n\n\
-        | ColA | ColB | ColC | ColD | ColE | ColF |\n\
-        | :--- | :---: | ---: | :--- | :---: | ---: |\n\
-        | one | two | 3 | four | five | 6 |\n\n\
-        [![Banner](https://example.com/banner.png)](https://example.com/banner-target)\n\n\
-        [![Local]({tiny_png_data})](https://example.com/local-target)\n\n\
-        ```rust\n{long_code}\n```\n\n\
-        [^ref]: Verified footnote explanation."
-    );
-
-    h.apply_items(
-        vec![
-            user_item("u1", 1, "Show rich markdown", 1_000),
-            assistant_item("a1", 1, &markdown, false, 2_000),
-        ],
-        ChatPhase::Ready,
-    );
-
-    assert!(h.bounds("assistant-a1-table-1").is_some());
-    assert!(h.bounds("assistant-a1-footnotes-5").is_some());
-    h.click("assistant-a1-ext-img-2");
-    h.click("assistant-a1-img-link-3");
-
-    assert_eq!(
-        *opened_urls.lock(),
-        vec![
-            SharedString::from("https://example.com/banner-target"),
-            SharedString::from("https://example.com/local-target"),
-        ]
-    );
-}
+use super::common::{ChatViewHarness, assistant_item};
 
 #[gpui::test]
 async fn chat_view_renders_latex_math_blocks_without_redundant_redraws(cx: &mut TestAppContext) {

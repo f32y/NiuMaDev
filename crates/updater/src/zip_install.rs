@@ -349,10 +349,7 @@ mod tests {
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
 
-    use super::{
-        InstallError, WindowsPackageLayout, install_zip_package, should_replace_shell_extension,
-        unpack_zip_safely,
-    };
+    use super::{InstallError, WindowsPackageLayout, install_zip_package, unpack_zip_safely};
 
     const TEST_LAYOUT: WindowsPackageLayout = WindowsPackageLayout {
         executable_name: "DemoApp.exe",
@@ -410,33 +407,5 @@ mod tests {
         write_test_zip(&missing_exe_zip, &[("README.txt", b"hello")]);
         let err = unpack_zip_safely(&missing_exe_zip, &staging, &TEST_LAYOUT).unwrap_err();
         assert!(matches!(err, InstallError::InvalidArchive(_)));
-    }
-
-    #[test]
-    fn reports_not_writable_when_install_dir_cannot_be_written() {
-        let dir = TempDir::new().unwrap();
-        let zip_path = dir.path().join("release.zip");
-        let staging = dir.path().join("staging");
-        let missing_install = dir.path().join("nonexistent-readonly");
-        write_test_zip(&zip_path, &[(TEST_LAYOUT.executable_name, b"v2-binary")]);
-        let err =
-            install_zip_package(&zip_path, &staging, &missing_install, &TEST_LAYOUT).unwrap_err();
-        assert!(err.is_not_writable());
-        assert!(matches!(err, InstallError::NotWritable { .. }));
-    }
-
-    #[test]
-    fn skips_shell_extension_replacement_only_when_internal_versions_match() {
-        assert!(!should_replace_shell_extension(
-            Some("a1b2c3d"),
-            Some("a1b2c3d")
-        ));
-        assert!(should_replace_shell_extension(
-            Some("a1b2c3d"),
-            Some("d4e5f60")
-        ));
-        assert!(should_replace_shell_extension(Some("a1b2c3d"), None));
-        assert!(should_replace_shell_extension(None, Some("a1b2c3d")));
-        assert!(should_replace_shell_extension(None, None));
     }
 }

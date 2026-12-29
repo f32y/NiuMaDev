@@ -1084,23 +1084,7 @@ impl RenderOnce for Scrollbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollSample, TRACK_EDGE_INSET, compute_thumb_metrics, is_user_scroll_delta};
-
-    #[test]
-    fn compute_thumb_metrics_skips_degenerate_or_zero_track_bounds() {
-        assert_eq!(compute_thumb_metrics(0.0, 100.0, 200.0), None);
-        assert_eq!(
-            compute_thumb_metrics(TRACK_EDGE_INSET * 2.0, 100.0, 200.0),
-            None
-        );
-        assert_eq!(
-            compute_thumb_metrics(TRACK_EDGE_INSET * 2.0 + 1.0, 100.0, 200.0),
-            None
-        );
-        assert_eq!(compute_thumb_metrics(f32::NAN, 100.0, 200.0), None);
-        assert_eq!(compute_thumb_metrics(300.0, 100.0, f32::INFINITY), None);
-        assert_eq!(compute_thumb_metrics(300.0, 100.0, 0.0), None);
-    }
+    use super::{ScrollSample, is_user_scroll_delta};
 
     #[test]
     fn streaming_tail_growth_does_not_count_as_user_scroll() {

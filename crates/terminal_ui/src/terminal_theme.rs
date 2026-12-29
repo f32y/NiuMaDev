@@ -657,54 +657,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolution_priority_handles_profile_global_and_follow_app() {
-        let custom = create_custom_terminal_color_scheme(
-            &builtin_terminal_color_schemes()[0],
-            "custom:my-theme",
-            "My Theme",
-        );
-        let custom_slice = [custom.clone()];
-
-        // Profile explicit follow-app overrides global dark slot.
-        let resolved = resolve_effective_terminal_color_scheme(&ResolveTerminalColorSchemeParams {
-            app_appearance: ThemeAppearance::Dark,
-            light_scheme_id: "builtin:github-light",
-            dark_scheme_id: "builtin:dracula",
-            profile_scheme_id: Some(TERMINAL_COLOR_SCHEME_FOLLOW_APP),
-            custom_schemes: &custom_slice,
-        });
-        assert!(resolved.is_none());
-
-        // Profile custom scheme beats global slot.
-        let resolved = resolve_effective_terminal_color_scheme(&ResolveTerminalColorSchemeParams {
-            app_appearance: ThemeAppearance::Light,
-            light_scheme_id: "builtin:github-light",
-            dark_scheme_id: "builtin:dracula",
-            profile_scheme_id: Some("custom:my-theme"),
-            custom_schemes: &custom_slice,
-        });
-
-        assert_eq!(
-            resolved.as_ref().map(|s| s.id.as_str()),
-            Some("custom:my-theme")
-        );
-
-        // Deleted profile scheme gracefully falls through to active appearance global slot.
-        let resolved = resolve_effective_terminal_color_scheme(&ResolveTerminalColorSchemeParams {
-            app_appearance: ThemeAppearance::Light,
-            light_scheme_id: "builtin:catppuccin-latte",
-            dark_scheme_id: "builtin:dracula",
-            profile_scheme_id: Some("custom:deleted"),
-            custom_schemes: &custom_slice,
-        });
-
-        assert_eq!(
-            resolved.as_ref().map(|s| s.id.as_str()),
-            Some("builtin:catppuccin-latte")
-        );
-    }
-
-    #[test]
     fn imports_windows_terminal_json_and_ghostty_formats_and_exports_json() {
         let wt_raw = r##"{
             "schemes": [

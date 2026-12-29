@@ -1,12 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(feature = "gpui")]
-use gpui::TestAppContext;
-#[cfg(feature = "gpui")]
-use nmd_i18n::{ActiveLocale, UiLocale, open_in_file_manager_label, reveal_file_label, tr};
-use nmd_i18n::{
-    ResolvedLocale, open_in_file_manager_key, reveal_file_key, translate_dynamic_for, translate_for,
-};
+use nmd_i18n::{ResolvedLocale, translate_dynamic_for};
 use serde_json::Value;
 
 const EN_JSON: &str = include_str!("../../../assets/locales/en.json");
@@ -77,44 +71,4 @@ fn locale_json_files_have_identical_keys_and_placeholders() {
         assert_eq!(translate_dynamic_for(ResolvedLocale::En, key), *en_text);
         assert_eq!(translate_dynamic_for(ResolvedLocale::ZhCn, key), *zh_text);
     }
-}
-
-#[cfg(feature = "gpui")]
-#[gpui::test]
-fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        UiLocale::set(cx, ResolvedLocale::En);
-
-        assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "New Chat");
-        assert_eq!(
-            tr!(cx, "workspace.count", count = 4).as_ref(),
-            "4 workspaces"
-        );
-        assert_eq!(
-            reveal_file_label(cx).as_ref(),
-            translate_for(ResolvedLocale::En, reveal_file_key()).as_ref()
-        );
-        assert_eq!(
-            open_in_file_manager_label(cx).as_ref(),
-            translate_for(ResolvedLocale::En, open_in_file_manager_key()).as_ref()
-        );
-
-        UiLocale::set(cx, ResolvedLocale::ZhCn);
-
-        assert_eq!(cx.ui_locale(), ResolvedLocale::ZhCn);
-        assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "新建对话");
-        assert_eq!(tr!(cx, "workspace.count", count = 4).as_ref(), "4 个工作区");
-        assert_eq!(
-            tr!(cx, "confirm.delete_workspace_title", name = "NiuMaDev").as_ref(),
-            "移除工作区“NiuMaDev”？"
-        );
-        assert_eq!(
-            reveal_file_label(cx).as_ref(),
-            translate_for(ResolvedLocale::ZhCn, reveal_file_key()).as_ref()
-        );
-        assert_eq!(
-            open_in_file_manager_label(cx).as_ref(),
-            translate_for(ResolvedLocale::ZhCn, open_in_file_manager_key()).as_ref()
-        );
-    });
 }

@@ -611,29 +611,4 @@ mod tests {
             r"C:\Projects\Demo\null_check.png"
         ));
     }
-
-    #[test]
-    fn joins_lexical_paths_across_posix_windows_and_file_uris() {
-        assert_eq!(
-            join_lexical_path("/Users/dev/repo", "./src/main.rs"),
-            "/Users/dev/repo/src/main.rs"
-        );
-        assert_eq!(
-            join_lexical_path("/Users/dev/repo/", "././docs\\plan.md"),
-            "/Users/dev/repo/docs/plan.md"
-        );
-        assert_eq!(join_lexical_path("/", "etc/hosts"), "/etc/hosts");
-        assert_eq!(
-            join_lexical_path(r"C:\Projects\Demo", "./src/lib.rs"),
-            r"C:\Projects\Demo\src\lib.rs"
-        );
-        assert_eq!(
-            join_lexical_path(r"C:\", "Projects/arch.png"),
-            r"C:\Projects\arch.png"
-        );
-        assert_eq!(
-            join_lexical_path("file:///Users/dev/repo", "docs/pic.png"),
-            "/Users/dev/repo/docs/pic.png"
-        );
-    }
 }

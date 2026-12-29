@@ -147,25 +147,11 @@ impl AppRuntime {
         );
     }
 
-    #[cfg(test)]
-    pub fn set_onboarding_candidates_override(
-        &self,
-        candidates: Option<Vec<OnboardingHarnessCandidate>>,
-    ) {
-        *self.inner.onboarding_candidates_override.lock() = candidates;
-    }
-
     pub fn detect_onboarding_harnesses(
         &self,
         cx: &mut App,
         on_result: impl FnOnce(Vec<OnboardingHarnessCandidate>, &mut AsyncApp) + 'static,
     ) {
-        #[cfg(test)]
-        if let Some(overridden) = self.inner.onboarding_candidates_override.lock().clone() {
-            cx.spawn(async move |cx| on_result(overridden, cx)).detach();
-            return;
-        }
-
         let runtime = Arc::clone(&self.inner.chat_runtime);
 
         bridge_tokio(

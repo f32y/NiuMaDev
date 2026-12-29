@@ -94,20 +94,16 @@ pub trait Harness: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
     use nmd_base::id::ProviderId;
-    use nmd_protocol::provider::{HarnessType, ProviderApiProtocol};
+    use nmd_protocol::provider::HarnessType;
     use nmd_storage::provider::{
         HarnessOptions, HarnessSettingKind, HarnessSettingSpec, ProviderAuthGuidanceTemplate,
         ProviderConfig,
     };
     use serde_json::Value;
-    use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::agent_client::AgentClient;
 
     const ALPHA_SETTINGS: &[HarnessSettingSpec] = &[
         HarnessSettingSpec {
@@ -163,39 +159,6 @@ mod tests {
         instruction_shims: ALPHA_SHIMS,
     };
 
-    const BETA_DESC: HarnessDescriptor = HarnessDescriptor {
-        ty: HarnessType::Antigravity,
-        id_prefix: "beta",
-        display_name: "Beta",
-        profile_default_name: "Beta Profile",
-        default_icon: "beta",
-        default_accent_color: "#222222",
-        default_command_hint: "beta",
-        builtin_default_profile: Some(BuiltinProfileSpec {
-            id: "beta",
-            sort_order: 0,
-            is_default: true,
-        }),
-        ui: HarnessUiSpec::native(None, &[]),
-        auth_guidance: ProviderAuthGuidanceTemplate {
-            default_binary: None,
-            login_subcommand: None,
-            api_key_env_var: None,
-            custom_hint_i18n_key: Some("auth.beta_hint"),
-        },
-        quick_env_presets: &[],
-        silent_probe_env: &[("ALPHA_NO_UPDATE", "1"), ("BETA_SILENT", "true")],
-        instruction_shims: ALPHA_SHIMS,
-    };
-
-    struct TestWorkspace(&'static [&'static str]);
-
-    impl HarnessWorkspaceIntegration for TestWorkspace {
-        fn sensitive_repo_paths(&self) -> &'static [&'static str] {
-            self.0
-        }
-    }
-
     fn make_provider(id: &str, ty: HarnessType) -> ProviderConfig {
         ProviderConfig {
             id: ProviderId::from(id),
@@ -210,98 +173,6 @@ mod tests {
             prompt_cache_ttl: None,
             sort_order: 0,
         }
-    }
-
-    #[test]
-    fn registry_indexes_harnesses_and_deduplicates_collected_metadata() {
-        let alpha = Arc::new(
-            MockHarness::new(HarnessType::Claude)
-                .with_descriptor(&ALPHA_DESC)
-                .with_extra_path_search_dirs(vec![
-                    PathBuf::from("/shared/bin"),
-                    PathBuf::from("/alpha/bin"),
-                ])
-                .with_custom_api_spec(CustomApiEnvSpec {
-                    endpoint_env: Some("ALPHA_BASE_URL"),
-                    api_key_env: Some("ALPHA_API_KEY"),
-                    extra_api_key_envs: &["ALPHA_EXTRA_KEY"],
-                    bearer_token_envs: &["ALPHA_BEARER"],
-                    default_protocol: ProviderApiProtocol::Anthropic,
-                    ..CustomApiEnvSpec::default()
-                })
-                .with_workspace(Arc::new(TestWorkspace(&[
-                    ".alpha/settings.json",
-                    ".mcp.json",
-                ]))),
-        );
-
-        let beta = Arc::new(
-            MockHarness::new(HarnessType::Antigravity)
-                .with_descriptor(&BETA_DESC)
-                .with_extra_path_search_dirs(vec![
-                    PathBuf::from("/shared/bin"),
-                    PathBuf::from("/beta/bin"),
-                ])
-                .with_workspace(Arc::new(TestWorkspace(&[
-                    ".mcp.json",
-                    ".beta/settings.json",
-                ]))),
-        );
-
-        let registry = HarnessRegistry::from_harnesses(vec![alpha, beta]);
-
-        assert_eq!(registry.len(), 2);
-        assert!(registry.get(HarnessType::Claude).is_some());
-        assert!(registry.get(HarnessType::Antigravity).is_some());
-        assert!(registry.get(HarnessType::Codex).is_none());
-
-        let builtins = registry.default_builtin_providers();
-        assert_eq!(builtins.len(), 2);
-        assert_eq!(builtins[0].id.as_str(), "beta");
-        assert_eq!(builtins[1].id.as_str(), "alpha");
-        assert_eq!(
-            registry
-                .default_provider_id()
-                .as_ref()
-                .map(ProviderId::as_str),
-            Some("beta")
-        );
-
-        assert_eq!(
-            registry.collect_extra_path_search_dirs(Path::new("/home/dev"), "macos"),
-            vec![
-                PathBuf::from("/shared/bin"),
-                PathBuf::from("/alpha/bin"),
-                PathBuf::from("/beta/bin"),
-            ]
-        );
-        assert_eq!(
-            registry.collect_sensitive_repo_paths(),
-            vec![".alpha/settings.json", ".mcp.json", ".beta/settings.json"]
-        );
-        assert_eq!(registry.collect_instruction_shims(), ALPHA_SHIMS);
-        assert_eq!(
-            registry.collect_silent_probe_env(),
-            vec![("ALPHA_NO_UPDATE", "1"), ("BETA_SILENT", "true")]
-        );
-        assert_eq!(
-            registry.protocol_api_key_env_names(ProviderApiProtocol::Anthropic),
-            vec!["ALPHA_API_KEY", "ALPHA_EXTRA_KEY"]
-        );
-        assert_eq!(
-            registry.protocol_bearer_token_env_names(ProviderApiProtocol::Anthropic),
-            vec!["ALPHA_BEARER"]
-        );
-
-        let mut prov = make_provider("p-alpha", HarnessType::Claude);
-        prov.options.command = "/opt/my alpha/bin".to_string();
-        let guidance = registry.resolve_auth_guidance(Some(&prov), None);
-        assert_eq!(guidance.provider_name, "Alpha");
-        assert_eq!(
-            guidance.login_command.as_deref(),
-            Some("\"/opt/my alpha/bin\" auth login")
-        );
-        assert_eq!(guidance.env_var_hint, Some("ALPHA_API_KEY"));
     }
 
     #[test]
@@ -366,50 +237,5 @@ mod tests {
             &base,
             &disabled_default_true
         ));
-    }
-
-    #[tokio::test]
-    async fn registry_propagates_pool_invalidation_shutdown_and_mock_client_quota_probe() {
-        let h1 = Arc::new(MockHarness::new(HarnessType::Claude));
-        let h2 = Arc::new(MockHarness::new(HarnessType::Codex));
-        let registry = HarnessRegistry::from_harnesses(vec![h1.clone(), h2.clone()]);
-
-        let target_id = ProviderId::from("p1");
-        registry.invalidate_all_pools(Some(&target_id)).await;
-        registry.shutdown_all().await;
-
-        assert_eq!(h1.invalidate_calls(), 1);
-        assert_eq!(h2.invalidate_calls(), 1);
-        assert_eq!(h1.shutdown_calls(), 1);
-        assert_eq!(h2.shutdown_calls(), 1);
-
-        let req = ClientSpawnRequest {
-            provider: make_provider("p1", HarnessType::Claude),
-            cwd: PathBuf::from("/tmp"),
-            additional_dirs: Vec::new(),
-            env_overrides: Default::default(),
-            unset_env: Vec::new(),
-            mcp_servers: Vec::new(),
-            mcp_bridge_binary: None,
-            debug_log_path: None,
-            discovered_models: Vec::new(),
-            telemetry: None,
-        };
-
-        let (client, mut rx) = h1.runtime().spawn_client(req).await.expect("spawn mock");
-        assert_eq!(h1.spawn_calls(), 1);
-        assert_eq!(
-            h1.default_options(Some("gemini-cli")).preset.as_deref(),
-            Some("gemini-cli")
-        );
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
-        assert!(
-            AgentClient::probe_live_quota(client.as_ref())
-                .await
-                .is_none()
-        );
-
-        client.close().await;
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
     }
 }

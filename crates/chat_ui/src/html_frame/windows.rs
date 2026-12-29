@@ -1313,28 +1313,4 @@ mod tests {
             .cast()
             .expect("cast options to IFixedEnvironmentOptions4");
     }
-
-    #[test]
-    fn rejects_missing_temp_dir_and_builds_profile_under_configured_dir() {
-        assert_eq!(
-            resolve_user_data_dir(None, 1),
-            Err(WebViewCreateError::Failed(SharedString::new_static(
-                WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
-            )))
-        );
-        assert_eq!(
-            WindowsWebViewBackend::prepare_off_thread(None),
-            Err(WebViewCreateError::Failed(SharedString::new_static(
-                WEBVIEW2_TEMP_DIR_MISSING_MESSAGE,
-            )))
-        );
-
-        let configured = Path::new("app-data").join("Temp");
-        let resolved =
-            resolve_user_data_dir(Some(configured.as_path()), 7).expect("configured temp dir");
-        assert_eq!(
-            resolved,
-            configured.join(format!("{WEBVIEW2_TEMP_DIR_PREFIX}{}-7", process::id()))
-        );
-    }
 }

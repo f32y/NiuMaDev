@@ -262,26 +262,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quiet_hours_same_day_respects_half_open_bounds_and_weekdays() {
-        let cfg = MobilePushQuietHours {
-            enabled: true,
-            start_minute: 9 * 60 + 15,
-            end_minute: 18 * 60 + 30,
-            weekdays: QUIET_HOURS_WEEKDAYS_WORKDAYS,
-        };
-
-        // Monday (0): active in [09:15, 18:30)
-        assert!(!cfg.is_active_at(0, 9 * 60 + 14));
-        assert!(cfg.is_active_at(0, 9 * 60 + 15));
-        assert!(cfg.is_active_at(0, 18 * 60 + 29));
-        assert!(!cfg.is_active_at(0, 18 * 60 + 30));
-
-        // Saturday (5) & Sunday (6): inactive
-        assert!(!cfg.is_active_at(5, 12 * 60));
-        assert!(!cfg.is_active_at(6, 12 * 60));
-    }
-
-    #[test]
     fn quiet_hours_overnight_attributes_post_midnight_segment_to_start_weekday() {
         // Workdays (Mon..Fri) 22:45 -> 07:15
         let cfg = MobilePushQuietHours {

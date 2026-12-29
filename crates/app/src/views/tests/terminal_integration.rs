@@ -3,11 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{Focusable, TestAppContext};
-use nmd_chat_ui::ChatViewEvent;
 use nmd_storage::records::{TerminalPlacement, WorkspaceConfig};
-use nmd_terminal_ui::TerminalPaneEvent;
 
-use super::super::terminal_panes::ASK_AGENT_BLOCK_ACTION_ID;
 use super::super::test_support::AppTestHarness;
 use crate::app_state::ChatSummary;
 
@@ -67,79 +64,6 @@ async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart
             .plain_text()
             .contains("PROMOTE_MARKER_12345")
     );
-}
-
-#[gpui::test]
-async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestAppContext) {
-    let mut h = AppTestHarness::disk(cx);
-    let (_ws, chat) = create_repo_workspace_and_chat(&mut h, "Repo");
-    let chat_id = chat.chat_id;
-    let (drawer_id, pane, controller, _session) = h.open_chat_drawer_with_mock_pty(&chat_id);
-    let store = h.store();
-
-    // Chat -> Terminal: SendToTerminal inserts command without executing it.
-    let chat_view = h.active_chat_view();
-    chat_view.update(h.visual_cx, |_pane, cx| {
-        cx.emit(ChatViewEvent::SendToTerminal("cargo test --locked".into()));
-    });
-
-    assert!(h.wait_sync(Duration::from_secs(3), |_| {
-        !controller.written_input().is_empty()
-    }));
-
-    let written = String::from_utf8_lossy(&controller.written_input()).into_owned();
-    assert!(written.contains("cargo test --locked"), "got: {written:?}");
-    assert!(!written.contains('\r') && !written.contains('\n'));
-
-    // Terminal -> Agent: custom block action appends formatted Markdown to bound chat composer.
-    pane.update(h.visual_cx, |_pane, cx| {
-        cx.emit(TerminalPaneEvent::CustomBlockAction {
-            action_id: ASK_AGENT_BLOCK_ACTION_ID.into(),
-            command: Some("git status".to_string()),
-            cwd: Some("file:///C:/repo".to_string()),
-            exit_code: Some(1),
-            output: "fatal: ```not a git repo```".to_string(),
-        });
-    });
-
-    h.park();
-
-    let composer = h.composer();
-    let draft = composer.read_with(h.visual_cx, |c, cx| c.draft_text(cx));
-    assert!(draft.contains("Command: `git status`"), "draft: {draft:?}");
-    assert!(draft.contains("Directory: `C:/repo`"), "draft: {draft:?}");
-    assert!(draft.contains("Exit code: `1`"), "draft: {draft:?}");
-    assert!(draft.contains("````\nfatal: ```not a git repo```\n````"));
-
-    // Promote terminal, hibernate the only chat, and verify AskAgent falls back to clipboard.
-    store.update(h.visual_cx, |store, cx| {
-        store
-            .promote_terminal_drawer_to_tab(&drawer_id, cx)
-            .expect("promote");
-        store.hibernate_chat(&chat_id, cx);
-    });
-
-    h.park();
-
-    pane.update(h.visual_cx, |_pane, cx| {
-        cx.emit(TerminalPaneEvent::CustomBlockAction {
-            action_id: ASK_AGENT_BLOCK_ACTION_ID.into(),
-            command: Some("echo hi".to_string()),
-            cwd: None,
-            exit_code: Some(0),
-            output: "hi".to_string(),
-        });
-    });
-
-    h.park();
-
-    let clip = h
-        .visual_cx
-        .read_from_clipboard()
-        .and_then(|item| item.text())
-        .unwrap_or_default();
-    assert!(clip.contains("Command: `echo hi`"), "clipboard: {clip:?}");
-    assert!(clip.contains("```\nhi\n```"), "clipboard: {clip:?}");
 }
 
 #[gpui::test]

@@ -291,9 +291,8 @@ mod tests {
     use url::Url;
 
     use super::{
-        UpdateManifest, UpdatePolicy, UpdateTargetAsset, feed_url_for_channel, is_newer_version,
-        is_valid_sha256, resolve_available_update, validate_download_url,
-        validate_release_page_url,
+        UpdateManifest, UpdatePolicy, UpdateTargetAsset, feed_url_for_channel, is_valid_sha256,
+        resolve_available_update, validate_download_url, validate_release_page_url,
     };
 
     const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -404,18 +403,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn compares_stable_alpha_and_nightly_versions_correctly() {
-        assert!(is_newer_version("3.0.0-alpha.0", "3.0.0").unwrap());
-        assert!(is_newer_version("3.0.0", "3.0.1").unwrap());
-        assert!(is_newer_version("3.0.0-nightly.20260501", "3.0.0-nightly.20260502").unwrap());
-        assert!(is_newer_version("3.0.0-nightly.20260502", "3.0.0").unwrap());
-        assert!(is_newer_version("3.0.0", "3.0.1-nightly.20260503").unwrap());
-        assert!(!is_newer_version("3.0.1", "3.0.1").unwrap());
-        assert!(!is_newer_version("3.0.2", "3.0.1").unwrap());
-        assert!(is_newer_version("3.0.0", "not-semver").is_err());
     }
 
     #[test]

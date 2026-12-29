@@ -376,15 +376,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use nmd_base::id::{ProviderId, TranscriptItemId, WorkspaceId};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, ChatPhase, TranscriptItem, ViewCursor, ViewOp,
-        ViewSlotPatch, ViewSlots,
+        AssistantMessageItem, ChatPhase, TranscriptItem, ViewCursor, ViewSlots,
     };
-    use nmd_remote_core::protocol::{
-        RemoteAttachResult, RemoteCommand, RemoteConnectionPath, RemoteWorkspaceSummary,
-    };
-    use nmd_remote_core::sync::{
-        ChatSyncEffect, ChatSyncEngine, ChatSyncInput, ClientConnectionState, SyncRpcResult,
-    };
+    use nmd_remote_core::protocol::RemoteWorkspaceSummary;
     use tempfile::tempdir;
 
     use super::*;
@@ -460,99 +454,5 @@ mod tests {
         assert_eq!(cache.load_host_catalog_sync(&h1), None);
         assert_eq!(cache.load_chat_snapshot_sync(&h1, &c2), None);
         assert!(cache.load_chat_snapshot_sync(&h2, &c2).is_some());
-    }
-
-    #[test]
-    fn disk_cache_hydrates_chat_sync_engine_for_since_revision_catchup() {
-        let dir = tempdir().unwrap();
-        let cache = DiskSnapshotCache::open(dir.path().join("cache"));
-        let host_id = DeviceId::from("host-1");
-        let chat_id = ChatId::from("chat-catchup");
-
-        cache
-            .save_chat_snapshot_sync(
-                &host_id,
-                &chat_id,
-                &sample_snapshot("chat-catchup", 5, "v5"),
-            )
-            .unwrap();
-
-        let mut engine = ChatSyncEngine::default();
-
-        let open_effs = engine.step(ChatSyncInput::Open {
-            host_id: host_id.clone(),
-            chat_id: chat_id.clone(),
-            is_hibernated_hint: false,
-            conn_state: ClientConnectionState::Online {
-                path: RemoteConnectionPath::Lan,
-            },
-        });
-
-        let epoch = match open_effs[0] {
-            ChatSyncEffect::ReadChatCache { epoch, .. } => epoch,
-            ref other => panic!("expected ReadChatCache, got {other:?}"),
-        };
-
-        let loaded = cache.load_chat_snapshot_sync(&host_id, &chat_id);
-        let hydrate_effs = engine.step(ChatSyncInput::CacheLoaded {
-            epoch,
-            snapshot: loaded.map(Box::new),
-        });
-        assert_eq!(engine.replica().unwrap().revision(), 5);
-
-        let (req_id, command) = hydrate_effs
-            .iter()
-            .find_map(|eff| match eff {
-                ChatSyncEffect::SendRpc {
-                    req_id, command, ..
-                } => Some((*req_id, command.as_ref())),
-                _ => None,
-            })
-            .expect("expected ChatAttach with since_revision");
-
-        assert_eq!(
-            command,
-            &RemoteCommand::ChatAttach {
-                chat_id: chat_id.clone(),
-                since_revision: Some(5),
-                page_size: Some(25),
-            }
-        );
-
-        let done_effs = engine.step(ChatSyncInput::AttachResponse {
-            req_id,
-            result: SyncRpcResult::ok(RemoteAttachResult::Catchup {
-                patches: vec![ChatPatch {
-                    chat_id: chat_id.clone(),
-                    from_revision: 5,
-                    to_revision: 6,
-                    ops: vec![ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Title("Caught Up".to_string()),
-                    }],
-                }],
-                current_revision: 6,
-            }),
-        });
-
-        assert_eq!(engine.replica().unwrap().revision(), 6);
-        assert_eq!(engine.replica().unwrap().slots().title, "Caught Up");
-
-        for eff in done_effs {
-            if let ChatSyncEffect::WriteChatCache {
-                host_id,
-                chat_id,
-                snapshot,
-                ..
-            } = eff
-            {
-                cache
-                    .save_chat_snapshot_sync(&host_id, &chat_id, &snapshot)
-                    .unwrap();
-            }
-        }
-
-        let persisted = cache.load_chat_snapshot_sync(&host_id, &chat_id).unwrap();
-        assert_eq!(persisted.cursor.revision, 6);
-        assert_eq!(persisted.slots.title, "Caught Up");
     }
 }

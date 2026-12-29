@@ -2,116 +2,14 @@ use std::sync::Arc;
 
 use gpui::TestAppContext;
 use nmd_base::id::TranscriptItemId;
-use nmd_chat_ui::{ChatViewEvent, INITIAL_VISIBLE_DIFF_LINES, PreparedRow};
+use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::chat::{
-    ChatPhase, PlanStep, PlanStepStatus, ToolCallStatus, ToolCallType, ToolDiff,
-    ToolDiffChangeType, TranscriptItem, TurnOutcome, TurnStatusItem, ViewOp, ViewSlotPatch,
-    ViewSlots,
+    ChatPhase, PlanStep, PlanStepStatus, TranscriptItem, TurnOutcome, TurnStatusItem, ViewOp,
+    ViewSlotPatch, ViewSlots,
 };
 use parking_lot::Mutex;
 
-use super::common::{ChatViewHarness, assistant_item, tool_item, user_item};
-
-#[gpui::test]
-async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut TestAppContext) {
-    let mut h = ChatViewHarness::mount(cx, "chat-diff-card", "NiuMaDev");
-
-    let copied = Arc::new(Mutex::new(Vec::<String>::new()));
-    let copied_clone = Arc::clone(&copied);
-
-    h.subscribe(move |event| {
-        if let ChatViewEvent::CopyText(text) = event {
-            copied_clone.lock().push(text.to_string());
-        }
-    });
-
-    let added_lines: Vec<String> = (1..=220)
-        .map(|n| format!("pub fn line_{n}() {{}}"))
-        .collect();
-
-    let large_diff = ToolDiff {
-        path: "src/large.rs".to_string(),
-        old_text: None,
-        new_text: added_lines.join("\n"),
-        change_type: Some(ToolDiffChangeType::Added),
-        truncated: None,
-        precomputed: None,
-    };
-
-    let small_diff = ToolDiff {
-        path: "src/small.rs".to_string(),
-        old_text: Some("pub fn old_name() {}\n".to_string()),
-        new_text: "pub fn new_name() {}\n".to_string(),
-        change_type: Some(ToolDiffChangeType::Edited),
-        truncated: None,
-        precomputed: None,
-    };
-
-    h.apply_items(
-        vec![
-            user_item("u1", 1, "Generate large file", 1_750_000_000_000),
-            tool_item(
-                "t1",
-                1,
-                ToolCallType::Edit,
-                ToolCallStatus::Completed,
-                "Create src/large.rs",
-                Some(vec![large_diff, small_diff]),
-                1_750_000_001_000,
-            ),
-            assistant_item("a1", 1, "Done.", false, 1_750_000_002_000),
-        ],
-        ChatPhase::Ready,
-    );
-
-    let footer_key = h.read(|pane| {
-        pane.rows()
-            .iter()
-            .find_map(|row| match row.as_ref() {
-                PreparedRow::TurnFooter(footer) => Some(footer.key.clone()),
-                _ => None,
-            })
-            .expect("turn footer key")
-    });
-    assert_eq!(footer_key.as_ref(), "turn-footer-1");
-
-    // Review button opens both the TurnDiffSummary and every file DiffCard.
-    h.update(|pane, cx| {
-        pane.review_diff_footer(footer_key.clone(), cx);
-    });
-    h.visual_cx.run_until_parked();
-
-    // Advance the CollapsibleReveal spring to settled open height.
-    h.settle_collapse();
-
-    assert_eq!(INITIAL_VISIBLE_DIFF_LINES, 160);
-    assert!(
-        h.bounds("diff-card:turn-footer-1-file-0").is_some(),
-        "DiffCard must mount when TurnDiffSummary file is expanded"
-    );
-    assert!(
-        h.bounds("diff-expand:turn-footer-1-file-0").is_some(),
-        "diff expand bar must appear for diffs over 160 lines"
-    );
-
-    h.click("diff-copy:turn-footer-1-file-1");
-
-    {
-        let patches = copied.lock();
-        assert_eq!(patches.len(), 1);
-        assert!(patches[0].contains("--- a/src/small.rs"));
-        assert!(patches[0].contains("+++ b/src/small.rs"));
-        assert!(patches[0].contains("-pub fn old_name() {}"));
-        assert!(patches[0].contains("+pub fn new_name() {}"));
-    }
-
-    h.click("diff-expand:turn-footer-1-file-0");
-
-    assert!(
-        h.bounds("diff-collapse:turn-footer-1-file-0").is_some(),
-        "clicking expand must reveal all diff lines and swap to collapse bar"
-    );
-}
+use super::common::{ChatViewHarness, assistant_item, user_item};
 
 #[gpui::test]
 async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view(

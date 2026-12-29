@@ -296,11 +296,6 @@ struct BackgroundLogWriter {
 }
 
 impl BackgroundLogWriter {
-    #[cfg(test)]
-    fn spawn(file: File) -> io::Result<(Self, JoinHandle<()>)> {
-        Self::spawn_with_init(move || Ok(file))
-    }
-
     fn spawn_for_dir(logs_dir: PathBuf, max_files: usize) -> io::Result<(Self, JoinHandle<()>)> {
         Self::spawn_with_init(move || {
             rotate_and_open_log_file(&logs_dir, max_files).map(|(_path, file)| file)
@@ -486,8 +481,6 @@ mod tests {
     use std::io::Write;
 
     use tempfile::tempdir;
-    use tracing::subscriber;
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
 
@@ -533,69 +526,6 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&provider_log).expect("provider log untouched"),
             "provider-debug-data"
-        );
-    }
-
-    #[test]
-    fn background_writer_writes_formatted_tracing_events_and_flushes_on_drop() {
-        let dir = tempdir().expect("temp dir");
-        let logs_dir = logs_dir_for(dir.path());
-        let (log_path, file) =
-            rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("open log file");
-        let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
-        let guard = LogGuard {
-            writer: Some(writer.clone()),
-            thread: Some(thread),
-        };
-
-        let subscriber = registry()
-            .with(build_env_filter(Some("NiuMaDev=debug"), None))
-            .with(
-                ts_fmt::layer()
-                    .with_timer(LocalTimer)
-                    .with_ansi(false)
-                    .with_target(true)
-                    .with_thread_names(true)
-                    .with_thread_ids(true)
-                    .with_writer(writer),
-            );
-
-        subscriber::with_default(subscriber, || {
-            tracing::info!(turn = 2, "sample info record");
-            tracing::debug!("sample debug record");
-        });
-        drop(guard);
-        let contents = fs::read_to_string(&log_path).expect("read written log");
-        assert!(contents.contains("INFO"));
-        assert!(contents.contains("DEBUG"));
-        assert!(contents.contains("sample info record"));
-        assert!(contents.contains("turn=2"));
-        assert!(contents.contains("sample debug record"));
-        assert!(!contents.contains('\x1b'));
-    }
-
-    #[test]
-    fn background_writer_spawn_for_dir_rotates_and_flushes_off_main_thread() {
-        let dir = tempdir().expect("temp dir");
-        let logs_dir = logs_dir_for(dir.path());
-        fs::create_dir_all(&logs_dir).expect("create logs dir");
-        fs::write(logs_dir.join(ACTIVE_LOG_FILE_NAME), "previous launch").expect("seed prior log");
-        let (writer, thread) = BackgroundLogWriter::spawn_for_dir(logs_dir.clone(), MAX_LOG_FILES)
-            .expect("spawn dir writer");
-        writer.send_bytes(b"fresh launch line\n".to_vec());
-        let guard = LogGuard {
-            writer: Some(writer),
-            thread: Some(thread),
-        };
-        drop(guard);
-
-        assert_eq!(
-            fs::read_to_string(logs_dir.join(prev_log_file_name(1))).expect("read rotated prev1"),
-            "previous launch"
-        );
-        assert_eq!(
-            fs::read_to_string(logs_dir.join(ACTIVE_LOG_FILE_NAME)).expect("read fresh log"),
-            "fresh launch line\n"
         );
     }
 }

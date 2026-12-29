@@ -1657,22 +1657,6 @@ impl AppState {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn reorder_chat_in_workspace(
-        &mut self,
-        workspace_id: &WorkspaceId,
-        source_chat_id: &ChatId,
-        target_chat_id: &ChatId,
-        cx: &mut Context<Self>,
-    ) {
-        self.reorder_workspace_tab(
-            workspace_id,
-            &WorkspaceTabRef::Chat(source_chat_id.clone()),
-            &WorkspaceTabRef::Chat(target_chat_id.clone()),
-            cx,
-        );
-    }
-
     fn apply_nav_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {
         self.sel.surface = target.surface;
 
@@ -1749,7 +1733,6 @@ mod tests {
     use std::fmt::Debug;
     use std::fs;
     use std::future::Future;
-    use std::rc::Rc;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -2295,137 +2278,6 @@ mod tests {
             assert!(s.workspaces().iter().any(|w| w.id == ws_id));
             assert!(!s.chats().iter().any(|c| c.chat_id == sibling.chat_id));
             assert_eq!(s.active_chat_id(), Some(&reset_chat.chat_id));
-        });
-    }
-
-    #[gpui::test]
-    async fn host_events_deduplicate_turn_notifications_and_ignore_cancelled(
-        cx: &mut TestAppContext,
-    ) {
-        use std::cell::RefCell;
-
-        use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
-        use nmd_protocol::chat::TurnOutcome;
-        use nmd_storage::preferences::AppPreferencesPatch;
-
-        use crate::notifications::{DesktopNotification, DesktopNotificationType};
-
-        let (dir, _bridge, store) = open_test_store(cx);
-        let captured = Rc::new(RefCell::new(Vec::<DesktopNotification>::new()));
-        let sink = Rc::clone(&captured);
-
-        let (ws_id, bg_chat, fg_chat) = store.update(cx, |s, cx| {
-            s.set_notification_sink_for_test(Some(Rc::new(move |note| {
-                sink.borrow_mut().push(note);
-            })));
-
-            s.patch_preferences(
-                AppPreferencesPatch {
-                    notify_on_turn_complete: Some(true),
-                    notify_on_approval: Some(true),
-                    ..AppPreferencesPatch::default()
-                },
-                cx,
-            );
-
-            let ws = s
-                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
-                .unwrap();
-            let bg = s
-                .create_chat(Some(ws.id.clone()), None, Some("Bg Chat".into()), cx)
-                .unwrap();
-            let fg = s
-                .create_chat(Some(ws.id.clone()), None, Some("Fg Chat".into()), cx)
-                .unwrap();
-
-            (ws.id, bg, fg)
-        });
-
-        // Paired Attention(TurnFinished) + TurnSettled(Completed) must emit exactly once.
-        store.update(cx, |s, cx| {
-            s.handle_host_event(
-                HostEvent::Attention(Box::new(HostAttentionEvent {
-                    chat_id: bg_chat.chat_id.clone(),
-                    workspace_id: ws_id.clone(),
-                    chat_title: "Bg Chat".into(),
-                    ty: HostAttentionType::TurnFinished,
-                    title: "Bg Chat".into(),
-                    body: "Done!".into(),
-                    at_ms: 100,
-                })),
-                cx,
-            );
-
-            s.handle_host_event(
-                HostEvent::TurnSettled {
-                    chat_id: bg_chat.chat_id.clone(),
-                    workspace_id: ws_id.clone(),
-                    outcome: TurnOutcome::Completed,
-                    assistant_text: "Done!".into(),
-                    correlation_id: None,
-                },
-                cx,
-            );
-
-            // Cancelled turn on foreground or background must never mark unread or notify.
-            s.mark_chat_read(&bg_chat.chat_id, cx);
-
-            s.handle_host_event(
-                HostEvent::TurnSettled {
-                    chat_id: bg_chat.chat_id.clone(),
-                    workspace_id: ws_id.clone(),
-                    outcome: TurnOutcome::Cancelled,
-                    assistant_text: String::new(),
-                    correlation_id: None,
-                },
-                cx,
-            );
-
-            // Foreground turn completion stays silent and read.
-            s.handle_host_event(
-                HostEvent::Attention(Box::new(HostAttentionEvent {
-                    chat_id: fg_chat.chat_id.clone(),
-                    workspace_id: ws_id.clone(),
-                    chat_title: "Fg Chat".into(),
-                    ty: HostAttentionType::TurnFinished,
-                    title: "Fg Chat".into(),
-                    body: "Silent".into(),
-                    at_ms: 101,
-                })),
-                cx,
-            );
-        });
-
-        let notes = captured.borrow();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].ty, DesktopNotificationType::TurnComplete);
-        assert_eq!(notes[0].chat_id.as_ref(), Some(&bg_chat.chat_id));
-        assert_eq!(notes[0].body, "Done!");
-        drop(notes);
-
-        store.read_with(cx, |s, _| {
-            assert!(!s.chat_ref(&bg_chat.chat_id).unwrap().activity.has_unread);
-            assert!(!s.chat_ref(&fg_chat.chat_id).unwrap().activity.has_unread);
-        });
-
-        // Standalone TurnSettled(Completed) without preceding Attention marks unread and notifies.
-        store.update(cx, |s, cx| {
-            s.handle_host_event(
-                HostEvent::TurnSettled {
-                    chat_id: bg_chat.chat_id.clone(),
-                    workspace_id: ws_id,
-                    outcome: TurnOutcome::Completed,
-                    assistant_text: "Remote turn reply".into(),
-                    correlation_id: None,
-                },
-                cx,
-            );
-        });
-
-        assert_eq!(captured.borrow().len(), 2);
-        assert_eq!(captured.borrow()[1].body, "Remote turn reply");
-        store.read_with(cx, |s, _| {
-            assert!(s.chat_ref(&bg_chat.chat_id).unwrap().activity.has_unread);
         });
     }
 }

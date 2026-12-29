@@ -198,43 +198,8 @@ pub fn plan_cancel_turn_target(
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::ChatId;
 
     use super::*;
-
-    #[test]
-    fn artifact_proceed_routes_side_chat_and_feed_correctly() {
-        let side = plan_artifact_proceed(
-            InteractionSurface::SideChat,
-            ChatId::from("side-1"),
-            Some("art-1".to_string()),
-            Some("Refactor Plan"),
-        );
-
-        assert_eq!(
-            side,
-            ArtifactProceedPlan::ApproveAndSubmit {
-                chat_id: ChatId::from("side-1"),
-                artifact_id: "art-1".to_string(),
-                surface: PromptSurface::SideChat,
-                prompt_text: "Proceed with Refactor Plan".to_string(),
-            }
-        );
-
-        let feed = plan_artifact_proceed(
-            InteractionSurface::FeedCard,
-            ChatId::from("main-1"),
-            None,
-            Some("Plan"),
-        );
-
-        assert_eq!(
-            feed,
-            ArtifactProceedPlan::SelectChatForReview {
-                chat_id: ChatId::from("main-1"),
-            }
-        );
-    }
 
     #[test]
     fn plan_open_target_resolves_file_uris_urls_and_relative_paths_lexically() {

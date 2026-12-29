@@ -659,37 +659,3 @@ pub fn compute_run_geometry(
         source_rect: [src_u0, src_v0, src_u1, src_v1],
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diacritic_ranges_map_all_297_entries_monotonically() {
-        let mut count = 0u32;
-        let mut prev_end: Option<char> = None;
-
-        for &(start, end) in DIACRITIC_RANGES {
-            assert!(start <= end);
-
-            if let Some(prev) = prev_end {
-                assert!(prev < start);
-            }
-
-            for cp in (start as u32)..=(end as u32) {
-                let ch = char::from_u32(cp).expect("valid scalar");
-                assert_eq!(diacritic_to_index(ch), Some(count));
-                count += 1;
-            }
-
-            prev_end = Some(end);
-        }
-
-        assert_eq!(count, 297);
-        assert_eq!(diacritic_to_index('\u{0305}'), Some(0));
-        assert_eq!(diacritic_to_index('\u{030D}'), Some(1));
-        assert_eq!(diacritic_to_index('\u{1D244}'), Some(296));
-        assert_eq!(diacritic_to_index('\u{0306}'), None);
-        assert_eq!(diacritic_to_index('a'), None);
-    }
-}

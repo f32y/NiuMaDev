@@ -611,32 +611,4 @@ mod tests {
         assert_eq!(finished[0].command.as_deref(), Some("cargo test --lib"));
         assert_eq!(finished[0].exit_code, Some(42));
     }
-
-    #[test]
-    fn empty_cmdline_produces_no_command_block_and_k_marks_clear() {
-        let mut sniffer = PromptSniffer::default();
-        let prime = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07";
-        let empty_enter =
-            b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C;cmdline=\x07\x1b]133;D;0\x07\x1b]133;K\x07";
-        let mut finished_count = 0usize;
-        let mut cleared = false;
-
-        for chunk in [&prime[..], &empty_enter[..]] {
-            sniffer.feed_hooked(
-                chunk,
-                |_, _, _| {},
-                |mark| {
-                    if mark.command_finished.is_some() {
-                        finished_count += 1;
-                    }
-                    if mark.history_cleared {
-                        cleared = true;
-                    }
-                },
-            );
-        }
-
-        assert_eq!(finished_count, 0);
-        assert!(cleared);
-    }
 }

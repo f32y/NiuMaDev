@@ -171,49 +171,6 @@ impl OnboardingDialog {
         self.start_harness_scan(false, cx);
     }
 
-    #[cfg(test)]
-    pub(crate) fn current_step(&self) -> OnboardingStep {
-        self.step
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_scanning(&self) -> bool {
-        self.scanning
-    }
-
-    #[cfg(test)]
-    pub(crate) fn advance_to_harnesses_for_test(&mut self, cx: &mut Context<Self>) {
-        self.go_to_step(OnboardingStep::Harnesses, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn commit_harnesses_and_advance_for_test(&mut self, cx: &mut Context<Self>) {
-        self.commit_harnesses_and_advance(cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn finish_for_test(&mut self, cx: &mut Context<Self>) {
-        self.finish_onboarding(cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn toggle_row_for_test(&mut self, key: &str, enabled: bool, cx: &mut Context<Self>) {
-        self.toggle_harness_row(key, enabled, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_default_row_for_test(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.set_default_harness(key, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn row_enabled_for_test(&self, key: &str) -> Option<bool> {
-        self.rows
-            .iter()
-            .find(|row| row.key == key)
-            .map(|row| row.enabled)
-    }
-
     pub(super) fn go_to_step(&mut self, step: OnboardingStep, cx: &mut Context<Self>) {
         if self.step != step {
             self.step = step;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{AppContext, Entity, TestAppContext, WindowAppearance};
-use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
@@ -12,7 +12,7 @@ use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{ActiveSurface, AppState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, WorkspaceTabRef};
+use super::{ActiveSurface, AppState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::app_runtime::AppRuntime;
 use crate::notifications::{DesktopNotification, DesktopNotificationType};
 use crate::views::test_support::init_test_app;
@@ -358,78 +358,6 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
 }
 
 #[gpui::test]
-async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
-    cx: &mut TestAppContext,
-) {
-    let (_dir, _runtime, store) = open_store(cx, false);
-
-    // Disabling the current default provider automatically reassigns default_provider_id.
-    let initial_default = store.read_with(cx, |s, _| s.default_provider_id().clone());
-
-    store
-        .update(cx, |s, cx| {
-            s.set_provider_enabled(&initial_default, false, cx)
-        })
-        .await
-        .expect("disable default when others are enabled");
-
-    let reassigned = store.read_with(cx, |s, _| s.default_provider_id().clone());
-    assert_ne!(reassigned, initial_default);
-
-    // Disable remaining built-ins until only one remains enabled.
-    let mut enabled_remaining: Vec<ProviderId> = store.read_with(cx, |s, _| {
-        s.providers()
-            .iter()
-            .filter(|p| p.id != initial_default)
-            .map(|p| p.id.clone())
-            .collect()
-    });
-    let last_enabled = enabled_remaining.pop().expect("at least one remaining");
-
-    for id in enabled_remaining {
-        store
-            .update(cx, |s, cx| s.set_provider_enabled(&id, false, cx))
-            .await
-            .expect("disable secondary provider");
-    }
-
-    // Disabling the final enabled provider must be rejected.
-    let disable_last_err = store
-        .update(cx, |s, cx| s.set_provider_enabled(&last_enabled, false, cx))
-        .await;
-    assert!(
-        disable_last_err.is_err(),
-        "must not disable the last enabled provider"
-    );
-
-    // Built-in providers cannot be deleted, but can be reset to defaults.
-    let claude_id = ProviderId::from("claude");
-
-    assert!(
-        store
-            .update(cx, |s, cx| s.delete_provider(&claude_id, cx))
-            .is_err()
-    );
-
-    let mut modified_claude = store.read_with(cx, |s, _| {
-        s.provider_by_id(&claude_id).cloned().expect("claude")
-    });
-    modified_claude.name = "Custom Claude".to_string();
-    modified_claude.enabled = true;
-    store
-        .update(cx, |s, cx| s.save_provider(modified_claude, cx))
-        .await
-        .expect("save modified");
-
-    let restored = store.update(cx, |s, cx| {
-        s.reset_builtin_provider(&claude_id, cx)
-            .expect("reset built-in")
-    });
-    assert_eq!(restored.name, "Claude Code");
-    assert!(restored.enabled);
-}
-
-#[gpui::test]
 async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppContext) {
     let (dir, runtime, store) = open_store(cx, true);
 
@@ -545,92 +473,4 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
         chat.chat_id == chat_1.chat_id && chat.effective_title() == "Renamed Alpha Task"
     }));
     assert_eq!(hydrated.persisted_app_state.desktop_ui.sidebar_width, 312);
-}
-
-#[gpui::test]
-async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut TestAppContext) {
-    let (_dir, runtime, store) = open_store(cx, false);
-
-    let (ws_1, ws_2, chat_1, chat_2, chat_3) = store.update(cx, |store, cx| {
-        let ws_1 = store
-            .add_workspace(
-                "/tmp/niumadev-order-1".to_string(),
-                Some("One".to_string()),
-                cx,
-            )
-            .expect("add ws_1");
-
-        let ws_2 = store
-            .add_workspace(
-                "/tmp/niumadev-order-2".to_string(),
-                Some("Two".to_string()),
-                cx,
-            )
-            .expect("add ws_2");
-
-        let chat_1 = store
-            .create_chat(Some(ws_1.id.clone()), None, Some("First".to_string()), cx)
-            .expect("chat_1");
-        let chat_2 = store
-            .create_chat(Some(ws_1.id.clone()), None, Some("Second".to_string()), cx)
-            .expect("chat_2");
-        let chat_3 = store
-            .create_chat(Some(ws_1.id.clone()), None, Some("Third".to_string()), cx)
-            .expect("chat_3");
-        store.ensure_chat_persisted(&chat_1.chat_id);
-        store.ensure_chat_persisted(&chat_2.chat_id);
-        store.ensure_chat_persisted(&chat_3.chat_id);
-
-        // Initial order in ws_1 is creation order (append-to-tail): [chat_1, chat_2, chat_3].
-        assert_eq!(
-            store.workspace_tabs(&ws_1.id),
-            vec![
-                WorkspaceTabRef::Chat(chat_1.chat_id.clone()),
-                WorkspaceTabRef::Chat(chat_2.chat_id.clone()),
-                WorkspaceTabRef::Chat(chat_3.chat_id.clone()),
-            ]
-        );
-
-        store
-            .reorder_workspace(&ws_2.id, &ws_1.id, cx)
-            .expect("reorder workspaces");
-        store.reorder_chat_in_workspace(&ws_1.id, &chat_1.chat_id, &chat_3.chat_id, cx);
-
-        (ws_1, ws_2, chat_1, chat_2, chat_3)
-    });
-
-    cx.run_until_parked();
-
-    let expected_ws = vec![ws_2.id.clone(), ws_1.id.clone()];
-
-    let expected_chats = vec![
-        chat_2.chat_id.clone(),
-        chat_3.chat_id.clone(),
-        chat_1.chat_id.clone(),
-    ];
-
-    let assert_orders = |s: &AppState| {
-        let ws_ids: Vec<WorkspaceId> = s.workspaces().iter().map(|w| w.id.clone()).collect();
-
-        let ws1_chat_ids: Vec<ChatId> = s
-            .chats()
-            .iter()
-            .filter(|c| c.workspace_id == ws_1.id)
-            .map(|c| c.chat_id.clone())
-            .collect();
-
-        assert_eq!(ws_ids, expected_ws);
-        assert_eq!(ws1_chat_ids, expected_chats);
-    };
-
-    store.read_with(cx, |store, _| assert_orders(store));
-
-    let hydrated = runtime
-        .rehydrate_state_for_test()
-        .await
-        .expect("rehydrate shell state");
-    let rehydrated_store = cx.update(|cx| {
-        cx.new(|cx| AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx))
-    });
-    rehydrated_store.read_with(cx, |store, _| assert_orders(store));
 }

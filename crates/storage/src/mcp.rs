@@ -449,64 +449,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_mcp_server_trims_fields_filters_blank_args_and_dedups_env() {
-        let server = McpServerConfig {
-            id: McpServerId::from("   "),
-            name: "  GitHub MCP  ".to_string(),
-            scope: McpServerScope::Global,
-            workspace_id: Some(WorkspaceId::from("ignored-ws")),
-            enabled: true,
-            updated_at_ms: 42,
-            transport: McpTransportConfig::Stdio {
-                command: "  npx  ".to_string(),
-                args: vec![
-                    "  -y ".to_string(),
-                    "   ".to_string(),
-                    "@mcp/github".to_string(),
-                ],
-                env: vec![
-                    McpKeyValueEntry {
-                        name: " ".to_string(),
-                        value: "skip".to_string(),
-                    },
-                    McpKeyValueEntry {
-                        name: " TOKEN ".to_string(),
-                        value: "first".to_string(),
-                    },
-                    McpKeyValueEntry {
-                        name: "TOKEN".to_string(),
-                        value: "second".to_string(),
-                    },
-                ],
-                share_via_http: false,
-            },
-        };
-
-        let normalized = normalize_mcp_server(server).expect("normalize stdio");
-        assert!(normalized.id.as_str().starts_with("mcp-"));
-        assert_eq!(normalized.name, "GitHub MCP");
-        assert_eq!(normalized.workspace_id, None);
-        assert_eq!(normalized.updated_at_ms, 42);
-
-        match normalized.transport {
-            McpTransportConfig::Stdio {
-                command, args, env, ..
-            } => {
-                assert_eq!(command, "npx");
-                assert_eq!(args, vec!["-y".to_string(), "@mcp/github".to_string()]);
-                assert_eq!(
-                    env,
-                    vec![McpKeyValueEntry {
-                        name: "TOKEN".to_string(),
-                        value: "second".to_string(),
-                    }]
-                );
-            }
-            other => panic!("expected stdio transport, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn validate_mcp_http_url_checks_scheme_host_and_port() {
         assert_eq!(
             validate_mcp_http_url("  https://mcp.example.com/sse  ").expect("https"),

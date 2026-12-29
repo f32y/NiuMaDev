@@ -12,9 +12,9 @@ use nmd_agent_core::harness::{HarnessCapabilities, HarnessRegistry, MockHarness}
 use nmd_base::id::ToolCallId;
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BackgroundTaskType, ChatBackendMeta, McpPermissionTarget,
-    PermissionOption, PermissionOptionType, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldType, QuestionPrompt, QuestionPromptDeliveryMode,
-    QuestionPromptSource, ToolCallType, UserMessageItem, ViewOp, ViewSlotPatch,
+    PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
+    QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType,
+    UserMessageItem, ViewOp, ViewSlotPatch,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
@@ -283,15 +283,7 @@ impl ActiveChatHarness {
             .expect("seed active chat harness");
     }
 
-    fn into_init(
-        self,
-    ) -> (
-        TempDir,
-        Database,
-        Arc<BlobStore>,
-        WorkspaceConfig,
-        ActiveChatInit,
-    ) {
+    fn into_init(self) -> (TempDir, Database, Arc<BlobStore>, ActiveChatInit) {
         let initial_window = match self.initial_window {
             Some(window) => window,
             None if self.seed_items.is_empty() => InitialTranscriptWindow::Empty,
@@ -317,33 +309,31 @@ impl ActiveChatHarness {
             harnesses: self.harnesses,
         };
 
-        (self.dir, self.db, self.blobs, self.workspace, init)
+        (self.dir, self.db, self.blobs, init)
     }
 
     pub(super) async fn open(self) -> OpenedChat {
         self.seed_if_enabled().await;
-        let (dir, db, blobs, workspace, init) = self.into_init();
+        let (dir, db, blobs, init) = self.into_init();
         let active = ActiveChat::open(init).await;
 
         OpenedChat {
             _dir: dir,
             db,
             blobs,
-            workspace,
             active,
         }
     }
 
     pub(super) async fn open_empty(self) -> OpenedChat {
         self.seed_if_enabled().await;
-        let (dir, db, blobs, workspace, init) = self.into_init();
+        let (dir, db, blobs, init) = self.into_init();
         let active = ActiveChat::open_empty(init);
 
         OpenedChat {
             _dir: dir,
             db,
             blobs,
-            workspace,
             active,
         }
     }
@@ -353,7 +343,6 @@ pub(super) struct OpenedChat {
     _dir: TempDir,
     pub(super) db: Database,
     pub(super) blobs: Arc<BlobStore>,
-    pub(super) workspace: WorkspaceConfig,
     pub(super) active: Arc<ActiveChat>,
 }
 
@@ -496,14 +485,6 @@ pub(super) fn async_question_prompt(msg_id: &str, questions: Vec<QuestionField>)
         questions,
         subagent_id: None,
         subagent_label: None,
-    }
-}
-
-pub(super) fn plan_step(content: &str, status: PlanStepStatus) -> PlanStep {
-    PlanStep {
-        content: content.to_string(),
-        status,
-        priority: None,
     }
 }
 

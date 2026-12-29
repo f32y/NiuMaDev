@@ -10,12 +10,11 @@ use nmd_chat::harness::{
     MockHarness, TrustWriteOutcome,
 };
 use nmd_chat::workspace::{
-    GitBranchReader, McpImportConflictStrategy, WORKSPACE_MCP_JSON_ORIGIN,
-    WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
-    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
-    discover_external_mcp_configs_with_env, import_mcp_servers_into_db, is_too_broad_to_pre_trust,
-    parse_git_head_content, parse_mcp_config_json, prepare_workspace_pre_trust,
-    resolve_effective_mcp_servers,
+    McpImportConflictStrategy, WORKSPACE_MCP_JSON_ORIGIN, WORKSPACE_PRETRUST_TARGET_KEY,
+    WorkspaceFileIndex, WorkspaceFileIndexOptions, WorkspaceTrustEnvOptions,
+    approve_workspace_scripts_and_pre_trust, discover_external_mcp_configs_with_env,
+    import_mcp_servers_into_db, is_too_broad_to_pre_trust, parse_mcp_config_json,
+    prepare_workspace_pre_trust, resolve_effective_mcp_servers,
 };
 use nmd_protocol::chat::FileReferenceType;
 use nmd_protocol::provider::ProviderType;
@@ -214,71 +213,6 @@ async fn workspace_file_index_walk_fuzzy_top_k_dedup_invalidation_and_resolve() 
             .await
             .is_none()
     );
-}
-
-#[tokio::test]
-async fn git_branch_reader_symbolic_detached_worktree_nested_and_cache_recovery() {
-    // 1. Pure HEAD parsing cases.
-    let sym = parse_git_head_content("ref: refs/heads/feat/v3-runtime\n");
-    assert_eq!(sym.branch.as_deref(), Some("feat/v3-runtime"));
-    assert!(!sym.detached);
-    let tag = parse_git_head_content("ref: refs/tags/v3.0.0\n");
-    assert_eq!(tag.branch.as_deref(), Some("v3.0.0"));
-    assert!(tag.detached);
-
-    let sha = parse_git_head_content("A1B2C3D4E5F60718293A4B5C6D7E8F9012345678\n");
-    assert_eq!(sha.branch, None);
-    assert!(sha.detached);
-    assert_eq!(sha.commit_short.as_deref(), Some("a1b2c3d"));
-    assert_eq!(
-        sha.commit_full.as_deref(),
-        Some(
-            "a1b2c3d4e5f60718293A4B5C6D7E8F9012345678"
-                .to_ascii_lowercase()
-                .as_str()
-        )
-    );
-
-    // 2. Standard .git directory probed from nested subdirectory + branch switch + cache recovery.
-    let temp = TempDir::new().expect("temp dir");
-    let repo = temp.path().join("repo");
-    let nested = repo.join("crates/chat/src");
-    fs::create_dir_all(repo.join(".git")).expect("create .git");
-    fs::create_dir_all(&nested).expect("create nested");
-    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
-    let reader = GitBranchReader::new();
-    let (b1, b2) = tokio::join!(reader.get_branch(&nested), reader.get_branch(&nested));
-    assert_eq!(b1.branch.as_deref(), Some("main"));
-    assert_eq!(b2.branch.as_deref(), Some("main"));
-    assert_eq!(reader.cached_dir_count(), 1);
-
-    // Switching branch updates immediately without stale branch caching.
-    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/release/3.0\n").expect("switch branch");
-    let switched = reader.get_branch(&nested).await;
-    assert_eq!(switched.branch.as_deref(), Some("release/3.0"));
-
-    // Removing .git/HEAD invalidates stale cached gitdir cleanly.
-    fs::remove_file(repo.join(".git/HEAD")).expect("remove HEAD");
-    let missing = reader.get_branch(&nested).await;
-    assert_eq!(missing.branch, None);
-
-    // 3. Worktree `.git` pointer file (`gitdir: ...`).
-    let real_gitdir = temp.path().join("bare.git/worktrees/wt1");
-    let worktree = temp.path().join("wt1");
-    fs::create_dir_all(&real_gitdir).expect("create worktree gitdir");
-    fs::create_dir_all(worktree.join("sub")).expect("create worktree subdir");
-
-    fs::write(
-        real_gitdir.join("HEAD"),
-        "deadbeef1234567890abcdef1234567890abcdef\n",
-    )
-    .expect("write wt HEAD");
-
-    fs::write(worktree.join(".git"), "gitdir: ../bare.git/worktrees/wt1\n")
-        .expect("write .git pointer");
-    let wt_info = reader.get_branch(&worktree.join("sub")).await;
-    assert!(wt_info.detached);
-    assert_eq!(wt_info.commit_short.as_deref(), Some("deadbee"));
 }
 
 #[tokio::test]

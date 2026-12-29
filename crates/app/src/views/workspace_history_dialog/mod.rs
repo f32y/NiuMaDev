@@ -10,13 +10,9 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, WorkspaceId};
 use nmd_chat_ui::chat_lifecycle_sort_rank;
-#[cfg(test)]
-use nmd_i18n::UiLocale;
 use nmd_i18n::tr;
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::records::ChatRecord;
-#[cfg(test)]
-use nmd_ui::tokenize_search_query;
 use nmd_ui::{
     ActiveTheme, Button, IconName, IndexedFilterCache, SearchablePickerBody, SegmentedControl,
     TextInputEvent, TextInputView, Theme, UiSize, h_between_gap, step_selectable_index, v_stack,
@@ -211,40 +207,6 @@ impl WorkspaceHistoryDialog {
         }
 
         reset_and_focus_search_input(&self.search_input, window, cx);
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn visible_record_count(&self, cx: &gpui::App) -> usize {
-        let providers_rev = self.store.read(cx).providers_revision();
-        let locale = cx.global::<UiLocale>().0;
-        let tokens = tokenize_search_query(&self.query);
-
-        if let Some(indexed) = &self.indexed_cache
-            && indexed.records_rev == self.records_rev
-            && indexed.providers_rev == providers_rev
-            && indexed.locale == locale
-        {
-            return filter_history_rows(self.mode, self.filter, &indexed.rows, &tokens, cx).len();
-        }
-
-        let rows = self.build_indexed_rows(cx);
-        filter_history_rows(self.mode, self.filter, &rows, &tokens, cx).len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_query_for_test(
-        &mut self,
-        query: impl Into<String>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = query.into();
-        self.query = value.clone();
-        self.selected_index = 0;
-        self.search_input.update(cx, |input, cx| {
-            input.set_text(value, window, cx);
-        });
         cx.notify();
     }
 

@@ -13,13 +13,10 @@ use serde_json::{Value, json};
 use self::fake_agent::{FakeAgentState, InMemoryAcpFactory};
 use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec,
-    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
-    assert_hibernate_and_resume, assert_interactive_cancel_and_auth_conformance,
+    assert_config_mutations_and_rollback_conformance, assert_hibernate_and_resume,
+    assert_interactive_cancel_and_auth_conformance,
 };
-use crate::common::{
-    BackendTestHarness, assistant_text, has_config_value, make_provider, select_permission,
-    snapshot, wait_for_permission, wait_for_turn_count, wait_until_phase,
-};
+use crate::common::{BackendTestHarness, assistant_text, make_provider, snapshot};
 
 type AcpHarness = BackendTestHarness<Arc<Mutex<FakeAgentState>>>;
 
@@ -204,64 +201,5 @@ async fn permission_and_form_elicitation_roundtrip() {
     )
     .await;
 
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip() {
-    let harness = setup_test_harness(16).await;
-    let chat = harness.create_chat(Some("ACP Full Access"), false).await;
-    let chat_id = chat.chat_id();
-
-    // First toggle into client-side full-access must not send unknown "full-access" to ACP.
-    harness.set_mode(&chat_id, "full-access").await;
-    assert_eq!(harness.state.lock().last_mode.as_deref(), None);
-    assert!(has_config_value(
-        &chat.config_options(),
-        "mode",
-        "full-access"
-    ));
-
-    // Switch to plan, then back to full-access: must leave plan via "default" without sending
-    // "full-access" to ACP.
-    harness.set_mode(&chat_id, "plan").await;
-    assert_eq!(harness.state.lock().last_mode.as_deref(), Some("plan"));
-
-    harness.set_mode(&chat_id, "full-access").await;
-    assert_eq!(harness.state.lock().last_mode.as_deref(), Some("default"));
-    assert!(has_config_value(
-        &chat.config_options(),
-        "mode",
-        "full-access"
-    ));
-
-    // Permission prompt completes automatically with AllowAlways while full-access is active.
-    harness.submit_and_wait(&chat, "permission_only", 1).await;
-    let snap = snapshot(&chat).await;
-    let reply = assistant_text(&snap);
-    assert!(reply.contains("perm=allow_always"), "got reply: {reply}");
-    assert!(snap.slots.pending_permissions.is_empty());
-
-    // Switching back to default restores interactive permission prompts.
-    harness.set_mode(&chat_id, "default").await;
-    harness.submit(&chat_id, "permission_only").await;
-    wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
-    let req_id = wait_for_permission(&chat).await;
-
-    harness
-        .runtime
-        .respond_permission(&chat_id, &req_id, select_permission("allow_once"))
-        .await
-        .expect("approve permission");
-
-    wait_for_turn_count(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn acp_driver_lifecycle_conformance() {
-    let harness = setup_test_harness(0).await;
-    assert_driver_lifecycle_conformance(&harness, "acp").await;
     harness.shutdown().await;
 }

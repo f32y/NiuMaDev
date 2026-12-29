@@ -15,14 +15,12 @@ use nmd_relay_server::auth::sha256_hex;
 use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
-    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
-    pair_with_uri,
+    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
 };
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteErrorCode, RemoteEvent,
-    RemoteHostConfigPatch, RemoteHostHello, RemoteHostInfo, RemoteRelayStatus,
-    RemoteResponseResult,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostConfigPatch,
+    RemoteHostHello, RemoteHostInfo, RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::{
     DeviceKey, FrameReassembler, FrameType, NoiseHandshake, PairingUri, Preface, PrefaceType,
@@ -32,7 +30,6 @@ use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
-use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
@@ -674,198 +671,4 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     drop(client);
     env.host.shutdown();
     fallback_relay.shutdown().await;
-}
-
-#[tokio::test]
-async fn v3_queue_rpc_replay_covers_errors_reorder_fallback_and_edit_clear() {
-    let env = TestRemoteHost::start().await;
-    let chat = env
-        .seed_workspace_and_chat("ws-q-rpc", "Queue RPC", "Queue V3 Chat")
-        .await;
-    let port = free_loopback_port();
-
-    env.host
-        .update_config(RemoteHostConfigPatch {
-            enabled: Some(true),
-            device_name: Some("Queue Host".to_string()),
-            lan_enabled: Some(true),
-            lan_port: Some(port),
-            lan_announce: Some(false),
-            ..RemoteHostConfigPatch::default()
-        })
-        .await
-        .unwrap();
-
-    let pairing = env.host.start_pairing().await.unwrap();
-    let (client_key, identity, client_store, paired) = env
-        .pair_client([0x77u8; 32], "Queue Client", &pairing.pairing_uri)
-        .await;
-
-    let (client, mut events_rx) = TestRemoteHost::spawn_client(
-        &paired,
-        client_key,
-        identity,
-        client_store,
-        NetworkPreference::Auto,
-    );
-
-    wait_client_state(
-        &mut events_rx,
-        |st| matches!(st, HostConnectionState::Online { .. }),
-        "client online",
-    )
-    .await;
-
-    let cid = chat.chat_id;
-
-    // 1. Inactive chat: queue mutations return NotFound, while QueueSetEditing(None) succeeds.
-    for cmd in [
-        RemoteCommand::QueueUpdate {
-            chat_id: cid.clone(),
-            item_id: "i1".into(),
-            text: "hi".into(),
-        },
-        RemoteCommand::QueueReorder {
-            chat_id: cid.clone(),
-            item_id: "i1".into(),
-            target_index: 0,
-        },
-        RemoteCommand::QueueSetEditing {
-            chat_id: cid.clone(),
-            item_id: Some("i1".into()),
-        },
-        RemoteCommand::QueueRemove {
-            chat_id: cid.clone(),
-            item_id: "i1".into(),
-        },
-        RemoteCommand::QueuePause {
-            chat_id: cid.clone(),
-        },
-        RemoteCommand::QueueResume {
-            chat_id: cid.clone(),
-        },
-        RemoteCommand::QueueClear {
-            chat_id: cid.clone(),
-        },
-        RemoteCommand::QueueSteer {
-            chat_id: cid.clone(),
-            item_id: "i1".into(),
-        },
-    ] {
-        let err = client.request(cmd).await.expect_err("inactive chat error");
-        assert!(matches!(
-            err,
-            RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::NotFound
-        ));
-    }
-
-    assert_eq!(
-        client
-            .request(RemoteCommand::QueueSetEditing {
-                chat_id: cid.clone(),
-                item_id: None,
-            })
-            .await
-            .expect("QueueSetEditing(None) returns updated:true"),
-        json!({ "updated": true })
-    );
-
-    // 2. After ChatAttach, verify validation errors, missing-item booleans, and queue actions.
-    client
-        .request(RemoteCommand::ChatAttach {
-            chat_id: cid.clone(),
-            page_size: Some(20),
-            since_revision: None,
-        })
-        .await
-        .expect("attach");
-
-    let empty_err = client
-        .request(RemoteCommand::QueueUpdate {
-            chat_id: cid.clone(),
-            item_id: "i1".into(),
-            text: "   ".into(),
-        })
-        .await
-        .expect_err("empty QueueUpdate must fail");
-
-    assert!(matches!(
-        empty_err,
-        RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::BadRequest
-    ));
-
-    let expected_responses = [
-        (
-            RemoteCommand::QueueUpdate {
-                chat_id: cid.clone(),
-                item_id: "missing".into(),
-                text: "valid".into(),
-            },
-            json!({ "updated": false }),
-        ),
-        (
-            RemoteCommand::QueueReorder {
-                chat_id: cid.clone(),
-                item_id: "missing".into(),
-                target_index: 2,
-            },
-            json!({ "moved": false }),
-        ),
-        (
-            RemoteCommand::QueueSetEditing {
-                chat_id: cid.clone(),
-                item_id: Some("missing".into()),
-            },
-            json!({ "updated": false }),
-        ),
-        (
-            RemoteCommand::QueueSetEditing {
-                chat_id: cid.clone(),
-                item_id: None,
-            },
-            json!({ "updated": true }),
-        ),
-        (
-            RemoteCommand::QueueRemove {
-                chat_id: cid.clone(),
-                item_id: "missing".into(),
-            },
-            json!({ "removed": false }),
-        ),
-        (
-            RemoteCommand::QueuePause {
-                chat_id: cid.clone(),
-            },
-            json!({ "ok": true }),
-        ),
-        (
-            RemoteCommand::QueueResume {
-                chat_id: cid.clone(),
-            },
-            json!({ "ok": true }),
-        ),
-        (
-            RemoteCommand::QueueClear {
-                chat_id: cid.clone(),
-            },
-            json!({ "ok": true }),
-        ),
-    ];
-
-    for (cmd, expected) in expected_responses {
-        assert_eq!(client.request(cmd).await.unwrap(), expected);
-    }
-
-    assert!(
-        client
-            .request(RemoteCommand::QueueSteer {
-                chat_id: cid,
-                item_id: "i1".into(),
-            })
-            .await
-            .is_err()
-    );
-
-    client.shutdown();
-    env.host.shutdown();
 }

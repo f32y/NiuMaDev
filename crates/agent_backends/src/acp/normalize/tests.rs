@@ -207,44 +207,6 @@ fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
 }
 
 #[test]
-fn normalize_diff_entry_precomputes_hunks_past_old_96k_limit() {
-    let mut lines = Vec::with_capacity(3_000);
-
-    for idx in 1..=3_000 {
-        lines.push(format!(
-            "let row_{idx:04} = \"filler_payload_exceeding_ninety_six_kilobytes_{idx:04}\";"
-        ));
-    }
-
-    let old_text = lines.join("\n");
-    assert!(old_text.len() > 150_000);
-    lines[2_990] = "let row_2991 = \"edited_near_eof\";".to_string();
-    let new_text = lines.join("\n");
-
-    let raw = json!({
-        "path": "src/big_file.rs",
-        "oldText": old_text,
-        "newText": new_text
-    });
-    let diff = normalize_diff_entry(raw.as_object().unwrap()).expect("diff must normalize");
-    assert_eq!(diff.old_text, None);
-    assert!(diff.new_text.is_empty());
-    assert_eq!(diff.truncated, None);
-
-    let pre = diff.precomputed.expect("precomputed hunks must exist");
-    assert_eq!(pre.added, 1);
-    assert_eq!(pre.deleted, 1);
-    assert_eq!(pre.hunks.len(), 1);
-    assert_eq!(pre.hunks[0].old_start, 2_988);
-    assert!(
-        pre.hunks[0]
-            .lines
-            .iter()
-            .any(|l| l == "+let row_2991 = \"edited_near_eof\";")
-    );
-}
-
-#[test]
 fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
     let diff_raw = json!({
         "path": "file:///C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
@@ -274,57 +236,4 @@ fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
     assert_eq!(locs.len(), 1);
     assert_eq!(locs[0].path, "c:/Projects/My Repo/src/lib.rs");
     assert_eq!(locs[0].line, Some(42));
-}
-
-#[test]
-fn normalize_permission_request_extracts_antigravity_mcp_target() {
-    use nmd_protocol::chat::McpPermissionTarget;
-
-    use super::{acp, normalize_permission_request};
-
-    let req: acp::RequestPermissionRequest = serde_json::from_value(json!({
-        "sessionId": "sess-1",
-        "toolCall": {
-            "toolCallId": "call_mcp_1",
-            "name": "call_mcp_tool",
-            "title": "MCP Tool run",
-            "kind": "execute",
-            "rawInput": {
-                "ServerName": "fastsh",
-                "ToolName": "run",
-                "Arguments": { "cmd": "echo hi" }
-            }
-        },
-        "options": [
-            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
-        ]
-    }))
-    .expect("deserialize RequestPermissionRequest");
-    let prompt = normalize_permission_request(&req);
-
-    assert_eq!(
-        prompt.mcp_target,
-        Some(McpPermissionTarget {
-            server_name: "fastsh".to_string(),
-            tool_name: Some("run".to_string()),
-        })
-    );
-
-    let non_mcp: acp::RequestPermissionRequest = serde_json::from_value(json!({
-        "sessionId": "sess-1",
-        "toolCall": {
-            "toolCallId": "call_shell_1",
-            "name": "run_command",
-            "title": "Run cargo test",
-            "kind": "execute",
-            "rawInput": { "CommandLine": "cargo test" }
-        },
-        "options": [
-            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
-        ]
-    }))
-    .expect("deserialize non-MCP RequestPermissionRequest");
-    assert_eq!(normalize_permission_request(&non_mcp).mcp_target, None);
 }

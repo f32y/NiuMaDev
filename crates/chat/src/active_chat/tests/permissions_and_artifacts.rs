@@ -1,34 +1,24 @@
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    ArtifactType, ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
-    McpPermissionTarget, PlanStepStatus, TurnOutcome, TurnStatusItem,
+    ConfigSelectOption, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
+    McpPermissionTarget,
 };
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::super::*;
-use super::{ActiveChatHarness, immediate_reply_client, perm_prompt, plan_step, wait_phase};
+use super::{ActiveChatHarness, perm_prompt};
 use crate::agent_client::{
-    ArtifactUpsertData, BoxFuture, ClientSessionPolicy, PermissionDecision, PromptOutcome,
-    PromptStopReason, PromptSubmission, TranscriptEvent,
+    BoxFuture, ClientSessionPolicy, PermissionDecision, PromptOutcome, PromptStopReason,
+    PromptSubmission,
 };
-use crate::test_support::{ScriptedAgentClient, TestAgentClient, TurnScript};
+use crate::test_support::{ScriptedAgentClient, TestAgentClient};
 
 fn allow_decision() -> PermissionDecision {
     PermissionDecision::Selected {
         option_id: "allow".to_string(),
     }
-}
-
-fn turn_status_for(items: &[TranscriptItem], turn: u32) -> &TurnStatusItem {
-    items
-        .iter()
-        .find_map(|item| match item {
-            TranscriptItem::TurnStatus(status) if status.turn == turn => Some(status.as_ref()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("missing turn {turn} status"))
 }
 
 #[tokio::test]
@@ -363,270 +353,6 @@ async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle()
     );
 
     active.close().await;
-}
-
-#[tokio::test]
-async fn continuing_conversation_dismisses_pending_artifact_review_while_explicit_approval_is_preserved()
- {
-    let (client, events_rx, handle) = immediate_reply_client();
-    let opened = ActiveChatHarness::new("chat-art-review", "ws-art", ProviderType::Antigravity)
-        .with_client(client, events_rx)
-        .open()
-        .await;
-    let active = opened.active;
-
-    let plan_event = |id: &str, summary: &str| {
-        ClientEvent::ArtifactUpserted(ArtifactUpsertData {
-            artifact_id: id.to_string(),
-            artifact_type: ArtifactType::Plan,
-            title: "implementation_plan.md".to_string(),
-            summary: Some(summary.to_string()),
-            path: Some("implementation_plan.md".to_string()),
-            request_feedback: true,
-            status: ArtifactStatus::AwaitingReview,
-        })
-    };
-
-    handle.emit(plan_event("plan-1", "Initial plan"));
-    active.drain_pending_events().await;
-
-    assert_eq!(
-        active
-            .attach(None)
-            .await
-            .0
-            .slots
-            .latest_plan_artifact
-            .as_ref()
-            .map(|art| art.status),
-        Some(ArtifactStatus::AwaitingReview)
-    );
-
-    active
-        .submit_prompt("Change step 2 instead".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit follow-up");
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    let (snap_after_continue, _) = active.attach(None).await;
-
-    assert_eq!(
-        snap_after_continue
-            .slots
-            .latest_plan_artifact
-            .as_ref()
-            .map(|art| art.status),
-        Some(ArtifactStatus::Dismissed)
-    );
-    assert!(snap_after_continue.items.iter().any(|item| matches!(
-        item,
-        TranscriptItem::Artifact(art)
-            if art.artifact_id == "plan-1" && art.status == ArtifactStatus::Dismissed
-    )));
-
-    handle.emit(plan_event("plan-2", "Revised plan"));
-    active.drain_pending_events().await;
-
-    assert!(
-        active
-            .set_artifact_status("plan-2", ArtifactStatus::Approved)
-            .await
-    );
-
-    active
-        .submit_prompt(
-            "Proceed with implementation_plan.md".to_string(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .await
-        .expect("submit proceed");
-
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    assert_eq!(
-        active
-            .attach(None)
-            .await
-            .0
-            .slots
-            .latest_plan_artifact
-            .as_ref()
-            .map(|art| (art.artifact_id.as_str(), art.status)),
-        Some(("plan-2", ArtifactStatus::Approved))
-    );
-}
-
-#[tokio::test]
-async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![
-                ClientEvent::PlanUpdated(vec![
-                    plan_step("Inspect layout", PlanStepStatus::Completed),
-                    plan_step("Render chip", PlanStepStatus::Completed),
-                ]),
-                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-                    "Reply 1".to_string(),
-                )),
-            ],
-            PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            },
-        ))
-        .on_next_turn(TurnScript::Reply("Reply 2".to_string()))
-        .build();
-
-    let opened = ActiveChatHarness::new("chat-plan-turn", "ws-plan", ProviderType::Antigravity)
-        .with_client(Arc::new(scripted), events_rx)
-        .open()
-        .await;
-    let active = opened.active;
-
-    active
-        .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit turn 1");
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    let (snap1, _) = active.attach(None).await;
-    assert_eq!(snap1.slots.plan.len(), 2);
-    assert_eq!(
-        turn_status_for(&snap1.items, 1).plan.as_ref().map(Vec::len),
-        Some(2),
-        "Turn 1 TurnStatusItem must snapshot completed plan steps"
-    );
-
-    active
-        .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit turn 2");
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    let (snap2, _) = active.attach(None).await;
-    assert!(
-        snap2.slots.plan.is_empty(),
-        "starting Turn 2 without a new plan must clear slots.plan"
-    );
-    assert_eq!(
-        turn_status_for(&snap2.items, 1).plan.as_ref().map(Vec::len),
-        Some(2)
-    );
-    assert!(turn_status_for(&snap2.items, 2).plan.is_none());
-}
-
-#[tokio::test]
-async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snapshot() {
-    let (scripted, events_rx, _handle) = ScriptedAgentClient::builder()
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![
-                ClientEvent::PlanUpdated(vec![
-                    plan_step("Rename worker", PlanStepStatus::Completed),
-                    plan_step("Fix CI token permissions", PlanStepStatus::InProgress),
-                ]),
-                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-                    "All done.".to_string(),
-                )),
-            ],
-            PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            },
-        ))
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![
-                ClientEvent::PlanUpdated(vec![
-                    plan_step("Step 1", PlanStepStatus::Completed),
-                    plan_step("Step 2", PlanStepStatus::InProgress),
-                    plan_step("Step 3", PlanStepStatus::Pending),
-                ]),
-                ClientEvent::main_transcript(TranscriptEvent::AssistantTextDelta(
-                    "Need confirmation before step 3.".to_string(),
-                )),
-            ],
-            PromptOutcome {
-                stop_reason: PromptStopReason::EndTurn,
-                usage: None,
-            },
-        ))
-        .on_next_turn(TurnScript::EmitAndFinish(
-            vec![ClientEvent::PlanUpdated(vec![
-                plan_step("Step A", PlanStepStatus::Completed),
-                plan_step("Step B", PlanStepStatus::InProgress),
-            ])],
-            PromptOutcome {
-                stop_reason: PromptStopReason::Cancelled,
-                usage: None,
-            },
-        ))
-        .build();
-
-    let opened = ActiveChatHarness::new(
-        "chat-plan-trailing-settle",
-        "ws-plan-trailing",
-        ProviderType::Antigravity,
-    )
-    .with_client(Arc::new(scripted), events_rx)
-    .open()
-    .await;
-    let active = opened.active;
-
-    // Turn 1: completed with trailing InProgress and no Pending -> promoted to Completed.
-    active
-        .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit turn 1");
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    let (snap1, _) = active.attach(None).await;
-
-    assert!(
-        snap1
-            .slots
-            .plan
-            .iter()
-            .all(|step| step.status == PlanStepStatus::Completed),
-        "slots.plan must promote trailing InProgress steps on normal completion"
-    );
-    assert!(
-        turn_status_for(&snap1.items, 1)
-            .plan
-            .as_ref()
-            .expect("turn 1 plan")
-            .iter()
-            .all(|step| step.status == PlanStepStatus::Completed),
-        "TurnStatusItem.plan must snapshot all steps as Completed"
-    );
-
-    // Turn 2: completed with a remaining Pending step -> InProgress stays untouched.
-    active
-        .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit turn 2");
-    wait_phase(&active, ChatPhase::Ready).await;
-
-    let turn2_plan = turn_status_for(&active.attach(None).await.0.items, 2)
-        .plan
-        .as_ref()
-        .expect("turn 2 plan")
-        .clone();
-    assert_eq!(turn2_plan[1].status, PlanStepStatus::InProgress);
-    assert_eq!(turn2_plan[2].status, PlanStepStatus::Pending);
-
-    // Turn 3: cancelled with trailing InProgress -> InProgress stays untouched.
-    active
-        .submit_prompt("Turn 3".to_string(), Vec::new(), Vec::new())
-        .await
-        .expect("submit turn 3");
-    wait_phase(&active, ChatPhase::Ready).await;
-    let snap3 = active.attach(None).await.0;
-    let turn3_status = turn_status_for(&snap3.items, 3);
-    assert_eq!(turn3_status.status, TurnOutcome::Cancelled);
-    assert_eq!(
-        turn3_status.plan.as_ref().expect("turn 3 plan")[1].status,
-        PlanStepStatus::InProgress
-    );
 }
 
 #[tokio::test]

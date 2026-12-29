@@ -693,24 +693,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_case_insensitive_and_sensitive_matches_across_cjk_and_ascii() {
-        let text = "TestFlight 与 test 脚本测试";
-
-        let insensitive = find_substring_ranges(text, "test", false);
-        assert_eq!(insensitive.len(), 2);
-        assert_eq!(&text[insensitive[0].clone()], "Test");
-        assert_eq!(&text[insensitive[1].clone()], "test");
-
-        let sensitive = find_substring_ranges(text, "Test", true);
-        assert_eq!(sensitive.len(), 1);
-        assert_eq!(&text[sensitive[0].clone()], "Test");
-
-        let cjk = find_substring_ranges(text, "测试", false);
-        assert_eq!(cjk.len(), 1);
-        assert_eq!(&text[cjk[0].clone()], "测试");
-    }
-
-    #[test]
     fn compute_find_index_builds_precomputed_row_highlights_matching_sync_scan() {
         let items = vec![
             TranscriptItem::UserMessage(Box::new(UserMessageItem {

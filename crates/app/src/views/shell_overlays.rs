@@ -254,11 +254,6 @@ impl ShellOverlayState {
         self.is_dialog_mounted(ActiveDialogType::ImageLightbox)
     }
 
-    #[cfg(test)]
-    pub fn is_settings_mounted(&self) -> bool {
-        self.is_dialog_mounted(ActiveDialogType::Settings)
-    }
-
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
         self.open_dialog(ActiveDialog::AddWorkspace, true, cx);
     }
@@ -461,33 +456,6 @@ impl ShellOverlayState {
                     workspace_id,
                     delete_data: true,
                 },
-            },
-            cx,
-        );
-    }
-
-    #[cfg(test)]
-    pub fn confirm_close_chat(
-        &mut self,
-        chat_id: ChatId,
-        title: String,
-        is_busy: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_tab_close_spec(
-            ConfirmSpec {
-                kind: ConfirmKind::CloseChat {
-                    title,
-                    is_busy,
-                    has_busy_drawer: false,
-                },
-                tone: if is_busy {
-                    ConfirmToneSpec::Warning
-                } else {
-                    ConfirmToneSpec::Neutral
-                },
-                allow_dont_ask_again: !is_busy,
-                effect: TabCloseEffect::CloseChat(chat_id),
             },
             cx,
         );

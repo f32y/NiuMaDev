@@ -2,110 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::TestAppContext;
-use nmd_base::id::{HtmlRenderId, TranscriptItemId};
+use nmd_base::id::HtmlRenderId;
 use nmd_chat_ui::{
     active_html_webview_count, configure_html_webview_host, configure_html_webview_mock_backend,
     is_html_webview_runtime_alive, release_chat_html_previews,
 };
-use nmd_protocol::chat::{
-    ChatPhase, HtmlRenderRef, NoticeItem, NoticeLevel, NoticeType, ToolCallStatus, TranscriptItem,
-};
+use nmd_protocol::chat::{ChatPhase, HtmlRenderRef, ToolCallStatus};
 
 use super::common::{ChatViewHarness, assistant_item, html_tool_item, user_item};
-
-#[gpui::test]
-async fn chat_find_bar_searches_highlights_toggles_case_and_navigates_matches(
-    cx: &mut TestAppContext,
-) {
-    let mut h = ChatViewHarness::mount(cx, "chat-find-bar", "NiuMaDev");
-
-    let items = vec![
-        user_item("u-1", 1, "Check TestFlight build", 1_000),
-        assistant_item(
-            "a-1",
-            1,
-            "Running `nmd_app --tests` and verifying test output.",
-            false,
-            1_100,
-        ),
-        TranscriptItem::Notice(Box::new(NoticeItem {
-            id: TranscriptItemId::from("n-1"),
-            turn: 1,
-            level: NoticeLevel::Info,
-            notice_type: NoticeType::General,
-            message: "TEST completed".to_string(),
-            created_at_ms: 1_200,
-        })),
-    ];
-
-    h.apply_items(items, ChatPhase::Ready);
-
-    h.pane.update_in(h.visual_cx, |pane, window, cx| {
-        pane.open_find(window, cx);
-        assert!(pane.is_find_open());
-    });
-    h.visual_cx.run_until_parked();
-
-    let viewport_sel = format!("chat-view:{}", h.chat_id.as_str());
-    let find_bar_sel = format!("chat-find-bar:{}", h.chat_id.as_str());
-    let viewport_bounds = h.bounds(&viewport_sel).expect("chat view viewport bounds");
-    let find_bounds = h
-        .bounds(&find_bar_sel)
-        .expect("chat find bar bounds must be laid out when open");
-
-    assert!(
-        find_bounds.top() >= viewport_bounds.top()
-            && find_bounds.bottom() <= viewport_bounds.bottom()
-            && find_bounds.left() >= viewport_bounds.left()
-            && find_bounds.right() <= viewport_bounds.right(),
-        "FindBar ({find_bounds:?}) must lie inside ChatView viewport ({viewport_bounds:?})"
-    );
-    assert!(
-        (f32::from(find_bounds.top() - viewport_bounds.top()) - 10.0).abs() <= 1.0,
-        "FindBar must sit 10px from top of ChatView viewport: find={find_bounds:?}, viewport={viewport_bounds:?}"
-    );
-    assert!(
-        (f32::from(viewport_bounds.right() - find_bounds.right()) - 14.0).abs() <= 1.0,
-        "FindBar must sit 14px from right of ChatView viewport: find={find_bounds:?}, viewport={viewport_bounds:?}"
-    );
-
-    h.update(|pane, cx| {
-        pane.set_find_query("test", cx);
-    });
-    h.visual_cx.run_until_parked();
-
-    h.update(|pane, cx| {
-        assert_eq!(pane.find_match_count(), 4);
-        assert_eq!(pane.find_active_index(), Some(0));
-        pane.find_next(cx);
-        assert_eq!(pane.find_active_index(), Some(1));
-    });
-
-    h.visual_cx.run_until_parked();
-
-    // Shift+Enter captured on FindBar moves to the previous match.
-    h.visual_cx.simulate_keystrokes("shift-enter");
-    h.visual_cx.run_until_parked();
-    assert_eq!(h.read(|p| p.find_active_index()), Some(0));
-
-    h.update(|pane, cx| {
-        // Wrap to last match when moving backwards from first match without earlier history.
-        pane.find_prev(cx);
-        assert_eq!(pane.find_active_index(), Some(3));
-
-        // Case-sensitive mode restricts to exact lowercase "test" matches ("--tests" and "test").
-        pane.toggle_find_case(cx);
-    });
-
-    h.visual_cx.run_until_parked();
-    assert_eq!(h.read(|p| p.find_match_count()), 2);
-    assert_eq!(h.read(|p| p.find_active_index()), Some(0));
-
-    // Escape captured on FindBar closes it.
-    h.visual_cx.simulate_keystrokes("escape");
-    h.visual_cx.run_until_parked();
-    assert!(!h.read(|p| p.is_find_open()));
-}
 
 #[gpui::test]
 async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_close(

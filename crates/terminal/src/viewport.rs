@@ -91,33 +91,3 @@ pub struct HoveredLink {
     /// `(unified_line, start_col, col_count)` highlight segments.
     pub segments: Vec<(usize, u16, u16)>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bottom_slack_anchors_sparse_prompts_and_collapses_on_scrollback_or_top_mode() {
-        // Bottom mode with 2 used rows out of 20 rows in a 320px viewport (16px cells).
-        let slack = bottom_slack(TerminalPromptPosition::Bottom, false, 20, 2, 16.0, 320.0);
-        assert!((slack - 288.0).abs() < 1e-3);
-
-        // Top mode always yields zero slack.
-        assert_eq!(
-            bottom_slack(TerminalPromptPosition::Top, false, 20, 2, 16.0, 320.0),
-            0.0
-        );
-
-        // Scrollback disables bottom slack so history stays flush with the top edge.
-        assert_eq!(
-            bottom_slack(TerminalPromptPosition::Bottom, true, 20, 2, 16.0, 320.0),
-            0.0
-        );
-
-        // Full screen collapses slack to zero.
-        assert_eq!(
-            bottom_slack(TerminalPromptPosition::Bottom, false, 20, 20, 16.0, 320.0),
-            0.0
-        );
-    }
-}

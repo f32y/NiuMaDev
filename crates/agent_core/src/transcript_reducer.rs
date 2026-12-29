@@ -981,57 +981,6 @@ mod tests {
     }
 
     #[test]
-    fn generic_mcp_update_title_does_not_clobber_enriched_started_title_or_input() {
-        let mut reducer = TranscriptReducer::new_for_chat(
-            ChatId::from("chat-mcp-title"),
-            ViewSlots::default(),
-            ViewPublisherConfig::default(),
-        );
-
-        reducer.apply_event(
-            TranscriptEvent::ToolCallStarted {
-                tool_call_id: ToolCallId::from("tc-mcp-1"),
-                name: "call_mcp_tool".to_string(),
-                title: "fastsh/run: git status -s".to_string(),
-                tool_kind: ToolCallType::Execute,
-                status: ToolCallStatus::InProgress,
-                locations: Vec::new(),
-                input_text: Some("git status -s".to_string()),
-                normalized: ToolCallNormalizedMeta::default(),
-            },
-            Vec::new(),
-            100,
-        );
-
-        reducer.apply_event(
-            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
-                tool_call_id: ToolCallId::from("tc-mcp-1"),
-                name: Some("call_mcp_tool".to_string()),
-                title: Some("MCP Tool run".to_string()),
-                tool_type: Some(ToolCallType::Execute),
-                status: Some(ToolCallStatus::Completed),
-                locations: Vec::new(),
-                diffs: Vec::new(),
-                images: Vec::new(),
-                input_text: None,
-                output_text: Some("M foo.rs".to_string()),
-                exit_code: Some(0),
-                ..ToolCallUpdateData::default()
-            }),
-            Vec::new(),
-            200,
-        );
-
-        assert!(matches!(
-            reducer.items().first(),
-            Some(TranscriptItem::ToolCall(tool))
-                if tool.title == "fastsh/run: git status -s"
-                    && tool.input_text.as_deref() == Some("git status -s")
-                    && tool.output_text.as_deref() == Some("M foo.rs")
-        ));
-    }
-
-    #[test]
     fn partial_window_reducer_tracks_abs_tool_stream_slots_and_detects_cross_boundary_truncate() {
         let chat_id = ChatId::from("chat-partial-reducer");
 

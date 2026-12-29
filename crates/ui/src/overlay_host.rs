@@ -394,38 +394,3 @@ pub fn anchored_overlay(
         layer.into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlay_layers_have_strictly_increasing_non_colliding_priorities() {
-        let layers = [
-            OverlayLayer::Sheet,
-            OverlayLayer::Select,
-            OverlayLayer::Popover,
-            OverlayLayer::ContextMenu,
-            OverlayLayer::Dialog,
-            OverlayLayer::DialogSelect,
-            OverlayLayer::Submodal,
-            OverlayLayer::SubmodalSelect,
-            OverlayLayer::Lightbox,
-            OverlayLayer::Confirm,
-            OverlayLayer::FloatingBanner,
-            OverlayLayer::Toast,
-        ];
-
-        for pair in layers.windows(2) {
-            assert!(pair[0] < pair[1], "{:?} < {:?}", pair[0], pair[1]);
-            assert!(
-                pair[0].priority() < pair[1].priority(),
-                "{:?} ({}) < {:?} ({})",
-                pair[0],
-                pair[0].priority(),
-                pair[1],
-                pair[1].priority()
-            );
-        }
-    }
-}

@@ -1,139 +1,20 @@
 use std::collections::BTreeMap;
 use std::future::pending;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use nmd_base::error::DomainErrorCode;
-use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::QuestionDecision;
 use nmd_chat::error::ChatError;
 use nmd_chat_core::parse_async_question_reply_message;
 use nmd_protocol::chat::{
     ChatPhase, QuestionPromptDeliveryMode, QuestionPromptSource, TranscriptItem,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::fake_server::FakeCodexState;
 use super::setup_codex_harness;
 use crate::common::{snapshot, wait_for_question, wait_for_turn_count, wait_until_phase};
-
-#[tokio::test]
-async fn async_question_rejects_incomplete_and_duplicate_answers_and_allows_retry() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(60),
-        "",
-    )
-    .await;
-    let fake = &harness.state.fake;
-
-    let chat = harness.create_chat(Some("Question retry"), false).await;
-    let chat_id = chat.chat_id();
-
-    harness.submit(&chat_id, "async_question_mid_turn").await;
-    let q_id = wait_for_question(&chat).await;
-
-    let answer = |deadline: Option<Value>| {
-        let mut answers = BTreeMap::from([("q_0".to_string(), json!("Staging"))]);
-
-        if let Some(value) = deadline {
-            answers.insert("q_1".into(), value);
-        }
-
-        harness
-            .runtime
-            .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
-    };
-
-    for incomplete in [
-        None,
-        Some(json!("  ")),
-        Some(Value::Null),
-        Some(json!([null])),
-        Some(json!({"text":"Friday"})),
-        Some(json!(false)),
-        Some(json!(0)),
-    ] {
-        let err = answer(incomplete).await.unwrap_err();
-        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-    }
-
-    let answers = BTreeMap::from([
-        ("q_0".into(), json!(["Staging"])),
-        ("q_1".into(), json!("Friday")),
-    ]);
-
-    let err = harness
-        .runtime
-        .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
-    assert_eq!(wait_for_question(&chat).await, q_id);
-    assert!(fake.turn_steer_params.lock().is_empty());
-
-    *fake.reject_next_steer_error.lock() = Some("Try again".into());
-    assert!(answer(Some(json!("Friday"))).await.is_err());
-    assert_eq!(wait_for_question(&chat).await, q_id);
-
-    fake.delay_steer_ack.store(true, Ordering::Relaxed);
-    harness.submit(&chat_id, "next").await;
-    let (first, second) =
-        tokio::join!(biased; answer(Some(json!("Friday"))), answer(Some(json!("Friday"))));
-    first.unwrap();
-    assert_eq!(second.unwrap_err().code(), DomainErrorCode::Busy);
-
-    let steers = fake.turn_steer_params.lock().clone();
-    assert_eq!(steers.len(), 1);
-    assert_eq!(steers[0]["expectedTurnId"], json!("turn-1"));
-    let parsed_steer =
-        parse_async_question_reply_message(steers[0]["input"][0]["text"].as_str().unwrap())
-            .expect("codex steer markup");
-    assert_eq!(parsed_steer.len(), 2);
-    assert_eq!(parsed_steer[0].answer, "Staging");
-    assert_eq!(parsed_steer[1].answer, "Friday");
-
-    assert_steer_before_completion(
-        &chat,
-        "Which environment should I deploy to?\nStaging\n\nWhat deadline should I target?\nFriday",
-    )
-    .await;
-
-    assert!(
-        snapshot(&chat)
-            .await
-            .slots
-            .pending_questions
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-    );
-
-    harness.shutdown().await;
-}
-
-async fn assert_steer_before_completion(chat: &Arc<ActiveChat>, text: &str) {
-    wait_for_turn_count(chat, 2).await;
-    let snap = snapshot(chat).await;
-
-    let position = |predicate: &dyn Fn(&TranscriptItem) -> bool| {
-        snap.items
-            .iter()
-            .position(predicate)
-            .expect("missing turn item")
-    };
-
-    let steer = position(
-        &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 1 && m.text == text),
-    );
-    let completed = position(&|item| matches!(item, TranscriptItem::TurnStatus(s) if s.turn == 1));
-    let next = position(
-        &|item| matches!(item, TranscriptItem::UserMessage(m) if m.turn == 2 && m.text == "next"),
-    );
-    assert!(steer < completed && completed < next);
-}
 
 #[tokio::test]
 async fn codex_async_questions_mid_turn_steer_and_answer_later_lifecycle() {

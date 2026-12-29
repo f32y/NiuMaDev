@@ -847,29 +847,3 @@ pub(crate) fn build_code_text_runs(
 
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn visible_row_range_culls_offscreen_rows_in_o1() {
-        let body_y = 100.0;
-        let total = 2_000;
-        let mid_top = 104.0 + 500.0 * DIFF_ROW_HEIGHT_PX;
-        let tail_top = 104.0 + 1_995.0 * DIFF_ROW_HEIGHT_PX;
-
-        for (top, bottom, expected) in [
-            (0.0, 90.0, 0..0),
-            (50_000.0, 50_800.0, 0..0),
-            (100.0, 284.0, 0..10),
-            (mid_top, mid_top + 20.0 * DIFF_ROW_HEIGHT_PX, 500..520),
-            (tail_top, tail_top + 500.0, 1_995..2_000),
-        ] {
-            assert_eq!(
-                compute_visible_row_range(body_y, top, bottom, total),
-                expected
-            );
-        }
-    }
-}

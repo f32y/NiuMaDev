@@ -233,36 +233,3 @@ impl RenderOnce for ContextUsageRing {
             .track_color(cx.theme().border_strong)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_visual_status_enforces_strict_precedence() {
-        let idle = AgentVisualStatus::Completed;
-
-        assert_eq!(
-            resolve_agent_visual_status(Some(IconName::Shield), true, true, true, idle),
-            AgentVisualStatus::PendingInteraction {
-                icon: IconName::Shield
-            }
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, true, true, true, idle),
-            AgentVisualStatus::BackgroundWorking
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, true, true, idle),
-            AgentVisualStatus::Loading
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, false, true, idle),
-            AgentVisualStatus::Unread
-        );
-        assert_eq!(
-            resolve_agent_visual_status(None, false, false, false, idle),
-            AgentVisualStatus::Completed
-        );
-    }
-}

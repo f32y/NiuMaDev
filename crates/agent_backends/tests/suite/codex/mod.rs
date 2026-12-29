@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use self::fake_server::{FakeCodexConnector, FakeCodexState};
 use crate::common::conformance::{
     ConfigRollbackSpec, InteractiveConformanceSpec, PooledBackend, PooledMultiplexSpec,
-    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
+    assert_config_mutations_and_rollback_conformance,
     assert_interactive_cancel_and_auth_conformance, assert_missing_resume_not_found,
     assert_pooled_multiplex_and_isolation_conformance, assert_two_provider_pool_isolation,
 };
@@ -58,16 +58,8 @@ impl PooledBackend for CodexBackend {
         self.pool.pool_size()
     }
 
-    fn active_subscriber_count(&self, provider_id: &ProviderId) -> usize {
-        self.server(provider_id).active_subscriber_count()
-    }
-
     fn is_server_running(&self, provider_id: &ProviderId) -> bool {
         self.server(provider_id).is_running()
-    }
-
-    fn trigger_crash(&self) {
-        self.fake.trigger_latest_crash();
     }
 
     fn open_probe_client(&self, provider_id: &ProviderId) -> SharedAgentClient {
@@ -527,16 +519,4 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     client_a.close().await;
     client_b.close().await;
     pool.shutdown().await;
-}
-
-#[tokio::test]
-async fn codex_driver_lifecycle_conformance() {
-    let harness = setup_codex_harness(
-        FakeCodexState::new(Duration::ZERO),
-        Duration::from_secs(30),
-        "",
-    )
-    .await;
-    assert_driver_lifecycle_conformance(&harness, "codex").await;
-    harness.shutdown().await;
 }

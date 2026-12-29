@@ -17,10 +17,6 @@ use crate::common::duplex::{
     str_field, str_field_or,
 };
 
-struct FakeCodexServerControl {
-    crash_tx: Option<oneshot::Sender<()>>,
-}
-
 #[derive(Default)]
 pub(super) struct FakeCodexState {
     pub(super) spawn_count: AtomicUsize,
@@ -36,7 +32,6 @@ pub(super) struct FakeCodexState {
     pub(super) server_replies: Mutex<HashMap<String, Value>>,
     pub(super) reply_waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     pub(super) turn_interrupt_waiters: Mutex<HashMap<String, oneshot::Sender<()>>>,
-    controls: Mutex<Vec<FakeCodexServerControl>>,
     pub(super) threads: Mutex<Vec<Value>>,
     pub(super) reject_thread_revert: Mutex<bool>,
     pub(super) revert_requests: Mutex<Vec<(String, String)>>,
@@ -79,14 +74,6 @@ impl FakeCodexState {
             tx.rpc_notify(method, params);
         }
     }
-
-    pub(super) fn trigger_latest_crash(&self) {
-        if let Some(mut ctrl) = self.controls.lock().pop()
-            && let Some(tx) = ctrl.crash_tx.take()
-        {
-            let _ = tx.send(());
-        }
-    }
 }
 
 pub(super) struct FakeCodexConnector {
@@ -110,11 +97,7 @@ impl CodexServerConnector for FakeCodexConnector {
             let (transport, incoming_rx, server_read, server_write) =
                 start_duplex_stdio_transport(512 * 1024, transport_config);
 
-            let (crash_tx, crash_rx) = oneshot::channel();
-            state.controls.lock().push(FakeCodexServerControl {
-                crash_tx: Some(crash_tx),
-            });
-            spawn_fake_codex_server(server_read, server_write, state, crash_rx);
+            spawn_fake_codex_server(server_read, server_write, state);
 
             Ok(ConnectedCodexServer {
                 transport,
@@ -176,20 +159,15 @@ impl<'a> CodexTurnTx<'a> {
     }
 }
 
-fn spawn_fake_codex_server<R, W>(
-    read_half: R,
-    write_half: W,
-    state: Arc<FakeCodexState>,
-    crash_rx: oneshot::Receiver<()>,
-) where
+fn spawn_fake_codex_server<R, W>(read_half: R, write_half: W, state: Arc<FakeCodexState>)
+where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let handler_state = Arc::clone(&state);
-    let (out_tx, _) =
-        spawn_json_line_peer(read_half, write_half, Some(crash_rx), move |msg, tx| {
-            handle_codex_message(&handler_state, msg, tx);
-        });
+    let (out_tx, _) = spawn_json_line_peer(read_half, write_half, None, move |msg, tx| {
+        handle_codex_message(&handler_state, msg, tx);
+    });
     state.server_out_txs.lock().push(out_tx);
 }
 

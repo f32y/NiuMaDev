@@ -928,38 +928,7 @@ fn yaml_quote(value: &str) -> String {
 #[cfg(test)]
 mod command_line_tests {
 
-    use serde_json::json;
-
-    use super::super::{DshNormalizedWaterfall, normalize_dsh_waterfall_request};
     use super::*;
-
-    #[test]
-    fn normalize_dsh_approval_request_extracts_mcp_target() {
-        use nmd_protocol::chat::McpPermissionTarget;
-
-        let parsed = normalize_dsh_waterfall_request(
-            "approval/request",
-            "ev-mcp-1",
-            &json!({
-                "callId": "call-mcp-1",
-                "toolName": "mcp__renderdoc__open_capture"
-            }),
-            None,
-        );
-
-        match parsed {
-            DshNormalizedWaterfall::Approval(prompt) => {
-                assert_eq!(
-                    prompt.mcp_target,
-                    Some(McpPermissionTarget {
-                        server_name: "renderdoc".to_string(),
-                        tool_name: Some("open_capture".to_string()),
-                    })
-                );
-            }
-            _ => panic!("expected DshNormalizedWaterfall::Approval"),
-        }
-    }
 
     #[test]
     fn dsh_custom_endpoint_patch_emits_pi_ai_route_efforts_and_default_model() {

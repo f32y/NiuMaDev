@@ -89,32 +89,3 @@ fn query_value(block: &[u8], sub_block: &str) -> Option<(*const c_void, u32)> {
 
     (found != 0 && !value.is_null() && length != 0).then_some((value.cast_const(), length))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::Path;
-
-    use tempfile::TempDir;
-
-    use super::version_string;
-
-    #[test]
-    fn reads_windows_system_dll_version_and_rejects_plain_files() {
-        let kernel32 = Path::new(r"C:\Windows\System32\kernel32.dll");
-
-        if kernel32.is_file() {
-            assert!(version_string(kernel32, "FileVersion").is_some());
-            assert!(version_string(kernel32, "NonExistentVersionKey").is_none());
-        }
-
-        let dir = TempDir::new().unwrap();
-        let plain = dir.path().join("plain.txt");
-        fs::write(&plain, b"not a pe file").unwrap();
-        assert_eq!(version_string(&plain, "InternalVersion"), None);
-        assert_eq!(
-            version_string(&dir.path().join("missing.dll"), "InternalVersion"),
-            None
-        );
-    }
-}

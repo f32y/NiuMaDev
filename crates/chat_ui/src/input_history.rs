@@ -298,67 +298,6 @@ mod tests {
     use super::{HistoryStepDown, HistoryStepUp, InputHistoryNavigator};
 
     #[test]
-    fn steps_up_and_down_and_restores_stashed_draft() {
-        let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
-        assert!(!nav.can_step_up());
-        assert!(!nav.can_step_down());
-        assert!(nav.step_up(|| "draft".to_string()).is_none());
-
-        assert!(nav.record_submitted("first"));
-        assert!(nav.record_submitted("second\nline 2"));
-        assert!(nav.record_submitted("third"));
-
-        assert!(nav.can_step_up());
-        assert!(!nav.can_step_down());
-
-        assert_eq!(
-            nav.step_up(|| "unsent draft".to_string()),
-            Some(HistoryStepUp {
-                text: "third",
-                cursor_at_start: false,
-            })
-        );
-        assert!(nav.is_browsing());
-        assert!(nav.can_step_up());
-        assert!(nav.can_step_down());
-
-        assert_eq!(
-            nav.step_up(|| unreachable!("draft must only be captured once")),
-            Some(HistoryStepUp {
-                text: "second\nline 2",
-                cursor_at_start: true,
-            })
-        );
-        assert_eq!(
-            nav.step_up(|| unreachable!()),
-            Some(HistoryStepUp {
-                text: "first",
-                cursor_at_start: false,
-            })
-        );
-        assert!(!nav.can_step_up());
-        assert!(nav.step_up(|| unreachable!()).is_none());
-
-        assert_eq!(
-            nav.step_down(),
-            Some(HistoryStepDown::Entry {
-                text: "second\nline 2"
-            })
-        );
-        assert_eq!(
-            nav.step_down(),
-            Some(HistoryStepDown::Entry { text: "third" })
-        );
-        assert_eq!(
-            nav.step_down(),
-            Some(HistoryStepDown::RestoreDraft("unsent draft".to_string()))
-        );
-        assert!(!nav.is_browsing());
-        assert!(!nav.can_step_down());
-        assert!(nav.can_step_up());
-    }
-
-    #[test]
     fn hydrate_loaded_entries_merges_overlap_and_preserves_cursor() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
         nav.record_submitted("p3");

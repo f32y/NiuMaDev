@@ -13,8 +13,6 @@ use gpui::{
 use nmd_app_core::quick_search::{QuickSearchState, QuickSearchTarget};
 use nmd_i18n::{UiLocale, tr, translate_in_app};
 use nmd_protocol::workspace::ChatLifecycle;
-#[cfg(test)]
-use nmd_storage::records::GlobalSearchResponse;
 use nmd_storage::records::{GlobalSearchQuery, GlobalSearchScope};
 use nmd_ui::{
     ActiveTheme, PickerSectionLabel, SearchablePickerBody, Spinner, StyledExt, TextInputEvent,
@@ -153,88 +151,6 @@ impl QuickSearchDialog {
         reset_and_focus_search_input(&self.search_input, window, cx);
         self.dispatch_async_search(cx);
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_query_for_test(
-        &mut self,
-        query: impl Into<String>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<()> {
-        let value = query.into();
-        self.state.set_query(value.clone());
-        self.search_input.update(cx, |input, cx| {
-            input.set_text(value, window, cx);
-        });
-        let task = self.run_search_for_test(cx);
-        cx.notify();
-
-        task
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_scope_for_test(
-        &mut self,
-        scope: GlobalSearchScope,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<()> {
-        self.state.set_scope(scope);
-        self.sync_input_placeholder(cx);
-        let task = self.run_search_for_test(cx);
-        cx.notify();
-        task
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_filters_for_test(
-        &mut self,
-        include_closed: bool,
-        include_archived: bool,
-        titles_only: bool,
-        include_tool_outputs: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<()> {
-        self.state.set_filters(
-            include_closed,
-            include_archived,
-            titles_only,
-            include_tool_outputs,
-        );
-
-        let task = self.run_search_for_test(cx);
-        cx.notify();
-
-        task
-    }
-
-    #[cfg(test)]
-    pub(crate) fn match_count(&self, _cx: &App) -> usize {
-        self.state.total_row_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn response_for_test(&self) -> &GlobalSearchResponse {
-        &self.state.response
-    }
-
-    #[cfg(test)]
-    fn run_search_for_test(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
-        self.debounce_task = None;
-        let generation = self.state.next_generation();
-        let query = self.build_query(cx);
-        let db = self.store.read(cx).runtime().db().clone();
-
-        cx.spawn(async move |this, cx| {
-            let _ = db.flush().await;
-            let response = db.search_global(query).await.unwrap_or_default();
-
-            let _ = this.update(cx, |this, cx| {
-                if this.state.apply_response(generation, response) {
-                    cx.notify();
-                }
-            });
-        })
     }
 
     fn sync_input_placeholder(&self, cx: &mut Context<Self>) {

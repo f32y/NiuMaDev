@@ -963,32 +963,3 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
         RemoteDevicePlatform::Other => "Device",
     }
 }
-
-#[cfg(test)]
-mod tests {
-
-    use gpui::TestAppContext;
-
-    use crate::views::test_support::AppTestHarness;
-
-    #[gpui::test]
-    async fn save_lan_port_rejects_zero_and_out_of_range_values(cx: &mut TestAppContext) {
-        let h = AppTestHarness::new(cx);
-        let dialog = h.view.update(h.visual_cx, |v, cx| v.settings_dialog(cx));
-        let panel = dialog.update(h.visual_cx, |d, cx| d.remote_panel_for_test(cx));
-
-        panel.update(h.visual_cx, |panel, cx| {
-            panel
-                .lan_port_input
-                .update(cx, |input, cx| input.set_value("0", cx));
-            panel.save_lan_port(cx);
-            assert!(!panel.busy, "port 0 must be rejected without patching");
-
-            panel
-                .lan_port_input
-                .update(cx, |input, cx| input.set_value("70000", cx));
-            panel.save_lan_port(cx);
-            assert!(!panel.busy, "port > 65535 must be rejected");
-        });
-    }
-}

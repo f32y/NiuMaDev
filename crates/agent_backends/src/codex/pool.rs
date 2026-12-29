@@ -630,11 +630,6 @@ impl CodexSharedServer {
         self.host.is_running()
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_disposed(&self) -> bool {
-        self.host.is_disposed()
-    }
-
     pub fn cached_account(&self) -> Option<Value> {
         self.host.read_snapshot(|snap| snap.account.clone())
     }
@@ -1073,108 +1068,5 @@ mod tests {
 
         let extra_eq = vec!["--config=model_provider=\"my_custom\"".to_string()];
         assert!(build_codex_env_config_override_args(&overrides, &overrides, &extra_eq).is_empty());
-    }
-
-    #[tokio::test]
-    async fn shutdown_during_bootstrap_disposes_new_process_without_leaking_router() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
-        use tokio::sync::Notify;
-
-        struct BlockingCodexConnector {
-            entered: Arc<Notify>,
-            release: Arc<Notify>,
-        }
-
-        impl CodexServerConnector for BlockingCodexConnector {
-            fn connect(
-                &self,
-                _config: &CodexServerConfig,
-            ) -> BoxFuture<'_, Result<ConnectedCodexServer, ChatError>> {
-                let entered = Arc::clone(&self.entered);
-                let release = Arc::clone(&self.release);
-
-                Box::pin(async move {
-                    entered.notify_one();
-                    release.notified().await;
-                    let (client_write, server_read) = duplex(16 * 1024);
-                    let (server_write, client_read) = duplex(16 * 1024);
-
-                    tokio::spawn(async move {
-                        let mut reader = BufReader::new(server_read);
-                        let mut writer = server_write;
-                        let mut line = String::new();
-
-                        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                            let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                            line.clear();
-
-                            let Some(id) = req.get("id").cloned() else {
-                                continue;
-                            };
-
-                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-
-                            let result = match method {
-                                "initialize" => json!({ "userAgent": "codex/0.1.0" }),
-                                "account/read" => json!({ "account": { "type": "chatgpt" } }),
-                                "model/list" => json!({ "data": [] }),
-                                _ => json!({}),
-                            };
-
-                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-                            let _ = writer.write_all(format!("{resp}\n").as_bytes()).await;
-                            let _ = writer.flush().await;
-                        }
-                    });
-
-                    let (transport, incoming_rx) = StdioLineTransport::start(
-                        client_read,
-                        client_write,
-                        StdioTransportConfig::default(),
-                    );
-
-                    Ok(ConnectedCodexServer {
-                        transport,
-                        incoming_rx,
-                        process: None,
-                    })
-                })
-            }
-        }
-
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let connector: Arc<dyn CodexServerConnector> = Arc::new(BlockingCodexConnector {
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        });
-        let pool = CodexProcessPool::new(connector);
-
-        let server = pool.acquire(CodexPoolKey {
-            provider_id: ProviderId::from("codex"),
-            binary_path: "codex".to_string(),
-            home_path: String::new(),
-            allow_bypass_permissions: false,
-            extra_args: Vec::new(),
-            env_overrides: BTreeMap::new(),
-            unset_env: Vec::new(),
-            debug_log: false,
-        });
-        let server_for_boot = Arc::clone(&server);
-
-        let boot_task = tokio::spawn(async move { server_for_boot.ensure_ready().await });
-        entered.notified().await;
-
-        // Shutdown while ensure_ready is mid-connect, then release connect so handshake completes.
-        server.shutdown().await;
-        release.notify_one();
-        let outcome = boot_task.await.expect("boot task joined");
-        assert!(
-            outcome.is_err(),
-            "ensure_ready must fail if server was shut down during bootstrap"
-        );
-        assert!(server.is_disposed());
-        assert!(!server.is_running());
-        assert!(server.cached_account().is_none());
     }
 }

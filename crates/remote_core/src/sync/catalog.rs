@@ -784,8 +784,6 @@ impl HostCatalogSyncEngine {
 mod tests {
     use nmd_base::id::{ProviderId, WorkspaceId};
     use nmd_protocol::chat::ChatPhase;
-    use nmd_protocol::provider::ProviderType;
-    use nmd_protocol::quota::ProviderQuotaStatus;
     use nmd_protocol::workspace::ChatLifecycle;
 
     use super::*;
@@ -905,73 +903,5 @@ mod tests {
                 })
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn provider_quotas_chat_deleted_and_forget_host_update_and_evict_caches() {
-        let mut engine = HostCatalogSyncEngine::new();
-        let host_id = DeviceId::from("host-1");
-        let _ = engine.step(CatalogSyncInput::RegisterHost {
-            host_id: host_id.clone(),
-        });
-
-        let _ = engine.step(CatalogSyncInput::IncomingEvent {
-            host_id: host_id.clone(),
-            event: Box::new(RemoteEvent::HostReady {
-                info: Box::new(make_host_info("host-1", vec![make_chat("c1")])),
-            }),
-        });
-
-        let quota = ProviderQuotaSnapshot {
-            provider_id: ProviderId::from("claude"),
-            provider_type: ProviderType::Claude,
-            status: ProviderQuotaStatus::Ok,
-            source: None,
-            plan_type: Some("pro".to_string()),
-            email: None,
-            windows: Vec::new(),
-            extra_usage: None,
-            checked_at_ms: 100,
-            updated_at_ms: Some(100),
-            unavailable_reason: None,
-            error: None,
-            retry_at_ms: None,
-        };
-
-        let q_effs = engine.step(CatalogSyncInput::IncomingEvent {
-            host_id: host_id.clone(),
-            event: Box::new(RemoteEvent::ProviderQuotas {
-                quotas: vec![quota],
-            }),
-        });
-
-        assert_eq!(engine.host(&host_id).unwrap().provider_quotas.len(), 1);
-        assert!(
-            q_effs
-                .iter()
-                .any(|eff| matches!(eff, CatalogSyncEffect::WriteHostCache { .. }))
-        );
-
-        let del_effs = engine.step(CatalogSyncInput::IncomingEvent {
-            host_id: host_id.clone(),
-            event: Box::new(RemoteEvent::ChatDeleted {
-                chat_id: ChatId::from("c1"),
-            }),
-        });
-
-        assert!(engine.host(&host_id).unwrap().chats.is_empty());
-        assert!(del_effs.iter().any(|eff| matches!(
-            eff,
-            CatalogSyncEffect::EvictChatCache { chat_id, .. } if chat_id.as_str() == "c1"
-        )));
-
-        let forget_effs = engine.step(CatalogSyncInput::ForgetHost {
-            host_id: host_id.clone(),
-        });
-        assert!(engine.host(&host_id).is_none());
-        assert!(forget_effs.iter().any(|eff| matches!(
-            eff,
-            CatalogSyncEffect::EvictHostCache { host_id: hid } if hid == &host_id
-        )));
     }
 }

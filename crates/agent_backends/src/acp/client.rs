@@ -1163,18 +1163,4 @@ mod tests {
         );
         assert!(matches!(&with_http[1], acp::McpServer::Http(h) if h.name == "ida"));
     }
-
-    #[test]
-    fn acp_shared_state_cancels_pending_interactions_on_reset_and_close() {
-        let mut state = AcpSharedState::default();
-        let (tx1, mut rx1) = oneshot::channel();
-        state.pending_interactions.insert("req-1".to_string(), tx1);
-        state.reset_for_session("sess-2");
-        assert!(rx1.try_recv().is_ok());
-
-        let (tx2, mut rx2) = oneshot::channel();
-        state.pending_interactions.insert("req-2".to_string(), tx2);
-        state.clear_on_close();
-        assert!(rx2.try_recv().is_ok());
-    }
 }

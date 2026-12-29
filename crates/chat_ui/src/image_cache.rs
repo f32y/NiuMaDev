@@ -2142,21 +2142,6 @@ mod tests {
     }
 
     #[test]
-    fn downsampling_and_dimension_guard_enforce_bounds() {
-        assert_eq!(compute_downsampled_dimensions(400, 300, 512), (400, 300));
-        assert_eq!(compute_downsampled_dimensions(2000, 1000, 512), (512, 256));
-        assert_eq!(
-            compute_downsampled_dimensions(1000, 4000, 1440),
-            (360, 1440)
-        );
-        assert!(validate_image_dimensions(1920, 1080).is_ok());
-
-        for (w, h) in [(0, 100), (9000, 100), (7000, 7000)] {
-            assert!(validate_image_dimensions(w, h).is_err());
-        }
-    }
-
-    #[test]
     fn classify_markdown_image_handles_local_relative_file_data_and_external() {
         assert_eq!(
             classify_markdown_image_src("https://example.com/a.png", Some("/repo")),

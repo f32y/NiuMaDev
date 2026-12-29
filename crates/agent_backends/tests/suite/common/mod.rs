@@ -385,16 +385,6 @@ pub async fn wait_for_slot<T>(
     panic!("timed out waiting for {label}");
 }
 
-pub async fn wait_for_permission(chat: &Arc<ActiveChat>) -> String {
-    wait_for_slot(chat, "pending permission prompt", |slots| {
-        slots
-            .pending_permissions
-            .first()
-            .map(|p| p.permission_request_id.clone())
-    })
-    .await
-}
-
 pub async fn wait_for_question(chat: &Arc<ActiveChat>) -> String {
     wait_for_slot(chat, "pending question prompt", |slots| {
         slots
@@ -456,13 +446,6 @@ pub async fn wait_for_assistant_contains(chat: &Arc<ActiveChat>, needle: &str) {
             })
         },
     )
-    .await;
-}
-
-pub async fn wait_for_title(chat: &Arc<ActiveChat>, expected: &str) {
-    wait_until(&format!("title {expected:?}"), DEFAULT_WAIT, || {
-        chat.slots().title == expected
-    })
     .await;
 }
 

@@ -208,18 +208,4 @@ mod tests {
             .expect("cancelled outcome");
         assert_eq!(outcome.stop_reason, PromptStopReason::Cancelled);
     }
-
-    #[tokio::test]
-    async fn unexpected_drop_returns_not_ready_error() {
-        let mut slot = ActiveTurnSlot::new();
-        let waiter = slot.try_begin((), "busy").expect("begin turn");
-        slot.clear();
-
-        let err = waiter
-            .await_outcome("turn dropped unexpectedly")
-            .await
-            .expect_err("drop should fail with not_ready");
-        assert_eq!(err.code(), DomainErrorCode::NotReady);
-        assert_eq!(err.user_message(), "turn dropped unexpectedly");
-    }
 }

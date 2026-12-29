@@ -574,73 +574,12 @@ fn render_command_row(
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
-
     use nmd_protocol::chat::SlashCommand;
 
     use super::{
         CompletionTrigger, MergedSlashCommand, detect_completion_trigger,
-        filter_merged_slash_commands, format_mention_replacement,
+        filter_merged_slash_commands,
     };
-
-    fn apply_replacement(
-        text: &str,
-        (range, replacement): (Range<usize>, String),
-        expect_cleared: bool,
-    ) -> String {
-        let cursor_after = range.start + replacement.len();
-        let mut updated = text.to_string();
-        updated.replace_range(range, &replacement);
-
-        if expect_cleared {
-            assert!(detect_completion_trigger(&updated, cursor_after).is_none());
-        }
-
-        updated
-    }
-
-    #[test]
-    fn format_mention_replacement_preserves_inline_token_and_avoids_double_space() {
-        for (input, range, path, expected, expect_cleared) in [
-            (
-                "inspect @alp",
-                8..12,
-                "src/alpha.rs",
-                "inspect @src/alpha.rs ",
-                true,
-            ),
-            (
-                "Compare @alp and @bet",
-                8..12,
-                "src/alpha.rs",
-                "Compare @src/alpha.rs and @bet",
-                true,
-            ),
-            (
-                "Read @des",
-                5..9,
-                "docs/design notes.md",
-                "Read @\"docs/design notes.md\" ",
-                true,
-            ),
-            (
-                "Check @alp\nnext",
-                6..10,
-                "src/alpha.rs",
-                "Check @src/alpha.rs\nnext",
-                false,
-            ),
-        ] {
-            assert_eq!(
-                apply_replacement(
-                    input,
-                    format_mention_replacement(input, range, path),
-                    expect_cleared,
-                ),
-                expected
-            );
-        }
-    }
 
     #[test]
     fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {

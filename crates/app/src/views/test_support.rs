@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::future::ready;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -12,7 +11,6 @@ use gpui::{
     Point, Render, TestAppContext, VisualTestContext, Window, WindowAppearance,
 };
 use gpui_tokio::{Tokio, init as init_tokio};
-use image::{ImageBuffer, ImageFormat, Rgba};
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::runtime::AgentClientFactory;
@@ -32,13 +30,10 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::composer_view::ComposerView;
-use super::onboarding_dialog::OnboardingDialog;
-use super::quick_search_dialog::QuickSearchDialog;
 use super::right_sidebar::RightSidebarPane;
 use super::settings_dialog::{SettingsDialog, SettingsSection};
 use super::sidebar_view::SidebarView;
 use super::topbar_view::TopbarView;
-use super::workspace_history_dialog::WorkspaceHistoryDialog;
 use super::{MainView, ShellOverlayState, WorkspaceView};
 use crate::app_runtime::{AppRuntime, HydratedShellState};
 use crate::app_state::{ActiveSurface, AppState, ChatSummary, SideChatEntry, sync_ui_labels};
@@ -71,21 +66,6 @@ pub(super) fn debug_bounds_of(
     selector: &str,
 ) -> Option<Bounds<Pixels>> {
     visual_cx.debug_bounds(selector_str(selector))
-}
-
-/// Encodes a solid-color raster image in memory for attachment, clipboard, and gallery tests.
-pub(super) fn make_solid_image(
-    width: u32,
-    height: u32,
-    rgba: [u8; 4],
-    format: ImageFormat,
-) -> Vec<u8> {
-    let img = ImageBuffer::from_pixel(width, height, Rgba(rgba));
-    let mut bytes = Vec::new();
-    img.write_to(&mut Cursor::new(&mut bytes), format)
-        .expect("encode image");
-
-    bytes
 }
 
 /// Builds a standard test [`WorkspaceConfig`] with minimal boilerplate.
@@ -1024,20 +1004,6 @@ pub(super) fn drain_animation_frames(
     executed
 }
 
-pub(super) async fn settle_background(
-    visual_cx: &mut VisualTestContext,
-    iters: usize,
-    step_ms: u64,
-) {
-    for _ in 0..iters {
-        visual_cx.run_until_parked();
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(step_ms))
-            .await;
-    }
-}
-
 async fn poll_until_some<T, F, Fut>(
     visual_cx: &mut VisualTestContext,
     max_iters: usize,
@@ -1094,19 +1060,6 @@ where
     })
     .await
     .is_some()
-}
-
-pub(super) async fn wait_until_value<T, F, Fut>(
-    visual_cx: &mut VisualTestContext,
-    max_iters: usize,
-    step_ms: u64,
-    mut fetch: F,
-) -> Option<T>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Option<T>>,
-{
-    poll_until_some(visual_cx, max_iters, step_ms, true, |_| fetch()).await
 }
 
 pub(super) async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predicate: F) -> bool
@@ -1178,29 +1131,9 @@ impl MainView {
         &self.overlays
     }
 
-    pub(crate) fn quick_search(&self, cx: &mut App) -> Entity<QuickSearchDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_quick_search(cx))
-    }
-
-    pub(crate) fn resume_session_dialog(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_resume_session(cx))
-    }
-
-    pub(crate) fn project_history(&self, cx: &mut App) -> Entity<WorkspaceHistoryDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_project_history(cx))
-    }
-
     pub(crate) fn settings_dialog(&self, cx: &mut App) -> Entity<SettingsDialog> {
         self.overlay_host
             .update(cx, |host, cx| host.ensure_settings_dialog(cx))
-    }
-
-    pub(crate) fn onboarding_dialog(&self, cx: &mut App) -> Entity<OnboardingDialog> {
-        self.overlay_host
-            .update(cx, |host, cx| host.ensure_onboarding_dialog(cx))
     }
 
     pub(crate) fn image_lightbox(&self, cx: &mut App) -> Entity<ImageLightboxView> {

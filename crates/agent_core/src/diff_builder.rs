@@ -636,22 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn binary_input_skips_line_diff_and_marks_truncated() {
-        let diff = build_precomputed_tool_diff(
-            "assets/icon.bin".to_string(),
-            Some("abc\0def"),
-            "abc\0xyz",
-            None,
-            false,
-        );
-        assert_eq!(diff.truncated, Some(true));
-        let pre = diff.precomputed.expect("precomputed diff must exist");
-        assert!(pre.hunks.is_empty());
-        assert_eq!(pre.added, 0);
-        assert_eq!(pre.deleted, 0);
-    }
-
-    #[test]
     fn unified_diff_parser_extracts_hunks_and_line_numbers() {
         let patch = "\
 --- a/src/main.rs

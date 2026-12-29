@@ -243,7 +243,7 @@ define_settings_sections! {
     Shortcuts     ("shortcuts",     Top,    Keyboard,          "settings.shortcuts",     FullBleed,  false) => ShortcutsSettingsPanel [popovers, submodal] @ shortcuts_panel_for_test;
     Workspaces    ("workspaces",    Top,    Folder,            "settings.workspaces",    FullBleed,  false) => WorkspacesSettingsPanel [activate, popovers, submodal, navigate_workspace];
     Terminal      ("terminal",      Top,    Terminal,          "settings.terminal",      Scrollable, false) => TerminalSettingsPanel [activate];
-    Remote        ("remote",        Top,    Globe,             "settings.remote",        Scrollable, false) => RemoteSettingsPanel [activate, deactivate] @ remote_panel_for_test;
+    Remote        ("remote",        Top,    Globe,             "settings.remote",        Scrollable, false) => RemoteSettingsPanel [activate, deactivate];
     Providers     ("providers",     Agent,  Layers,            "settings.providers",     FullBleed,  false) => ProvidersSettingsPanel [activate, flush, submodal, navigate_provider] @ providers_panel_for_test;
     Sessions      ("sessions",      Agent,  History,           "settings.sessions",      FullBleed,  false) => ExternalSessionsSettingsPanel [navigate_sessions];
     Mcp           ("mcp",           Agent,  Wrench,            "settings.mcp",           Scrollable, false) => McpSettingsPanel [activate, submodal];

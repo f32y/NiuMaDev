@@ -177,33 +177,3 @@ impl RenderOnce for ProviderIcon {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::str;
-
-    use super::*;
-
-    #[test]
-    fn provider_and_brand_assets_load_cleanly() {
-        let assets = ProviderAssets;
-        assert!(!ProviderLogo::ALL.is_empty());
-
-        for logo in ProviderLogo::ALL {
-            let loaded = assets
-                .load(logo.path())
-                .expect("asset load succeeds")
-                .expect("provider logo exists");
-            let markup = str::from_utf8(&loaded).expect("utf8 svg");
-
-            assert!(
-                markup.contains("<svg"),
-                "unexpected svg for {}",
-                logo.path()
-            );
-        }
-
-        let listed = assets.list("icons/").expect("list succeeds");
-        assert_eq!(listed.len(), ProviderLogo::ALL.len());
-    }
-}

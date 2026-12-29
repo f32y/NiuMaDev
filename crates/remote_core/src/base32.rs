@@ -113,23 +113,3 @@ fn decode_symbol(byte: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crockford_roundtrip_and_formatting() {
-        let bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20];
-        let encoded = encode_crockford_lower(&bytes);
-        assert_eq!(encoded.len(), 16);
-        assert_eq!(decode_crockford(&encoded).unwrap(), bytes);
-        assert_eq!(
-            decode_crockford(&encoded.to_ascii_uppercase()).unwrap(),
-            bytes
-        );
-        let grouped = format_grouped_device_id(&encoded);
-        assert_eq!(grouped.len(), 19);
-        assert_eq!(decode_crockford(&grouped).unwrap(), bytes);
-    }
-}

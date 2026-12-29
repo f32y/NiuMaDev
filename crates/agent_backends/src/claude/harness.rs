@@ -43,11 +43,6 @@ impl ClaudeHarness {
         let scoped_names = Arc::new(RwLock::new(HashMap::new()));
         Self { scoped_names }
     }
-
-    #[cfg(test)]
-    pub(crate) fn scoped_names(&self) -> &ScopedLimitNameCache {
-        &self.scoped_names
-    }
 }
 
 fn claude_launch_config_from_request(

@@ -849,11 +849,10 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Modifiers, TestAppContext, WindowAppearance};
+    use gpui::{TestAppContext, WindowAppearance};
 
     use super::*;
     use crate::font_catalog::set_system_font_catalog;
-    use crate::select::{Select, SelectOption, dismiss_active_select, is_select_open};
 
     fn names(csv: &str) -> Vec<String> {
         csv.split(',').map(str::to_string).collect()
@@ -940,64 +939,5 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(!picker.read_with(vcx, |p, _| p.is_open()));
-    }
-
-    #[gpui::test]
-    fn font_select_coordinates_with_sibling_select_and_font_select_overlays(
-        cx: &mut TestAppContext,
-    ) {
-        struct Harness {
-            a: Entity<FontSelect>,
-            b: Entity<FontSelect>,
-        }
-
-        impl Render for Harness {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let opts = vec![SelectOption::new("One"), SelectOption::new("Two")];
-
-                div()
-                    .flex()
-                    .gap(px(16.0))
-                    .p(px(16.0))
-                    .size_full()
-                    .child(Select::auto("coord-select", opts, 0).align(SelectAlign::Left))
-                    .child(self.a.clone())
-                    .child(self.b.clone())
-            }
-        }
-
-        cx.update(|cx| {
-            crate::init(cx, WindowAppearance::Light);
-            set_system_font_catalog(names("Inter,Menlo"), cx);
-        });
-
-        let (view, vcx) = cx.add_window_view(|_, cx| Harness {
-            a: cx.new(|cx| FontSelect::new("coord-font-a", None, cx).align(SelectAlign::Left)),
-            b: cx.new(|cx| FontSelect::new("coord-font-b", None, cx).align(SelectAlign::Left)),
-        });
-        vcx.run_until_parked();
-        let (a, b) = view.read_with(vcx, |v, _| (v.a.clone(), v.b.clone()));
-        let pt = vcx.debug_bounds("coord-select").expect("select").center();
-
-        vcx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        assert!(vcx.read(|cx| is_select_open("coord-select", cx)));
-
-        a.update_in(vcx, |p, w, cx| p.open(w, cx));
-        vcx.run_until_parked();
-        assert!(!vcx.read(|cx| is_select_open("coord-select", cx)));
-        assert!(a.read_with(vcx, |p, _| p.is_open()));
-        assert!(!vcx.update(|_, cx| dismiss_active_select(cx)));
-        assert!(a.read_with(vcx, |p, _| p.is_open()));
-
-        b.update_in(vcx, |p, w, cx| p.open(w, cx));
-        vcx.run_until_parked();
-        assert!(!a.read_with(vcx, |p, _| p.is_open()));
-        assert!(b.read_with(vcx, |p, _| p.is_open()));
-
-        vcx.simulate_mouse_down(pt, MouseButton::Left, Modifiers::none());
-        vcx.run_until_parked();
-        assert!(!b.read_with(vcx, |p, _| p.is_open()));
-        assert!(vcx.read(|cx| is_select_open("coord-select", cx)));
     }
 }

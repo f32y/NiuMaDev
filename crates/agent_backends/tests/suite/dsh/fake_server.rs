@@ -27,7 +27,6 @@ enum FakeWsOutbound {
     Text(String),
     FragmentedText(Vec<u8>, Vec<u8>),
     Ping(Vec<u8>),
-    DropConnection,
 }
 
 #[derive(Default)]
@@ -70,10 +69,6 @@ impl FakeDshServerInstance {
         })
         .to_string();
         self.send_ws(FakeWsOutbound::Text(line));
-    }
-
-    fn crash_ws(&self) {
-        self.send_ws(FakeWsOutbound::DropConnection);
     }
 }
 
@@ -164,12 +159,6 @@ impl FakeDshState {
             next_turn_num: AtomicUsize::new(1),
             ..Self::default()
         })
-    }
-
-    pub(super) fn trigger_latest_ws_crash(&self) {
-        if let Some(inst) = self.instances.lock().last().cloned() {
-            inst.crash_ws();
-        }
     }
 }
 
@@ -891,10 +880,6 @@ async fn handle_fake_ws_mux(
                     write_server_ws_frame(&mut write_half, true, 0x9, &data)
                         .await
                         .is_ok()
-                }
-                FakeWsOutbound::DropConnection => {
-                    let _ = write_half.shutdown().await;
-                    false
                 }
             };
 

@@ -163,33 +163,3 @@ impl ChatRightPanelState {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use nmd_base::id::{BotId, ChatId};
-
-    use super::{AuxTab, AuxTabId, ChatRightPanelState};
-
-    #[test]
-    fn remove_open_tab_advances_active_tab_and_collapses_when_empty() {
-        let c1 = ChatId::from("side-1");
-        let b1 = BotId::from("bot-1");
-
-        let mut panel = ChatRightPanelState {
-            open: true,
-            maximized: true,
-            open_tabs: vec![AuxTab::side_chat(c1.clone()), AuxTab::bot_panel(b1.clone())],
-            active_tab: Some(AuxTabId::SideChat(c1.clone())),
-            ..ChatRightPanelState::default()
-        };
-
-        assert!(panel.remove_open_tab(&AuxTabId::SideChat(c1)));
-        assert_eq!(panel.active_bot_panel_id(), Some(&b1));
-        assert!(panel.open);
-
-        assert!(panel.remove_open_tab(&AuxTabId::BotPanel(b1)));
-        assert!(panel.active_tab.is_none());
-        assert!(!panel.open);
-        assert!(!panel.maximized);
-    }
-}

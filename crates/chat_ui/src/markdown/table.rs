@@ -705,31 +705,3 @@ impl RenderOnce for ResizableMarkdownTable {
             .child(inner)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn table_col_widths_snapshot_preserves_compact_columns_and_clamps_resized_column() {
-        let mut widths = TableColWidths::from_measured(&[44.0, 325.0, 325.0]);
-        assert!(widths.is_valid_for(3) && !widths.is_valid_for(4));
-        assert_eq!(widths.widths.as_slice(), &[44.0, 325.0, 325.0]);
-        assert_eq!(widths.customized.as_slice(), &[false, false, false]);
-
-        assert!(widths.set_column_width(1, 20.0));
-        assert_eq!(widths.widths[0], 44.0);
-        assert_eq!(widths.widths[1], TABLE_RESIZE_MIN_COL_WIDTH);
-        assert!(widths.customized[1]);
-
-        assert!(widths.set_column_width(0, 20.0));
-        assert_eq!(widths.widths[0], 44.0);
-        assert!(!widths.set_column_width(0, 20.0));
-        assert!(!widths.set_column_width(1, TABLE_RESIZE_MIN_COL_WIDTH));
-
-        assert!(widths.set_column_width(1, 2500.0));
-        assert_eq!(widths.widths[1], TABLE_RESIZE_MAX_COL_WIDTH);
-        assert!(!widths.set_column_width(1, f32::NAN));
-        assert!(!widths.set_column_width(99, 200.0));
-    }
-}

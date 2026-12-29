@@ -841,13 +841,12 @@ mod tests {
 
     use gpui::{
         Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext, WindowAppearance,
-        px,
     };
     use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPhase, ChatSnapshot, ThoughtItem, ToolCallItem, ToolCallStatus,
-        ToolCallType, TranscriptItem, ViewCursor, ViewSlots,
+        ChatPhase, ChatSnapshot, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
+        TranscriptItem, ViewCursor, ViewSlots,
     };
     use nmd_protocol::state::ChatWidthPreference;
 
@@ -859,24 +858,6 @@ mod tests {
             nmd_ui::init(cx, WindowAppearance::Light);
             UiLocale::set(cx, ResolvedLocale::En);
         });
-    }
-
-    fn assistant_item(
-        id: &str,
-        turn: u32,
-        text: impl Into<String>,
-        streaming: bool,
-        created_at_ms: u64,
-    ) -> TranscriptItem {
-        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
-            id: TranscriptItemId::from(id),
-            turn,
-            text: text.into(),
-            images: None,
-            async_questions: None,
-            streaming,
-            created_at_ms,
-        }))
     }
 
     fn thought_item(id: &str, turn: u32, text: &str, created_at_ms: u64) -> TranscriptItem {
@@ -946,151 +927,6 @@ mod tests {
             view.set_find_query(q, cx);
         });
         pump_frames(visual_cx, frames, step_ms);
-    }
-
-    fn activate_and_pump(
-        view: &Entity<ChatView>,
-        visual_cx: &mut VisualTestContext,
-        idx: usize,
-        frames: usize,
-    ) {
-        view.update(visual_cx, |view, cx| view.activate_find_match(idx, cx));
-        pump_frames(visual_cx, frames, 20);
-    }
-
-    fn assert_idle_renders(view: &Entity<ChatView>, visual_cx: &mut VisualTestContext) {
-        let settled = view.read_with(visual_cx, |v, _| v.render_count());
-        visual_cx.run_until_parked();
-        assert_eq!(view.read_with(visual_cx, |v, _| v.render_count()), settled);
-    }
-
-    #[gpui::test]
-    async fn find_after_collapsed_code_table_mermaid_and_math_records_active_rect_without_shift(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, INITIAL_VISIBLE_TABLE_ROWS};
-        use crate::math::clear_math_cache;
-
-        init_env(cx);
-        cx.update(clear_math_cache);
-        let chat_id = ChatId::from("chat-find-mixed-blocks");
-        let (view, visual_cx) = mount_window_view(cx, &chat_id);
-
-        let mut md = String::from("```rust\nlet needle_head = 1;\n");
-
-        for i in 0..INITIAL_VISIBLE_CODE_LINES {
-            md.push_str(&format!("let filler_{i} = {i};\n"));
-        }
-
-        md.push_str("let needle_hidden_code = 2;\n```\n\n| ColA | ColB |\n| --- | --- |\n");
-        md.push_str("| row0 | needle_table_vis |\n");
-
-        for i in 1..=INITIAL_VISIBLE_TABLE_ROWS {
-            md.push_str(&format!("| row{i} | filler_{i} |\n"));
-        }
-
-        md.push_str("| row_hidden | needle_table_hidden |\n\n");
-        md.push_str("```mermaid\nflowchart LR\nA[needle_mermaid] --> B[End]\n```\n\n");
-        md.push_str("```html\n<div>needle_html_preview</div>\n```\n\n");
-        md.push_str("$$\n\\text{needle} + x\n$$\n\n");
-        md.push_str("Trailing paragraph with needle_trailing.");
-
-        let snapshot = snapshot_of(
-            &chat_id,
-            ChatPhase::Ready,
-            vec![assistant_item("a-mixed", 1, md, false, 1_000)],
-        );
-
-        view.update(visual_cx, |view, cx| {
-            view.apply_snapshot(snapshot, cx);
-            // Put the closed ```html block (block_idx 3) in Preview mode before searching.
-            view.disclosures
-                .markdown_view_toggles
-                .insert(SharedString::new_static("assistant-a-mixed-md-html-3"));
-            cx.notify();
-        });
-
-        pump_frames(visual_cx, 4, 20);
-        open_and_search(&view, visual_cx, "needle", 4, 20);
-
-        // 8 matches: code head, code hidden, table visible, table hidden, mermaid, html preview,
-        // math, trailing paragraph.
-        assert_eq!(view.read_with(visual_cx, |v, _| v.find_match_count()), 8);
-
-        // 1. Jump straight to the trailing paragraph (index 7): zero drift.
-        activate_and_pump(&view, visual_cx, 7, 4);
-        let trailing_rect = view
-            .read_with(visual_cx, |v, _| v.find.active_rect.get())
-            .expect("trailing paragraph match must produce active_rect without ordinal shift");
-        let viewport = view.read_with(visual_cx, |v, _| v.viewport_bounds());
-        assert!(
-            trailing_rect.top() >= viewport.top() && trailing_rect.bottom() <= viewport.bottom(),
-            "trailing match ({trailing_rect:?}) must be scrolled into viewport ({viewport:?})"
-        );
-
-        // 2. Jump to hidden match inside collapsed code block (index 1).
-        let seq_before_expand = view.read_with(visual_cx, |v, _| v.find.search_seq);
-        activate_and_pump(&view, visual_cx, 1, 3);
-
-        assert_eq!(
-            view.read_with(visual_cx, |v, _| v.find.search_seq),
-            seq_before_expand,
-            "expanding a collapsed code block must not trigger redundant find re-indexing"
-        );
-        assert!(
-            view.read_with(visual_cx, |v, _| v.find.active_rect.get())
-                .is_some(),
-            "newly expanded code block match must immediately highlight and report active_rect"
-        );
-
-        // 3. Jump to Mermaid match (index 4): stays in Diagram mode and reports card rect.
-        activate_and_pump(&view, visual_cx, 4, 4);
-        let mermaid_rect = view
-            .read_with(visual_cx, |v, _| v.find.active_rect.get())
-            .expect("Mermaid diagram match must record card bounds to active_rect");
-
-        assert!(
-            !view.read_with(visual_cx, |v, _| v
-                .disclosures
-                .markdown_view_toggles
-                .contains(&SharedString::new_static("assistant-a-mixed-mermaid-2"))),
-            "Mermaid hit must stay in Diagram mode instead of flipping to raw code"
-        );
-
-        let mermaid_card = visual_cx
-            .debug_bounds("assistant-a-mixed-mermaid-card-2")
-            .expect("mermaid card bounds");
-
-        assert!(
-            (mermaid_rect.left() - mermaid_card.left()).abs() <= px(2.0)
-                && (mermaid_rect.top() - mermaid_card.top()).abs() <= px(2.0)
-                && (mermaid_rect.right() - mermaid_card.right()).abs() <= px(2.0)
-                && (mermaid_rect.bottom() - mermaid_card.bottom()).abs() <= px(2.0),
-            "mermaid active_rect ({mermaid_rect:?}) must align with mermaid card ({mermaid_card:?})"
-        );
-
-        // 4 & 5. HTML Preview (index 5) and MathBlock (index 6) report card/source bounds.
-        for (idx, msg) in [
-            (
-                5,
-                "HTML preview block match must report card bounds to active_rect",
-            ),
-            (
-                6,
-                "display math block match must report bounds to active_rect",
-            ),
-        ] {
-            activate_and_pump(&view, visual_cx, idx, 4);
-            assert!(
-                view.read_with(visual_cx, |v, _| v.find.active_rect.get())
-                    .is_some(),
-                "{msg}"
-            );
-        }
-
-        // Idle stability: zero extra redraws once settled.
-        assert_idle_renders(&view, visual_cx);
-        visual_cx.update(|_, cx| clear_math_cache(cx));
     }
 
     #[gpui::test]

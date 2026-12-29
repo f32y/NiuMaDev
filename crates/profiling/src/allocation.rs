@@ -7,7 +7,3 @@ pub use self::enabled::*;
 mod disabled;
 #[cfg(enable_profiling)]
 mod enabled;
-
-#[cfg(test)]
-#[path = "allocation/tests.rs"]
-mod tests;

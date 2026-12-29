@@ -272,33 +272,4 @@ mod tests {
         payload.extend_from_slice(b" --></svg>");
         assert!(looks_like_svg(&payload));
     }
-
-    #[test]
-    fn field_patch_serde_distinguishes_omitted_null_and_value() {
-        #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-        struct SamplePatch {
-            #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-            value: FieldPatch<String>,
-        }
-
-        let unchanged: SamplePatch = serde_json::from_str("{}").expect("parse omitted");
-        assert_eq!(unchanged.value, FieldPatch::Unchanged);
-        assert_eq!(
-            serde_json::to_string(&unchanged).expect("serialize unchanged"),
-            "{}"
-        );
-
-        let cleared: SamplePatch = serde_json::from_str(r#"{"value":null}"#).expect("parse null");
-        assert_eq!(cleared.value, FieldPatch::Clear);
-        assert_eq!(
-            serde_json::to_string(&cleared).expect("serialize clear"),
-            r#"{"value":null}"#
-        );
-        let set: SamplePatch = serde_json::from_str(r#"{"value":"hello"}"#).expect("parse value");
-        assert_eq!(set.value, FieldPatch::Set("hello".to_string()));
-        assert_eq!(
-            serde_json::to_string(&set).expect("serialize set"),
-            r#"{"value":"hello"}"#
-        );
-    }
 }

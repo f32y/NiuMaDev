@@ -1,24 +1,20 @@
 pub(super) use nmd_protocol::fixtures::{
-    TINY_PNG, assistant_msg_at as assistant_item, html_tool_call_at as html_tool_item,
-    tool_call_at as tool_item, user_msg_at as user_item,
+    assistant_msg_at as assistant_item, html_tool_call_at as html_tool_item,
+    user_msg_at as user_item,
 };
 
 use std::collections::HashSet;
-use std::io::Cursor;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use gpui::{
     Bounds, Context, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowAppearance,
 };
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{
-    ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, TurnOutcome, ViewCursor, ViewOp, ViewSlots,
+    ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewCursor, ViewOp, ViewSlots,
 };
-use nmd_protocol::fixtures::turn_status_span as protocol_turn_status_span;
 use nmd_protocol::state::ChatWidthPreference;
 use parking_lot::Mutex;
 
@@ -168,14 +164,6 @@ impl<'a> ChatViewHarness<'a> {
         }
     }
 
-    pub(super) fn advance_frames(&mut self, count: usize, step_ms: u64) {
-        advance_frames(self.visual_cx, count, step_ms);
-    }
-
-    pub(super) fn settle_collapse(&mut self) {
-        self.advance_frames(8, 45);
-    }
-
     pub(super) fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         self.visual_cx.debug_bounds(selector_str(selector))
     }
@@ -183,28 +171,6 @@ impl<'a> ChatViewHarness<'a> {
     pub(super) fn click(&mut self, selector: &str) {
         click_debug(self.visual_cx, selector);
     }
-}
-
-pub(super) fn advance_frames(visual_cx: &mut VisualTestContext, count: usize, step_ms: u64) {
-    let step = Duration::from_millis(step_ms);
-
-    for _ in 0..count {
-        if step_ms > 0 {
-            visual_cx.background_executor.advance_clock(step);
-        }
-
-        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
-        visual_cx.run_until_parked();
-    }
-}
-
-pub(super) fn make_png(w: u32, h: u32) -> Vec<u8> {
-    let img = RgbaImage::from_pixel(w, h, Rgba([60, 140, 220, 255]));
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(img)
-        .write_to(&mut out, ImageFormat::Png)
-        .expect("encode png");
-    out.into_inner()
 }
 
 pub(super) fn init_chat_ui_test(cx: &mut TestAppContext) {
@@ -220,13 +186,4 @@ pub(super) fn click_debug(visual_cx: &mut VisualTestContext, selector: &str) {
         .unwrap_or_else(|| panic!("expected debug selector `{selector}` to be rendered"));
     visual_cx.simulate_click(bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
-}
-
-pub(super) fn turn_status_item(
-    id: &str,
-    turn: u32,
-    status: TurnOutcome,
-    ts: u64,
-) -> TranscriptItem {
-    protocol_turn_status_span(id, turn, status, ts.saturating_sub(1_000), ts, None)
 }

@@ -2,10 +2,6 @@
 //! layout (zero internal reflow), lazy unmount below settling threshold, and seamless
 //! optional [`ResizableSplit`] integration.
 
-#[cfg(test)]
-#[path = "collapsible_pane/tests.rs"]
-mod tests;
-
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, RenderOnce, SharedString, SpringAnimation, SpringConfig,

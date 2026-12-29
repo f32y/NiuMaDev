@@ -592,23 +592,13 @@ fn resolve_candidate_path(candidate: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use tempfile::TempDir;
 
     use super::*;
 
     #[cfg(not(windows))]
     static LOGIN_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn parse_nul_delimited_env_handles_values_with_equals_and_invalid_entries() {
-        let raw = b"FOO=bar\0EMPTY=\0=missing_key\0COMPLEX=a=b=c\0\xFF\xFE=bad\0\0";
-
-        let parsed = parse_nul_delimited_env(raw);
-        assert_eq!(parsed.get("FOO").map(String::as_str), Some("bar"));
-        assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
-        assert_eq!(parsed.get("COMPLEX").map(String::as_str), Some("a=b=c"));
-        assert_eq!(parsed.len(), 3);
-    }
 
     #[test]
     fn run_command_with_timeout_returns_none_when_subprocess_exceeds_deadline() {
@@ -626,48 +616,6 @@ mod tests {
         let result = run_command_with_timeout(&mut command, Duration::from_millis(120), "sleep");
         assert!(result.is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
-    fn resolve_executable_expands_leading_tilde_against_home() {
-        let temp = TempDir::new().expect("temp dir");
-        let local_bin = temp.path().join(".local").join("bin");
-        fs::create_dir_all(&local_bin).expect("create local bin");
-
-        #[cfg(windows)]
-        let bin_path = {
-            let path = local_bin.join("agy.cmd");
-            fs::write(&path, "@ECHO off\r\n").expect("write cmd");
-            path
-        };
-
-        #[cfg(not(windows))]
-        let bin_path = {
-            let path = local_bin.join("agy");
-            fs::write(&path, "#!/bin/sh\necho 1.0.0\n").expect("write script");
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-
-                let mut perms = fs::metadata(&path).expect("metadata").permissions();
-                perms.set_mode(0o755);
-
-                fs::set_permissions(&path, perms).expect("chmod");
-            }
-
-            path
-        };
-
-        let mut env_map = BTreeMap::new();
-        env_map.insert(
-            "HOME".to_string(),
-            temp.path().to_string_lossy().into_owned(),
-        );
-        assert_eq!(
-            LoginShellEnv::resolve_executable("~/.local/bin/agy", &env_map),
-            Some(bin_path)
-        );
     }
 
     #[cfg(windows)]

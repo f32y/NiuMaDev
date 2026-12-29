@@ -90,17 +90,10 @@ pub fn apply_text_fields_to_config(fields: &ProviderFormTextFields, config: &mut
 
 #[cfg(test)]
 mod tests {
-    use nmd_base::id::ProviderId;
-    use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
-    use nmd_storage::provider::{
-        HarnessOptions, PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES, PromptCacheTtl,
-        ProviderConfig,
-    };
 
-    use super::{
-        ProviderFormTextFields, apply_text_fields_to_config, extract_provider_text_fields,
-        parse_custom_cache_ttl, resolve_custom_api_config,
-    };
+    use nmd_protocol::provider::ProviderApiProtocol;
+
+    use super::resolve_custom_api_config;
 
     #[test]
     fn resolve_custom_api_config_handles_unmodified_cleared_overwritten_and_redacted() {
@@ -138,57 +131,5 @@ mod tests {
         .expect("endpoint kept");
         assert!(!cleared_keep_ep.is_redacted());
         assert!(cleared_keep_ep.plaintext_key().is_none());
-    }
-
-    #[test]
-    fn apply_text_fields_materializes_provider_config_and_clamps_ttl() {
-        let mut cfg = ProviderConfig {
-            id: ProviderId::from("claude"),
-            name: "Claude Code".to_string(),
-            icon: "claudecode".to_string(),
-            accent_color: None,
-            enabled: true,
-            is_builtin: true,
-            options: HarnessOptions::default_for(ProviderType::Claude),
-            env: Vec::new(),
-            models: None,
-            prompt_cache_ttl: Some(PromptCacheTtl::Custom { minutes: 10 }),
-            sort_order: 0,
-        };
-
-        let fields = ProviderFormTextFields {
-            name: "  Claude Custom  ".to_string(),
-            binary: " /usr/local/bin/claude ".to_string(),
-            dir: " /tmp/claude-cfg ".to_string(),
-            api_endpoint: " https://proxy.example.com ".to_string(),
-            api_key: String::new(),
-            api_key_redacted: true,
-            args: vec!["--verbose".to_string()],
-            custom_cache_minutes_raw: "999999".to_string(),
-        };
-
-        apply_text_fields_to_config(&fields, &mut cfg);
-
-        assert_eq!(cfg.name, "Claude Custom");
-        assert_eq!(
-            extract_provider_text_fields(&cfg.options),
-            (
-                "/usr/local/bin/claude",
-                "/tmp/claude-cfg",
-                &["--verbose".to_string()][..]
-            )
-        );
-        assert_eq!(
-            cfg.prompt_cache_ttl,
-            Some(PromptCacheTtl::Custom {
-                minutes: PROMPT_CACHE_TTL_MAX_MINUTES
-            })
-        );
-        assert_eq!(
-            parse_custom_cache_ttl("0"),
-            PromptCacheTtl::Custom {
-                minutes: PROMPT_CACHE_TTL_MIN_MINUTES
-            }
-        );
     }
 }

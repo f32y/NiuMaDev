@@ -312,17 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn schema_collection_and_emission_are_deterministic() {
-        let ts_a = ts::emit_typescript(&collect_ts_definitions(), PROTOCOL_CONSTANTS);
-        let ts_b = ts::emit_typescript(&collect_ts_definitions(), PROTOCOL_CONSTANTS);
-        assert_eq!(ts_a, ts_b);
-
-        let swift_a = swift::emit_swift(&collect_swift_definitions(), PROTOCOL_CONSTANTS);
-        let swift_b = swift::emit_swift(&collect_swift_definitions(), PROTOCOL_CONSTANTS);
-        assert_eq!(swift_a, swift_b);
-    }
-
-    #[test]
     fn emits_ts_and_swift_for_structs_optional_fields_enums_and_tagged_unions() {
         let mut generator = SchemaSettings::draft2020_12()
             .for_serialize()

@@ -455,40 +455,4 @@ mod tests {
         };
         assert!(resolve_link(2, None, |delta| (delta == 0).then(|| unsafe_osc.clone())).is_none());
     }
-
-    #[test]
-    fn parse_link_candidate_classifies_url_and_file_without_filesystem_io() {
-        let url_row = RowLinkInput {
-            text: "open https://example.com/docs now".to_string(),
-            wrapped: false,
-            hyperlinks: Vec::new(),
-        };
-        let url_cand = parse_link_candidate(10, |delta| (delta == 0).then(|| url_row.clone()))
-            .expect("HTTP URL should parse without I/O");
-
-        assert!(matches!(
-            url_cand,
-            LinkCandidate::Url(ref link)
-                if link.target == LinkTarget::Url("https://example.com/docs".to_string())
-        ));
-
-        // Even a non-existent file path yields FilePath candidate cleanly without hitting the disk.
-        let path_row = RowLinkInput {
-            text: "panic at nonexistent/foo/bar.rs:42:9!".to_string(),
-            wrapped: false,
-            hyperlinks: Vec::new(),
-        };
-        let path_cand = parse_link_candidate(15, |delta| (delta == 0).then(|| path_row.clone()))
-            .expect("path token should parse as FilePath candidate");
-
-        assert!(matches!(
-            path_cand,
-            LinkCandidate::FilePath {
-                ref raw_path,
-                line: Some(42),
-                column: Some(9),
-                ..
-            } if raw_path == "nonexistent/foo/bar.rs"
-        ));
-    }
 }

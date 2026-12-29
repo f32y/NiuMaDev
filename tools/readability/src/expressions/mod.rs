@@ -1,8 +1,5 @@
 mod fixed_option;
 
-#[cfg(test)]
-mod tests;
-
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};

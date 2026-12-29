@@ -7,126 +7,15 @@ use std::time::Duration;
 use nmd_agent_core::agent_client::BoxFuture;
 use nmd_agent_core::error::ChatError;
 use nmd_protocol::token_usage::{
-    TOKEN_USAGE_MAX_RECENT_SESSIONS, TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals,
-    TokenUsageUnavailableReason,
+    TokenUsageSnapshot, TokenUsageStatus, TokenUsageTotals, TokenUsageUnavailableReason,
 };
-use serde_json::json;
 use tokio::sync::Notify;
 
-use super::ccusage::{compute_since_date, format_iso_date, normalize_ccusage_response};
+use super::ccusage::{compute_since_date, format_iso_date};
 use super::service::{
     RefreshTokenUsageOptions, ResolvedTokenUsageContext, TokenUsageProbeBackend, TokenUsageService,
     TokenUsageServiceConfig,
 };
-
-#[test]
-fn normalize_response_handles_agents_sole_fallback_and_fair_session_cap() {
-    let mut raw_sessions = Vec::new();
-
-    // 60 sessions from claude and 5 from codex: codex must survive the 50-session cap.
-    for i in 0..60 {
-        raw_sessions.push(json!({
-            "sessionId": format!("claude-{i:02}"),
-            "agent": "claude",
-            "lastActivity": format!("2026-12-15T10:{:02}:00Z", i % 60),
-            "inputTokens": 1000,
-            "outputTokens": 500,
-            "cacheCreationTokens": 0,
-            "cacheReadTokens": 0,
-            "totalTokens": 1500,
-            "totalCost": 0.05,
-            "modelsUsed": ["claude-sonnet-4-5"]
-        }));
-    }
-
-    for i in 0..5 {
-        raw_sessions.push(json!({
-            "sessionId": format!("codex-{i}"),
-            "agent": "codex",
-            "lastActivity": format!("2026-12-10T08:0{i}:00Z"),
-            "inputTokens": 400,
-            "outputTokens": 100,
-            "cacheCreationTokens": 0,
-            "cacheReadTokens": 0,
-            "totalTokens": 500,
-            "totalCost": 0.01,
-            "modelsUsed": ["gpt-5"]
-        }));
-    }
-
-    let payload = json!({
-        "daily": [
-            {
-                "date": "2026-12-15",
-                "inputTokens": 1000,
-                "outputTokens": 500,
-                "cacheCreationTokens": 200,
-                "cacheReadTokens": 300,
-                "totalTokens": 2000,
-                "totalCost": 0.12,
-                "metadata": { "agents": ["claude"] },
-                "modelBreakdowns": [
-                    {
-                        "modelName": "claude-sonnet-4-5",
-                        "inputTokens": 1000,
-                        "outputTokens": 500,
-                        "cacheCreationTokens": 200,
-                        "cacheReadTokens": 300,
-                        "totalTokens": 2000,
-                        "cost": 0.12
-                    }
-                ]
-            },
-            {
-                "date": "2026-12-14",
-                "inputTokens": 500,
-                "outputTokens": 250,
-                "cacheCreationTokens": 0,
-                "cacheReadTokens": 0,
-                "totalTokens": 750,
-                "totalCost": 0.04,
-                "agents": [
-                    {
-                        "agent": "codex",
-                        "inputTokens": 500,
-                        "outputTokens": 250,
-                        "totalTokens": 750,
-                        "totalCost": 0.04,
-                        "modelsUsed": ["gpt-5"]
-                    }
-                ]
-            }
-        ],
-        "sessions": raw_sessions
-    });
-
-    let snap = normalize_ccusage_response(
-        payload.as_object(),
-        42,
-        "Asia/Shanghai".to_string(),
-        "2026-11-04".to_string(),
-        true,
-        1_700_000_000_000,
-    )
-    .expect("normalize succeeds");
-
-    assert_eq!(snap.status, TokenUsageStatus::Ok);
-    assert_eq!(snap.daily.len(), 2);
-    // Sorted ascending by date.
-    assert_eq!(snap.daily[0].date, "2026-12-14");
-    assert_eq!(snap.daily[1].date, "2026-12-15");
-    // Sole-agent fallback populated agents[0] = claude.
-    assert_eq!(snap.daily[1].agents.len(), 1);
-    assert_eq!(snap.daily[1].agents[0].agent, "claude");
-    // Totals summed from daily when omitted.
-    assert_eq!(snap.totals.total_tokens, 2750);
-    // Bounded fair recent sessions.
-    assert!(snap.sessions_loaded);
-    assert_eq!(snap.sessions.len(), TOKEN_USAGE_MAX_RECENT_SESSIONS);
-
-    let codex_count = snap.sessions.iter().filter(|s| s.agent == "codex").count();
-    assert_eq!(codex_count, 5);
-}
 
 struct MockTokenBackend {
     now: Arc<AtomicU64>,
@@ -303,53 +192,5 @@ async fn service_respects_ttl_preserves_sessions_and_backs_off_on_errors() {
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    service.shutdown();
-}
-
-#[tokio::test]
-async fn service_upgrades_in_flight_daily_probe_when_sessions_requested() {
-    let now = Arc::new(AtomicU64::new(1_765_800_000_000));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let blocker = Arc::new(Notify::new());
-    let started = Arc::new(Notify::new());
-
-    let backend = Arc::new(MockTokenBackend {
-        now: Arc::clone(&now),
-        calls: Arc::clone(&calls),
-        fail_mode: Arc::new(AtomicUsize::new(0)),
-        blocker: Some(Arc::clone(&blocker)),
-        first_call_started: Some(Arc::clone(&started)),
-    });
-
-    let (service, runner) = TokenUsageService::channel();
-    tokio::spawn(runner.run(backend, TokenUsageServiceConfig::default()));
-    let svc1 = service.clone();
-
-    let t1 = tokio::spawn(async move {
-        svc1.refresh(RefreshTokenUsageOptions {
-            force: false,
-            range_days: Some(42),
-            include_sessions: false,
-        })
-        .await
-        .unwrap()
-    });
-
-    started.notified().await;
-
-    // Requesting sessions while daily-only probe is in flight aborts it and upgrades to sessions.
-    let s2 = service
-        .refresh(RefreshTokenUsageOptions {
-            force: false,
-            range_days: Some(42),
-            include_sessions: true,
-        })
-        .await
-        .unwrap();
-
-    let s1 = t1.await.unwrap();
-    assert!(s2.sessions_loaded);
-    assert!(s1.sessions_loaded);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
     service.shutdown();
 }

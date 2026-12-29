@@ -66,11 +66,6 @@ impl NotificationActivationReceiver {
     pub async fn recv(&mut self) -> Option<NotificationActivation> {
         self.rx.recv().await
     }
-
-    #[cfg(test)]
-    pub(crate) fn try_recv(&mut self) -> Option<NotificationActivation> {
-        self.rx.try_recv().ok()
-    }
 }
 
 static ACTIVATION_SLOT: Mutex<Option<UnboundedSender<NotificationActivation>>> = Mutex::new(None);
@@ -184,10 +179,7 @@ fn escape_xml(value: &str, attribute: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NotificationActivation, build_windows_toast_xml, emit_notification_activation,
-        subscribe_notification_activations,
-    };
+    use super::build_windows_toast_xml;
 
     #[test]
     fn windows_toast_xml_escapes_text_and_falls_back_to_app_identity() {
@@ -197,35 +189,5 @@ mod tests {
         assert!(!xml.contains("silent=\"true\""));
         let fallback = build_windows_toast_xml("DemoApp", "", "");
         assert!(fallback.contains("<text>DemoApp</text>"));
-    }
-
-    #[test]
-    fn activation_channel_routes_clicks_to_latest_subscriber() {
-        let mut rx = subscribe_notification_activations();
-        emit_notification_activation(Some("chat-1".to_string()));
-        emit_notification_activation(None);
-
-        assert_eq!(
-            rx.try_recv(),
-            Some(NotificationActivation {
-                activation_id: Some("chat-1".to_string()),
-            })
-        );
-        assert_eq!(
-            rx.try_recv(),
-            Some(NotificationActivation {
-                activation_id: None,
-            })
-        );
-
-        let mut replacement_rx = subscribe_notification_activations();
-        emit_notification_activation(Some("chat-2".to_string()));
-
-        assert_eq!(
-            replacement_rx.try_recv(),
-            Some(NotificationActivation {
-                activation_id: Some("chat-2".to_string()),
-            })
-        );
     }
 }

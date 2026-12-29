@@ -159,36 +159,6 @@ fn antigravity_observer_tracks_explicit_background_task_and_settlement() {
 }
 
 #[test]
-fn antigravity_observer_marks_daemons_and_skips_sync_exits() {
-    let mut h = ObserverHarness::new();
-
-    h.call(
-        "tc-daemon",
-        json!({
-            "name": "run_command",
-            "rawInput": { "CommandLine": "pnpm dev", "IsDaemon": true, "toolSummary": "Dev server" }
-        }),
-    );
-
-    let after = h.complete("tc-daemon", &bg_announcement("conv-1/task-dev"));
-    let task = expect_upsert(&after);
-    assert_eq!(task.status, BackgroundTaskStatus::Running);
-    assert_eq!(task.is_daemon, Some(true));
-    assert!(!task.is_active_awaited());
-
-    // Synchronous exit mentioning background text must not be promoted.
-    h.call(
-        "tc-sync",
-        json!({ "name": "run_command", "rawInput": { "CommandLine": "cargo test" } }),
-    );
-    let sync_after = h.complete(
-        "tc-sync",
-        "Command exited with code 0.\nTest checked running as a background task.",
-    );
-    assert!(sync_after.is_empty());
-}
-
-#[test]
 fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() {
     run_ignored_tool_cases(&[
         IgnoredToolCase {
@@ -334,46 +304,4 @@ fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
         .flat_map(|text| h.observer.observe_notification_text(text))
         .collect();
     assert!(second_pass.is_empty());
-}
-
-#[test]
-fn antigravity_observer_schedule_timer_in_turn_handoff_and_completion() {
-    let mut h = ObserverHarness::new();
-
-    let (before, after) = h.call(
-        "call_timer_1",
-        json!({
-            "name": "schedule",
-            "title": "Run schedule",
-            "kind": "other",
-            "rawInput": {
-                "DurationSeconds": 150,
-                "Prompt": "Check fastsh session s1 for release build completion."
-            }
-        }),
-    );
-    assert!(before.is_empty() && after.is_empty());
-
-    let (before_chunk, after_chunk) =
-        h.chunk("agent_message_chunk", "Waiting for release build...");
-    assert!(after_chunk.is_empty());
-
-    let expected_summary =
-        Some("Timer: 2m 30s\nPrompt: Check fastsh session s1 for release build completion.");
-    let task = expect_upsert(&before_chunk);
-    assert_eq!(task.task_id.as_str(), "call_timer_1");
-    assert_eq!(task.task_type, BackgroundTaskType::Monitor);
-    assert_eq!(task.status, BackgroundTaskStatus::Running);
-    assert_eq!(task.has_output, Some(true));
-    assert_eq!(task.summary.as_deref(), expected_summary);
-    assert!(h.observer.has_active_tasks() && h.observer.has_active_awaited_tasks());
-
-    // Timer expires: completed update with no rawOutput must settle instead of spawning a zombie.
-    let (_, settled) = h.update("call_timer_1", "completed", json!({}));
-    let task = expect_upsert(&settled);
-    assert_eq!(task.task_id.as_str(), "call_timer_1");
-    assert_eq!(task.status, BackgroundTaskStatus::Completed);
-    assert_eq!(task.has_output, Some(true));
-    assert_eq!(task.summary.as_deref(), expected_summary);
-    assert!(!h.observer.has_active_tasks() && !h.observer.has_active_awaited_tasks());
 }

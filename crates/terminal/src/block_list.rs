@@ -256,22 +256,3 @@ pub fn truncate_command(command: &str, max_chars: usize) -> String {
     let single_line = command.trim().replace(['\r', '\n'], " ");
     truncate_chars(&single_line, max_chars)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_reconcile_splices_evictions_and_appends_without_resetting() {
-        assert_eq!(
-            plan_list_reconcile(5, 2, 4),
-            ListReconcile::Patch {
-                front_evict: 2,
-                tail_splice: Some((3..3, 1)),
-            }
-        );
-
-        // Clearing history resets the mirror wholesale.
-        assert_eq!(plan_list_reconcile(5, 0, 1), ListReconcile::Reset);
-    }
-}

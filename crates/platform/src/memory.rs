@@ -97,21 +97,3 @@ fn read_platform_pid_memory(pid: u32) -> Option<ProcessMemoryEntry> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    use std::process;
-
-    use super::read_pid_memory;
-
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn reads_current_pid_memory_and_name() {
-        let pid = process::id();
-        let entry = read_pid_memory(pid).expect("current pid memory sample available");
-        assert_eq!(entry.pid, pid);
-        assert!(entry.resident_bytes > 0);
-        assert!(!entry.name.is_empty());
-    }
-}

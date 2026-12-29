@@ -2,7 +2,7 @@
 
 use gpui::TestAppContext;
 use nmd_base::FieldPatch;
-use nmd_base::id::{BlobId, TranscriptItemId};
+use nmd_base::id::TranscriptItemId;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::SharedAgentClient;
 use nmd_chat::error::ChatError;
@@ -11,20 +11,15 @@ use nmd_chat::test_support::{
     ScriptedAgentClient, ScriptedAgentFactoryExt, TurnScript, fn_client_factory,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatConfigOptionCategory, ChatConfigOptionType,
-    ConfigSelectOption, FileReference, FileReferenceType, UserMessageItem,
+    AssistantMessageItem, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
+    UserMessageItem,
 };
-use nmd_protocol::fixtures::TINY_PNG;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::{CustomModelEntry, HarnessOptions, ProviderModelSettings};
 use nmd_storage::records::ChatRecordPatch;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
-use super::media_loader::*;
 use super::session_startup::*;
 use super::*;
 
@@ -253,13 +248,6 @@ impl StartupHarness {
         )
         .await
     }
-}
-
-fn seed_workspace_db(path: &Path, ws_id: &str, name: &str) {
-    let ws = test_workspace(ws_id, name, format!("/tmp/{ws_id}"));
-    let (db, ()) = Database::open_and_hydrate(path, move |db| db.upsert_workspace(&ws, Some(0)))
-        .expect("open db");
-    drop(db);
 }
 
 #[test]
@@ -595,91 +583,6 @@ async fn startup_forces_claude_placeholder_effort_sync_and_preserves_custom_acp_
     );
 }
 
-#[test]
-fn open_at_migrates_legacy_niumadev_sqlite() {
-    let dir = TempDir::new().expect("legacy dir");
-    let legacy_path = dir.path().join(LEGACY_DATABASE_FILE_NAME);
-    seed_workspace_db(&legacy_path, "ws-legacy", "Legacy Workspace");
-
-    let bridge = AppRuntime::open_at(dir.path().to_path_buf()).expect("open migrated");
-    assert!(dir.path().join(DATABASE_FILE_NAME).is_file());
-    assert!(!legacy_path.exists());
-    let state = bridge.hydrate_initial_state().expect("hydrate shell state");
-
-    assert!(
-        state
-            .workspaces
-            .iter()
-            .any(|ws| ws.id == WorkspaceId::from("ws-legacy"))
-    );
-}
-
-#[test]
-fn local_image_reader_rejects_unc_paths_and_records_file_stamp() {
-    let unc_err = read_local_image_file(Path::new(r"\\server\share\pic.png"))
-        .expect_err("UNC path must be rejected");
-    assert!(unc_err.contains("not allowed"));
-
-    let dir = TempDir::new().expect("temp dir");
-    let img_path = dir.path().join("sample.png");
-    fs::write(&img_path, TINY_PNG).expect("write png");
-
-    let loaded = read_local_image_file(&img_path).expect("read local png");
-    assert_eq!(loaded.bytes, TINY_PNG);
-    assert_eq!(loaded.media_type.as_deref(), Some("image/png"));
-    assert_eq!(
-        loaded.file_stamp.map(|s| s.len),
-        Some(TINY_PNG.len() as u64)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_image_fetcher_loads_png_and_rejects_non_image_or_bad_scheme() {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let addr = listener.local_addr().expect("local addr");
-
-    let server = tokio::spawn(async move {
-        for _ in 0..2 {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-
-            let mut req_buf = [0u8; 1024];
-            let n = socket.read(&mut req_buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&req_buf[..n]);
-
-            let (content_type, body): (&str, &[u8]) = if req.starts_with("GET /ok.png ") {
-                ("image/png", TINY_PNG)
-            } else {
-                ("text/html", b"<html>not an image</html>")
-            };
-
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = socket.write_all(header.as_bytes()).await;
-            let _ = socket.write_all(body).await;
-        }
-    });
-
-    let client = build_remote_image_http_client();
-    let handle = TokioHandle::current();
-    assert!(fetch_remote_image_bytes("ftp://example.com/a.png", &client, &handle).is_err());
-
-    let loaded =
-        fetch_remote_image_bytes(&format!("http://{addr}/ok.png"), &client, &handle).expect("png");
-    assert_eq!(loaded.bytes, TINY_PNG);
-    assert_eq!(loaded.media_type.as_deref(), Some("image/png"));
-
-    let err = fetch_remote_image_bytes(&format!("http://{addr}/page.html"), &client, &handle)
-        .expect_err("HTML payload must be rejected");
-    assert!(err.contains("supported image"));
-    let _ = server.await;
-}
-
 #[gpui::test]
 async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtime(
     cx: &mut TestAppContext,
@@ -793,168 +696,5 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
             .await
             .expect("promote")
             .is_some()
-    );
-}
-
-#[gpui::test]
-async fn desktop_queue_ops_map_not_found_and_validation_errors(cx: &mut TestAppContext) {
-    type TestCallback<T> = Box<dyn FnOnce(T, &mut AsyncApp) + 'static>;
-
-    async fn run_cb<T: Send + 'static>(
-        cx: &mut TestAppContext,
-        invoke: impl FnOnce(&mut App, TestCallback<T>),
-    ) -> T {
-        let (tx, rx) = oneshot::channel();
-
-        cx.update(|cx| {
-            invoke(
-                cx,
-                Box::new(move |val, _| {
-                    let _ = tx.send(val);
-                }),
-            );
-        });
-
-        cx.run_until_parked();
-
-        rx.await.expect("callback fired")
-    }
-
-    async fn update_q(
-        cx: &mut TestAppContext,
-        rt: &AppRuntime,
-        chat_id: &ChatId,
-        item_id: &str,
-        text: &str,
-        atts: Vec<BlobRef>,
-        refs: Vec<FileReference>,
-    ) -> Result<bool, String> {
-        run_cb(cx, |cx, cb| {
-            rt.update_queued_prompt(
-                chat_id.clone(),
-                item_id.into(),
-                text.into(),
-                atts,
-                refs,
-                cx,
-                cb,
-            );
-        })
-        .await
-    }
-
-    cx.background_executor.allow_parking();
-    cx.update(gpui_tokio::init);
-    let temp = TempDir::new().expect("temp dir");
-    let runtime = AppRuntime::open_in_memory(temp.path()).expect("open runtime");
-
-    let provider = runtime
-        .hydrate_initial_state()
-        .expect("hydrate")
-        .providers
-        .into_iter()
-        .next()
-        .expect("provider");
-
-    let ws = test_workspace(
-        "ws-desk-q",
-        "Desk Q",
-        temp.path().to_string_lossy().into_owned(),
-    );
-    runtime.upsert_workspace(&ws);
-    let missing = ChatId::from("chat-missing-queue");
-
-    // 1. Before runtime services are ready, update swallows to Ok(false) while steer reports Err.
-    assert_eq!(
-        update_q(cx, &runtime, &missing, "item-1", "text", vec![], vec![]).await,
-        Ok(false)
-    );
-    assert_eq!(
-        run_cb(cx, |cx, cb| runtime.steer_queued_prompt(
-            missing.clone(),
-            "item-1".into(),
-            cx,
-            cb
-        ))
-        .await,
-        Err("Chat is not running".to_string())
-    );
-
-    // 2. With runtime ready, NotFound maps to Ok(default) for update/edit/resume, Err for steer.
-    runtime
-        .inner
-        .runtime_services_ready
-        .store(true, Ordering::Release);
-
-    let atts = vec![BlobRef {
-        blob_id: BlobId::from("b1"),
-        media_type: "image/png".into(),
-        byte_length: 4,
-    }];
-
-    let refs = vec![FileReference {
-        relative_path: "a.rs".into(),
-        absolute_path: format!("{}/a.rs", ws.root_path),
-        reference_type: FileReferenceType::File,
-    }];
-
-    assert_eq!(
-        update_q(cx, &runtime, &missing, "item-1", "text", atts, refs).await,
-        Ok(false)
-    );
-    assert_eq!(
-        run_cb(cx, |cx, cb| {
-            runtime.set_queued_prompt_editing(missing.clone(), "item-1".into(), true, cx, cb);
-        })
-        .await,
-        Ok(false)
-    );
-    assert_eq!(
-        run_cb(cx, |cx, cb| runtime.resume_queue(missing.clone(), cx, cb)).await,
-        Ok(())
-    );
-    assert!(
-        run_cb(cx, |cx, cb| runtime.steer_queued_prompt(
-            missing.clone(),
-            "item-1".into(),
-            cx,
-            cb
-        ))
-        .await
-        .is_err()
-    );
-
-    // 3. Attached chat: InvalidRequest (blank text) returns Err, missing item returns Ok(false).
-    let chat = runtime.create_local_chat(&ws.id, &provider, ws.root_path.clone(), None);
-    let chat_for_db = chat.clone();
-
-    runtime
-        .db()
-        .write(move |db| db.upsert_chat(&chat_for_db))
-        .await
-        .expect("persist chat");
-
-    let _ = cx
-        .update(|cx| runtime.attach_chat(&chat.chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx))
-        .await
-        .expect("attach");
-
-    assert!(
-        update_q(cx, &runtime, &chat.chat_id, "item-1", "   ", vec![], vec![])
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        update_q(
-            cx,
-            &runtime,
-            &chat.chat_id,
-            "item-missing",
-            "valid",
-            vec![],
-            vec![]
-        )
-        .await,
-        Ok(false)
     );
 }

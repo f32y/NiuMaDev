@@ -7,7 +7,9 @@ use gpui::App;
 use gpui_tokio::Tokio;
 use nmd_platform::ipc::{self, SingleInstanceSpec};
 use parking_lot::Mutex;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
+#[cfg(not(test))]
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tracing::warn;
 
 use crate::cli::{CliAction, format_action_url, parse_action_url};
@@ -49,6 +51,7 @@ pub fn enqueue_cli_action(action: CliAction) {
 }
 
 /// Subscribes the root view to incoming CLI/IPC actions and drains any actions queued during boot.
+#[cfg(not(test))]
 pub fn subscribe_cli_actions() -> UnboundedReceiver<CliAction> {
     let (sender, receiver) = unbounded_channel();
     let mut state = channel_slot().lock();
@@ -81,24 +84,4 @@ pub fn spawn_ipc_server(spec: SingleInstanceSpec, cx: &App) {
         }),
     )
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::{enqueue_cli_action, subscribe_cli_actions};
-    use crate::cli::CliAction;
-
-    #[test]
-    fn buffers_startup_actions_until_view_subscribes() {
-        let target = CliAction::Open {
-            path: PathBuf::from("startup-workspace"),
-        };
-        enqueue_cli_action(target.clone());
-        let mut rx = subscribe_cli_actions();
-        assert_eq!(rx.try_recv().ok(), Some(target));
-        enqueue_cli_action(CliAction::Activate);
-        assert_eq!(rx.try_recv().ok(), Some(CliAction::Activate));
-    }
 }

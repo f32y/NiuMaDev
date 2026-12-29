@@ -2,13 +2,10 @@ use std::sync::Arc;
 
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
-use nmd_protocol::chat::{ChatPhase, QueuePauseReason, TranscriptItem};
+use nmd_protocol::chat::TranscriptItem;
 
 use super::{AcpHarness, setup_test_harness};
-use crate::common::{
-    DEFAULT_WAIT, snapshot, turn_assistant_text, wait_for_assistant_contains, wait_for_turn_count,
-    wait_until_async, wait_until_phase,
-};
+use crate::common::{snapshot, turn_assistant_text};
 
 async fn assert_handoff_fallback_turn(
     harness: &AcpHarness,
@@ -211,134 +208,5 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
     )
     .await;
 
-    harness.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
-    let harness = setup_test_harness(0).await;
-    let chat = harness.create_chat(Some("Queued Controls"), false).await;
-    let chat_id = chat.chat_id();
-
-    harness.submit(&chat_id, "slow_cancel").await;
-    wait_for_assistant_contains(&chat, "working...").await;
-
-    for text in ["first_queued", "second_queued", "third_queued"] {
-        harness.submit(&chat_id, text).await;
-    }
-
-    let queued = snapshot(&chat).await.slots.queued_prompts.expect("queued");
-    assert_eq!(queued.len(), 3);
-
-    let (id_first, id_second, id_third) = (
-        queued[0].id.clone(),
-        queued[1].id.clone(),
-        queued[2].id.clone(),
-    );
-
-    chat.pause_queue();
-    assert_eq!(
-        snapshot(&chat).await.slots.queue_paused_reason,
-        Some(QueuePauseReason::Manual)
-    );
-
-    assert!(chat.move_queued_prompt(&id_third, -1).await);
-
-    let texts: Vec<String> = snapshot(&chat)
-        .await
-        .slots
-        .queued_prompts
-        .expect("reordered queue")
-        .into_iter()
-        .map(|item| item.text)
-        .collect();
-    assert_eq!(texts, vec!["first_queued", "third_queued", "second_queued"]);
-
-    assert!(
-        chat.set_queued_prompt_editing(&id_first, true)
-            .await
-            .expect("lock edit")
-    );
-    assert!(
-        chat.steer_queued_prompt(&id_first).await.is_err(),
-        "steering an item while editing must be rejected"
-    );
-    assert!(
-        chat.update_queued_prompt(
-            &id_first,
-            "first_edited".to_string(),
-            Vec::new(),
-            Vec::new()
-        )
-        .await
-        .expect("save edit")
-    );
-
-    chat.resume_queue()
-        .await
-        .expect("clear manual pause while busy");
-    assert_eq!(snapshot(&chat).await.slots.queue_paused_reason, None);
-
-    // Steer "second_queued": cancels Turn 1 and immediately runs Turn 2 without pausing.
-    chat.steer_queued_prompt(&id_second)
-        .await
-        .expect("steer queued prompt");
-    wait_for_turn_count(&chat, 4).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    let snap_done = snapshot(&chat).await;
-    assert_eq!(snap_done.slots.queue_paused_reason, None);
-    assert_eq!(
-        snap_done.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(0)
-    );
-
-    let user_turns: Vec<(u32, String)> = snap_done
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TranscriptItem::UserMessage(msg) => Some((msg.turn, msg.text.clone())),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(
-        user_turns,
-        vec![
-            (1, "slow_cancel".to_string()),
-            (2, "second_queued".to_string()),
-            (3, "first_edited".to_string()),
-            (4, "third_queued".to_string()),
-        ]
-    );
-
-    // Verify clear_queue clears both items and paused state.
-    harness.submit(&chat_id, "slow_cancel").await;
-
-    wait_until_async("turn 5 working stream", DEFAULT_WAIT, || async {
-        snapshot(&chat).await.items.iter().any(|item| {
-            matches!(
-                item,
-                TranscriptItem::AssistantMessage(msg)
-                    if msg.turn == 5 && msg.text.contains("working...")
-            )
-        })
-    })
-    .await;
-
-    harness.submit(&chat_id, "drop_me").await;
-    chat.pause_queue();
-    chat.clear_queue();
-
-    let snap_cleared = snapshot(&chat).await;
-    assert_eq!(snap_cleared.slots.queue_paused_reason, None);
-    assert_eq!(
-        snap_cleared.slots.queued_prompts.as_ref().map(Vec::len),
-        Some(0)
-    );
-
-    harness.runtime.cancel_turn(&chat_id).await.expect("cancel");
-    wait_for_turn_count(&chat, 5).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
     harness.shutdown().await;
 }

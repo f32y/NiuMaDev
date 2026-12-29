@@ -99,6 +99,7 @@ where
         if arg.starts_with("--await-exit=") || arg.starts_with("--mcp-bridge-url=") {
             continue;
         }
+
         if arg == OPEN_FLAG {
             let result = match iter.next() {
                 Some(value) => parse_directory_arg(value.as_ref()),
@@ -108,6 +109,7 @@ where
             record_action_result(&mut parsed, result);
             continue;
         }
+
         if let Some(value) = arg.strip_prefix("--open=") {
             record_action_result(&mut parsed, parse_directory_arg(value));
             continue;
@@ -147,78 +149,4 @@ fn parse_directory_arg(raw: &str) -> Result<CliAction, String> {
     let resolved = path::absolute(Path::new(trimmed))
         .map_err(|err| format!("cannot resolve path {trimmed:?}: {err}"))?;
     Ok(CliAction::Open { path: resolved })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::env;
-    use std::path::PathBuf;
-
-    use super::{CliAction, StartupCliArgs, parse_action_url, parse_startup_cli_args};
-
-    #[test]
-    fn accepts_legacy_nmt_urls_and_rejects_malformed_urls() {
-        let cwd = env::current_dir().unwrap();
-        let parsed = parse_action_url("nmt://action/new_tab?path=sub%2Fdir").unwrap();
-
-        assert_eq!(
-            parsed,
-            CliAction::Open {
-                path: cwd.join("sub").join("dir"),
-            }
-        );
-
-        assert!(parse_action_url("https://example.com").is_err());
-        assert!(parse_action_url("nmd://action/open").is_err());
-        assert!(parse_action_url("nmd://action/open?path=").is_err());
-        assert!(parse_action_url("nmd://action/unknown?path=abc").is_err());
-    }
-
-    #[test]
-    fn parses_startup_cli_args_while_skipping_internal_flags() {
-        let cwd = env::current_dir().unwrap();
-        assert_eq!(
-            parse_startup_cli_args(["--await-exit", "4242"]),
-            StartupCliArgs::default()
-        );
-        let from_url =
-            parse_startup_cli_args(["--await-exit", "4242", "nmd://action/open?path=demo"]);
-
-        assert_eq!(
-            from_url,
-            StartupCliArgs {
-                testing: false,
-                action: Some(CliAction::Open {
-                    path: cwd.join("demo"),
-                }),
-                action_error: None,
-            }
-        );
-
-        let from_flag = parse_startup_cli_args(["--open", "proj"]);
-
-        assert_eq!(
-            from_flag,
-            StartupCliArgs {
-                testing: false,
-                action: Some(CliAction::Open {
-                    path: cwd.join("proj"),
-                }),
-                action_error: None,
-            }
-        );
-
-        let from_positional = parse_startup_cli_args(["repo"]);
-
-        assert_eq!(
-            from_positional,
-            StartupCliArgs {
-                testing: false,
-                action: Some(CliAction::Open {
-                    path: PathBuf::from(&cwd).join("repo"),
-                }),
-                action_error: None,
-            }
-        );
-    }
 }

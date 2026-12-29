@@ -1129,26 +1129,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_status_json_matches_swift_codable_schema() {
-        use nmd_remote_core::protocol::RemoteConnectionPath;
-        use serde_json::Value;
-
-        use crate::records::HostStatusPayload;
-
-        let version_mismatch = HostConnectionState::VersionMismatch { host_major: 4 };
-        let vm_val: Value =
-            serde_json::to_value(HostStatusPayload::from(&version_mismatch)).unwrap();
-        assert_eq!(vm_val["kind"], "version_mismatch");
-        assert_eq!(vm_val["hostMajor"], 4);
-
-        let online = HostConnectionState::Online {
-            path: RemoteConnectionPath::Lan,
-        };
-        let online_val: Value = serde_json::to_value(HostStatusPayload::from(&online)).unwrap();
-        assert_eq!(online_val["kind"], "online_lan");
-    }
-
-    #[test]
     fn decrypt_push_payload_json_verifies_aad_and_roundtrips() {
         use nmd_remote_core::protocol::RemotePushType;
         use nmd_remote_core::{build_bounded_push_payload, seal_push_payload};

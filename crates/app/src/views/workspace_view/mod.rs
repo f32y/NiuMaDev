@@ -871,22 +871,12 @@ impl WorkspaceView {
         &self.status_bar
     }
 
-    #[cfg(test)]
-    pub(crate) fn trigger_external_sync_check_for_test(&mut self, cx: &mut Context<Self>) {
-        self.check_external_sync_in_background(true, cx);
-    }
-
     pub(super) fn active_subagent_sheet(
         &self,
     ) -> Option<&(ChatId, Entity<SubagentSheet>, Subscription)> {
         self.subagent_sheet
             .current()
             .and_then(|(entry, open)| open.then_some(entry))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn subagent_sheet(&self) -> Option<&Entity<SubagentSheet>> {
-        self.active_subagent_sheet().map(|(_, sheet, _)| sheet)
     }
 
     pub(super) fn cancel_earlier_find_load(

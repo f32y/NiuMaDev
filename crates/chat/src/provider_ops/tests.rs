@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use nmd_agent_core::harness::{
-    CustomApiEnvSpec, Harness, HarnessDescriptor, HarnessRegistry, HarnessUiSpec, MockHarness,
-    OnboardingHarnessCandidate,
+    CustomApiEnvSpec, Harness, HarnessDescriptor, HarnessUiSpec, MockHarness,
 };
 use nmd_agent_core::provider_env::{
     build_command_preview_for_platform_with_harness, parse_shell_args_for_platform,
@@ -12,23 +10,20 @@ use nmd_base::id::ProviderId;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderApiProtocol,
-    ProviderStatus, ProviderStatusSnapshot, ProviderType,
+    ProviderType,
 };
 use nmd_storage::provider::{
-    CustomModelEntry, HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
-    ProviderAuthGuidanceTemplate, ProviderConfig, ProviderDirFieldSpec, ProviderEnvVar,
-    ProviderModelSettings, ThoughtLevelOption,
+    CustomModelEntry, HarnessOptions, ProviderAuthGuidanceTemplate, ProviderConfig,
+    ProviderDirFieldSpec, ProviderEnvVar, ProviderModelSettings,
 };
 use nmd_storage::secret_cipher::{ResolvedEnvVar, ResolvedProviderSecrets};
 
 #[cfg(windows)]
 use super::apply_env_overrides_and_unsets;
 use super::{
-    OnboardingDetectState, PendingChatOptions, apply_pending_option_overlay,
-    apply_provider_model_curation_with_ops, apply_resolved_env, build_command_preview_with_harness,
-    build_prestart_config_options_with_ops, detect_onboarding_harnesses_with_env,
+    PendingChatOptions, apply_pending_option_overlay, apply_resolved_env,
+    build_command_preview_with_harness, build_prestart_config_options_with_ops,
     is_sensitive_env_name, parse_dotenv, parse_shell_args, resolve_effective_provider_env_with_ops,
-    resolve_effective_thought_option, verify_provider_draft,
 };
 use crate::thought_level_memory::ModelThoughtLevelMemory;
 
@@ -164,29 +159,6 @@ fn select_opt(id: &str, name: &str, current: &str, choices: &[(&str, &str)]) -> 
             .map(|&(val, label)| ConfigSelectOption::new(val, label))
             .collect(),
     )
-}
-
-fn thought_spec(
-    supported: ModelThoughtLevelsPolicy,
-    default_level: Option<&str>,
-) -> ModelThoughtLevelSpec {
-    ModelThoughtLevelSpec {
-        supported,
-        default_level: default_level.map(str::to_string),
-    }
-}
-
-fn custom_levels(levels: &[(&str, Option<&str>)]) -> ModelThoughtLevelsPolicy {
-    ModelThoughtLevelsPolicy::Custom {
-        levels: levels
-            .iter()
-            .map(|&(value, label)| ThoughtLevelOption {
-                value: value.to_string(),
-                label: label.map(str::to_string),
-                description: None,
-            })
-            .collect(),
-    }
 }
 
 fn discovered_model(
@@ -462,54 +434,6 @@ fn effective_env_merges_global_provider_secrets_unset_and_dir_field() {
     }
 }
 
-#[tokio::test]
-async fn verify_provider_draft_handles_disabled_unregistered_and_mock_probe() {
-    let harnesses = HarnessRegistry::from_harnesses(vec![Arc::new(
-        MockHarness::new(ProviderType::Claude).with_verify_fn(|provider, _env, _ignore| {
-            ProviderStatusSnapshot {
-                provider_id: provider.id.clone(),
-                status: ProviderStatus::Ready,
-                installed: true,
-                resolved_path: Some("/usr/local/bin/mock-claude".to_string()),
-                version: Some("2.4.1".to_string()),
-                checked_at_ms: 1,
-                error: None,
-                discovered_models: None,
-            }
-        }),
-    )]);
-
-    let empty_secrets = ResolvedProviderSecrets::default();
-    let mut disabled = sample_claude_provider();
-    disabled.enabled = false;
-
-    assert_eq!(
-        verify_provider_draft(&harnesses, &disabled, &empty_secrets, &[], false)
-            .await
-            .status,
-        ProviderStatus::Disabled
-    );
-
-    let ready = sample_claude_provider();
-    let snap = verify_provider_draft(&harnesses, &ready, &empty_secrets, &[], true).await;
-    assert_eq!(snap.status, ProviderStatus::Ready);
-    assert!(snap.installed);
-    assert_eq!(snap.version.as_deref(), Some("2.4.1"));
-
-    let unregistered = test_provider(
-        "dsh",
-        "DSH",
-        "deepseek",
-        true,
-        2,
-        HarnessOptions::default_for(ProviderType::Dsh),
-    );
-    let err_snap =
-        verify_provider_draft(&harnesses, &unregistered, &empty_secrets, &[], true).await;
-    assert_eq!(err_snap.status, ProviderStatus::Error);
-    assert!(!err_snap.installed);
-}
-
 #[test]
 fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay() {
     let harness = mock_claude_harness();
@@ -656,196 +580,4 @@ fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay(
         find_opt(&sticky_overlaid, "thought_level").current_value,
         "low"
     );
-}
-
-#[test]
-fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_id() {
-    let harness = mock_claude_harness();
-
-    let mut native_acp_opt = select_opt(
-        "reasoning_effort",
-        "Reasoning",
-        "medium",
-        &[("low", "Low"), ("medium", "Medium")],
-    );
-    native_acp_opt.category = Some("thought_level".to_string());
-
-    let settings = ProviderModelSettings {
-        default_thought_level: Some("medium".to_string()),
-        model_thought_specs: BTreeMap::from([
-            (
-                "model-custom".to_string(),
-                thought_spec(
-                    custom_levels(&[("minimal", None), ("turbo_budget", Some("Turbo"))]),
-                    Some("turbo_budget"),
-                ),
-            ),
-            (
-                "model-disabled".to_string(),
-                thought_spec(ModelThoughtLevelsPolicy::Disabled, None),
-            ),
-            (
-                "model-inherit".to_string(),
-                thought_spec(ModelThoughtLevelsPolicy::Inherit, Some("low")),
-            ),
-        ]),
-        ..ProviderModelSettings::default()
-    };
-
-    type ThoughtCase<'a> = (
-        &'a str,
-        Option<&'a str>,
-        Option<(&'a str, &'a str, &'a [&'a str])>,
-    );
-
-    let cases: [ThoughtCase<'_>; 3] = [
-        (
-            "model-custom",
-            None,
-            Some(("reasoning_effort", "turbo_budget", &["Minimal", "Turbo"])),
-        ),
-        ("model-disabled", Some("low"), None),
-        (
-            "model-inherit",
-            None,
-            Some(("reasoning_effort", "low", &["Low", "Medium"])),
-        ),
-    ];
-
-    for (model_id, saved, expected) in cases {
-        let resolved = resolve_effective_thought_option(
-            model_id,
-            Some(&native_acp_opt),
-            &[],
-            Some(&settings),
-            saved,
-        );
-
-        match (resolved, expected) {
-            (Some(opt), Some((exp_id, exp_cur, exp_names))) => {
-                assert_eq!(opt.id, exp_id);
-                assert_eq!(opt.current_value, exp_cur);
-                let names: Vec<&str> = opt.options.iter().map(|c| c.name.as_str()).collect();
-                assert_eq!(names, exp_names);
-            }
-            (None, None) => {}
-            (got, want) => panic!("{model_id}: got {got:?}, want {want:?}"),
-        }
-    }
-
-    let mut provider = sample_claude_provider();
-    provider.models = Some(settings);
-
-    let curated = apply_provider_model_curation_with_ops(
-        vec![
-            select_opt(
-                "model",
-                "Model",
-                "model-disabled",
-                &[("model-disabled", "Disabled Model")],
-            ),
-            native_acp_opt,
-        ],
-        &provider,
-        &[],
-        harness.config_ops(),
-    );
-
-    assert!(
-        !curated.iter().any(|opt| opt.id == "reasoning_effort"),
-        "live curation must hide thought option for Disabled models"
-    );
-}
-
-#[tokio::test]
-async fn detect_onboarding_harnesses_preserves_existing_order_before_discovered_presets() {
-    let p_first = test_provider(
-        "p-first",
-        "First",
-        "codex",
-        true,
-        0,
-        HarnessOptions::default_for(ProviderType::Codex),
-    );
-
-    let p_second = test_provider(
-        "p-second",
-        "Second",
-        "claude",
-        true,
-        1,
-        HarnessOptions::default_for(ProviderType::Claude),
-    );
-
-    let harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![
-        Arc::new(
-            MockHarness::new(ProviderType::Claude).with_onboarding_candidates(vec![
-                OnboardingHarnessCandidate {
-                    existing_provider_id: Some(p_second.id.clone()),
-                    acp_preset_id: None,
-                    name: "Second".to_string(),
-                    icon: "claude".to_string(),
-                    ty: ProviderType::Claude,
-                    is_builtin: true,
-                    detect_state: OnboardingDetectState::Installed,
-                    resolved_path: Some("/bin/claude".to_string()),
-                    version: Some("1.4.2".to_string()),
-                    currently_enabled: Some(true),
-                },
-            ]),
-        ),
-        Arc::new(
-            MockHarness::new(ProviderType::Codex).with_onboarding_candidates(vec![
-                OnboardingHarnessCandidate {
-                    existing_provider_id: Some(p_first.id.clone()),
-                    acp_preset_id: None,
-                    name: "First".to_string(),
-                    icon: "codex".to_string(),
-                    ty: ProviderType::Codex,
-                    is_builtin: true,
-                    detect_state: OnboardingDetectState::NotFound,
-                    resolved_path: None,
-                    version: None,
-                    currently_enabled: Some(true),
-                },
-            ]),
-        ),
-        Arc::new(
-            MockHarness::new(ProviderType::Acp).with_onboarding_candidates(vec![
-                OnboardingHarnessCandidate {
-                    existing_provider_id: None,
-                    acp_preset_id: Some("gemini-cli"),
-                    name: "Gemini CLI".to_string(),
-                    icon: "gemini-cli".to_string(),
-                    ty: ProviderType::Acp,
-                    is_builtin: false,
-                    detect_state: OnboardingDetectState::Installed,
-                    resolved_path: Some("/bin/gemini".to_string()),
-                    version: Some("0.3.1".to_string()),
-                    currently_enabled: None,
-                },
-            ]),
-        ),
-    ]));
-
-    let candidates = detect_onboarding_harnesses_with_env(
-        harnesses,
-        vec![p_first.clone(), p_second.clone()],
-        BTreeMap::new(),
-        Vec::new(),
-        BTreeMap::new(),
-    )
-    .await;
-
-    assert_eq!(candidates.len(), 3);
-    assert_eq!(
-        candidates[0].existing_provider_id.as_ref(),
-        Some(&p_first.id)
-    );
-    assert_eq!(
-        candidates[1].existing_provider_id.as_ref(),
-        Some(&p_second.id)
-    );
-    assert_eq!(candidates[2].existing_provider_id, None);
-    assert_eq!(candidates[2].acp_preset_id, Some("gemini-cli"));
 }

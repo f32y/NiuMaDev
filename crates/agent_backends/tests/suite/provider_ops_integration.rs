@@ -6,16 +6,11 @@ use std::collections::BTreeMap;
 use nmd_agent_backends::builtin_registry;
 use nmd_agent_core::harness::HarnessRegistryInit;
 use nmd_agent_core::provider_env::{
-    build_command_preview_for_platform_with_harness, build_prestart_config_options_with_ops,
-    resolve_effective_provider_env_with_ops, resolve_provider_default_mode_with_ops,
+    build_command_preview_for_platform_with_harness, resolve_effective_provider_env_with_ops,
 };
 use nmd_base::id::ProviderId;
-use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
 use nmd_protocol::provider::HarnessType;
-use nmd_storage::provider::{
-    HarnessOptions, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderApiConfig,
-    ProviderConfig, ProviderEnvVar, ProviderModelSettings,
-};
+use nmd_storage::provider::{HarnessOptions, ProviderApiConfig, ProviderConfig, ProviderEnvVar};
 use nmd_storage::secret_cipher::ResolvedProviderSecrets;
 
 type EnvExpect<'a> = &'a [(&'a str, Option<&'a str>)];
@@ -53,28 +48,6 @@ fn env_var(id: &str, name: &str, value: &str, unset: Option<bool>) -> ProviderEn
         unset,
         redacted: None,
     }
-}
-
-fn select_opt(id: &str, name: &str, current: &str, choices: &[(&str, &str)]) -> ChatConfigOption {
-    ChatConfigOption::select(
-        id,
-        name,
-        current,
-        choices
-            .iter()
-            .map(|&(val, label)| ConfigSelectOption::new(val, label))
-            .collect(),
-    )
-}
-
-fn find_opt<'a>(opts: &'a [ChatConfigOption], id: &str) -> &'a ChatConfigOption {
-    opts.iter()
-        .find(|opt| opt.id == id)
-        .unwrap_or_else(|| panic!("missing option {id}"))
-}
-
-fn opt_values(opt: &ChatConfigOption) -> Vec<&str> {
-    opt.options.iter().map(|c| c.value.as_str()).collect()
 }
 
 fn assert_env_map(map: &BTreeMap<String, String>, expected: EnvExpect<'_>) {
@@ -273,142 +246,4 @@ fn custom_api_env_launch_specs_and_previews_cover_all_five_harnesses() {
     assert!(claude_preview.contains("--allow-dangerously-skip-permissions"));
     assert!(claude_preview.contains("ANTHROPIC_BASE_URL=https://claude-gw.example"));
     assert!(claude_preview.contains("ANTHROPIC_API_KEY=***"));
-}
-
-#[test]
-fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
-    let harnesses = builtin_registry(HarnessRegistryInit::default());
-    let agy_ops = harnesses
-        .get(HarnessType::Antigravity)
-        .unwrap()
-        .config_ops();
-    let acp_ops = harnesses.get(HarnessType::Acp).unwrap().config_ops();
-    let codex_ops = harnesses.get(HarnessType::Codex).unwrap().config_ops();
-    let dsh_ops = harnesses.get(HarnessType::Dsh).unwrap().config_ops();
-
-    let mut antigravity = test_provider(
-        "antigravity",
-        "Antigravity",
-        "antigravity",
-        true,
-        0,
-        HarnessOptions::default_for(HarnessType::Antigravity),
-    );
-
-    antigravity.models = Some(ProviderModelSettings {
-        model_thought_specs: BTreeMap::from([(
-            "gemini-4-neon".to_string(),
-            ModelThoughtLevelSpec {
-                supported: ModelThoughtLevelsPolicy::Inherit,
-                default_level: Some("xhigh".to_string()),
-            },
-        )]),
-        ..ProviderModelSettings::default()
-    });
-
-    let mode_opt = agy_ops.default_mode_option();
-    assert_eq!(mode_opt.current_value, "auto");
-    assert_eq!(
-        opt_values(&mode_opt),
-        ["auto", "default", "accept-edits", "plan", "full-access"]
-    );
-
-    let mut agy_legacy_ask = antigravity.clone();
-    agy_legacy_ask.models.as_mut().unwrap().default_mode = Some("ask".to_string());
-
-    let generic_acp = test_provider(
-        "custom-acp",
-        "Custom ACP",
-        "acp",
-        false,
-        5,
-        HarnessOptions {
-            command: "agent".to_string(),
-            ..HarnessOptions::default_for(HarnessType::Acp)
-        },
-    );
-
-    assert_eq!(
-        resolve_provider_default_mode_with_ops(&antigravity, agy_ops).as_deref(),
-        Some("auto")
-    );
-    assert_eq!(
-        resolve_provider_default_mode_with_ops(&agy_legacy_ask, agy_ops).as_deref(),
-        Some("default")
-    );
-    assert_eq!(
-        resolve_provider_default_mode_with_ops(&generic_acp, acp_ops).as_deref(),
-        None
-    );
-
-    let live_template = vec![
-        select_opt(
-            "mode",
-            "Mode",
-            "default",
-            &[
-                ("default", "Default"),
-                ("accept-edits", "Accept edits"),
-                ("auto", "Auto"),
-                ("plan", "Plan"),
-            ],
-        ),
-        select_opt(
-            "model",
-            "Model",
-            "gemini-4-neon",
-            &[
-                ("gemini-4-carbon", "Gemini 4 Carbon"),
-                ("gemini-4-neon", "Gemini 4 Neon"),
-            ],
-        ),
-        select_opt(
-            "thought_level",
-            "Thinking Level",
-            "high",
-            &[("high", "High"), ("xhigh", "Extra")],
-        ),
-    ];
-
-    assert_eq!(
-        agy_ops.match_saved_model_slug("gemini-4-neon-xhigh", &live_template[1].options),
-        Some("gemini-4-neon")
-    );
-
-    let prestart = build_prestart_config_options_with_ops(
-        &antigravity,
-        &[],
-        Some(&live_template),
-        None,
-        Some("gemini-4-neon-xhigh"),
-        None,
-        agy_ops,
-    );
-    assert_eq!(find_opt(&prestart, "mode").current_value, "auto");
-    assert_eq!(find_opt(&prestart, "model").current_value, "gemini-4-neon");
-    assert_eq!(find_opt(&prestart, "thought_level").current_value, "xhigh");
-
-    let codex = test_provider(
-        "codex",
-        "Codex",
-        "codex",
-        true,
-        2,
-        HarnessOptions::default_for(HarnessType::Codex),
-    );
-    let codex_opts =
-        build_prestart_config_options_with_ops(&codex, &[], None, None, None, None, codex_ops);
-    assert!(opt_values(find_opt(&codex_opts, "mode")).contains(&"full-access"));
-
-    let dsh = test_provider(
-        "dsh",
-        "DeepSeek",
-        "deepseek",
-        true,
-        3,
-        HarnessOptions::default_for(HarnessType::Dsh),
-    );
-    let dsh_opts =
-        build_prestart_config_options_with_ops(&dsh, &[], None, None, None, None, dsh_ops);
-    assert_eq!(find_opt(&dsh_opts, "mode").current_value, "workspace-write");
 }

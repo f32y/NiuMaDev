@@ -382,20 +382,6 @@ impl ComposerView {
         self.confirm_active_completion(true, window, cx);
     }
 
-    #[cfg(test)]
-    pub(crate) fn complete_completion_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.confirm_active_completion(false, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn move_completion_for_test(&mut self, delta: isize, cx: &mut Context<Self>) {
-        self.move_completion_selection(delta, cx);
-    }
-
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.bump_draft_generation();
         self.draft.discard_pending_save();

@@ -676,11 +676,6 @@ impl ComposerView {
         &self.model_picker
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_cache_expired_banner_visible_for_test(&self) -> bool {
-        self.is_cache_expired_banner_visible()
-    }
-
     pub fn session_config_options(&self) -> &[ChatConfigOption] {
         &self.session.config_options
     }

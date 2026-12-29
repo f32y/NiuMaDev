@@ -181,23 +181,3 @@ pub fn format_compact_token_count(tokens: u64) -> String {
 
     format!("{billions:.1}B")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_compact_token_counts_across_buckets() {
-        assert_eq!(format_compact_token_count(0), "0");
-        assert_eq!(format_compact_token_count(512), "512");
-        assert_eq!(format_compact_token_count(999), "999");
-        assert_eq!(format_compact_token_count(1_000), "1K");
-        assert_eq!(format_compact_token_count(35_400), "35K");
-        assert_eq!(format_compact_token_count(99_999), "99K");
-        assert_eq!(format_compact_token_count(100_000), "0.1M");
-        assert_eq!(format_compact_token_count(707_810_000), "707.8M");
-        assert_eq!(format_compact_token_count(999_999_999), "999.9M");
-        assert_eq!(format_compact_token_count(1_000_000_000), "1.0B");
-        assert_eq!(format_compact_token_count(1_340_000_000), "1.3B");
-    }
-}

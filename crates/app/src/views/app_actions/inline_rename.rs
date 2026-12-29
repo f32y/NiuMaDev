@@ -110,11 +110,6 @@ impl<T: PartialEq> InlineRenameController<T> {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> Option<&T> {
-        self.target.as_ref()
-    }
-
     pub(crate) fn is_editing_target(&self, candidate: &T) -> bool {
         self.target.as_ref() == Some(candidate)
     }

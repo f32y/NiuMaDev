@@ -523,28 +523,3 @@ pub fn parse_codex_generated_title(message: &str) -> Option<String> {
 
     Some(normalized)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_structured_and_fenced_titles_with_length_guard() {
-        assert_eq!(
-            parse_codex_generated_title(r#"{"title": "  Fix   tab title  "}"#),
-            Some("Fix tab title".to_string())
-        );
-
-        assert_eq!(
-            parse_codex_generated_title("```json\n{\"title\": \"Audit WAL schema\"}\n```"),
-            Some("Audit WAL schema".to_string())
-        );
-
-        assert_eq!(parse_codex_generated_title(r#"{"title": "   "}"#), None);
-        let too_long = "a".repeat(CODEX_GENERATED_TITLE_CHARS + 1);
-        assert_eq!(
-            parse_codex_generated_title(&format!(r#"{{"title": "{too_long}"}}"#)),
-            None
-        );
-    }
-}

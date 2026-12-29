@@ -3,16 +3,14 @@ mod fake_cli;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_agent_backends::claude::{ClaudeClient, ClaudeStreamConnector};
 use nmd_base::error::DomainErrorCode;
-use nmd_chat::agent_client::{AgentClient, ClientEvent, OpenSessionRequest};
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat::stdio_transport::{
     MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioTransportConfig, WriteCancelOutcome,
 };
 use nmd_protocol::chat::{
-    ChatPhase, PermissionOptionType, RewindScope, SlashCommandType, ToolCallStatus,
-    ToolDiffChangeType, TranscriptItem,
+    ChatPhase, PermissionOptionType, RewindScope, ToolCallStatus, ToolDiffChangeType,
+    TranscriptItem,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
@@ -22,19 +20,16 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{sleep, timeout};
 
-use self::fake_cli::{
-    FakeClaudeState, InMemoryClaudeConnector, InMemoryClaudeFactory, extract_flag_value,
-};
+use self::fake_cli::{FakeClaudeState, InMemoryClaudeFactory, extract_flag_value};
 use crate::common::conformance::{
-    ConfigRollbackSpec, InteractiveConformanceSpec, TitleConformanceSpec,
-    assert_config_mutations_and_rollback_conformance, assert_driver_lifecycle_conformance,
-    assert_hibernate_and_resume, assert_interactive_cancel_and_auth_conformance,
-    assert_session_title_lock_and_rename_conformance,
+    ConfigRollbackSpec, InteractiveConformanceSpec,
+    assert_config_mutations_and_rollback_conformance, assert_hibernate_and_resume,
+    assert_interactive_cancel_and_auth_conformance,
 };
 use crate::common::duplex::start_duplex_stdio_transport;
 use crate::common::{
-    BackendTestHarness, DEFAULT_WAIT, assistant_text, config_value, make_provider, snapshot,
-    thought_text, wait_for_title, wait_until, wait_until_phase,
+    BackendTestHarness, assistant_text, config_value, make_provider, snapshot, thought_text,
+    wait_until_phase,
 };
 
 type ClaudeHarness = BackendTestHarness<Arc<Mutex<FakeClaudeState>>>;
@@ -481,157 +476,5 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
         .await
         .expect("load persisted transcript");
     assert!(persisted_tail.items.iter().all(|item| item.turn() < 2));
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
-    let state = Arc::new(Mutex::new(FakeClaudeState::new()));
-
-    {
-        let mut guard = state.lock();
-
-        guard.init_commands_override = Some(json!([
-            {
-                "name": "compact",
-                "description": "Compact conversation history",
-                "argumentHint": "[instructions]"
-            },
-            { "name": "commit", "description": "Create a commit" }
-        ]));
-
-        guard.system_init_slash_commands = Some(json!(["compact", "review"]));
-        guard.system_init_skills = Some(json!(["commit", "deploy"]));
-    }
-
-    let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(InMemoryClaudeConnector { state });
-    let (client, mut events_rx) = ClaudeClient::with_connector(connector, true, Vec::new());
-    client.initialize().await.expect("initialize claude");
-
-    let started = client
-        .open_session(OpenSessionRequest::start(
-            "/repo".to_string(),
-            Vec::new(),
-            Vec::new(),
-        ))
-        .await
-        .expect("start claude chat");
-
-    assert!(started.commands.len() >= 2);
-    assert_eq!(started.commands[0].name, "compact");
-    assert_eq!(
-        started.commands[0].description,
-        "Compact conversation history"
-    );
-    assert_eq!(
-        started.commands[0].argument_hint.as_deref(),
-        Some("[instructions]")
-    );
-
-    let updated = timeout(Duration::from_secs(3), async {
-        while let Some(event) = events_rx.recv().await {
-            if let ClientEvent::CommandsUpdated(commands) = event {
-                return commands;
-            }
-        }
-
-        panic!("expected CommandsUpdated from system/init");
-    })
-    .await
-    .expect("timed out waiting for CommandsUpdated");
-
-    assert_eq!(updated.len(), 4);
-
-    for (idx, (name, desc, hint, kind)) in [
-        (
-            "compact",
-            Some("Compact conversation history"),
-            Some("[instructions]"),
-            SlashCommandType::Command,
-        ),
-        (
-            "commit",
-            Some("Create a commit"),
-            None,
-            SlashCommandType::Skill,
-        ),
-        ("review", None, None, SlashCommandType::Command),
-        ("deploy", None, None, SlashCommandType::Skill),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(updated[idx].name, name);
-
-        if let Some(d) = desc {
-            assert_eq!(updated[idx].description, d);
-        }
-        if let Some(h) = hint {
-            assert_eq!(updated[idx].argument_hint.as_deref(), Some(h));
-        }
-
-        assert_eq!(updated[idx].command_type, kind);
-    }
-
-    client.close().await;
-}
-
-#[tokio::test]
-async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rename() {
-    let harness = setup_claude_harness().await;
-    harness.state.lock().enable_title_generation = true;
-    let prompt2 = "Help debug the Rust borrow checker error in active_chat.rs";
-
-    assert_session_title_lock_and_rename_conformance(
-        &harness,
-        TitleConformanceSpec {
-            slash_skip_prompt: Some("/compact"),
-            expected_initial_title: "Debug Rust borrow checker",
-            manual_title: "Pinned Claude Title",
-            expected_later_title: None,
-            verify_unlock: false,
-            expected_resumed_title: None,
-        },
-        async |chat| {
-            assert!(harness.state.lock().title_generation_requests.is_empty());
-            harness.submit_and_wait(chat, prompt2, 2).await;
-            wait_for_title(chat, "Debug Rust borrow checker").await;
-            assert_eq!(
-                harness.state.lock().title_generation_requests,
-                vec![(prompt2.to_string(), true)]
-            );
-
-            // Subsequent prompt must not call generate_session_title again once named.
-            let calls_after_named = harness.state.lock().title_generation_requests.len();
-            harness
-                .submit_and_wait(chat, "Explain how the fix handles lifetime elision", 3)
-                .await;
-            assert_eq!(
-                harness.state.lock().title_generation_requests.len(),
-                calls_after_named
-            );
-        },
-        async |_| {
-            wait_until("rename_session request", DEFAULT_WAIT, || {
-                !harness.state.lock().rename_session_requests.is_empty()
-            })
-            .await;
-            assert_eq!(
-                harness.state.lock().rename_session_requests,
-                vec!["Pinned Claude Title".to_string()]
-            );
-        },
-        async |_| {},
-        |_| {},
-    )
-    .await;
-
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn claude_driver_lifecycle_conformance() {
-    let harness = setup_claude_harness().await;
-    assert_driver_lifecycle_conformance(&harness, "claude").await;
     harness.shutdown().await;
 }

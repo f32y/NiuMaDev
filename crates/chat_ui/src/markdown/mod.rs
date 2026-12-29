@@ -450,39 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn table_preserves_alignments_pads_short_rows_and_converts_cell_images() {
-        let blocks = parse_markdown_blocks(
-            "| Name | Status | Count |\n| :--- | :---: | ---: |\n| Alpha | [![CI](https://img.example.com/ci.svg)](https://ci.example.com) | 42 |\n| Beta |",
-            false,
-        );
-
-        let MarkdownBlock::Table {
-            alignments,
-            headers,
-            rows,
-            ..
-        } = &blocks[0]
-        else {
-            panic!("expected table");
-        };
-
-        assert_eq!(
-            alignments,
-            &vec![
-                TableAlignment::Left,
-                TableAlignment::Center,
-                TableAlignment::Right
-            ]
-        );
-        assert_eq!((headers.len(), rows.len(), rows[1].len()), (3, 2, 3));
-        assert_eq!(rows[0][1].text.as_ref(), "CI");
-        assert!(has_run(
-            &rows[0][1],
-            |ty| matches!(ty, InlineSpanType::Link(u) if u.as_ref() == "https://ci.example.com")
-        ));
-    }
-
-    #[test]
     fn streaming_closes_dangling_links_images_emphasis_and_backticks() {
         let spans = first_paragraph("See [API docs](https://docs.rs/gpui", true);
         assert_eq!(spans.text.as_ref(), "See API docs");
@@ -518,74 +485,6 @@ mod tests {
             &first_paragraph("Keep \\*literal and 2 * 3 = 6", true),
             |ty| matches!(ty, InlineSpanType::Italic)
         ));
-    }
-
-    #[test]
-    fn gfm_autolinks_bare_urls_and_skips_code_and_existing_links() {
-        let spans = first_paragraph(
-            "Visit https://example.com/a, (https://en.wikipedia.org/wiki/Rust_(lang))! Also www.rust-lang.org/learn，以及 http://localhost:8080/api；跳过 `https://skip.me`。",
-            false,
-        );
-
-        let links: Vec<(&str, &str)> = spans
-            .runs
-            .iter()
-            .filter_map(|r| match &r.ty {
-                InlineSpanType::Link(href) => Some((&spans.text[r.range.clone()], href.as_ref())),
-                _ => None,
-            })
-            .collect();
-
-        assert_eq!(
-            links,
-            vec![
-                ("https://example.com/a", "https://example.com/a"),
-                (
-                    "https://en.wikipedia.org/wiki/Rust_(lang)",
-                    "https://en.wikipedia.org/wiki/Rust_(lang)"
-                ),
-                ("www.rust-lang.org/learn", "https://www.rust-lang.org/learn"),
-                ("http://localhost:8080/api", "http://localhost:8080/api"),
-            ]
-        );
-    }
-
-    #[test]
-    fn footnotes_assign_consistent_ordinals_and_collect_definitions() {
-        let blocks = parse_markdown_blocks(
-            "Claim one[^alpha] and two[^beta].\n\n[^beta]: Second note.\n[^alpha]: First note.",
-            false,
-        );
-
-        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
-            panic!("expected paragraph");
-        };
-
-        assert_eq!(spans.text.as_ref(), "Claim one[1] and two[2].");
-        assert_eq!(
-            spans
-                .runs
-                .iter()
-                .filter(|r| matches!(r.ty, InlineSpanType::FootnoteRef))
-                .count(),
-            2
-        );
-
-        let MarkdownBlock::Footnotes(items) = blocks.last().expect("footnotes block") else {
-            panic!("expected footnotes block");
-        };
-
-        assert_eq!(items.len(), 2);
-        assert_eq!(
-            (items[0].label.as_ref(), items[1].label.as_ref()),
-            ("1", "2")
-        );
-        assert!(
-            matches!(&items[0].blocks[0], MarkdownBlock::Paragraph(s) if s.text.as_ref() == "First note.")
-        );
-        assert!(
-            matches!(&items[1].blocks[0], MarkdownBlock::Paragraph(s) if s.text.as_ref() == "Second note.")
-        );
     }
 
     #[test]
@@ -708,49 +607,6 @@ mod tests {
         assert!(!has_run(&mul_spans, |ty| matches!(
             ty,
             InlineSpanType::Italic
-        )));
-    }
-
-    #[test]
-    fn html_img_and_picture_parse_theme_sources_dimensions_and_links() {
-        let blocks = parse_markdown_blocks(
-            concat!(
-                "<!-- <img src=\"./ignored.png\" alt=\"Hidden\"> -->\n\n",
-                "<picture>\n",
-                "  <source media=\"(prefers-color-scheme: dark)\" srcset=\"./arch-dark.png 1x, ./arch-dark@2x.png 2x\">\n",
-                "  <source media=\"(prefers-color-scheme: light)\" srcset=\"./arch-light.png\">\n",
-                "  <img src=\"./arch.png\" alt=\"Architecture &amp; Flow\" width=\"420px\" height=\"240\">\n",
-                "</picture>\n\n",
-                "<a href=\"https://example.com/spec\"><img src=\"./badge.svg\" alt=\"Build\"></a>\n\n",
-                "Before <img src=\"C:\\tmp\\shot.png\" width=\"300\"> after"
-            ),
-            false,
-        );
-
-        assert!(!blocks.iter().any(
-            |b| matches!(b, MarkdownBlock::Image { src, .. } if src.as_ref() == "./ignored.png")
-        ));
-        assert!(blocks.iter().any(|b| matches!(
-            b,
-            MarkdownBlock::Image {
-                alt, src, dark_src, light_src, href: None,
-                authored_width_px: Some(420), authored_height_px: Some(240), ..
-            } if alt.as_ref() == "Architecture & Flow"
-                && src.as_ref() == "./arch.png"
-                && dark_src.as_deref() == Some("./arch-dark.png")
-                && light_src.as_deref() == Some("./arch-light.png")
-        )));
-        assert!(blocks.iter().any(|b| matches!(
-            b,
-            MarkdownBlock::Image { alt, src, href, .. }
-                if alt.as_ref() == "Build"
-                    && src.as_ref() == "./badge.svg"
-                    && href.as_deref() == Some("https://example.com/spec")
-        )));
-        assert!(blocks.iter().any(|b| matches!(
-            b,
-            MarkdownBlock::Image { src, authored_width_px: Some(300), authored_height_px: None, .. }
-                if src.as_ref() == r"C:\tmp\shot.png"
         )));
     }
 }

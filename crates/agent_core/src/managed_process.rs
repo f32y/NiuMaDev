@@ -854,6 +854,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod ring_buffer_tests {}

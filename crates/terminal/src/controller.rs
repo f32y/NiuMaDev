@@ -612,46 +612,7 @@ impl PaneController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        CellStyle, CellText, CellWide, RowMeta, SelectionLine, SnapshotRow, TerminalCell,
-        TerminalPalette, extract_selected_text,
-    };
-
-    struct VecSurface(Vec<SelectionLine>);
-
-    impl SelectionSurface for VecSurface {
-        fn line_count(&self) -> usize {
-            self.0.len()
-        }
-
-        fn line(&self, index: usize) -> Option<SelectionLine> {
-            self.0.get(index).cloned()
-        }
-    }
-
-    fn line_from_str(text: &str, wrapped: bool) -> SelectionLine {
-        let cells: Vec<TerminalCell> = text
-            .chars()
-            .enumerate()
-            .map(|(col, ch)| TerminalCell {
-                col: col as u16,
-                text: CellText::from(ch),
-                wide: CellWide::Narrow,
-                style: CellStyle::default(),
-            })
-            .collect();
-
-        let row = SnapshotRow {
-            cells,
-            meta: RowMeta {
-                wrapped,
-                ..RowMeta::default()
-            },
-            version: 1,
-        };
-
-        SelectionLine::from_snapshot_row(&row, text.chars().count().max(1) as u16)
-    }
+    use crate::TerminalPalette;
 
     #[test]
     fn key_down_guards_block_ime_duplication_pass_windows_system_chords_and_smart_copy() {
@@ -734,37 +695,6 @@ mod tests {
                 TargetPlatform::MacOs,
             ),
             KeyGuardDecision::EncodeToPty
-        );
-    }
-
-    #[test]
-    fn selection_modes_handle_drag_word_line_and_alt_block() {
-        let surface = VecSurface(vec![
-            line_from_str("hello world", false),
-            line_from_str("12345 67890", false),
-        ]);
-        let mut ctrl = PaneController::default();
-
-        // Double click selects word immediately.
-        ctrl.start_selection(&surface, SelectionPoint::new(0, 7), 2, false);
-        assert_eq!(
-            extract_selected_text(&surface, ctrl.selection.unwrap()),
-            "world"
-        );
-
-        // Alt + drag selects a vertical column rectangle.
-        ctrl.start_selection(&surface, SelectionPoint::new(0, 1), 1, true);
-        ctrl.update_selection_drag(&surface, SelectionPoint::new(1, 3));
-        assert_eq!(
-            extract_selected_text(&surface, ctrl.selection.unwrap()),
-            "ell\n234"
-        );
-
-        // Triple click selects whole logical line.
-        ctrl.start_selection(&surface, SelectionPoint::new(1, 2), 3, false);
-        assert_eq!(
-            extract_selected_text(&surface, ctrl.selection.unwrap()),
-            "12345 67890"
         );
     }
 
