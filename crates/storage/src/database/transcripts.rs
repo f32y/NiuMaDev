@@ -140,7 +140,7 @@ pub(super) fn decode_transcript_payload_row(
     payload_json: &str,
     on_corrupt: &mut impl FnMut(i64, serde_json::Error),
 ) -> Option<TranscriptItem> {
-    match serde_json::from_str::<TranscriptItem>(payload_json) {
+    match TranscriptItem::from_json_str(payload_json) {
         Ok(item) => Some(item),
         Err(error) => {
             on_corrupt(seq, error);

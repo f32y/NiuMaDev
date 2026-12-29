@@ -121,7 +121,7 @@ pub fn extract_recap_item_stats(item: &TranscriptItem) -> Option<ExtractedRecapI
 
 /// Decodes a persisted `transcript_items.payload_json` row and extracts its recap statistics.
 pub fn extract_recap_item_stats_from_json(payload_json: &str) -> Option<ExtractedRecapItemStats> {
-    let item: TranscriptItem = serde_json::from_str(payload_json).ok()?;
+    let item = TranscriptItem::from_json_str(payload_json).ok()?;
     extract_recap_item_stats(&item)
 }
 

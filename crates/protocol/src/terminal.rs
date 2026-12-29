@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use nmd_base::id::TerminalProfileId;
 use nmd_base::utils::default_true;
 use nmd_base::{FieldPatch, define_patch};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::json_de::{deserialize_with_map, take_req, take_req_string};
 use crate::state::normalize_font_family_preference;
 use crate::theme::ThemeAppearance;
 
@@ -89,7 +90,7 @@ pub enum TerminalColorSchemeSource {
     Custom,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalColorScheme {
     pub id: String,
@@ -218,6 +219,53 @@ impl TerminalColorScheme {
             bright_cyan,
             bright_white,
         }
+    }
+}
+
+impl TerminalColorScheme {
+    #[inline(never)]
+    fn from_json_map(
+        mut map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Self, serde_json::Error> {
+        let id = take_req_string(&mut map, "id")?;
+        let name = take_req_string(&mut map, "name")?;
+        let appearance = take_req(&mut map, "appearance")?;
+        let source = take_req(&mut map, "source")?;
+        let background = take_req_string(&mut map, "background")?;
+        let foreground = take_req_string(&mut map, "foreground")?;
+        let cursor_color = take_req_string(&mut map, "cursorColor")?;
+        let selection_background = take_req_string(&mut map, "selectionBackground")?;
+
+        let mut ansi_vec = Vec::with_capacity(Self::ANSI_COLOR_KEYS.len());
+
+        for key in Self::ANSI_COLOR_KEYS {
+            ansi_vec.push(take_req_string(&mut map, key)?);
+        }
+
+        let ansi: [String; 16] = ansi_vec
+            .try_into()
+            .expect("ANSI_COLOR_KEYS always has 16 entries");
+
+        Ok(Self::from_ansi_palette(
+            id,
+            name,
+            appearance,
+            source,
+            background,
+            foreground,
+            cursor_color,
+            selection_background,
+            ansi,
+        ))
+    }
+}
+
+impl<'de> Deserialize<'de> for TerminalColorScheme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
     }
 }
 
@@ -811,5 +859,14 @@ mod tests {
         assert!(prefs.color_schemes.is_empty());
         assert_eq!(prefs.dark_scheme_id, TERMINAL_COLOR_SCHEME_FOLLOW_APP);
         assert_eq!(prefs.profiles[0].color_scheme_id, None);
+    }
+
+    #[test]
+    fn terminal_color_scheme_serde_roundtrip() {
+        let scheme = sample_scheme("solarized-dark", ThemeAppearance::Dark);
+        let json = serde_json::to_string(&scheme).expect("serialize color scheme");
+        let decoded: TerminalColorScheme =
+            serde_json::from_str(&json).expect("deserialize color scheme");
+        assert_eq!(decoded, scheme);
     }
 }

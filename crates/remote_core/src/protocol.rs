@@ -13,13 +13,18 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
 };
+use nmd_protocol::json_de::{
+    deserialize_with_map, take_default, take_opt, take_req, take_req_string, take_tag,
+    unknown_variant,
+};
 use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;
 pub const REMOTE_PAIRING_MAJOR: u32 = 3;
@@ -324,7 +329,7 @@ impl RemoteChatSummary {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteFeedBlocker {
@@ -353,6 +358,53 @@ pub enum RemoteFeedBlocker {
         artifact_id: String,
         title: String,
     },
+}
+
+impl RemoteFeedBlocker {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let kind = take_tag(&mut map, "kind")?;
+
+        match kind.as_str() {
+            "permission" => Ok(Self::Permission {
+                request_id: take_req_string(&mut map, "requestId")?,
+                tool_name: take_req_string(&mut map, "toolName")?,
+                title: take_req_string(&mut map, "title")?,
+                options: take_req(&mut map, "options")?,
+            }),
+            "question" => Ok(Self::Question {
+                request_id: take_req_string(&mut map, "requestId")?,
+                title: take_req_string(&mut map, "title")?,
+            }),
+            "url_elicitation" => Ok(Self::UrlElicitation {
+                request_id: take_req_string(&mut map, "requestId")?,
+                display_host: take_req_string(&mut map, "displayHost")?,
+                message: take_req_string(&mut map, "message")?,
+            }),
+            "artifact_review" => Ok(Self::ArtifactReview {
+                artifact_id: take_req_string(&mut map, "artifactId")?,
+                title: take_req_string(&mut map, "title")?,
+            }),
+            other => Err(unknown_variant(
+                other,
+                &[
+                    "permission",
+                    "question",
+                    "url_elicitation",
+                    "artifact_review",
+                ],
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteFeedBlocker {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,7 +494,7 @@ pub enum UrlElicitationAction {
     Cancel,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RemoteCommand {
@@ -752,7 +804,229 @@ pub enum RemoteCommand {
     PushUnregister,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl RemoteCommand {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let op = take_tag(&mut map, "op")?;
+
+        match op.as_str() {
+            "ping" => Ok(Self::Ping),
+            "host_info" => Ok(Self::HostInfo),
+            "host_rename" => Ok(Self::HostRename {
+                name: take_req_string(&mut map, "name")?,
+            }),
+            "workspace_list" => Ok(Self::WorkspaceList),
+            "workspace_search_files" => Ok(Self::WorkspaceSearchFiles {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                query: take_req_string(&mut map, "query")?,
+                limit: take_opt(&mut map, "limit")?,
+            }),
+            "provider_list" => Ok(Self::ProviderList),
+            "provider_get_quotas" => Ok(Self::ProviderGetQuotas),
+            "provider_refresh_quota" => Ok(Self::ProviderRefreshQuota {
+                provider_id: take_opt(&mut map, "providerId")?,
+                force: take_default(&mut map, "force")?,
+            }),
+            "feed_snapshot" => Ok(Self::FeedSnapshot),
+            "chat_list" => Ok(Self::ChatList {
+                workspace_id: take_opt(&mut map, "workspaceId")?,
+            }),
+            "chat_create" => Ok(Self::ChatCreate {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                provider_id: take_req(&mut map, "providerId")?,
+                title: take_opt(&mut map, "title")?,
+            }),
+            "chat_load" => Ok(Self::ChatLoad {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_get_cached_view" => Ok(Self::ChatGetCachedView {
+                chat_id: take_req(&mut map, "chatId")?,
+                page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "chat_attach" => Ok(Self::ChatAttach {
+                chat_id: take_req(&mut map, "chatId")?,
+                since_revision: take_opt(&mut map, "sinceRevision")?,
+                page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "chat_load_page" => Ok(Self::ChatLoadPage {
+                chat_id: take_req(&mut map, "chatId")?,
+                before_index: take_req(&mut map, "beforeIndex")?,
+                page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "chat_detach" => Ok(Self::ChatDetach {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_outline" => Ok(Self::ChatOutline {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_rename" => Ok(Self::ChatRename {
+                chat_id: take_req(&mut map, "chatId")?,
+                title: take_req_string(&mut map, "title")?,
+            }),
+            "chat_hibernate" => Ok(Self::ChatHibernate {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_close" => Ok(Self::ChatClose {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_archive" => Ok(Self::ChatArchive {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_unarchive" => Ok(Self::ChatUnarchive {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_delete" => Ok(Self::ChatDelete {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chat_fork" => Ok(Self::ChatFork {
+                chat_id: take_req(&mut map, "chatId")?,
+                target_turn: take_opt(&mut map, "targetTurn")?,
+            }),
+            "chat_rewind" => Ok(Self::ChatRewind {
+                chat_id: take_req(&mut map, "chatId")?,
+                target_turn: take_req(&mut map, "targetTurn")?,
+                scope: take_req(&mut map, "scope")?,
+            }),
+            "chat_mark_read" => Ok(Self::ChatMarkRead {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "prompt_submit" => Ok(Self::PromptSubmit {
+                chat_id: take_req(&mut map, "chatId")?,
+                text: take_req_string(&mut map, "text")?,
+                attachments: take_default(&mut map, "attachments")?,
+                references: take_default(&mut map, "references")?,
+                intent: take_default(&mut map, "intent")?,
+            }),
+            "turn_cancel" => Ok(Self::TurnCancel {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "queue_steer" => Ok(Self::QueueSteer {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_req_string(&mut map, "itemId")?,
+            }),
+            "queue_remove" => Ok(Self::QueueRemove {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_req_string(&mut map, "itemId")?,
+            }),
+            "queue_update" => Ok(Self::QueueUpdate {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_req_string(&mut map, "itemId")?,
+                text: take_req_string(&mut map, "text")?,
+            }),
+            "queue_reorder" => Ok(Self::QueueReorder {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_req_string(&mut map, "itemId")?,
+                target_index: take_req(&mut map, "targetIndex")?,
+            }),
+            "queue_set_editing" => Ok(Self::QueueSetEditing {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_opt(&mut map, "itemId")?,
+            }),
+            "queue_pause" => Ok(Self::QueuePause {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "queue_resume" => Ok(Self::QueueResume {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "queue_clear" => Ok(Self::QueueClear {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "config_set" => Ok(Self::ConfigSet {
+                chat_id: take_req(&mut map, "chatId")?,
+                config_id: take_req_string(&mut map, "configId")?,
+                value: take_req_string(&mut map, "value")?,
+            }),
+            "mode_set" => Ok(Self::ModeSet {
+                chat_id: take_req(&mut map, "chatId")?,
+                mode_id: take_req_string(&mut map, "modeId")?,
+            }),
+            "draft_set" => Ok(Self::DraftSet {
+                chat_id: take_req(&mut map, "chatId")?,
+                text: take_req_string(&mut map, "text")?,
+                attachments: take_default(&mut map, "attachments")?,
+                references: take_default(&mut map, "references")?,
+            }),
+            "permission_respond" => Ok(Self::PermissionRespond {
+                chat_id: take_req(&mut map, "chatId")?,
+                request_id: take_req_string(&mut map, "requestId")?,
+                option_id: take_opt(&mut map, "optionId")?,
+            }),
+            "question_respond" => Ok(Self::QuestionRespond {
+                chat_id: take_req(&mut map, "chatId")?,
+                request_id: take_req_string(&mut map, "requestId")?,
+                answers: take_opt(&mut map, "answers")?,
+            }),
+            "url_elicitation_respond" => Ok(Self::UrlElicitationRespond {
+                chat_id: take_req(&mut map, "chatId")?,
+                request_id: take_req_string(&mut map, "requestId")?,
+                action: take_req(&mut map, "action")?,
+            }),
+            "artifact_review" => Ok(Self::ArtifactReview {
+                chat_id: take_req(&mut map, "chatId")?,
+                artifact_id: take_req_string(&mut map, "artifactId")?,
+                action: take_req(&mut map, "action")?,
+            }),
+            "subagent_attach" => Ok(Self::SubagentAttach {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+                page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "subagent_load_page" => Ok(Self::SubagentLoadPage {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+                before_index: take_req(&mut map, "beforeIndex")?,
+                page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "subagent_detach" => Ok(Self::SubagentDetach {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+            }),
+            "subagent_stop" => Ok(Self::SubagentStop {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+            }),
+            "background_task_attach" => Ok(Self::BackgroundTaskAttach {
+                chat_id: take_req(&mut map, "chatId")?,
+                task_id: take_req(&mut map, "taskId")?,
+            }),
+            "background_task_detach" => Ok(Self::BackgroundTaskDetach {
+                chat_id: take_req(&mut map, "chatId")?,
+                task_id: take_req(&mut map, "taskId")?,
+            }),
+            "background_task_stop" => Ok(Self::BackgroundTaskStop {
+                chat_id: take_req(&mut map, "chatId")?,
+                task_id: take_req(&mut map, "taskId")?,
+            }),
+            "blob_put_init" => Ok(Self::BlobPutInit {
+                media_type: take_req_string(&mut map, "mediaType")?,
+                byte_length: take_req(&mut map, "byteLength")?,
+                sha256: take_req_string(&mut map, "sha256")?,
+            }),
+            "blob_get" => Ok(Self::BlobGet {
+                blob_id: take_req(&mut map, "blobId")?,
+            }),
+            "html_render_get" => Ok(Self::HtmlRenderGet {
+                render_id: take_req(&mut map, "renderId")?,
+            }),
+            "push_register" => Ok(Self::PushRegister {
+                registration: take_req(&mut map, "registration")?,
+            }),
+            "push_unregister" => Ok(Self::PushUnregister),
+            other => Err(unknown_variant(other, &[])),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteCommand {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum RemoteAttachResult {
@@ -766,7 +1040,34 @@ pub enum RemoteAttachResult {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl RemoteAttachResult {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let mode = take_tag(&mut map, "mode")?;
+
+        match mode.as_str() {
+            "snapshot" => Ok(Self::Snapshot {
+                snapshot: Box::new(take_req(&mut map, "snapshot")?),
+            }),
+            "catchup" => Ok(Self::Catchup {
+                patches: take_req(&mut map, "patches")?,
+                current_revision: take_req(&mut map, "currentRevision")?,
+            }),
+            other => Err(unknown_variant(other, &["snapshot", "catchup"])),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteAttachResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RemoteBlobPutResult {
@@ -777,6 +1078,32 @@ pub enum RemoteBlobPutResult {
         #[serde(rename = "transferId")]
         transfer_id: u64,
     },
+}
+
+impl RemoteBlobPutResult {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let status = take_tag(&mut map, "status")?;
+
+        match status.as_str() {
+            "already_present" => Ok(Self::AlreadyPresent {
+                blob: take_req(&mut map, "blob")?,
+            }),
+            "upload_ready" => Ok(Self::UploadReady {
+                transfer_id: take_req(&mut map, "transferId")?,
+            }),
+            other => Err(unknown_variant(other, &["already_present", "upload_ready"])),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteBlobPutResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -790,7 +1117,7 @@ pub struct RemoteBinaryTransferMeta {
     pub title: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RemoteEvent {
@@ -853,7 +1180,75 @@ pub enum RemoteEvent {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl RemoteEvent {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let kind = take_tag(&mut map, "type")?;
+
+        match kind.as_str() {
+            "host_ready" => Ok(Self::HostReady {
+                info: Box::new(take_req(&mut map, "info")?),
+            }),
+            "host_renamed" => Ok(Self::HostRenamed {
+                host_name: take_req_string(&mut map, "hostName")?,
+            }),
+            "workspaces_changed" => Ok(Self::WorkspacesChanged {
+                workspaces: take_req(&mut map, "workspaces")?,
+            }),
+            "providers_changed" => Ok(Self::ProvidersChanged {
+                providers: take_req(&mut map, "providers")?,
+            }),
+            "provider_status" => Ok(Self::ProviderStatus {
+                status: Box::new(take_req(&mut map, "status")?),
+            }),
+            "provider_quotas" => Ok(Self::ProviderQuotas {
+                quotas: take_req(&mut map, "quotas")?,
+            }),
+            "chat_snapshot" => Ok(Self::ChatSnapshot {
+                snapshot: Box::new(take_req(&mut map, "snapshot")?),
+            }),
+            "chat_patch" => Ok(Self::ChatPatch {
+                patch: take_req(&mut map, "patch")?,
+            }),
+            "chat_summary_changed" => Ok(Self::ChatSummaryChanged {
+                summary: Box::new(take_req(&mut map, "summary")?),
+            }),
+            "chat_deleted" => Ok(Self::ChatDeleted {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "subagent_patch" => Ok(Self::SubagentPatch {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+                patch: take_req(&mut map, "patch")?,
+            }),
+            "subagent_summary_updated" => Ok(Self::SubagentSummaryUpdated {
+                chat_id: take_req(&mut map, "chatId")?,
+                summary: Box::new(take_req(&mut map, "summary")?),
+            }),
+            "subagent_rebound" => Ok(Self::SubagentRebound {
+                chat_id: take_req(&mut map, "chatId")?,
+                old_id: take_req(&mut map, "oldId")?,
+                new_id: take_req(&mut map, "newId")?,
+            }),
+            "background_task_output" => Ok(Self::BackgroundTaskOutput {
+                chat_id: take_req(&mut map, "chatId")?,
+                delta: Box::new(take_req(&mut map, "delta")?),
+            }),
+            other => Err(unknown_variant(other, &[])),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteEvent {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RemoteResponseResult {
@@ -861,7 +1256,35 @@ pub enum RemoteResponseResult {
     Err { error: RemoteError },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl RemoteResponseResult {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let status = take_tag(&mut map, "status")?;
+
+        match status.as_str() {
+            "ok" => Ok(Self::Ok {
+                data: map
+                    .remove("data")
+                    .ok_or_else(|| serde_json::Error::missing_field("data"))?,
+            }),
+            "err" => Ok(Self::Err {
+                error: take_req(&mut map, "error")?,
+            }),
+            other => Err(unknown_variant(other, &["ok", "err"])),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteResponseResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteControlMessage {
@@ -876,6 +1299,44 @@ pub enum RemoteControlMessage {
     Event {
         event: Box<RemoteEvent>,
     },
+}
+
+impl RemoteControlMessage {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let kind = take_tag(&mut map, "kind")?;
+
+        match kind.as_str() {
+            "request" => Ok(Self::Request {
+                id: take_req_string(&mut map, "id")?,
+                command: Box::new(take_req(&mut map, "command")?),
+            }),
+            "response" => Ok(Self::Response {
+                id: take_req_string(&mut map, "id")?,
+                result: take_req(&mut map, "result")?,
+            }),
+            "event" => Ok(Self::Event {
+                event: Box::new(take_req(&mut map, "event")?),
+            }),
+            other => Err(unknown_variant(other, &["request", "response", "event"])),
+        }
+    }
+
+    /// Decodes a `RemoteControlMessage` from UTF-8 JSON bytes through a single monomorphized entry.
+    #[inline(never)]
+    pub fn from_json_slice(payload: &[u8]) -> Result<Self, serde_json::Error> {
+        let map: Map<String, Value> = serde_json::from_slice(payload)?;
+        Self::from_json_map(map)
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteControlMessage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
 }
 
 #[cfg(test)]
@@ -906,5 +1367,113 @@ mod tests {
         assert_eq!(resolve_icon_key("windsurf"), Some("windsurf"));
         assert_eq!(resolve_icon_key("  "), None);
         assert_eq!(resolve_icon_key("unknown-agent"), None);
+    }
+
+    #[test]
+    fn remote_control_messages_roundtrip_manual_deserialize() {
+        use super::*;
+        use nmd_base::id::TranscriptItemId;
+        use nmd_protocol::chat::{
+            ArtifactItem, ArtifactStatus, ArtifactType, ChatPhase, NoticeItem, NoticeLevel,
+            NoticeType, TranscriptItem, ViewOp, ViewSlotPatch,
+        };
+
+        let samples: Vec<RemoteControlMessage> = vec![
+            RemoteControlMessage::Request {
+                id: "req-1".into(),
+                command: Box::new(RemoteCommand::Ping),
+            },
+            RemoteControlMessage::Request {
+                id: "req-2".into(),
+                command: Box::new(RemoteCommand::PromptSubmit {
+                    chat_id: ChatId::from("c-1"),
+                    text: "hello".into(),
+                    attachments: vec![],
+                    references: vec![],
+                    intent: PromptSubmitIntent::Auto,
+                }),
+            },
+            RemoteControlMessage::Request {
+                id: "req-3".into(),
+                command: Box::new(RemoteCommand::ChatAttach {
+                    chat_id: ChatId::from("c-1"),
+                    since_revision: Some(5),
+                    page_size: None,
+                }),
+            },
+            RemoteControlMessage::Response {
+                id: "req-1".into(),
+                result: RemoteResponseResult::Ok {
+                    data: serde_json::json!({"ok": true}),
+                },
+            },
+            RemoteControlMessage::Event {
+                event: Box::new(RemoteEvent::ChatPatch {
+                    patch: ChatPatch {
+                        chat_id: ChatId::from("c-1"),
+                        from_revision: 1,
+                        to_revision: 2,
+                        ops: vec![
+                            ViewOp::ReplaceSlot {
+                                slot: ViewSlotPatch::Phase(ChatPhase::default()),
+                            },
+                            ViewOp::ReplaceSlot {
+                                slot: ViewSlotPatch::LastError(None),
+                            },
+                            ViewOp::SpliceItems {
+                                from_index: 0,
+                                delete_count: 0,
+                                items: vec![
+                                    TranscriptItem::Notice(Box::new(NoticeItem {
+                                        id: TranscriptItemId::from("n-1"),
+                                        turn: 1,
+                                        level: NoticeLevel::Info,
+                                        notice_type: NoticeType::default(),
+                                        message: "hi".into(),
+                                        created_at_ms: 100,
+                                    })),
+                                    TranscriptItem::Artifact(Box::new(ArtifactItem {
+                                        id: TranscriptItemId::from("a-1"),
+                                        turn: 1,
+                                        artifact_id: "art-1".into(),
+                                        artifact_type: ArtifactType::Plan,
+                                        title: "plan".into(),
+                                        summary: None,
+                                        path: None,
+                                        request_feedback: false,
+                                        status: ArtifactStatus::Approved,
+                                        created_at_ms: 101,
+                                    })),
+                                ],
+                            },
+                        ],
+                    },
+                }),
+            },
+        ];
+
+        for msg in samples {
+            let bytes = serde_json::to_vec(&msg).expect("serialize remote control message");
+            let decoded =
+                RemoteControlMessage::from_json_slice(&bytes).expect("deserialize control msg");
+            assert_eq!(decoded, msg);
+        }
+
+        let blocker = RemoteFeedBlocker::Question {
+            request_id: "q-1".into(),
+            title: "Choose".into(),
+        };
+        let b_json = serde_json::to_string(&blocker).expect("serialize blocker");
+        assert_eq!(
+            serde_json::from_str::<RemoteFeedBlocker>(&b_json).expect("deserialize blocker"),
+            blocker
+        );
+
+        let blob_res = RemoteBlobPutResult::UploadReady { transfer_id: 42 };
+        let br_json = serde_json::to_string(&blob_res).expect("serialize blob result");
+        assert_eq!(
+            serde_json::from_str::<RemoteBlobPutResult>(&br_json).expect("deserialize blob result"),
+            blob_res
+        );
     }
 }

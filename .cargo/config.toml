@@ -2,6 +2,7 @@
 feature-unification = true
 profile-hint-mostly-unused = true
 embed-metadata = true
+trim-paths = true
 
 [resolver]
 # Unify workspace features across per-crate dev/test commands so shared proc-macro

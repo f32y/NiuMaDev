@@ -430,7 +430,7 @@ pub(crate) fn spawn_encrypted_socket(
                                     ping_sent_at = None;
                                 }
                                 DecodedTransportPacket::ControlJson(payload) => {
-                                    match serde_json::from_slice::<RemoteControlMessage>(&payload) {
+                                    match RemoteControlMessage::from_json_slice(&payload) {
                                         Ok(message) => {
                                             if in_tx.send(ChannelInbound::Control(Box::new(message))).await.is_err() {
                                                 break ChannelCloseReason::Normal;

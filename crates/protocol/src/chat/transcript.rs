@@ -11,7 +11,7 @@ use nmd_base::id::{
 use nmd_base::impl_str_enum;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::chat::background_tasks::{
     BackgroundTask, BackgroundTaskResourceLink, BackgroundTaskStatus, BackgroundTaskType,
@@ -23,6 +23,7 @@ use crate::chat::interactions::{
 };
 use crate::chat::session::PlanStep;
 use crate::chat::subagents::SubagentSummary;
+use crate::json_de::{deserialize_with_map, from_object, take_tag, unknown_variant};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -555,7 +556,7 @@ pub struct ArtifactItem {
     pub created_at_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptItem {
@@ -571,7 +572,59 @@ pub enum TranscriptItem {
     Artifact(Box<ArtifactItem>),
 }
 
+impl<'de> Deserialize<'de> for TranscriptItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
 impl TranscriptItem {
+    #[inline(never)]
+    fn from_json_map(
+        mut map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Self, serde_json::Error> {
+        let kind = take_tag(&mut map, "kind")?;
+
+        match kind.as_str() {
+            "user_message" => from_object(map).map(Box::new).map(Self::UserMessage),
+            "assistant_message" => from_object(map).map(Box::new).map(Self::AssistantMessage),
+            "thought" => from_object(map).map(Box::new).map(Self::Thought),
+            "tool_call" => from_object(map).map(Box::new).map(Self::ToolCall),
+            "question_answer" => from_object(map).map(Box::new).map(Self::QuestionAnswer),
+            "notice" => from_object(map).map(Box::new).map(Self::Notice),
+            "turn_status" => from_object(map).map(Box::new).map(Self::TurnStatus),
+            "subagent" => from_object(map).map(Box::new).map(Self::Subagent),
+            "background_task" => from_object(map).map(Box::new).map(Self::BackgroundTask),
+            "artifact" => from_object(map).map(Box::new).map(Self::Artifact),
+            other => Err(unknown_variant(
+                other,
+                &[
+                    "user_message",
+                    "assistant_message",
+                    "thought",
+                    "tool_call",
+                    "question_answer",
+                    "notice",
+                    "turn_status",
+                    "subagent",
+                    "background_task",
+                    "artifact",
+                ],
+            )),
+        }
+    }
+
+    /// Decodes a `TranscriptItem` from a JSON string through a single monomorphized entry point.
+    #[inline(never)]
+    pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
+        let map: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(raw.as_bytes())?;
+        Self::from_json_map(map)
+    }
+
     pub fn id(&self) -> &TranscriptItemId {
         match self {
             Self::UserMessage(item) => &item.id,

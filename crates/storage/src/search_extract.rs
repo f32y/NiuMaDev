@@ -171,7 +171,7 @@ pub fn extract_searchable_doc(item: &TranscriptItem) -> Option<ExtractedSearchDo
 
 /// Decodes a persisted `transcript_items.payload_json` row and extracts its searchable document.
 pub fn extract_searchable_doc_from_json(payload_json: &str) -> Option<ExtractedSearchDoc> {
-    let item: TranscriptItem = serde_json::from_str(payload_json).ok()?;
+    let item = TranscriptItem::from_json_str(payload_json).ok()?;
     extract_searchable_doc(&item)
 }
 

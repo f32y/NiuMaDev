@@ -6,7 +6,8 @@ use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_base::impl_str_enum;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use crate::chat::background_tasks::BackgroundTask;
 use crate::chat::interactions::{PermissionPrompt, QuestionPrompt, UrlPrompt};
@@ -17,6 +18,7 @@ use crate::chat::session::{
 };
 use crate::chat::subagents::SubagentSummary;
 use crate::chat::transcript::{ArtifactItem, ArtifactStatus, TranscriptItem};
+use crate::json_de::{deserialize_with_map, take_req, take_req_string, take_tag, unknown_variant};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -275,7 +277,7 @@ pub struct ChatSnapshot {
     pub slots: ViewSlots,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "key", content = "value", rename_all = "camelCase")]
 pub enum ViewSlotPatch {
@@ -306,7 +308,88 @@ pub enum ViewSlotPatch {
     RewindCapabilities(RewindCapabilities),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl ViewSlotPatch {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let key = take_tag(&mut map, "key")?;
+        let value = map.remove("value").unwrap_or(Value::Null);
+
+        match key.as_str() {
+            "phase" => serde_json::from_value(value).map(Self::Phase),
+            "title" => serde_json::from_value(value).map(Self::Title),
+            "configOptions" => serde_json::from_value(value).map(Self::ConfigOptions),
+            "commands" => serde_json::from_value(value).map(Self::Commands),
+            "plan" => serde_json::from_value(value).map(Self::Plan),
+            "turnFocus" => serde_json::from_value(value).map(Self::TurnFocus),
+            "pendingPermissions" => serde_json::from_value(value).map(Self::PendingPermissions),
+            "pendingQuestions" => serde_json::from_value(value).map(Self::PendingQuestions),
+            "pendingUrlElicitations" => {
+                serde_json::from_value(value).map(Self::PendingUrlElicitations)
+            }
+            "usage" => serde_json::from_value(value).map(Self::Usage),
+            "contextComposition" => serde_json::from_value(value).map(Self::ContextComposition),
+            "sessionStats" => serde_json::from_value(value).map(Self::SessionStats),
+            "turnMetrics" => serde_json::from_value(value).map(Self::TurnMetrics),
+            "lastError" => serde_json::from_value(value).map(Self::LastError),
+            "supportsImages" => serde_json::from_value(value).map(Self::SupportsImages),
+            "queuedPrompts" => serde_json::from_value(value).map(Self::QueuedPrompts),
+            "queuePausedReason" => serde_json::from_value(value).map(Self::QueuePausedReason),
+            "steeringMode" => serde_json::from_value(value).map(Self::SteeringMode),
+            "activeTurnStartedAtMs" => {
+                serde_json::from_value(value).map(Self::ActiveTurnStartedAtMs)
+            }
+            "lastModelActivityAtMs" => {
+                serde_json::from_value(value).map(Self::LastModelActivityAtMs)
+            }
+            "subagents" => serde_json::from_value(value).map(Self::Subagents),
+            "backgroundTasks" => serde_json::from_value(value).map(Self::BackgroundTasks),
+            "latestPlanArtifact" => serde_json::from_value(value).map(Self::LatestPlanArtifact),
+            "canBackgroundTools" => serde_json::from_value(value).map(Self::CanBackgroundTools),
+            "rewindCapabilities" => serde_json::from_value(value).map(Self::RewindCapabilities),
+            other => Err(unknown_variant(
+                other,
+                &[
+                    "phase",
+                    "title",
+                    "configOptions",
+                    "commands",
+                    "plan",
+                    "turnFocus",
+                    "pendingPermissions",
+                    "pendingQuestions",
+                    "pendingUrlElicitations",
+                    "usage",
+                    "contextComposition",
+                    "sessionStats",
+                    "turnMetrics",
+                    "lastError",
+                    "supportsImages",
+                    "queuedPrompts",
+                    "queuePausedReason",
+                    "steeringMode",
+                    "activeTurnStartedAtMs",
+                    "lastModelActivityAtMs",
+                    "subagents",
+                    "backgroundTasks",
+                    "latestPlanArtifact",
+                    "canBackgroundTools",
+                    "rewindCapabilities",
+                ],
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewSlotPatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewOp {
@@ -329,6 +412,50 @@ pub enum ViewOp {
     ReplaceSlot {
         slot: ViewSlotPatch,
     },
+}
+
+impl ViewOp {
+    #[inline(never)]
+    fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
+        let op = take_tag(&mut map, "op")?;
+
+        match op.as_str() {
+            "append_text" => Ok(Self::AppendText {
+                item_id: take_req(&mut map, "itemId")?,
+                delta: take_req_string(&mut map, "delta")?,
+            }),
+            "set_streaming" => Ok(Self::SetStreaming {
+                item_id: take_req(&mut map, "itemId")?,
+                streaming: take_req(&mut map, "streaming")?,
+            }),
+            "splice_items" => Ok(Self::SpliceItems {
+                from_index: take_req(&mut map, "fromIndex")?,
+                delete_count: take_req(&mut map, "deleteCount")?,
+                items: take_req(&mut map, "items")?,
+            }),
+            "replace_slot" => Ok(Self::ReplaceSlot {
+                slot: take_req(&mut map, "slot")?,
+            }),
+            other => Err(unknown_variant(
+                other,
+                &[
+                    "append_text",
+                    "set_streaming",
+                    "splice_items",
+                    "replace_slot",
+                ],
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewOp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_with_map(deserializer, Self::from_json_map)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

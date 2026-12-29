@@ -103,17 +103,12 @@ iana-time-zone = "0.1"
 if-addrs = "0.16.0"
 image = { version = "0.25.1", default-features = false, features = [
     "bmp",
-    "dds",
-    "exr",
-    "ff",
     "gif",
-    "hdr",
     "ico",
     "jpeg",
     "png",
     "pnm",
     "qoi",
-    "tga",
     "tiff",
     "webp",
 ] }
@@ -125,26 +120,15 @@ mach2 = "0.8"
 mdns-sd = "0.23.0"
 memchr = "2"
 merman = { version = "=0.12.5", default-features = false, features = [
-    "diagram-architecture",
-    "diagram-block",
-    "diagram-c4",
     "diagram-class",
     "diagram-er",
     "diagram-flowchart",
     "diagram-gantt",
     "diagram-git-graph",
-    "diagram-journey",
-    "diagram-kanban",
-    "diagram-mindmap",
     "diagram-pie",
-    "diagram-quadrant-chart",
     "diagram-sequence",
     "diagram-state",
-    "diagram-timeline",
-    "diagram-xychart",
-    "layout-cytoscape",
     "layout-dagre",
-    "layout-elk",
     "svg",
 ] }
 mimalloc = "0.1.48"
@@ -268,13 +252,37 @@ debug = 2
 [profile.release]
 lto = "thin"
 strip = "symbols"
+panic = "abort"
+trim-paths = "object"
 
 [profile.release.package]
+# Desktop UI views, business orchestration, storage/serde glue, and RPC/discovery crates:
+# keep gpui, terminal/VT, rasterizers, crypto, SQLite, and regex hot paths at opt-level = 3.
+nmd_agent_backends = { opt-level = "s" }
+nmd_agent_core = { opt-level = "s" }
+nmd_app = { opt-level = "s" }
+nmd_app_core = { opt-level = "s" }
+nmd_bot = { opt-level = "s" }
+nmd_chat = { opt-level = "s" }
+nmd_chat_ui = { opt-level = "s" }
+nmd_mcp = { opt-level = "s" }
+nmd_platform = { opt-level = "s" }
+nmd_protocol = { opt-level = "s" }
+nmd_remote = { opt-level = "s" }
+nmd_remote_core = { opt-level = "s" }
+nmd_storage = { opt-level = "s" }
+nmd_ui = { opt-level = "s" }
+nmd_updater = { opt-level = "s" }
+
+agent-client-protocol = { opt-level = "s" }
+agent-client-protocol-schema = { opt-level = "s" }
+mdns-sd = { opt-level = "s" }
+
 # Math & Mermaid rendering run off-thread with cached outputs; optimize for size without impacting hot UI/terminal paths.
 dugong = { opt-level = "s" }
+html5ever = { opt-level = "s" }
 katex-native = { opt-level = "s" }
 katex-rs = { opt-level = "s" }
-manatee = { opt-level = "s" }
 merman = { opt-level = "s" }
 merman-core = { opt-level = "s" }
 merman-core-flow = { opt-level = "s" }
@@ -282,7 +290,6 @@ merman-core-graph = { opt-level = "s" }
 merman-core-preprocess = { opt-level = "s" }
 merman-core-sequence = { opt-level = "s" }
 merman-core-structured = { opt-level = "s" }
-merman-layout-elk = { opt-level = "s" }
 merman-markup = { opt-level = "s" }
 merman-model = { opt-level = "s" }
 merman-render = { opt-level = "s" }
@@ -293,6 +300,8 @@ merman-render-graph = { opt-level = "s" }
 merman-render-sequence = { opt-level = "s" }
 merman-render-structured = { opt-level = "s" }
 merman-unicode-linebreak = { opt-level = "s" }
+rmcp = { opt-level = "s" }
+roughr-merman = { opt-level = "s" }
 windows = { hint-mostly-unused = true }
 
 [profile.wasm-release]
@@ -300,7 +309,10 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+
+[profile.wasm-release.package]
+nmd_protocol = { opt-level = "z" }
+nmd_remote_core = { opt-level = "z" }
 
 [workspace.lints.cargo]
 non_kebab_case_bins = "allow"

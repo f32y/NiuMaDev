@@ -132,10 +132,16 @@ pub(super) fn apply_opt<T>(slot: &mut T, value: Option<T>) {
     }
 }
 
+#[inline(never)]
+fn parse_json_value(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::from_slice(raw.as_bytes())
+}
+
 /// Decodes a required JSON column value into `T`, returning a `FromSqlConversionFailure` on
 /// invalid JSON.
 pub(super) fn decode_json_column<T: DeserializeOwned>(raw: &str, col: usize) -> SqliteResult<T> {
-    serde_json::from_str(raw)
+    parse_json_value(raw)
+        .and_then(serde_json::from_value)
         .map_err(|err| SqlError::FromSqlConversionFailure(col, Type::Text, Box::new(err)))
 }
 
@@ -148,7 +154,7 @@ pub(super) fn decode_payload_row<T: DeserializeOwned>(row: &Row<'_>) -> SqliteRe
 /// Tolerantly decodes a JSON column value, logging a structured warning and returning `None` on
 /// corruption so one malformed field never breaks reading the rest of the table.
 pub(crate) fn parse_json_logged<T: DeserializeOwned>(raw: &str, context: &str) -> Option<T> {
-    match serde_json::from_str::<T>(raw) {
+    match parse_json_value(raw).and_then(serde_json::from_value::<T>) {
         Ok(value) => Some(value),
         Err(error) => {
             warn!(context, %error, "ignoring corrupted JSON column value");

@@ -4,6 +4,8 @@ pub mod chat;
 pub mod chat_recap;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
+#[doc(hidden)]
+pub mod json_de;
 pub mod provider;
 pub mod quota;
 pub mod remote;

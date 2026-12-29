@@ -516,7 +516,7 @@ impl DbWrite<'_> {
                     row.created_at_ms,
                 ])?;
 
-                if let Ok(item) = serde_json::from_str::<TranscriptItem>(&row.payload_json) {
+                if let Ok(item) = TranscriptItem::from_json_str(&row.payload_json) {
                     insert_media_refs_for_item(
                         tx.raw(),
                         chat_id,
@@ -639,7 +639,7 @@ impl DbWrite<'_> {
         )?;
 
         for (seq, payload_json) in rows {
-            if let Ok(item) = serde_json::from_str::<TranscriptItem>(&payload_json) {
+            if let Ok(item) = TranscriptItem::from_json_str(&payload_json) {
                 insert_media_refs_for_item(
                     self.raw(),
                     chat_id,
