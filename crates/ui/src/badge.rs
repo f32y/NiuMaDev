@@ -1,7 +1,9 @@
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    MouseButton, OperatingSystem, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -379,5 +381,66 @@ impl RenderOnce for Kbd {
             .text_color(theme.fg_muted)
             .flex_shrink_0()
             .child(self.label)
+    }
+}
+
+/// Multi-keycap shortcut chord renderer (`[Ctrl] + [Shift] + [M]` on Windows/Linux,
+/// `[⇧] [⌘] [M]` on macOS) styled to match [`Kbd`] without nested wrapper frames.
+#[derive(IntoElement)]
+pub struct KbdChord {
+    chords: Rc<[Vec<SharedString>]>,
+}
+
+impl KbdChord {
+    pub fn new(chords: Vec<Vec<SharedString>>) -> Self {
+        Self {
+            chords: Rc::from(chords),
+        }
+    }
+
+    pub fn from_shared(chords: Rc<[Vec<SharedString>]>) -> Self {
+        Self { chords }
+    }
+}
+
+impl RenderOnce for KbdChord {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_mac = cx.platform_info().os == OperatingSystem::Mac;
+        let mut container = h_stack(8.0).flex_shrink_0();
+
+        for chord in self.chords.iter() {
+            let mut chord_row = h_stack(if is_mac { 3.0 } else { 2.0 }).flex_shrink_0();
+
+            for (index, token) in chord.iter().enumerate() {
+                if !is_mac && index > 0 {
+                    chord_row = chord_row.child(
+                        div()
+                            .px(px(1.5))
+                            .text_size(px(10.5))
+                            .text_color(theme.fg_muted)
+                            .child("+"),
+                    );
+                }
+
+                chord_row = chord_row.child(
+                    center_box()
+                        .h(px(20.0))
+                        .min_w(px(20.0))
+                        .px(px(5.5))
+                        .surface(5.0, theme.border_subtle, theme.bg_control)
+                        .text_size(px(11.0))
+                        .line_height(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_secondary)
+                        .flex_shrink_0()
+                        .child(token.clone()),
+                );
+            }
+
+            container = container.child(chord_row);
+        }
+
+        container
     }
 }

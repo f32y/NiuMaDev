@@ -8,7 +8,7 @@ pub use crate::analytics::{
     stacked_proportion_track, table_expand_toggle,
 };
 pub use crate::assets::{IconName, UiAssets};
-pub use crate::badge::{Badge, Chip, IconBadge, Kbd, StatusDot};
+pub use crate::badge::{Badge, Chip, IconBadge, Kbd, KbdChord, StatusDot};
 pub use crate::banner::Banner;
 pub use crate::bottom_sheet::BottomSheet;
 pub use crate::button::{Button, ButtonVariant, IconButton};
@@ -102,7 +102,8 @@ pub use crate::select::{
 pub use crate::setting_group::{SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::shortcut::{
-    format_shortcut_for_os, format_single_keystroke, is_function_key, is_primary_modifier,
+    format_shortcut_for_os, format_shortcut_tokens_for_os, format_single_keystroke,
+    format_single_keystroke_tokens, is_function_key, is_primary_modifier,
     keystroke_to_shortcut_spec, normalize_shortcut_spec, primary_shortcut_label,
 };
 pub use crate::slider::Slider;

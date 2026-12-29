@@ -78,51 +78,50 @@ fn normalize_single_chord(chord: &str) -> Option<String> {
     Some(normalized.join("-"))
 }
 
-/// Formats a normalized GPUI keystroke spec using native macOS symbols or Windows/Linux labels.
-pub fn format_shortcut_for_os(spec: &str, os: OperatingSystem) -> Option<String> {
+/// Formats a normalized GPUI keystroke spec as per-chord keycap tokens for `os`
+/// (e.g. `[["Ctrl", "Shift", "M"]]` on Windows/Linux, `[["⇧", "⌘", "M"]]` on macOS).
+pub fn format_shortcut_tokens_for_os(spec: &str, os: OperatingSystem) -> Option<Vec<Vec<String>>> {
     let normalized = normalize_shortcut_spec(spec);
 
     if normalized.is_empty() {
         return None;
     }
 
-    let mut formatted_chords = Vec::new();
+    let mut chords = Vec::new();
 
     for chord in normalized.split_whitespace() {
         let keystroke = Keystroke::parse_with_os(chord, os).ok()?;
-        formatted_chords.push(format_single_keystroke(&keystroke, os));
+        chords.push(format_single_keystroke_tokens(&keystroke, os));
     }
 
-    (!formatted_chords.is_empty()).then(|| formatted_chords.join(" "))
+    (!chords.is_empty()).then_some(chords)
 }
 
-/// Formats a parsed GPUI [`Keystroke`] using native OS symbols or modifier labels.
-pub fn format_single_keystroke(keystroke: &Keystroke, os: OperatingSystem) -> String {
-    if os == OperatingSystem::Mac {
-        let mut out = String::new();
+/// Splits a parsed GPUI [`Keystroke`] into individual OS-native keycap tokens.
+pub fn format_single_keystroke_tokens(keystroke: &Keystroke, os: OperatingSystem) -> Vec<String> {
+    let mut parts = Vec::with_capacity(5);
 
+    if os == OperatingSystem::Mac {
         if keystroke.modifiers.function {
-            out.push_str("fn");
+            parts.push("fn".to_string());
         }
         if keystroke.modifiers.control {
-            out.push('⌃');
+            parts.push("⌃".to_string());
         }
         if keystroke.modifiers.alt {
-            out.push('⌥');
+            parts.push("⌥".to_string());
         }
         if keystroke.modifiers.shift {
-            out.push('⇧');
+            parts.push("⇧".to_string());
         }
         if keystroke.modifiers.platform {
-            out.push('⌘');
+            parts.push("⌘".to_string());
         }
 
-        out.push_str(&format_mac_key(&keystroke.key));
+        parts.push(format_mac_key(&keystroke.key));
 
-        return out;
+        return parts;
     }
-
-    let mut parts: Vec<String> = Vec::new();
 
     if keystroke.modifiers.control {
         parts.push("Ctrl".to_string());
@@ -144,7 +143,32 @@ pub fn format_single_keystroke(keystroke: &Keystroke, os: OperatingSystem) -> St
 
     parts.push(format_standard_key(&keystroke.key));
 
-    parts.join("+")
+    parts
+}
+
+/// Formats a normalized GPUI keystroke spec using native macOS symbols or Windows/Linux labels.
+pub fn format_shortcut_for_os(spec: &str, os: OperatingSystem) -> Option<String> {
+    let chords = format_shortcut_tokens_for_os(spec, os)?;
+    let joiner = if os == OperatingSystem::Mac { "" } else { "+" };
+
+    Some(
+        chords
+            .into_iter()
+            .map(|tokens| tokens.join(joiner))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Formats a parsed GPUI [`Keystroke`] using native OS symbols or modifier labels.
+pub fn format_single_keystroke(keystroke: &Keystroke, os: OperatingSystem) -> String {
+    let tokens = format_single_keystroke_tokens(keystroke, os);
+
+    if os == OperatingSystem::Mac {
+        tokens.concat()
+    } else {
+        tokens.join("+")
+    }
 }
 
 fn format_mac_key(key: &str) -> String {
@@ -276,6 +300,30 @@ mod tests {
         assert_eq!(
             format_shortcut_for_os("secondary-enter", OperatingSystem::Linux).as_deref(),
             Some("Ctrl+Enter")
+        );
+
+        assert_eq!(
+            format_shortcut_tokens_for_os("secondary-shift-k", OperatingSystem::Mac),
+            Some(vec![vec![
+                "⇧".to_string(),
+                "⌘".to_string(),
+                "K".to_string()
+            ]])
+        );
+        assert_eq!(
+            format_shortcut_tokens_for_os("secondary-shift-k", OperatingSystem::Windows),
+            Some(vec![vec![
+                "Ctrl".to_string(),
+                "Shift".to_string(),
+                "K".to_string()
+            ]])
+        );
+        assert_eq!(
+            format_shortcut_tokens_for_os("ctrl-k ctrl-c", OperatingSystem::Windows),
+            Some(vec![
+                vec!["Ctrl".to_string(), "K".to_string()],
+                vec!["Ctrl".to_string(), "C".to_string()],
+            ])
         );
     }
 

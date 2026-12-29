@@ -1422,10 +1422,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         d.set_section_for_test(SettingsSection::Shortcuts, cx);
     });
     h.visual_cx.run_until_parked();
-    settings_dialog.update(h.visual_cx, |d, cx| {
-        d.scroll_to_offset_y_for_test(px(260.0), cx);
-    });
-    h.visual_cx.run_until_parked();
     h.click("shortcut-record:nav.quickSearch");
 
     let shortcuts_panel =

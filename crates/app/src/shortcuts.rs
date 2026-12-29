@@ -2,7 +2,10 @@
 //! and platform-formatted UI hints from one source of truth.
 
 /// Normalizes persisted shortcuts (`mod+shift+o`, `secondary-k`, `mod+-`) to GPUI's syntax.
-pub use nmd_ui::{format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec};
+pub use nmd_ui::{
+    format_shortcut_for_os, format_shortcut_tokens_for_os, keystroke_to_shortcut_spec,
+    normalize_shortcut_spec,
+};
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -104,8 +107,6 @@ pub enum ShortcutCategory {
 }
 
 impl ShortcutCategory {
-    pub const ALL: [Self; 4] = [Self::Chat, Self::Navigation, Self::View, Self::Window];
-
     pub const fn label_key(self) -> &'static str {
         match self {
             Self::Chat => "shortcuts.cat_chat",

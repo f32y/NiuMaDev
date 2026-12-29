@@ -377,25 +377,35 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
     }
 }
 
-/// Shared send-message shortcut preference row reused across `General` and `Shortcuts`.
-pub(super) fn send_shortcut_row(
+/// Shared send-message shortcut `SegmentedControl` reused across `General` and `Shortcuts`.
+pub(super) fn send_shortcut_control(
     bind: &PrefsBinder<'_, AppPreferences, AppPreferencesPatch>,
     id: &'static str,
+    compact: bool,
     cx: &App,
-) -> SettingRow {
+) -> SegmentedControl {
     let mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
 
-    bind.segmented(
+    bind.segmented_control(
         id,
-        tr!(cx, "settings.send_message"),
         &[
             (SendShortcut::Enter, SharedString::new_static("Enter")),
             (SendShortcut::ModEnter, mod_label),
         ],
         |p| p.send_shortcut,
         |p, value| p.send_shortcut = Some(value),
-        RowOpts::default(),
+        compact,
     )
+}
+
+/// Shared send-message shortcut preference row reused across `General` and `Shortcuts`.
+pub(super) fn send_shortcut_row(
+    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesPatch>,
+    id: &'static str,
+    cx: &App,
+) -> SettingRow {
+    SettingRow::new(tr!(cx, "settings.send_message"))
+        .control(send_shortcut_control(bind, id, false, cx))
 }
 
 /// Declarative builder for `SettingGroup` cards backed by a `PrefsBinder`.

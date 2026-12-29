@@ -242,7 +242,7 @@ define_settings_sections! {
     General       ("general",       Top,    SlidersHorizontal, "settings.general",       Scrollable, false) => GeneralSettingsPanel [activate];
     Appearance    ("appearance",    Top,    Palette,           "settings.appearance",    Scrollable, true)  => AppearanceSettingsPanel [activate, popovers, submodal] @ appearance_panel_for_test;
     Notifications ("notifications", Top,    Bell,              "settings.notifications", Scrollable, false) => NotificationsSettingsPanel [activate, flush] @ notifications_panel_for_test;
-    Shortcuts     ("shortcuts",     Top,    Keyboard,          "settings.shortcuts",     Scrollable, false) => ShortcutsSettingsPanel [popovers, submodal] @ shortcuts_panel_for_test;
+    Shortcuts     ("shortcuts",     Top,    Keyboard,          "settings.shortcuts",     FullBleed,  false) => ShortcutsSettingsPanel [popovers, submodal] @ shortcuts_panel_for_test;
     Workspaces    ("workspaces",    Top,    Folder,            "settings.workspaces",    FullBleed,  false) => WorkspacesSettingsPanel [activate, popovers, submodal, navigate_workspace] @ workspaces_panel_for_test;
     Terminal      ("terminal",      Top,    Terminal,          "settings.terminal",      Scrollable, false) => TerminalSettingsPanel [activate] @ terminal_panel_for_test;
     Remote        ("remote",        Top,    Globe,             "settings.remote",        Scrollable, false) => RemoteSettingsPanel [activate, deactivate] @ remote_panel_for_test;
@@ -571,12 +571,6 @@ impl SettingsDialog {
     pub(crate) fn scroll_to_bottom_for_test(&self, cx: &mut Context<Self>) {
         self.scroll_handle
             .set_offset(point(px(0.0), -self.scroll_handle.max_offset().y));
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn scroll_to_offset_y_for_test(&self, y: gpui::Pixels, cx: &mut Context<Self>) {
-        self.scroll_handle.set_offset(point(px(0.0), -y));
         cx.notify();
     }
 

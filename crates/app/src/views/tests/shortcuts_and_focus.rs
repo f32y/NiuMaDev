@@ -807,11 +807,7 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
 
     // 3. Shortcut recording intercepts already-bound global hotkeys without firing them.
     let initial_sidebar_open = store.read_with(h.visual_cx, |s, _| s.sidebar_open());
-    let settings_dialog = h.open_settings_section(SettingsSection::Shortcuts);
-    settings_dialog.update(h.visual_cx, |d, cx| {
-        d.scroll_to_offset_y_for_test(px(260.0), cx);
-    });
-    h.park();
+    let _settings_dialog = h.open_settings_section(SettingsSection::Shortcuts);
     h.click("shortcut-record:nav.quickSearch");
 
     let toggle_sidebar_keystroke = h.visual_cx.update(|_window, cx| {
@@ -873,10 +869,6 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
 
     // 1. Pressing existing ToggleSidebar chord (secondary-b) while recording nav.quickSearch
     // records the chord instead of toggling the sidebar.
-    settings_dialog.update(h.visual_cx, |d, cx| {
-        d.scroll_to_offset_y_for_test(px(260.0), cx);
-    });
-    h.park();
     h.click("shortcut-record:nav.quickSearch");
 
     assert_eq!(
@@ -947,10 +939,6 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     );
 
     // 3. Pressing Escape intercepts and cancels recording before Settings closes, resuming hotkeys.
-    settings_dialog.update(h.visual_cx, |d, cx| {
-        d.scroll_to_offset_y_for_test(px(0.0), cx);
-    });
-    h.park();
     h.click("shortcut-record:chat.new");
     assert!(
         h.visual_cx
