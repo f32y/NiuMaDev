@@ -1,17 +1,26 @@
 //! Shared chat-session hosting helpers reused by `WorkspaceView` and `SideChatPane`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, SharedString, WeakEntity};
 use nmd_app_core::{PromptResponseKind, ToastMessage, ToastSpec};
 use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId, TranscriptItemId};
+use nmd_chat::provider_ops::{
+    PendingChatOptions, apply_pending_option_overlay, apply_provider_model_curation_with_ops,
+    build_prestart_config_options_with_ops,
+};
 use nmd_chat_core::async_question_request_id;
 use nmd_chat_ui::{ChatView, PromptCardsPanel, PromptCardsPanelEvent};
 use nmd_i18n::tr;
 use nmd_protocol::chat::{
-    BackgroundTask, PermissionDecision, QuestionDecision, TranscriptItem, UrlDecision, ViewSlots,
+    BackgroundTask, ChatConfigOption, PermissionDecision, QuestionDecision, TranscriptItem,
+    UrlDecision, ViewSlots, is_thought_level_option_id,
 };
+use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::provider::ProviderConfig;
 
-use crate::app_runtime::AppRuntime;
+use crate::app_runtime::{AppRuntime, bridge_tokio};
 use crate::app_state::{AppState, WindowRuntimeState};
 use crate::utils::fetch_background_task_output_into_pane;
 use crate::views::ShellOverlayState;
@@ -287,6 +296,117 @@ pub(crate) fn find_background_task_in_chat_view(
                 _ => None,
             })
         })
+}
+
+/// Builds curated live or pre-start composer config options and overlays any pending selections.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_effective_composer_config_options(
+    store: &AppState,
+    provider: &ProviderConfig,
+    slot_options: &[ChatConfigOption],
+    is_live: bool,
+    last_mode_id: Option<&str>,
+    last_model_id: Option<&str>,
+    last_thought_level: Option<&str>,
+    pending_options: Option<&PendingChatOptions>,
+) -> Vec<ChatConfigOption> {
+    let bridge = store.runtime();
+    let discovered = store.provider_models(&provider.id);
+
+    let mut effective = if let Some(harness) = bridge.harnesses().get(provider.ty()) {
+        let config_ops = harness.config_ops();
+
+        if !slot_options.is_empty() {
+            if is_live {
+                bridge.cache_provider_option_template(&provider.id, slot_options);
+            }
+
+            apply_provider_model_curation_with_ops(
+                slot_options.to_vec(),
+                provider,
+                discovered,
+                config_ops,
+            )
+        } else {
+            let template = bridge.provider_option_template(&provider.id);
+
+            build_prestart_config_options_with_ops(
+                provider,
+                discovered,
+                template.as_deref(),
+                last_mode_id,
+                last_model_id,
+                last_thought_level,
+                config_ops,
+            )
+        }
+    } else {
+        slot_options.to_vec()
+    };
+
+    if let Some(pending) = pending_options {
+        effective =
+            apply_pending_option_overlay(&effective, pending, provider, discovered, |model| {
+                bridge
+                    .chat_runtime_ref()
+                    .thought_level_memory()
+                    .lock()
+                    .peek(&provider.id, model)
+            });
+    }
+
+    effective
+}
+
+/// Persists a pre-start thought-level selection into runtime memory keyed by `(provider_id, model)`.
+pub(crate) fn remember_prestart_thought_level(
+    bridge: &AppRuntime,
+    provider_id: &ProviderId,
+    config_id: &str,
+    value: &str,
+    current_options: &[ChatConfigOption],
+) {
+    let is_thought = is_thought_level_option_id(config_id)
+        || current_options
+            .iter()
+            .any(|o| o.id.eq_ignore_ascii_case(config_id) && o.is_thought_level());
+
+    if is_thought
+        && let Some(model) = current_options
+            .iter()
+            .find(|o| o.is_model())
+            .map(|o| o.current_value.trim().to_string())
+            .filter(|v| !v.is_empty())
+    {
+        bridge
+            .chat_runtime_ref()
+            .thought_level_memory()
+            .lock()
+            .set(provider_id, &model, value);
+    }
+}
+
+/// Resolves the Git branch for `cwd` off the main thread via Tokio and invokes `on_branch` on
+/// the foreground executor if resolved.
+pub(crate) fn spawn_fetch_git_branch(
+    store: &Entity<AppState>,
+    cwd: String,
+    cx: &mut App,
+    on_branch: impl FnOnce(WorkspaceGitBranch, &mut AsyncApp) + 'static,
+) {
+    let rt = Arc::clone(store.read(cx).runtime().chat_runtime_ref());
+    let dir = PathBuf::from(cwd);
+
+    bridge_tokio(
+        cx,
+        async move { rt.git_branch().get_branch(&dir).await },
+        Result::ok,
+        move |branch, async_cx| {
+            if let Some(branch) = branch {
+                on_branch(branch, async_cx);
+            }
+        },
+    );
 }
 
 /// Fetches inline background-task output directly into the emitting `ChatView` entity.

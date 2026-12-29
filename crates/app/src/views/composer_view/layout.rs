@@ -16,6 +16,7 @@ use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{AnimatedPresence, SubmitShortcut};
 
 use crate::shortcuts::send_shortcut_label;
+use crate::views::composer_view::workspace_picker::WORKSPACE_PICKER_TRAY_EXTRA_HEIGHT;
 use crate::views::composer_view::{ActiveDropdown, ComposerSessionState};
 
 pub(crate) fn map_submit_shortcut(shortcut: SendShortcut) -> SubmitShortcut {
@@ -169,10 +170,16 @@ pub(crate) fn compute_composer_height_with_prompt_state(
     expanded_queued_ids: &HashSet<String>,
     is_editing_queued: bool,
     cache_expired_banner: bool,
+    workspace_picker_enabled: bool,
 ) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
     let mut height = 52.0
         + f32::from(textarea_height)
+        + if workspace_picker_enabled {
+            WORKSPACE_PICKER_TRAY_EXTRA_HEIGHT
+        } else {
+            0.0
+        }
         + if is_editing_queued {
             34.0
         } else if cache_expired_banner {

@@ -177,6 +177,7 @@ pub enum ActiveSurface {
     #[default]
     Workspace,
     Feed,
+    NewChat,
 }
 
 /// Live activity metadata aggregated per chat for Sidebar status indicators and the Task Feed.

@@ -111,6 +111,7 @@ impl TopbarView {
             let section_label = match slice.active_surface {
                 ActiveSurface::Workspace => SharedString::new_static(""),
                 ActiveSurface::Feed => tr!(cx, "nav.feed"),
+                ActiveSurface::NewChat => tr!(cx, "nav.new_chat"),
             };
 
             let store_home = self.store.clone();

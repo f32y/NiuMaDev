@@ -203,9 +203,12 @@ impl ComposerView {
         }
 
         let is_client_command = self.last_input_is_client_command;
+        let workspace_missing = self.is_workspace_missing();
 
         let (tip, action_icon) = if is_editing_queued {
             (tr!(cx, "composer.editing_queued_save"), IconName::Check)
+        } else if workspace_missing {
+            (tr!(cx, "composer.workspace_required"), IconName::ArrowUp)
         } else if is_client_command {
             (tr!(cx, "composer.run_command"), IconName::ArrowUp)
         } else if running && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
@@ -219,7 +222,7 @@ impl ComposerView {
         ComposerActionButton::send("composer-send-btn")
             .size(UiSize::Md)
             .icon(action_icon)
-            .disabled(!has_content)
+            .disabled(!has_content || workspace_missing)
             .tooltip(tip)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.submit_current(window, cx);

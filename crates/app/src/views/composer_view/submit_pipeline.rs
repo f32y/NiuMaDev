@@ -52,6 +52,10 @@ impl ComposerView {
             return false;
         }
 
+        if self.is_workspace_missing() {
+            return false;
+        }
+
         let trimmed = raw.trim();
 
         if !self.draft.state.has_payload(trimmed) {

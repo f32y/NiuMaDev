@@ -30,6 +30,7 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::composer_view::ComposerView;
+use super::new_chat_view::NewChatView;
 use super::right_sidebar::RightSidebarPane;
 use super::settings_dialog::{SettingsDialog, SettingsSection};
 use super::sidebar_view::SidebarView;
@@ -1127,6 +1128,10 @@ impl MainView {
 
     pub(crate) fn workspace_view(&self) -> &Entity<WorkspaceView> {
         &self.workspace_view
+    }
+
+    pub(crate) fn new_chat_view(&self) -> &Entity<NewChatView> {
+        &self.new_chat_view
     }
 
     pub(crate) fn overlays(&self) -> &Entity<ShellOverlayState> {

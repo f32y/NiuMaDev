@@ -1285,12 +1285,25 @@ impl AppState {
             }
 
             let existing = self.workspaces[idx].clone();
-            let selection_changed = self.apply_workspace_selection(&existing.id, cx);
 
-            if promoted {
-                self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
+            if self.sel.surface == ActiveSurface::NewChat {
+                let selection_changed = self.sel.workspace_id.as_ref() != Some(&existing.id);
+                self.sel.workspace_id = Some(existing.id.clone());
+                self.persist_active_selection(PersistLayout::Selection);
+
+                if promoted {
+                    self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
+                } else {
+                    self.notify_if(selection_changed, StateChange::LAYOUT, cx);
+                }
             } else {
-                self.notify_if(selection_changed, StateChange::FEED, cx);
+                let selection_changed = self.apply_workspace_selection(&existing.id, cx);
+
+                if promoted {
+                    self.notify_changed(StateChange::SETTINGS.union(StateChange::FEED), cx);
+                } else {
+                    self.notify_if(selection_changed, StateChange::FEED, cx);
+                }
             }
 
             return Ok(existing);
@@ -1352,13 +1365,18 @@ impl AppState {
 
         self.workspaces.push(workspace.clone());
 
-        self.activate_selection(
-            ActiveTarget::Workspace(workspace.id.clone()),
-            true,
-            UnreadClear::None,
-            Some(PersistLayout::Selection),
-            cx,
-        );
+        if self.sel.surface == ActiveSurface::NewChat {
+            self.sel.workspace_id = Some(workspace.id.clone());
+            self.persist_active_selection(PersistLayout::Selection);
+        } else {
+            self.activate_selection(
+                ActiveTarget::Workspace(workspace.id.clone()),
+                true,
+                UnreadClear::None,
+                Some(PersistLayout::Selection),
+                cx,
+            );
+        }
 
         self.notify_changed(
             StateChange::SETTINGS
@@ -1448,6 +1466,7 @@ impl AppState {
         let mut selection_updated = false;
 
         if (added_chats || added_terminals)
+            && self.sel.surface == ActiveSurface::Workspace
             && self.sel.workspace_id.as_ref() == Some(&restored.workspace_id)
             && self.sel.chat_id.is_none()
             && self.sel.terminal_id.is_none()

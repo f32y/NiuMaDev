@@ -24,7 +24,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowControlArea,
     canvas, div, px,
 };
-use nmd_app_core::LifecycleRequest;
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
 use nmd_ui::{
@@ -178,6 +177,7 @@ pub(super) fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedStri
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SidebarEvent {
     ChatTabClicked,
+    NewChatClicked,
     InlineRenameEnded,
 }
 
@@ -538,13 +538,25 @@ impl Render for SidebarView {
         let current_ms = now_ms();
         let overlays_settings = self.overlays.clone();
 
-        let new_chat_bg = if theme.is_dark() {
+        let new_chat_selected = self.last_slice.active_surface == ActiveSurface::NewChat;
+
+        let new_chat_bg = if new_chat_selected {
+            theme.sidebar_selected
+        } else if theme.is_dark() {
             theme.bg_control
         } else {
             theme.bg_panel
         };
 
-        let new_chat_hover_bg = if theme.is_dark() {
+        let new_chat_border = if new_chat_selected {
+            theme.sidebar_selected_border
+        } else {
+            theme.border_subtle
+        };
+
+        let new_chat_hover_bg = if new_chat_selected {
+            theme.sidebar_selected
+        } else if theme.is_dark() {
             theme.bg_control_hover
         } else {
             theme.sidebar_hover
@@ -740,31 +752,30 @@ impl Render for SidebarView {
                     .child(
                         h_stack(8.0)
                             .id("sidebar-new-chat")
+                            .debug_selector(|| "sidebar-new-chat".to_string())
                             .w_full()
                             .h(px(32.0))
                             .px(px(10.0))
-                            .surface(8.0, theme.border_subtle, new_chat_bg)
+                            .surface(8.0, new_chat_border, new_chat_bg)
                             .shadow(theme.shadow_button.clone())
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_primary)
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_chat_hover_bg))
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.dispatch_lifecycle(
-                                    LifecycleRequest::CreateChat {
-                                        workspace_id: None,
-                                        provider_id: None,
-                                    },
-                                    Some(window),
-                                    cx,
-                                );
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_surface(ActiveSurface::NewChat, cx);
+                                });
+                                cx.emit(SidebarEvent::NewChatClicked);
                             }))
-                            .child(
-                                Icon::new(IconName::Plus)
-                                    .size(px(15.0))
-                                    .color(theme.fg_primary),
-                            )
+                            .child(Icon::new(IconName::Plus).size(px(15.0)).color(
+                                if new_chat_selected {
+                                    theme.accent
+                                } else {
+                                    theme.fg_primary
+                                },
+                            ))
                             .child(tr!(cx, "nav.new_chat")),
                     )
                     .child(feed_row),

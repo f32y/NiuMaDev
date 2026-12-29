@@ -13,6 +13,7 @@ mod history;
 mod layout;
 mod submit_pipeline;
 mod toolbar_selectors;
+mod workspace_picker;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -24,7 +25,7 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, px,
 };
-use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId};
+use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat_core::ComposerDraftState;
 use nmd_chat_ui::{
     AuthRequiredCardHandlers, ClientSlashCommand, ComposerCardShell, ImageLightboxRequest,
@@ -40,6 +41,7 @@ use nmd_protocol::chat::{
     ViewSlots,
 };
 use nmd_protocol::provider::ProviderType;
+use nmd_protocol::workspace::WorkspaceGitBranch;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
@@ -81,6 +83,8 @@ pub enum ComposerEvent {
         detail: Option<SharedString>,
     },
     CancelTurn,
+    SelectWorkspace(WorkspaceId),
+    AddWorkspace,
     SelectProvider(ProviderId),
     SetConfigOption {
         config_id: String,
@@ -253,6 +257,7 @@ impl SavedComposerDraft {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDropdown {
+    Workspace,
     Provider,
     Mode,
 }
@@ -267,6 +272,9 @@ pub(crate) struct ComposerView {
     providers: Vec<ProviderConfig>,
     last_settings_revision: u64,
     session: ComposerSessionState,
+    workspace_picker_enabled: bool,
+    workspace_picker_workspaces: Vec<WorkspaceConfig>,
+    workspace_picker_git_branch: Option<WorkspaceGitBranch>,
     mode_option_index: Option<usize>,
     input: Entity<TextAreaView>,
     draft: ChatDraftController,
@@ -394,6 +402,9 @@ impl ComposerView {
             providers,
             last_settings_revision,
             session: ComposerSessionState::default(),
+            workspace_picker_enabled: false,
+            workspace_picker_workspaces: Vec::new(),
+            workspace_picker_git_branch: None,
             mode_option_index: None,
             input,
             draft: ChatDraftController::default(),
@@ -611,6 +622,7 @@ impl ComposerView {
             expanded_queued_ids,
             self.editing_queued_id.is_some(),
             self.is_cache_expired_banner_visible(),
+            self.workspace_picker_enabled,
         )
     }
 
@@ -893,6 +905,9 @@ impl ComposerView {
             let entity = cx.entity();
 
             let overlay_id = match target {
+                ActiveDropdown::Workspace => {
+                    SharedString::new_static("composer-workspace-dropdown")
+                }
                 ActiveDropdown::Provider => SharedString::new_static("composer-provider-dropdown"),
                 ActiveDropdown::Mode => SharedString::new_static("composer-mode-dropdown"),
             };
@@ -1184,6 +1199,12 @@ impl Render for ComposerView {
             column = column.child(popup);
         }
 
+        let card_container = if self.workspace_picker_enabled {
+            self.render_workspace_tray(card, window, cx)
+        } else {
+            card.into_any_element()
+        };
+
         v_flex()
             .justify_end()
             .size_full()
@@ -1198,7 +1219,7 @@ impl Render for ComposerView {
                     }
                 }),
             )
-            .child(column.child(card))
+            .child(column.child(card_container))
     }
 }
 

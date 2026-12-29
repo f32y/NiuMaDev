@@ -1,8 +1,5 @@
 //! Prompt submission pipeline, workspace trust checks, auth reconnection, and git branch polling.
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use gpui::{App, Context, SharedString, Task, WeakEntity, Window};
 use nmd_app_core::{PromptSubmitPlan, PromptSurface, ToastMessage};
 use nmd_base::id::{ChatId, TranscriptItemId, WorkspaceId};
@@ -14,7 +11,7 @@ use nmd_protocol::trust::{
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
 
-use crate::app_runtime::{AppRuntime, bridge_tokio, now_ms};
+use crate::app_runtime::{AppRuntime, now_ms};
 use crate::app_state::ChatSummary;
 use crate::views::app_actions::{
     PendingTrustCheck, PreparedPromptSubmit, PromptPayload, emit_err_toast, emit_ok_toast,
@@ -25,7 +22,8 @@ use crate::views::composer_view::ComposerSessionState;
 use crate::views::workspace_view::WorkspaceView;
 use crate::views::workspace_view::chat_activity::derive_chat_activity;
 use crate::views::workspace_view::chat_session_host::{
-    require_chat_provider, rollback_optimistic_message, starting_provider_status_label,
+    require_chat_provider, rollback_optimistic_message, spawn_fetch_git_branch,
+    starting_provider_status_label,
 };
 use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
 
@@ -116,6 +114,33 @@ impl WorkspaceView {
         });
 
         self.sync_composer_if_active(chat_id, cx);
+    }
+
+    /// Synchronizes `WorkspaceView` with `AppState` if needed and dispatches an initial prompt
+    /// for a newly created chat (used when handing off from `NewChatView`).
+    pub(crate) fn submit_prompt_for_newly_created_chat(
+        &mut self,
+        chat_id: &ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        self.handle_store_update(store, cx);
+        self.sync_composer_for_active_chat(cx);
+
+        self.submit_prompt_for_active_chat(
+            Some(chat_id),
+            text,
+            attachments,
+            references,
+            false,
+            None,
+            cx,
+        );
+
+        self.schedule_focus_composer_on_interaction(cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -693,32 +718,20 @@ impl WorkspaceView {
     }
 
     pub(super) fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
-        let rt = Arc::clone(self.store.read(cx).runtime().chat_runtime_ref());
         let target_cwd = cwd.clone();
         let weak_self = cx.weak_entity();
         let status_bar = self.status_bar.downgrade();
-        let dir = PathBuf::from(cwd);
 
-        bridge_tokio(
-            cx,
-            async move { rt.git_branch().get_branch(&dir).await },
-            Result::ok,
-            move |branch, async_cx| {
-                let Some(branch) = branch else {
-                    return;
-                };
+        spawn_fetch_git_branch(&self.store, cwd, cx, move |branch, async_cx| {
+            let matches = weak_self
+                .read_with(async_cx, |this, _| {
+                    this.last_git_cwd.as_deref() == Some(target_cwd.as_str())
+                })
+                .unwrap_or(false);
 
-                let matches = weak_self
-                    .read_with(async_cx, |this, _| {
-                        this.last_git_cwd.as_deref() == Some(target_cwd.as_str())
-                    })
-                    .unwrap_or(false);
-
-                if matches {
-                    let _ =
-                        status_bar.update(async_cx, |bar, cx| bar.set_git_branch(Some(branch), cx));
-                }
-            },
-        );
+            if matches {
+                let _ = status_bar.update(async_cx, |bar, cx| bar.set_git_branch(Some(branch), cx));
+            }
+        });
     }
 }

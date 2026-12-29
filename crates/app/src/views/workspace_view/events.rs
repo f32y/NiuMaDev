@@ -9,7 +9,7 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
-use nmd_protocol::chat::{ChatPhase, ViewSlots, is_thought_level_option_id};
+use nmd_protocol::chat::{ChatPhase, ViewSlots};
 
 use crate::views::app_actions::{
     cancel_turn, copy_text_with_toast, emit_err_toast, emit_ok_toast, emit_toast,
@@ -24,7 +24,7 @@ use crate::views::workspace_view::chat_activity::{
     derive_chat_activity, first_pending_subagent_label,
 };
 use crate::views::workspace_view::chat_session_host::{
-    PromptResponsePayload, focus_handle_deferred,
+    PromptResponsePayload, focus_handle_deferred, remember_prestart_thought_level,
 };
 
 impl WorkspaceView {
@@ -952,24 +952,14 @@ impl WorkspaceView {
             match config_id {
                 Some(config_id) => {
                     let options = self.composer.read(cx).session_config_options();
-                    let is_thought = is_thought_level_option_id(config_id)
-                        || options
-                            .iter()
-                            .any(|o| o.id.eq_ignore_ascii_case(config_id) && o.is_thought_level());
 
-                    if is_thought
-                        && let Some(model) = options
-                            .iter()
-                            .find(|o| o.is_model())
-                            .map(|o| o.current_value.trim().to_string())
-                            .filter(|v| !v.is_empty())
-                    {
-                        bridge.chat_runtime_ref().thought_level_memory().lock().set(
-                            &chat.provider_id,
-                            &model,
-                            value,
-                        );
-                    }
+                    remember_prestart_thought_level(
+                        &bridge,
+                        &chat.provider_id,
+                        config_id,
+                        value,
+                        options,
+                    );
 
                     bridge.queue_pending_config_option(
                         &chat.chat_id,

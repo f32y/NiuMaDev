@@ -2,6 +2,7 @@ mod chat_lifecycle_e2e;
 mod composer_interactions;
 mod composer_queue;
 mod helpers;
+mod new_chat_surface;
 mod prompt_cards_and_auth;
 mod right_sidebar_and_side;
 mod settings_panels;

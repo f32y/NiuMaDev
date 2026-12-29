@@ -5,10 +5,6 @@ use std::collections::HashSet;
 
 use gpui::{App, Context, SharedString};
 use nmd_base::id::{ChatId, WorkspaceId};
-use nmd_chat::provider_ops::{
-    apply_pending_option_overlay, apply_provider_model_curation_with_ops,
-    build_prestart_config_options_with_ops,
-};
 use nmd_chat_ui::{ForkBannerInfo, release_owner_html_previews};
 use nmd_protocol::chat::{ChatPhase, ViewSlots};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
@@ -18,7 +14,9 @@ use tracing::warn;
 use crate::app_state::ChatSummary;
 use crate::views::app_actions::spawn_workspace_trust_prep;
 use crate::views::composer_view::ComposerSessionState;
-use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
+use crate::views::workspace_view::chat_session_host::{
+    build_effective_composer_config_options, resolve_chat_provider,
+};
 use crate::views::workspace_view::{ChatWorkspaceState, WorkspaceView};
 
 impl WorkspaceView {
@@ -163,51 +161,18 @@ impl WorkspaceView {
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
             state.models_refreshing = store.is_provider_models_refreshing(&provider.id, cx);
-            let discovered = store.provider_models(&provider.id);
+            let pending = bridge.pending_chat_options(&chat.chat_id);
 
-            let mut effective = if let Some(harness) = bridge.harnesses().get(provider.ty()) {
-                let config_ops = harness.config_ops();
-
-                if !slots.config_options.is_empty() {
-                    if is_live {
-                        bridge.cache_provider_option_template(&provider.id, &slots.config_options);
-                    }
-
-                    apply_provider_model_curation_with_ops(
-                        slots.config_options.clone(),
-                        provider,
-                        discovered,
-                        config_ops,
-                    )
-                } else {
-                    let template = bridge.provider_option_template(&provider.id);
-
-                    build_prestart_config_options_with_ops(
-                        provider,
-                        discovered,
-                        template.as_deref(),
-                        chat.last_mode_id.as_deref(),
-                        chat.last_model_id.as_deref(),
-                        chat.last_thought_level.as_deref(),
-                        config_ops,
-                    )
-                }
-            } else {
-                slots.config_options.clone()
-            };
-
-            if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
-                effective =
-                    apply_pending_option_overlay(&effective, &pending, provider, discovered, |m| {
-                        bridge
-                            .chat_runtime_ref()
-                            .thought_level_memory()
-                            .lock()
-                            .peek(&provider.id, m)
-                    });
-            }
-
-            state.config_options = effective;
+            state.config_options = build_effective_composer_config_options(
+                store,
+                provider,
+                &slots.config_options,
+                is_live,
+                chat.last_mode_id.as_deref(),
+                chat.last_model_id.as_deref(),
+                chat.last_thought_level.as_deref(),
+                pending.as_ref(),
+            );
         }
 
         let chat_state = self.chat_states.get(&chat.chat_id);

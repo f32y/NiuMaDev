@@ -464,6 +464,17 @@ impl ComposerView {
         true
     }
 
+    pub fn has_draft_content(&self, cx: &App) -> bool {
+        !self.input.read(cx).text().trim().is_empty() || !self.draft.state.is_empty()
+    }
+
+    pub fn clear_file_references(&mut self, cx: &mut Context<Self>) {
+        if !self.draft.state.references.is_empty() {
+            self.draft.state.references.clear();
+            self.finish_media_mutation(true, cx);
+        }
+    }
+
     /// Adds a workspace `@` file reference chip, returning `false` if already present.
     pub fn add_file_reference(
         &mut self,

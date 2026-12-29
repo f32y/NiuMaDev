@@ -15,6 +15,7 @@ mod clipboard_media;
 mod composer_view;
 mod confirm_overlays;
 mod feed_view;
+mod new_chat_view;
 mod onboarding_dialog;
 mod overlay_host_view;
 mod picker_helpers;
@@ -82,6 +83,7 @@ use tracing::warn;
 
 use self::app_actions::{AppActions, TabCloseDispatch};
 use self::feed_view::FeedView;
+use self::new_chat_view::NewChatView;
 #[cfg(not(test))]
 use self::onboarding_dialog::OnboardingMode;
 use self::overlay_host_view::{OverlayHostEvent, ShellOverlayHostInit, ShellOverlayHostView};
@@ -125,6 +127,7 @@ pub struct MainView {
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
     feed_view: Entity<FeedView>,
+    new_chat_view: Entity<NewChatView>,
     overlay_host: Entity<ShellOverlayHostView>,
     animate_sidebar: bool,
     allow_window_close: Rc<Cell<bool>>,
@@ -244,6 +247,16 @@ impl MainView {
 
         let feed_view = cx.new(|cx| FeedView::new(store.clone(), overlays.clone(), cx));
 
+        let new_chat_view = cx.new(|cx| {
+            NewChatView::new(
+                store.clone(),
+                overlays.clone(),
+                workspace_view.downgrade(),
+                window,
+                cx,
+            )
+        });
+
         let store_for_boot = store.downgrade();
 
         bridge.boot_async_runtime(cx, move |outcome, async_cx| {
@@ -302,6 +315,12 @@ impl MainView {
             this.workspace_view.update(cx, |pane, cx| {
                 pane.set_window_active(active, cx);
             });
+
+            if active {
+                this.new_chat_view.update(cx, |view, cx| {
+                    view.refresh_git_branch_if_active(cx);
+                });
+            }
         });
 
         let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
@@ -506,6 +525,11 @@ impl MainView {
                             workspace.schedule_focus_composer_on_interaction(cx);
                         });
                     }
+                    SidebarEvent::NewChatClicked => {
+                        this.new_chat_view.update(cx, |view, cx| {
+                            view.schedule_focus_composer(cx);
+                        });
+                    }
                     SidebarEvent::InlineRenameEnded => {
                         this.restore_default_focus(window, cx);
                     }
@@ -549,6 +573,7 @@ impl MainView {
             sidebar,
             workspace_view,
             feed_view,
+            new_chat_view,
             overlay_host,
             animate_sidebar: false,
             allow_window_close,
@@ -594,6 +619,14 @@ impl MainView {
     }
 
     pub(crate) fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout_slice.active_surface == ActiveSurface::NewChat {
+            self.store.update(cx, |store, cx| {
+                store.set_surface(ActiveSurface::Workspace, cx);
+            });
+            self.restore_default_focus(window, cx);
+            return;
+        }
+
         if self.actions(cx).request_close_active_tab().is_none() {
             self.request_window_close(false, window, cx);
         }
@@ -686,6 +719,12 @@ impl MainView {
     }
 
     fn restore_default_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.store.read(cx).active_surface() == ActiveSurface::NewChat {
+            let handle = self.new_chat_view.read(cx).composer_focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
+
         if self.workspace_view.update(cx, |workspace, cx| {
             workspace.focus_active_side_input_if_maximized(window, cx)
         }) {
@@ -702,14 +741,12 @@ impl MainView {
         }
     }
 
-    fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.actions(cx).request_lifecycle(
-            LifecycleRequest::CreateChat {
-                workspace_id: None,
-                provider_id: None,
-            },
-            Some(window),
-        );
+    fn open_new_chat_surface(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.set_surface(ActiveSurface::NewChat, cx);
+        });
+        let handle = self.new_chat_view.read(cx).composer_focus_handle(cx);
+        window.focus(&handle, cx);
     }
 }
 
@@ -782,6 +819,13 @@ impl Render for MainView {
                 .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
                 .child(PaneSlot::fill(self.feed_view.clone()))
                 .into_any_element(),
+            ActiveSurface::NewChat => v_flex()
+                .flex_min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+                .child(PaneSlot::fill(self.new_chat_view.clone()))
+                .into_any_element(),
         };
 
         let body = div()
@@ -820,7 +864,9 @@ impl Render for MainView {
             .track_focus(&self.focus_handle)
             .key_context("Workspace")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.layout_slice.active_surface != ActiveSurface::Workspace {
+                let surface = this.layout_slice.active_surface;
+
+                if surface == ActiveSurface::Feed {
                     return;
                 }
                 if this.overlays.read(cx).has_blocking_modal()
@@ -831,15 +877,27 @@ impl Render for MainView {
                     return;
                 }
 
-                let mut handled = this.workspace_view.update(cx, |workspace, cx| {
-                    workspace.handle_question_key_down(event, window, cx)
-                });
-
                 let bare_escape = event.keystroke.key == "escape"
                     && !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.platform;
+
+                if surface == ActiveSurface::NewChat {
+                    if bare_escape
+                        && this
+                            .new_chat_view
+                            .update(cx, |view, cx| view.dismiss_transient_ui(Some(window), cx))
+                    {
+                        cx.stop_propagation();
+                    }
+
+                    return;
+                }
+
+                let mut handled = this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.handle_question_key_down(event, window, cx)
+                });
 
                 if !handled && bare_escape {
                     handled = this.workspace_view.update(cx, |workspace, cx| {
@@ -872,6 +930,13 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
+
+                if this.layout_slice.active_surface == ActiveSurface::NewChat {
+                    let handle = this.new_chat_view.read(cx).composer_focus_handle(cx);
+                    window.focus(&handle, cx);
+                    return;
+                }
+
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.focus_or_quote_composer(window, cx);
                 });
@@ -888,6 +953,13 @@ impl Render for MainView {
                 if this.overlays.read(cx).has_blocking_modal() {
                     return;
                 }
+                if this.layout_slice.active_surface == ActiveSurface::NewChat {
+                    this.new_chat_view.update(cx, |view, cx| {
+                        let _ = view.toggle_model_picker(window, cx);
+                    });
+                    return;
+                }
+
                 this.workspace_view.update(cx, |workspace, cx| {
                     workspace.toggle_active_model_picker(window, cx);
                 });
@@ -948,7 +1020,10 @@ impl Render for MainView {
                     .update(cx, |store, cx| store.reset_font_sizes(cx));
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
-                this.create_chat_or_prompt_workspace(window, cx);
+                if this.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+                this.open_new_chat_surface(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTerminal, _window, cx| {
                 this.create_terminal_or_prompt_workspace(cx);

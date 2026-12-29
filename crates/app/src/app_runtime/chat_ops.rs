@@ -554,6 +554,17 @@ impl AppRuntime {
         );
     }
 
+    pub fn set_pending_chat_options(&self, chat_id: &ChatId, options: PendingChatOptions) {
+        if options.is_empty() {
+            return;
+        }
+
+        self.inner
+            .pending_options
+            .lock()
+            .insert(chat_id.clone(), options);
+    }
+
     pub fn pending_chat_options(&self, chat_id: &ChatId) -> Option<PendingChatOptions> {
         self.inner.pending_options.lock().get(chat_id).cloned()
     }
