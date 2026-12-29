@@ -1209,7 +1209,7 @@ impl ExternalSessionsSettingsPanel {
                                 },
                             )
                             .size(UiSize::Sm)
-                            .primary()
+                            .secondary()
                             .disabled(self.importing)
                             .on_click(cx.listener(
                                 move |this, _ev, _window, cx| {

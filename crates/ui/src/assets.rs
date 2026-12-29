@@ -112,7 +112,6 @@ define_svg_enum!(
     Settings => "settings",
     Shield => "shield",
     SlidersHorizontal => "sliders-horizontal",
-    Sparkles => "sparkles",
     Square => "square",
     SquareTerminal => "square-terminal",
     Star => "star",

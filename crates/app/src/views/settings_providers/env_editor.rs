@@ -771,7 +771,7 @@ impl ProvidersSettingsPanel {
                     let opt = SelectOption::new(key);
 
                     if name_counts.contains_key(key) {
-                        opt.trailing_mono(added_label.clone())
+                        opt.trailing_label(added_label.clone())
                     } else {
                         opt
                     }

@@ -30,7 +30,7 @@ use gpui::{
 use crate::styled_ext::{StyledExt, text_el, v_flex};
 use crate::theme::Theme;
 
-/// Renders a standard analytics card header with title, subtitle, and optional right-side badge or control.
+/// Renders a standard analytics card header with title, optional subtitle, and trailing control.
 pub fn analytics_card_header(
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
@@ -38,10 +38,14 @@ pub fn analytics_card_header(
     margin_bottom: Pixels,
     theme: &Theme,
 ) -> Div {
-    let title_col = v_flex()
+    let subtitle = subtitle.into();
+    let mut title_col = v_flex()
         .min_w_0()
-        .child(text_el(12.0, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD))
-        .child(text_el(11.0, theme.fg_muted, subtitle.into()).mt(px(2.0)));
+        .child(text_el(12.0, theme.fg_primary, title.into()).font_weight(FontWeight::SEMIBOLD));
+
+    if !subtitle.is_empty() {
+        title_col = title_col.child(text_el(11.0, theme.fg_muted, subtitle).mt(px(2.0)));
+    }
 
     let mut header = div()
         .flex()
@@ -58,17 +62,17 @@ pub fn analytics_card_header(
     header
 }
 
-/// Renders a horizontal rounded proportion bar with clamped fill ratio in `[0.0, 1.0]`.
+/// Renders a horizontal proportion bar with clamped fill ratio in `[0.0, 1.0]`.
 pub fn proportion_track(ratio: f32, height: Pixels, color: Hsla, theme: &Theme) -> Div {
     let clamped = ratio.clamp(0.0, 1.0);
 
     div()
         .h(height)
         .w_full()
-        .rounded_full()
+        .rounded(px(2.0))
         .overflow_hidden()
         .bg(theme.bg_control)
-        .child(div().h_full().w(relative(clamped)).rounded_full().bg(color))
+        .child(div().h_full().w(relative(clamped)).bg(color))
 }
 
 /// Renders a multi-segment horizontal stacked proportion bar scaled by the sum of `segments`.
@@ -82,7 +86,7 @@ pub fn stacked_proportion_track(segments: &[(u64, Hsla)], height: Pixels, theme:
         .flex()
         .h(height)
         .w_full()
-        .rounded_full()
+        .rounded(px(2.0))
         .overflow_hidden()
         .bg(theme.bg_control);
 
@@ -99,20 +103,20 @@ pub fn stacked_proportion_track(segments: &[(u64, Hsla)], height: Pixels, theme:
     track
 }
 
-/// Renders a compact monospace metadata pill badge used in analytics card headers.
+/// Renders a compact borderless metadata pill used in analytics card headers.
 pub fn mono_pill(text: impl Into<SharedString>, text_color: Hsla, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .pad_xy(7.0, 2.0)
-        .surface(6.0, theme.border_subtle, theme.bg_panel)
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(10.0))
+        .rounded(px(5.0))
+        .bg(theme.bg_control)
+        .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(text_color)
         .child(text.into())
 }
 
-/// Renders the centered expand/collapse pill button below a truncated analytics table.
+/// Renders the centered expand/collapse toggle below a truncated analytics table.
 pub fn table_expand_toggle(
     id: impl Into<SharedString>,
     total_count: usize,
@@ -127,20 +131,20 @@ pub fn table_expand_toggle(
         format!("+{}", total_count.saturating_sub(initial_visible))
     };
 
-    let hover_border = theme.border_strong;
+    let hover_bg = theme.bg_control_hover;
     let fg_primary = theme.fg_primary;
 
     div().flex().justify_center().mt(px(8.0)).child(
         div()
             .id(id.into())
             .pad_xy(10.0, 4.0)
-            .surface(6.0, theme.border_subtle, theme.bg_panel)
-            .font_family(theme.mono_font_family.clone())
+            .rounded(px(6.0))
+            .bg(theme.bg_control)
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg_muted)
             .cursor_pointer()
-            .hover(move |style| style.border_color(hover_border).text_color(fg_primary))
+            .hover(move |style| style.bg(hover_bg).text_color(fg_primary))
             .on_click(move |_event, window, cx| {
                 on_toggle(window, cx);
             })

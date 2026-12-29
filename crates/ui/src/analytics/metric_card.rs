@@ -136,9 +136,8 @@ impl RenderOnce for MetricCard {
                 .pad_xy(5.0, 1.0)
                 .rounded(px(4.0))
                 .bg(theme.bg_control)
-                .font_family(theme.mono_font_family.clone())
                 .text_size(px(hint_text_size))
-                .text_color(theme.fg_primary)
+                .text_color(theme.fg_secondary)
                 .whitespace_nowrap()
                 .child(hint_text);
 
@@ -162,7 +161,8 @@ impl RenderOnce for MetricCard {
                     center_box()
                         .size(px(icon_box_size))
                         .flex_shrink_0()
-                        .surface(8.0, theme.border_subtle, theme.bg_panel)
+                        .rounded(px(8.0))
+                        .bg(theme.bg_control)
                         .child(
                             Icon::new(self.icon)
                                 .size(px(icon_size))

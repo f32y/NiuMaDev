@@ -558,9 +558,7 @@ private struct ToolCallCard: View {
                     if let input = cleanedInput {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(inputLabel)
-                                .font(Theme.mono(10, weight: .semibold))
-                                .textCase(.uppercase)
-                                .tracking(0.5)
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Theme.codePrompt)
                                 .padding(.horizontal, 12)
                                 .padding(.top, 9)
@@ -588,9 +586,7 @@ private struct ToolCallCard: View {
                         VStack(alignment: .leading, spacing: 4) {
                             if cleanedInput != nil {
                                 Text(tr("Output"))
-                                    .font(Theme.mono(10, weight: .semibold))
-                                    .textCase(.uppercase)
-                                    .tracking(0.5)
+                                    .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(Theme.codePrompt)
                                     .padding(.horizontal, 14)
                                     .padding(.top, 10)
@@ -793,25 +789,21 @@ private struct NoticeRowCard: View {
         if notice.noticeType == .contextCompacted {
             TranscriptDividerRow(label: tr("Context compacted"))
         } else {
-            let accentColor: Color = switch notice.level {
-            case .error: Theme.danger
-            case .warning: Theme.attention
-            case .info, .unknown: Theme.rule
+            let noticeBg: Color = switch notice.level {
+            case .error: Theme.danger.opacity(0.10)
+            case .warning: Theme.attention.opacity(0.10)
+            case .info, .unknown: Theme.fill
             }
 
-            HStack(alignment: .top, spacing: 8) {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(accentColor)
-                    .frame(width: 2)
-                    .padding(.vertical, 2)
-
-                Text(notice.message)
-                    .font(.caption)
-                    .foregroundStyle(notice.level == .error ? Theme.danger : Theme.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 2)
+            Text(notice.message)
+                .font(.caption)
+                .foregroundStyle(notice.level == .error ? Theme.danger : Theme.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(noticeBg, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.vertical, 2)
         }
     }
 }
@@ -828,11 +820,14 @@ private struct TurnStatusRow: View {
             if status.status == .cancelled {
                 TranscriptDividerRow(label: tr("Interrupted"))
             } else {
-                Text("\(status.status.rawValue.capitalized) · \(RelativeTime.duration(ms: status.durationMs))")
-                    .font(.caption2)
-                    .foregroundStyle(status.status == .completed ? Theme.tertiary : Theme.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2)
+                HStack(spacing: 8) {
+                    Text(status.status.rawValue.capitalized)
+                    Text(RelativeTime.duration(ms: status.durationMs))
+                }
+                .font(.caption2)
+                .foregroundStyle(status.status == .completed ? Theme.tertiary : Theme.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
             }
         }
     }

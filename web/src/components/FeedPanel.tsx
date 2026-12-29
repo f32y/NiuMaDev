@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   Bot,
   Check,
-  Clock,
   FileCheck,
   HelpCircle,
   Link as LinkIcon,
@@ -111,7 +110,7 @@ export function FeedPanel() {
             type="button"
             onClick={() => openPairingModal()}
             className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-            style={{ background: "var(--nmd-accent)", color: "var(--nmd-on-accent)" }}
+            style={{ background: "var(--nmd-fill)", color: "var(--nmd-ink)" }}
           >
             <Plus className="h-3.5 w-3.5" />
             {t(locale, "pairComputer")}
@@ -133,7 +132,7 @@ export function FeedPanel() {
               <div key={bucket} className="space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <span
-                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    className="text-xs font-semibold"
                     style={{
                       color:
                         bucket === "needs_you" ? "var(--nmd-attention)" : "var(--nmd-secondary)",
@@ -167,17 +166,18 @@ export function FeedPanel() {
                             {displayChatTitle(entry.chat)}
                           </div>
                           <div
-                            className="text-[11px] truncate mt-0.5"
+                            className="flex items-center gap-2 text-[11px] mt-0.5 min-w-0"
                             style={{ color: "var(--nmd-secondary)" }}
                           >
-                            {entry.hostName} · {entry.workspaceName} · {entry.providerName}
+                            <span className="truncate">{entry.workspaceName}</span>
+                            <span className="shrink-0">{entry.providerName}</span>
+                            <span className="truncate opacity-75">{entry.hostName}</span>
                           </div>
                         </div>
                         <span
-                          className="text-[11px] shrink-0 flex items-center gap-1"
+                          className="text-[11px] shrink-0"
                           style={{ color: "var(--nmd-tertiary)" }}
                         >
-                          <Clock className="h-3 w-3" />
                           {formatRelativeTime(entry.chat.updatedAtMs)}
                         </span>
                       </div>

@@ -87,13 +87,7 @@ fn render_legend_item(seg: &ProportionSegment, total: u64, theme: &Theme) -> imp
             h_stack(5.0)
                 .min_w_0()
                 .text_color(theme.fg_muted)
-                .child(
-                    div()
-                        .size(px(7.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(seg.color),
-                )
+                .child(div().size(px(7.0)).flex_shrink_0().bg(seg.color))
                 .child(div().truncate().child(seg.label.clone())),
         )
         .child(
@@ -125,12 +119,10 @@ impl RenderOnce for ProportionBarCard {
         let bar: AnyElement = if total > 0 {
             let mut bar_el = div()
                 .flex()
-                .h(px(11.0))
+                .h(px(10.0))
                 .w_full()
-                .rounded_full()
+                .rounded(px(2.0))
                 .overflow_hidden()
-                .border_1()
-                .border_color(theme.border_subtle)
                 .bg(theme.bg_control);
 
             for (idx, seg) in self.segments.iter().enumerate() {
@@ -151,11 +143,9 @@ impl RenderOnce for ProportionBarCard {
             bar_el.into_any_element()
         } else {
             div()
-                .h(px(11.0))
+                .h(px(10.0))
                 .w_full()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border_subtle)
+                .rounded(px(2.0))
                 .bg(theme.bg_control.opacity(0.40))
                 .into_any_element()
         };
@@ -196,8 +186,7 @@ impl RenderOnce for ProportionBarCard {
                         .pad_xy(6.0, 2.0)
                         .rounded(px(5.0))
                         .bg(theme.bg_control)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.0))
+                        .text_size(px(10.5))
                         .text_color(theme.fg_muted)
                         .child(pill),
                 );

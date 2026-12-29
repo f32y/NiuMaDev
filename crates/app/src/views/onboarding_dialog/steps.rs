@@ -63,69 +63,61 @@ impl OnboardingDialog {
             .child(
                 SettingGroup::new()
                     .row(
-                        SettingRow::new(tr!(cx, "onboarding.language_label"))
-                            .description(tr!(cx, "onboarding.language_desc"))
-                            .control(
-                                SegmentedControl::new(
-                                    "onboarding-locale-select",
-                                    vec![
-                                        SegmentOption::text(tr!(cx, "settings.system_mode")),
-                                        SegmentOption::text("English"),
-                                        SegmentOption::text("简体中文"),
-                                    ],
-                                    locale_index,
-                                )
-                                .on_select(
-                                    move |&index, _window, cx| {
-                                        let next = match index {
-                                            1 => LocalePreference::En,
-                                            2 => LocalePreference::ZhCn,
-                                            _ => LocalePreference::System,
-                                        };
+                        SettingRow::new(tr!(cx, "onboarding.language_label")).control(
+                            SegmentedControl::new(
+                                "onboarding-locale-select",
+                                vec![
+                                    SegmentOption::text(tr!(cx, "settings.system_mode")),
+                                    SegmentOption::text("English"),
+                                    SegmentOption::text("简体中文"),
+                                ],
+                                locale_index,
+                            )
+                            .on_select(move |&index, _window, cx| {
+                                let next = match index {
+                                    1 => LocalePreference::En,
+                                    2 => LocalePreference::ZhCn,
+                                    _ => LocalePreference::System,
+                                };
 
-                                        store_locale.update(cx, |store, cx| {
-                                            store.update_prefs(|p| p.locale = Some(next), cx);
-                                        });
-                                    },
-                                ),
-                            ),
+                                store_locale.update(cx, |store, cx| {
+                                    store.update_prefs(|p| p.locale = Some(next), cx);
+                                });
+                            }),
+                        ),
                     )
                     .row(
-                        SettingRow::new(tr!(cx, "onboarding.appearance_label"))
-                            .description(tr!(cx, "onboarding.appearance_desc"))
-                            .control(
-                                SegmentedControl::new(
-                                    "onboarding-appearance-select",
-                                    vec![
-                                        SegmentOption::with_icon(
-                                            IconName::Monitor,
-                                            tr!(cx, "settings.system_mode"),
-                                        ),
-                                        SegmentOption::with_icon(
-                                            IconName::Sun,
-                                            tr!(cx, "settings.light_mode"),
-                                        ),
-                                        SegmentOption::with_icon(
-                                            IconName::Moon,
-                                            tr!(cx, "settings.dark_mode"),
-                                        ),
-                                    ],
-                                    appearance_index,
-                                )
-                                .on_select(
-                                    move |&index, _window, cx| {
-                                        let next = match index {
-                                            1 => ThemePreference::Light,
-                                            2 => ThemePreference::Dark,
-                                            _ => ThemePreference::System,
-                                        };
+                        SettingRow::new(tr!(cx, "onboarding.appearance_label")).control(
+                            SegmentedControl::new(
+                                "onboarding-appearance-select",
+                                vec![
+                                    SegmentOption::with_icon(
+                                        IconName::Monitor,
+                                        tr!(cx, "settings.system_mode"),
+                                    ),
+                                    SegmentOption::with_icon(
+                                        IconName::Sun,
+                                        tr!(cx, "settings.light_mode"),
+                                    ),
+                                    SegmentOption::with_icon(
+                                        IconName::Moon,
+                                        tr!(cx, "settings.dark_mode"),
+                                    ),
+                                ],
+                                appearance_index,
+                            )
+                            .on_select(move |&index, _window, cx| {
+                                let next = match index {
+                                    1 => ThemePreference::Light,
+                                    2 => ThemePreference::Dark,
+                                    _ => ThemePreference::System,
+                                };
 
-                                        store_theme.update(cx, |store, cx| {
-                                            store.update_prefs(|p| p.theme = Some(next), cx);
-                                        });
-                                    },
-                                ),
-                            ),
+                                store_theme.update(cx, |store, cx| {
+                                    store.update_prefs(|p| p.theme = Some(next), cx);
+                                });
+                            }),
+                        ),
                     ),
             )
             .into_any_element()

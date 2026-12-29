@@ -322,7 +322,7 @@ pub fn terminal_profile_icon(icon: Option<TerminalProfileIcon>) -> IconName {
         TerminalProfileIcon::Cmd => IconName::Monitor,
         TerminalProfileIcon::Bash => IconName::Code2,
         TerminalProfileIcon::Zsh => IconName::Command,
-        TerminalProfileIcon::Fish => IconName::Sparkles,
+        TerminalProfileIcon::Fish => IconName::Activity,
         TerminalProfileIcon::Wsl => IconName::Box,
         TerminalProfileIcon::Ssh => IconName::Globe,
         TerminalProfileIcon::Custom => IconName::Wrench,

@@ -751,7 +751,7 @@ impl GalleryView {
                             .child(
                                 Badge::new("Active")
                                     .tone(UiTone::Accent)
-                                    .icon(IconName::Sparkles),
+                                    .icon(IconName::Activity),
                             )
                             .child(
                                 Badge::new("Connected")

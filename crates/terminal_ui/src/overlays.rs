@@ -83,7 +83,7 @@ fn block_action_specs(
         labels.custom_action.as_ref().map(|a| {
             (
                 "block-custom-action",
-                IconName::Sparkles,
+                IconName::Bot,
                 a.label.clone(),
                 BlockPillAction::CustomAction(a.id.clone()),
             )
@@ -207,7 +207,7 @@ pub fn render_terminal_context_menu(
         items.push(pane_menu_item(
             &pane,
             custom_action.label.clone(),
-            Some(IconName::Sparkles),
+            Some(IconName::Bot),
             move |this, _, cx| this.trigger_custom_action_from_selection(action_id.clone(), cx),
         ));
     }

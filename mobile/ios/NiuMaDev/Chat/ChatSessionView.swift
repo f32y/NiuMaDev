@@ -469,9 +469,9 @@ struct ChatSessionView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if session.state.rows.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "bubble.left.and.bubble.right")
                         .font(.largeTitle)
-                        .foregroundStyle(Theme.accent.opacity(0.6))
+                        .foregroundStyle(Theme.tertiary)
                     Text(tr("Start a conversation"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.secondary)

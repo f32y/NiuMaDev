@@ -21,8 +21,9 @@ use nmd_remote_core::protocol::{
     RemoteRelayStatus,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
-    StyledExt, TextInputView, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el, v_stack,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SegmentedControl, SettingGroup,
+    SettingRow, StyledExt, TextInputView, UiSize, UiTone, h_between_gap, h_stack, h_wrap, text_el,
+    v_stack,
 };
 use qrcode::{Color, QrCode};
 
@@ -565,7 +566,7 @@ impl Render for RemoteSettingsPanel {
                                 tr!(cx, "settings.remote_relay_apply"),
                             )
                             .size(UiSize::Xs)
-                            .primary()
+                            .secondary()
                             .disabled(self.busy)
                             .on_click(cx.listener(
                                 |this, _event, _window, cx| {
@@ -672,43 +673,29 @@ impl Render for RemoteSettingsPanel {
                             text_el(12.0, theme.fg_muted, tr!(cx, "settings.remote_pair_desc"))
                                 .min_w_0(),
                         )
-                        .child(
-                            h_wrap(6.0)
-                                .child(
-                                    Button::new(
-                                        "remote-qr-mode-app",
-                                        tr!(cx, "settings.remote_pair_mode_app"),
-                                    )
-                                    .size(UiSize::Xs)
-                                    .selected(!self.show_web_qr)
-                                    .on_click(cx.listener(
-                                        |this, _event, _window, cx| {
-                                            if this.show_web_qr {
-                                                this.show_web_qr = false;
+                        .when(web_url.is_some(), |el| {
+                            let entity = cx.entity().clone();
+
+                            el.child(
+                                SegmentedControl::for_value(
+                                    "remote-qr-mode",
+                                    &[
+                                        (false, tr!(cx, "settings.remote_pair_mode_app")),
+                                        (true, tr!(cx, "settings.remote_pair_mode_web")),
+                                    ],
+                                    self.show_web_qr,
+                                    move |next_web, _window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            if this.show_web_qr != next_web {
+                                                this.show_web_qr = next_web;
                                                 cx.notify();
                                             }
-                                        },
-                                    )),
+                                        });
+                                    },
                                 )
-                                .when(web_url.is_some(), |el| {
-                                    el.child(
-                                        Button::new(
-                                            "remote-qr-mode-web",
-                                            tr!(cx, "settings.remote_pair_mode_web"),
-                                        )
-                                        .size(UiSize::Xs)
-                                        .selected(self.show_web_qr)
-                                        .on_click(
-                                            cx.listener(|this, _event, _window, cx| {
-                                                if !this.show_web_qr {
-                                                    this.show_web_qr = true;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                }),
-                        )
+                                .compact(true),
+                            )
+                        })
                         .child(
                             h_wrap(8.0)
                                 .child(
@@ -819,10 +806,10 @@ impl Render for RemoteSettingsPanel {
                 };
 
                 let platform_label = platform_display(device.platform);
-                let subtitle = format!("{platform_label} · {grouped_id}");
+                let subtitle = format!("{platform_label} ({grouped_id})");
 
                 let path_badge_text: SharedString = if device.active_connections > 1 {
-                    format!("{path_label} · {}", device.active_connections).into()
+                    format!("{path_label} ({})", device.active_connections).into()
                 } else {
                     path_label
                 };

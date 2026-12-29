@@ -2,14 +2,13 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Easing, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, Styled, TimedTransformation, Transformation, Window, div, px, size, svg,
+    App, Easing, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Styled, TimedTransformation, Transformation, Window, div, px, svg,
 };
 
 use crate::assets::{
     PRIMITIVE_DOT_CIRCLE_SVG, PRIMITIVE_TERMINAL_CARET_SVG, PRIMITIVE_TERMINAL_CHEVRON_SVG,
 };
-use crate::styled_ext::center_box;
 use crate::theme::ActiveTheme;
 
 /// Global cycle period for the 2x2 clockwise dot-chase spinner (`1400ms`).
@@ -17,9 +16,6 @@ pub const DOT_SPINNER_PERIOD_MS: u64 = 1_400;
 
 /// Global cycle period for the blinking terminal caret (`2800ms`).
 pub const TERMINAL_CARET_PERIOD_MS: u64 = 2_800;
-
-/// Global cycle period for the pulsing attention ping ring (`1600ms`).
-pub const PING_DOT_PERIOD_MS: u64 = 1_600;
 
 /// Shared low-power frame cap for status indicator animations.
 pub const STATUS_INDICATOR_MAX_FPS: f32 = 30.0;
@@ -39,7 +35,7 @@ const DOT_PHASE_OFFSETS: [f32; 4] = [0.0, 0.75, 0.25, 0.50];
 static GLOBAL_ANIMATION_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Process-wide shared animation clock keeping cycle timing aligned across every mounted
-/// `DotPulseSpinner`, `PromptCaretIndicator`, `UnreadPingDot`, and `ShimmerText`.
+/// `DotPulseSpinner`, `PromptCaretIndicator`, and `ShimmerText`.
 pub struct AnimationClock;
 
 impl AnimationClock {
@@ -294,88 +290,4 @@ impl RenderOnce for PromptCaretIndicator {
             .child(div().absolute().inset_0().child(caret))
             .into_any_element()
     }
-}
-
-/// Pulsing attention ping dot (`warn` or `accent`) used on pending-interaction badges.
-#[derive(IntoElement)]
-pub struct UnreadPingDot {
-    id: ElementId,
-    size: Pixels,
-    color: Option<Hsla>,
-    animate: bool,
-}
-
-impl UnreadPingDot {
-    pub fn new(id: impl Into<ElementId>) -> Self {
-        Self {
-            id: id.into(),
-            size: px(6.0),
-            color: None,
-            animate: true,
-        }
-    }
-
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-        self
-    }
-
-    pub fn color(mut self, color: Hsla) -> Self {
-        self.color = Some(color);
-        self
-    }
-
-    pub fn animate(mut self, animate: bool) -> Self {
-        self.animate = animate;
-        self
-    }
-}
-
-impl RenderOnce for UnreadPingDot {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or(cx.theme().warn);
-        let core_px = f32::from(self.size).max(4.0);
-        let outer_px = core_px * 2.0;
-
-        let mut container = center_box()
-            .id(self.id)
-            .relative()
-            .size(px(outer_px))
-            .flex_shrink_0();
-
-        if self.animate && !cx.reduce_motion() {
-            container = container.child(
-                svg()
-                    .path(PRIMITIVE_DOT_CIRCLE_SVG)
-                    .absolute()
-                    .size(px(core_px))
-                    .text_color(color)
-                    .with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(PING_DOT_PERIOD_MS))
-                            .from(Transformation::scale(size(1.0, 1.0)).with_alpha(0.55))
-                            .to(Transformation::scale(size(2.0, 2.0)).with_alpha(0.0))
-                            .with_alpha_easing(Easing::Quadratic)
-                            .with_max_fps(STATUS_INDICATOR_MAX_FPS),
-                    ),
-            );
-        }
-
-        container
-            .child(div().size(px(core_px)).rounded_full().bg(color))
-            .into_any_element()
-    }
-}
-
-/// Helper converting an optional `AnyElement` for callers that need dynamic sizing.
-pub fn render_status_dot_ring(color: Hsla, size: Pixels) -> AnyElement {
-    let size_px = f32::from(size).max(8.0);
-    let core = (size_px * 0.5).clamp(4.0, 8.0);
-
-    center_box()
-        .size(px(size_px))
-        .rounded_full()
-        .bg(color.opacity(0.20))
-        .flex_shrink_0()
-        .child(div().size(px(core)).rounded_full().bg(color))
-        .into_any_element()
 }

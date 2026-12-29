@@ -291,16 +291,22 @@ impl WorkspacesSettingsPanel {
                         .tone(UiTone::Neutral),
                 )
                 .into_any_element(),
-            Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
-                .size(UiSize::Sm)
-                .primary()
-                .icon(IconName::Plus)
-                .on_click(move |_event, _window, cx| {
-                    overlays_add.update(cx, |overlays, cx| {
-                        overlays.open_add_workspace(cx);
+            {
+                let btn = Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
+                    .size(UiSize::Sm)
+                    .icon(IconName::Plus)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_add.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
                     });
-                })
-                .into_any_element(),
+
+                if self.renaming {
+                    btn.secondary().into_any_element()
+                } else {
+                    btn.primary().into_any_element()
+                }
+            },
         )
     }
 

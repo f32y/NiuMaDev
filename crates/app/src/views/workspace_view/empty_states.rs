@@ -11,9 +11,8 @@ use nmd_protocol::terminal::TerminalProfile;
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Card, ContextMenuItem, IconName, SplitButton,
-    StatusPlaceholderCard, UiSize, UiTone, h_between_gap, h_stack, text_el, trunc_text, v_flex,
-    v_stack,
+    ActiveTheme, Button, Card, ContextMenuItem, IconName, SplitButton, StatusPlaceholderCard,
+    UiSize, h_between_gap, h_stack, text_el, trunc_text, v_flex, v_stack,
 };
 
 use crate::app_state::{ChatSummary, display_chat_title};
@@ -138,12 +137,7 @@ impl WorkspaceView {
             .menu_trigger_debug_selector("welcome-terminal-profiles-trigger")
     }
 
-    fn render_welcome_workspace_card(
-        &self,
-        ws: &WorkspaceConfig,
-        workspace_count: usize,
-        cx: &Context<Self>,
-    ) -> Card {
+    fn render_welcome_workspace_card(&self, ws: &WorkspaceConfig, cx: &Context<Self>) -> Card {
         let theme = cx.theme();
         let mut trailing = h_stack(6.0).flex_shrink_0();
 
@@ -164,11 +158,6 @@ impl WorkspaceView {
                             None,
                         );
                     }),
-            );
-        } else {
-            trailing = trailing.child(
-                Badge::new(tr!(cx, "workspace.count", count = workspace_count))
-                    .tone(UiTone::Neutral),
             );
         }
 
@@ -196,10 +185,9 @@ impl WorkspaceView {
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (workspace_count, merged_profiles, default_profile_id) = {
+        let (merged_profiles, default_profile_id) = {
             let s = self.store.read(cx);
             (
-                s.workspaces().len(),
                 s.merged_terminal_profiles(),
                 s.effective_default_terminal_profile().map(|p| p.id),
             )
@@ -270,7 +258,7 @@ impl WorkspaceView {
         );
 
         if let Some(ws) = &active_ws {
-            content = content.child(self.render_welcome_workspace_card(ws, workspace_count, cx));
+            content = content.child(self.render_welcome_workspace_card(ws, cx));
         }
 
         v_flex()

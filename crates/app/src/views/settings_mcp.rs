@@ -1398,7 +1398,7 @@ impl Render for McpSettingsPanel {
                     if *share_via_http
                         && let Some(url) = runtime_status.and_then(|st| st.endpoint_url.as_deref())
                     {
-                        format!("{url} · {cmd_summary}")
+                        format!("{url} ({cmd_summary})")
                     } else {
                         cmd_summary
                     }
@@ -1411,7 +1411,7 @@ impl Render for McpSettingsPanel {
 
                     if let Some(l) = launch {
                         format!(
-                            "{display_url} · {}",
+                            "{display_url} ({})",
                             format_command_summary(&l.command, &l.args)
                         )
                     } else {
@@ -1431,8 +1431,8 @@ impl Render for McpSettingsPanel {
                     text_el(13.5, theme.fg_primary, server.name.clone())
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(Badge::new(transport_label).tone(UiTone::Neutral))
-                .child(Badge::new(scope_label).tone(UiTone::Accent));
+                .child(text_el(11.5, theme.fg_muted, transport_label))
+                .child(text_el(11.5, theme.fg_muted, scope_label));
 
             if is_managed_or_shared {
                 let mode_badge = match &server.transport {

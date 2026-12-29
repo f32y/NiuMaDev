@@ -919,18 +919,23 @@ impl TerminalAppearanceSection {
             ))
             .child(
                 h_wrap(8.0)
-                    .child(
-                        Button::new(
+                    .child({
+                        let btn = Button::new(
                             "terminal-scheme-customize",
                             tr!(cx, "terminal_appearance.customize_scheme"),
                         )
                         .size(UiSize::Xs)
-                        .primary()
                         .icon(IconName::Palette)
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.open_new_scheme_editor(cx);
-                        })),
-                    )
+                        }));
+
+                        if self.editor.is_some() {
+                            btn.secondary()
+                        } else {
+                            btn.primary()
+                        }
+                    })
                     .child(
                         Button::new(
                             "terminal-scheme-import",

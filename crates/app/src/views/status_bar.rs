@@ -2,12 +2,10 @@
 //! latest turn performance metrics, with placeholder states, detailed tooltips, and a hover
 //! configuration popover.
 
-use std::time::Duration;
-
 use gpui::{
-    Anchor, AnyElement, App, Context, Easing, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TimedTransformation, Transformation, Window, div, point, px,
+    Anchor, AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, point, px,
 };
 use nmd_chat_ui::{
     StatusBarItemDisplayModel, format_cache_hit_rate_display, format_git_branch_display,
@@ -25,8 +23,6 @@ use nmd_ui::{
 use crate::app_state::{AppState, StatusBarPrefsSlice};
 use crate::views::view_helpers::observe_theme_locale;
 
-const TTFT_PULSE_PERIOD_MS: u64 = 1_400;
-
 /// Independent leaf view isolated from transcript streaming redraws.
 pub(crate) struct StatusBar {
     store: Entity<AppState>,
@@ -36,23 +32,16 @@ pub(crate) struct StatusBar {
     has_workspace: bool,
     phase: ChatPhase,
     metrics: Option<ChatTurnMetrics>,
-    window_visible: bool,
     render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
 }
 
 impl StatusBar {
     pub fn new(store: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let (prefs, last_settings_revision, window_runtime) = {
+        let (prefs, last_settings_revision) = {
             let s = store.read(cx);
-            (
-                s.status_bar_prefs_slice(),
-                s.settings_revision(),
-                s.window_runtime().clone(),
-            )
+            (s.status_bar_prefs_slice(), s.settings_revision())
         };
-
-        let window_visible = window_runtime.read(cx).window_visible();
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
@@ -71,20 +60,6 @@ impl StatusBar {
             }
         });
 
-        let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
-            let visible = rt.read(cx).window_visible();
-
-            if this.window_visible == visible {
-                return;
-            }
-
-            this.window_visible = visible;
-
-            if this.is_ttft_pulsing() {
-                cx.notify();
-            }
-        });
-
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         Self {
@@ -95,9 +70,8 @@ impl StatusBar {
             has_workspace: false,
             phase: ChatPhase::Idle,
             metrics: None,
-            window_visible,
             render_count: RenderCounter::new(),
-            _subscriptions: vec![store_sub, window_runtime_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
     }
 
@@ -123,11 +97,11 @@ impl StatusBar {
             return;
         }
 
-        let prev_pulsing = self.is_ttft_pulsing();
+        let prev_waiting = self.is_ttft_waiting();
         self.phase = phase;
-        let next_pulsing = self.is_ttft_pulsing();
+        let next_waiting = self.is_ttft_waiting();
 
-        if prev_pulsing != next_pulsing {
+        if prev_waiting != next_waiting {
             cx.notify();
         }
     }
@@ -146,7 +120,7 @@ impl StatusBar {
         }
     }
 
-    fn is_ttft_pulsing(&self) -> bool {
+    fn is_ttft_waiting(&self) -> bool {
         let has_ttft = self.metrics.as_ref().is_some_and(|m| m.ttft_ms.is_some());
         !has_ttft
             && (self.phase == ChatPhase::Prompting
@@ -170,7 +144,6 @@ impl StatusBar {
 
     fn render_visible_items(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let allow_motion = self.window_visible && !cx.reduce_motion();
         let mut rendered = Vec::new();
 
         for item in &self.prefs.items {
@@ -204,24 +177,9 @@ impl StatusBar {
                 label_el = label_el.whitespace_nowrap();
             }
 
-            if display.is_placeholder && (!display.pulse || !allow_motion) {
+            if display.is_placeholder {
                 label_el = label_el.opacity(0.65);
             }
-
-            let label_node: AnyElement = if display.pulse && allow_motion {
-                label_el
-                    .with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(TTFT_PULSE_PERIOD_MS))
-                            .from(Transformation::alpha(0.80))
-                            .to(Transformation::alpha(0.35))
-                            .with_alpha_easing(Easing::EaseInOut)
-                            .alternate()
-                            .with_max_fps(20.0),
-                    )
-                    .into_any_element()
-            } else {
-                label_el.into_any_element()
-            };
 
             let mut entry = div()
                 .id(elem_id)
@@ -240,7 +198,7 @@ impl StatusBar {
                 );
             }
 
-            rendered.push(entry.child(label_node).into_any_element());
+            rendered.push(entry.child(label_el).into_any_element());
         }
 
         rendered
@@ -335,16 +293,13 @@ impl Render for StatusBar {
         let theme = cx.theme();
         let entries = self.render_visible_items(cx);
 
-        let mut left = h_stack(8.0)
+        let mut left = h_stack(12.0)
             .flex_min_w_0()
             .font_family(theme.mono_font_family.clone())
             .text_size(px(11.0))
             .text_color(theme.fg_muted);
 
-        for (idx, entry) in entries.into_iter().enumerate() {
-            if idx > 0 {
-                left = left.child(div().text_color(theme.border_strong).child("·"));
-            }
+        for entry in entries {
             left = left.child(entry);
         }
 

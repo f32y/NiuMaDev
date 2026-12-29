@@ -63,11 +63,9 @@ pub(super) fn render_model_breakdown_card(
             )
             .bar_height(px(6.0))
             .meta(
-                format!(
-                    "{} · {}",
-                    tr!(cx, "token_usage.model_share_label", pct = share_pct),
-                    active_days_text
-                ),
+                h_stack(8.0)
+                    .child(tr!(cx, "token_usage.model_share_label", pct = share_pct))
+                    .child(active_days_text),
                 Some(
                     div()
                         .font_family(theme.mono_font_family.clone())

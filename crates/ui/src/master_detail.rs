@@ -351,29 +351,9 @@ impl RenderOnce for RailItem {
         let hover_bg = theme.bg_control_hover;
 
         let (pad_x, pad_y, radius, gap, weight) = if self.compact {
-            (
-                8.0,
-                7.0,
-                7.0,
-                6.0,
-                if self.selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                },
-            )
+            (8.0, 7.0, 7.0, 6.0, FontWeight::NORMAL)
         } else {
-            (
-                9.0,
-                8.0,
-                9.0,
-                8.0,
-                if self.selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                },
-            )
+            (9.0, 8.0, 9.0, 8.0, FontWeight::MEDIUM)
         };
 
         let label_el = trunc_text(

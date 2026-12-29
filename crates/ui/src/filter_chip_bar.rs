@@ -113,11 +113,7 @@ impl RenderOnce for FilterChipBar {
                 .border_color(border)
                 .bg(bg)
                 .text_size(px(12.0))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg));

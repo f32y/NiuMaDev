@@ -53,6 +53,11 @@ export function App() {
   }
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const initialTab = params.get("tab");
+    if (initialTab === "feed" || initialTab === "hosts" || initialTab === "settings") {
+      setActiveTab(initialTab);
+    }
     void bootstrap();
 
     // Register PWA Service Worker in prompt mode so streaming chats are never disrupted mid-turn.
@@ -97,7 +102,25 @@ export function App() {
       window.visualViewport?.removeEventListener("resize", syncViewport);
       window.visualViewport?.removeEventListener("scroll", syncViewport);
     };
-  }, [bootstrap, setPwaUpdatePending]);
+  }, [bootstrap, setActiveTab, setPwaUpdatePending]);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (activeTab === "feed") {
+        url.searchParams.delete("tab");
+      } else {
+        url.searchParams.set("tab", activeTab);
+      }
+      const next = `${url.pathname}${url.search}${url.hash}`;
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (next !== current) {
+        window.history.replaceState(null, "", next);
+      }
+    } catch {
+      // Ignore History API errors in restricted webviews.
+    }
+  }, [activeTab]);
 
   const navItems: Array<{ id: MainTab; label: string; icon: typeof Inbox }> = [
     { id: "feed", label: t(locale, "feed"), icon: Inbox },

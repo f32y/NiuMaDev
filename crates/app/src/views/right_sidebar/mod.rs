@@ -999,7 +999,7 @@ impl RightSidebarPane {
                                     store.open_side_chat_tab(&parent_reopen, &side_reopen, cx);
                                 });
                             })
-                            .with_icon(IconName::Sparkles),
+                            .with_icon(IconName::GitBranch),
                         );
                     }
 
@@ -1110,7 +1110,7 @@ impl RightSidebarPane {
                 (
                     title,
                     working,
-                    IconName::Sparkles,
+                    IconName::GitBranch,
                     0u32,
                     side_chat_id.as_str().to_string(),
                 )
@@ -1285,7 +1285,11 @@ impl RightSidebarPane {
                         .child(
                             h_stack(6.0)
                                 .flex_min_w_0()
-                                .child(Icon::new(IconName::Sparkles).size(px(12.0)).color(fg_muted))
+                                .child(
+                                    Icon::new(IconName::GitBranch)
+                                        .size(px(12.0))
+                                        .color(fg_muted),
+                                )
                                 .child(text_el(12.0, theme.fg_primary, title).ellipsis()),
                         )
                         .child(

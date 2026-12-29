@@ -637,11 +637,7 @@ impl Render for SidebarView {
                 Hsla::transparent_black()
             })
             .text_size(px(13.0))
-            .font_weight(if feed_selected {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
+            .font_weight(FontWeight::NORMAL)
             .text_color(if feed_selected {
                 theme.fg_primary
             } else {

@@ -121,9 +121,14 @@ struct SettingsView: View {
                             Text(host.hostName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.ink)
-                            Text("\(host.formattedHostId) · v\(host.appVersion)")
-                                .font(Theme.mono(11))
-                                .foregroundStyle(Theme.secondary)
+
+                            HStack(spacing: 8) {
+                                Text(host.formattedHostId)
+                                    .font(Theme.mono(11))
+                                Text("v\(host.appVersion)")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(Theme.secondary)
                         }
 
                         Spacer()

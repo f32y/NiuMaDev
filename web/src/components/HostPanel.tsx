@@ -273,7 +273,7 @@ export function HostPanel() {
                                   )}
                                   {working && (
                                     <span
-                                      className="h-2 w-2 rounded-full animate-pulse"
+                                      className="h-2 w-2 rounded-full"
                                       style={{ background: "var(--nmd-online)" }}
                                     />
                                   )}

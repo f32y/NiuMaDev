@@ -112,7 +112,7 @@ impl AboutSettingsPanel {
                         )
                         .size(UiSize::Sm)
                         .secondary()
-                        .icon(IconName::Sparkles)
+                        .icon(IconName::RotateCcw)
                         .on_click(move |_event, _window, cx| {
                             overlays_onboarding.update(cx, |overlays, cx| {
                                 overlays.open_onboarding(OnboardingMode::Rerun, cx);

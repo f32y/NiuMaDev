@@ -690,7 +690,7 @@ impl ShortcutsSettingsPanel {
                 tooltip_parts.push(conflict.to_string());
             }
 
-            let command_tooltip = SharedString::from(tooltip_parts.join(" · "));
+            let command_tooltip = SharedString::from(tooltip_parts.join("  "));
 
             rows.push(PreparedShortcutRow {
                 spec_index,

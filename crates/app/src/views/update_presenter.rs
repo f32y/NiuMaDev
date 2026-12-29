@@ -542,7 +542,7 @@ pub(crate) fn format_progress_bytes(progress: UpdateDownloadProgress) -> String 
 
     if progress.bytes_per_second >= 1024.0 {
         format!(
-            "{total_part} · {}/s",
+            "{total_part} ({}/s)",
             format_compact_byte_size(progress.bytes_per_second)
         )
     } else {

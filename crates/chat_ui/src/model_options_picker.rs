@@ -492,12 +492,13 @@ impl Render for ModelOptionsPicker {
         );
 
         if model_opt.is_some() && !secondary.is_empty() {
-            trigger = trigger.child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(theme.fg_muted)
-                    .child(secondary.join(" · ")),
-            );
+            let mut meta = h_stack(6.0).flex_shrink_0().text_color(theme.fg_muted);
+
+            for part in secondary {
+                meta = meta.child(part);
+            }
+
+            trigger = trigger.child(meta);
         }
 
         trigger = trigger.child(
@@ -542,10 +543,10 @@ impl Render for ModelOptionsPicker {
         }
 
         if let Some(model) = model_opt {
-            let header_label = if model.name.trim().is_empty() {
-                tr!(cx, "composer.model").to_uppercase()
+            let header_label: SharedString = if model.name.trim().is_empty() {
+                tr!(cx, "composer.model")
             } else {
-                model.name.to_uppercase()
+                SharedString::from(model.name.clone())
             };
 
             menu = menu.child(
@@ -601,7 +602,7 @@ impl Render for ModelOptionsPicker {
 
                 if has_favorites {
                     list = list.child(group_heading(
-                        tr!(cx, "composer.favorites_group").to_uppercase(),
+                        tr!(cx, "composer.favorites_group"),
                         4.0,
                         theme,
                     ));
@@ -613,7 +614,7 @@ impl Render for ModelOptionsPicker {
                     if has_favorites && choice.is_favorite != Some(true) && !seen_non_fav {
                         seen_non_fav = true;
                         list = list.child(group_heading(
-                            tr!(cx, "composer.all_models_group").to_uppercase(),
+                            tr!(cx, "composer.all_models_group"),
                             8.0,
                             theme,
                         ));
@@ -857,7 +858,7 @@ impl Render for ModelOptionsPicker {
     }
 }
 
-fn group_heading(label: String, top_pad: f32, theme: &Theme) -> AnyElement {
+fn group_heading(label: impl Into<SharedString>, top_pad: f32, theme: &Theme) -> AnyElement {
     div()
         .px(px(10.0))
         .pt(px(top_pad))
@@ -865,7 +866,7 @@ fn group_heading(label: String, top_pad: f32, theme: &Theme) -> AnyElement {
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.fg_muted)
-        .child(label)
+        .child(label.into())
         .into_any_element()
 }
 

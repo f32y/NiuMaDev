@@ -67,7 +67,7 @@ struct ApprovalSheet: View {
                         }
 
                         if let mcp = prompt.mcpTarget {
-                            let label = mcp.toolName.map { "\(mcp.serverName) · \($0)" } ?? mcp.serverName
+                            let label = mcp.toolName.map { "\(mcp.serverName) / \($0)" } ?? mcp.serverName
                             Label(tr("MCP Server: %@", label), systemImage: "puzzlepiece.extension")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.accent)
@@ -390,7 +390,7 @@ struct QuestionSheet: View {
                 ].compactMap { $0 }
 
                 if !parts.isEmpty {
-                    Text(parts.joined(separator: " · "))
+                    Text(parts.joined(separator: ", "))
                         .font(.caption)
                         .foregroundStyle(Theme.secondary)
                 }

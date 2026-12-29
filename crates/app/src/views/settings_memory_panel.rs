@@ -813,7 +813,7 @@ impl MemoryDiagnosticsPanel {
                     )
                 })
                 .collect::<Vec<_>>()
-                .join(" · ");
+                .join(", ");
 
             list = list.child(
                 h_between_gap(8.0)
@@ -826,19 +826,24 @@ impl MemoryDiagnosticsPanel {
                                         text_el(12.0, theme.fg_primary, pool.label.clone())
                                             .font_weight(FontWeight::MEDIUM),
                                     )
-                                    .child(
-                                        Badge::new(tr!(
+                                    .child(text_el(
+                                        11.0,
+                                        theme.fg_muted,
+                                        tr!(
                                             cx,
                                             "settings.memory_shared_pool_tabs",
                                             count = pool.tab_count
-                                        ))
-                                        .tone(UiTone::Neutral)
-                                        .compact(),
-                                    ),
+                                        ),
+                                    )),
                             )
                             .child(text_el(10.5, theme.fg_muted, procs_desc).truncate()),
                     )
-                    .child(Badge::new(format_iec_bytes(pool.total_bytes)).tone(UiTone::Accent)),
+                    .child(
+                        text_el(12.0, theme.fg_primary, format_iec_bytes(pool.total_bytes))
+                            .font_family(theme.mono_font_family.clone())
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_shrink_0(),
+                    ),
             );
         }
 
@@ -852,6 +857,15 @@ impl MemoryDiagnosticsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
         let caches = snapshot.shared_ui_caches;
+
+        let cache_item = |label: SharedString, bytes: u64| {
+            h_stack(4.0)
+                .child(text_el(11.0, theme.fg_muted, label))
+                .child(
+                    text_el(11.0, theme.fg_secondary, format_iec_bytes(bytes))
+                        .font_family(theme.mono_font_family.clone()),
+                )
+        };
 
         h_between_gap(8.0)
             .flex_wrap()
@@ -867,39 +881,25 @@ impl MemoryDiagnosticsPanel {
                 .font_weight(FontWeight::MEDIUM),
             )
             .child(
-                h_wrap(6.0)
-                    .child(
-                        Badge::new(format!(
-                            "{}: {}",
-                            tr!(cx, "settings.memory_cache_images"),
-                            format_iec_bytes(caches.image_cache_bytes)
-                        ))
-                        .tone(UiTone::Neutral)
-                        .compact(),
-                    )
-                    .child(
-                        Badge::new(format!(
-                            "{}: {}",
-                            tr!(cx, "settings.memory_cache_mermaid"),
-                            format_iec_bytes(caches.mermaid_cache_bytes)
-                        ))
-                        .tone(UiTone::Neutral)
-                        .compact(),
-                    )
-                    .child(
-                        Badge::new(format!(
-                            "{}: {}",
-                            tr!(cx, "settings.memory_cache_highlight"),
-                            format_iec_bytes(caches.highlight_cache_bytes)
-                        ))
-                        .tone(UiTone::Neutral)
-                        .compact(),
-                    ),
+                h_wrap(12.0)
+                    .child(cache_item(
+                        tr!(cx, "settings.memory_cache_images"),
+                        caches.image_cache_bytes,
+                    ))
+                    .child(cache_item(
+                        tr!(cx, "settings.memory_cache_mermaid"),
+                        caches.mermaid_cache_bytes,
+                    ))
+                    .child(cache_item(
+                        tr!(cx, "settings.memory_cache_highlight"),
+                        caches.highlight_cache_bytes,
+                    )),
             )
             .into_any_element()
     }
 
     fn render_runtime_and_storage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
         let store = self.store.read(cx);
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
         let memory_text = self.memory_snapshot.map_or_else(
@@ -929,8 +929,20 @@ impl MemoryDiagnosticsPanel {
             );
         }
 
-        let badge_row = |label: SharedString, value: String, tone: UiTone| {
-            SettingRow::new(label).control(Badge::new(value).tone(tone))
+        let value_row = |label: SharedString, value: String, tone: UiTone| {
+            let color = match tone {
+                UiTone::Accent => theme.accent,
+                UiTone::Warn => theme.warn,
+                UiTone::Danger => theme.danger,
+                UiTone::Ok => theme.ok,
+                UiTone::Neutral => theme.fg_secondary,
+            };
+
+            SettingRow::new(label).control(
+                text_el(12.5, color, value)
+                    .font_family(theme.mono_font_family.clone())
+                    .font_weight(FontWeight::MEDIUM),
+            )
         };
 
         let mut storage_group = SettingGroup::new()
@@ -954,32 +966,41 @@ impl MemoryDiagnosticsPanel {
             );
 
             storage_group = storage_group
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.storage_db_size"),
                     db_size,
                     UiTone::Neutral,
                 ))
                 .row(
                     SettingRow::new(tr!(cx, "settings.storage_workspaces_chats")).control(
-                        h_stack(6.0)
+                        h_stack(10.0)
                             .child(
-                                Badge::new(format!("{}", snapshot.db.workspace_count))
-                                    .tone(UiTone::Neutral),
+                                text_el(
+                                    12.5,
+                                    theme.fg_secondary,
+                                    format!("{}", snapshot.db.workspace_count),
+                                )
+                                .font_family(theme.mono_font_family.clone())
+                                .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(Badge::new(chats_summary).tone(UiTone::Accent)),
+                            .child(
+                                text_el(12.5, theme.fg_primary, chats_summary)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .font_weight(FontWeight::MEDIUM),
+                            ),
                     ),
                 )
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.storage_transcript_rows"),
                     snapshot.db.transcript_item_count.to_string(),
                     UiTone::Neutral,
                 ))
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.storage_tombstones"),
                     snapshot.db.deleted_tombstone_count.to_string(),
                     UiTone::Neutral,
                 ))
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.storage_blobs"),
                     blobs_summary,
                     UiTone::Neutral,
@@ -1024,12 +1045,12 @@ impl MemoryDiagnosticsPanel {
 
         let mut runtime_group = SettingGroup::new()
             .title(tr!(cx, "settings.diagnostics_runtime"))
-            .row(badge_row(
+            .row(value_row(
                 tr!(cx, "settings.window_bootstrap"),
                 cold_start_ms,
                 UiTone::Neutral,
             ))
-            .row(badge_row(
+            .row(value_row(
                 tr!(cx, "settings.live_rss"),
                 memory_text,
                 UiTone::Accent,
@@ -1037,12 +1058,12 @@ impl MemoryDiagnosticsPanel {
 
         if let Some(snapshot) = &self.storage_snapshot {
             runtime_group = runtime_group
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.diagnostics_terminal_ptys"),
                     snapshot.active_terminal_ptys.to_string(),
                     UiTone::Neutral,
                 ))
-                .row(badge_row(
+                .row(value_row(
                     tr!(cx, "settings.diagnostics_terminal_blocks"),
                     format_iec_bytes(snapshot.terminal_blocks_bytes as u64),
                     UiTone::Neutral,

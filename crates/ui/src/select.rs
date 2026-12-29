@@ -105,6 +105,7 @@ macro_rules! impl_leading_and_warn_setters {
 pub struct SelectOption {
     pub label: SharedString,
     pub description: Option<SharedString>,
+    trailing_label: Option<SharedString>,
     trailing_mono: Option<SharedString>,
     leading: Option<SelectLeading>,
     warn_highlight: bool,
@@ -115,6 +116,7 @@ impl SelectOption {
         Self {
             label: label.into(),
             description: None,
+            trailing_label: None,
             trailing_mono: None,
             leading: None,
             warn_highlight: false,
@@ -129,6 +131,11 @@ impl SelectOption {
             description: Some(description.into()),
             ..Self::new(label)
         }
+    }
+
+    pub fn trailing_label(mut self, text: impl Into<SharedString>) -> Self {
+        self.trailing_label = Some(text.into());
+        self
     }
 
     pub fn trailing_mono(mut self, text: impl Into<SharedString>) -> Self {
@@ -425,13 +432,18 @@ impl RenderOnce for Select {
                 })
                 .child(text_col);
 
-            let mono_el = option.trailing_mono.map(|mono| {
-                text_el(11.0, theme.fg_muted, mono)
-                    .font_family(theme.mono_font_family.clone())
-                    .into_any_element()
-            });
+            let trailing_text_el = if let Some(label) = option.trailing_label {
+                Some(text_el(11.5, theme.fg_muted, label).into_any_element())
+            } else {
+                option.trailing_mono.map(|mono| {
+                    text_el(11.0, theme.fg_muted, mono)
+                        .font_family(theme.mono_font_family.clone())
+                        .into_any_element()
+                })
+            };
+
             let trailing =
-                menu_trailing_with_check(8.0, mono_el, is_selected.then_some(label_color));
+                menu_trailing_with_check(8.0, trailing_text_el, is_selected.then_some(label_color));
             let item_debug_id = self.id.clone();
 
             let item = menu_option_row(

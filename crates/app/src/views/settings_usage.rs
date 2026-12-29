@@ -14,15 +14,14 @@ use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_chat_ui::{ProviderIcon, ProviderLogo, format_exact_timestamp};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::quota::{
-    ProviderQuotaSnapshot, ProviderQuotaSource, ProviderQuotaStatus,
-    ProviderQuotaUnavailableReason, QuotaDisplayMode, QuotaExtraUsage, QuotaHealthTone,
-    QuotaPaceStatus, QuotaWindow, compute_quota_pace, quota_health_tone, remaining_quota_percent,
-    used_quota_display_percent,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaUnavailableReason, QuotaDisplayMode,
+    QuotaExtraUsage, QuotaHealthTone, QuotaPaceStatus, QuotaWindow, compute_quota_pace,
+    quota_health_tone, remaining_quota_percent, used_quota_display_percent,
 };
 use nmd_ui::{
-    ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, Icon, IconButton, IconName,
-    Memoized, Spinner, StyledExt, UiSize, UiTone, center_box, h_between_gap, h_stack, h_wrap,
-    shrink0_text, text_el, tooltip_text, v_flex, v_stack,
+    ActiveTheme, Badge, Banner, Button, Card, Disableable, EmptyState, IconButton, IconName,
+    Memoized, Spinner, UiSize, UiTone, center_box, h_between_gap, h_stack, h_wrap, shrink0_text,
+    text_el, tooltip_text, v_flex, v_stack,
 };
 
 use crate::app_runtime::now_ms;
@@ -68,8 +67,6 @@ struct CachedUsageProviderCard {
     driver_name: &'static str,
     plan_label: Option<SharedString>,
     email: Option<SharedString>,
-    source: Option<ProviderQuotaSource>,
-    source_label: Option<SharedString>,
     has_data: bool,
     is_fetching: bool,
     status: Option<ProviderQuotaStatus>,
@@ -199,14 +196,6 @@ impl UsageSettingsPanel {
                 let plan_label = snapshot.and_then(|s| format_plan_label(s.plan_type.as_deref()));
                 let is_fetching =
                     snapshot.is_some_and(|s| s.status == ProviderQuotaStatus::Fetching);
-                let source = snapshot.and_then(|s| s.source);
-
-                let source_label = source.map(|src| match src {
-                    ProviderQuotaSource::Live => tr!(cx, "quota.source_live"),
-                    ProviderQuotaSource::Sdk => tr!(cx, "quota.source_sdk"),
-                    ProviderQuotaSource::Rpc => tr!(cx, "quota.source_rpc"),
-                    ProviderQuotaSource::Cli => tr!(cx, "quota.source_cli"),
-                });
 
                 let window_groups = if let Some(snap) = snapshot
                     && has_data
@@ -287,8 +276,6 @@ impl UsageSettingsPanel {
                     email: snapshot
                         .and_then(|s| s.email.as_deref())
                         .map(|e| SharedString::from(e.to_string())),
-                    source,
-                    source_label,
                     has_data,
                     is_fetching,
                     status: snapshot.map(|s| s.status),
@@ -321,16 +308,17 @@ impl UsageSettingsPanel {
     ) -> AnyElement {
         let theme = cx.theme();
 
-        let mut title_line = h_wrap(6.0)
-            .child(
-                text_el(13.5, theme.fg_primary, card_data.provider_name.clone())
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                Badge::new(card_data.driver_name)
-                    .tone(UiTone::Neutral)
-                    .compact(),
-            );
+        let mut title_line = h_wrap(6.0).child(
+            text_el(13.5, theme.fg_primary, card_data.provider_name.clone())
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+
+        if !card_data
+            .provider_name
+            .eq_ignore_ascii_case(card_data.driver_name)
+        {
+            title_line = title_line.child(text_el(12.0, theme.fg_muted, card_data.driver_name));
+        }
 
         if let Some(plan) = card_data.plan_label.clone() {
             title_line = title_line.child(Badge::new(plan).tone(UiTone::Accent).compact());
@@ -344,16 +332,6 @@ impl UsageSettingsPanel {
         }
 
         let mut right_actions = h_stack(8.0).flex_shrink_0();
-
-        if let Some(label) = card_data.source_label.clone()
-            && card_data.has_data
-        {
-            let mut badge = Badge::new(label).tone(UiTone::Neutral).compact();
-            if card_data.source == Some(ProviderQuotaSource::Live) {
-                badge = badge.leading(Icon::new(IconName::Radio).size(px(10.0)).color(theme.ok));
-            }
-            right_actions = right_actions.child(badge);
-        }
 
         let provider_id_for_refresh = card_data.provider_id.clone();
         let store_for_refresh = self.store.clone();
@@ -388,7 +366,8 @@ impl UsageSettingsPanel {
                         center_box()
                             .size(px(32.0))
                             .flex_shrink_0()
-                            .surface(8.0, theme.border_subtle, theme.bg_panel)
+                            .rounded(px(8.0))
+                            .bg(theme.bg_control)
                             .child(
                                 ProviderIcon::new(card_data.logo)
                                     .size(px(16.0))
@@ -597,7 +576,8 @@ impl UsageSettingsPanel {
 
                 container = container.child(
                     v_stack(10.0)
-                        .surface(8.0, theme.border_subtle, theme.bg_panel)
+                        .rounded(px(8.0))
+                        .bg(theme.bg_control.opacity(0.45))
                         .p(px(12.0))
                         .child(group_header)
                         .child(rows),

@@ -15,7 +15,6 @@ pub struct StatusBarItemDisplayModel {
     pub label: SharedString,
     pub tooltip: SharedString,
     pub is_placeholder: bool,
-    pub pulse: bool,
 }
 
 pub fn format_latency_ms(ms: u64) -> String {
@@ -73,7 +72,6 @@ pub fn format_git_branch_display(
                 tr!(cx, "status_bar.not_git_repo")
             },
             is_placeholder: true,
-            pulse: false,
         };
     };
     if let Some(name) = info.branch.as_deref().map(str::trim)
@@ -89,7 +87,6 @@ pub fn format_git_branch_display(
             label: SharedString::from(name.to_string()),
             tooltip,
             is_placeholder: false,
-            pulse: false,
         };
     }
     if info.detached
@@ -107,7 +104,6 @@ pub fn format_git_branch_display(
             label: SharedString::from(format!("@{short}")),
             tooltip: tr!(cx, "status_bar.detached_head_title", commit = commit_ref),
             is_placeholder: false,
-            pulse: false,
         };
     }
 
@@ -115,7 +111,6 @@ pub fn format_git_branch_display(
         label: SharedString::new_static(STATUS_BAR_PLACEHOLDER),
         tooltip: tr!(cx, "status_bar.not_git_repo"),
         is_placeholder: true,
-        pulse: false,
     }
 }
 
@@ -145,7 +140,6 @@ pub fn format_ttft_display(
             label: SharedString::from(format!("{label_prefix} {formatted}")),
             tooltip,
             is_placeholder: false,
-            pulse: false,
         };
     }
 
@@ -160,7 +154,6 @@ pub fn format_ttft_display(
             tr!(cx, "status_bar.ttft_unavailable")
         },
         is_placeholder: true,
-        pulse: awaiting_first_token,
     }
 }
 
@@ -200,7 +193,6 @@ pub fn format_cache_hit_rate_display(
             label: SharedString::from(format!("{label_prefix} {percent}")),
             tooltip,
             is_placeholder: false,
-            pulse: false,
         };
     }
 
@@ -208,7 +200,6 @@ pub fn format_cache_hit_rate_display(
         label: SharedString::from(format!("{label_prefix} {STATUS_BAR_PLACEHOLDER}")),
         tooltip: tr!(cx, "status_bar.cache_hit_unavailable"),
         is_placeholder: true,
-        pulse: false,
     }
 }
 
@@ -259,7 +250,6 @@ pub fn format_tokens_per_sec_display(
             label: SharedString::from(label),
             tooltip,
             is_placeholder: false,
-            pulse: false,
         };
     }
 
@@ -267,6 +257,5 @@ pub fn format_tokens_per_sec_display(
         label: SharedString::from(format!("{STATUS_BAR_PLACEHOLDER} {unit}")),
         tooltip: tr!(cx, "status_bar.tokens_per_sec_unavailable"),
         is_placeholder: true,
-        pulse: false,
     }
 }

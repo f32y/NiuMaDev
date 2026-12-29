@@ -672,7 +672,7 @@ impl Render for ImageLightboxView {
 
         let meta_text = match &self.loaded {
             LightboxLoadState::Ready(asset) => Some(SharedString::from(format!(
-                "{}×{} · {}",
+                "{}×{} ({})",
                 asset.natural_width,
                 asset.natural_height,
                 format_byte_size(asset.byte_length)

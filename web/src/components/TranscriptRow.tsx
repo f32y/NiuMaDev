@@ -422,7 +422,7 @@ export function TranscriptRow({
               {row.item.title}
             </span>
             <span
-              className="rounded-full px-2 py-0.5 text-[10px] uppercase"
+              className="rounded-full px-2 py-0.5 text-[11px]"
               style={{ background: "var(--nmd-fill)", color: "var(--nmd-secondary)" }}
             >
               {row.item.status}

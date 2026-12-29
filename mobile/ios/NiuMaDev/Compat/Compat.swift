@@ -134,8 +134,6 @@ struct SectionLabel: View {
     var body: some View {
         Text(text)
             .font(.system(size: 12, weight: .semibold))
-            .textCase(.uppercase)
-            .tracking(0.4)
             .foregroundStyle(Theme.secondary)
             .padding(.horizontal, 6)
     }

@@ -96,7 +96,7 @@ export function PermissionCard({
           {prompt.mcpTarget && (
             <div className="text-[11px] font-medium" style={{ color: "var(--nmd-accent)" }}>
               MCP Server: {prompt.mcpTarget.serverName}
-              {prompt.mcpTarget.toolName ? ` · ${prompt.mcpTarget.toolName}` : ""}
+              {prompt.mcpTarget.toolName ? ` / ${prompt.mcpTarget.toolName}` : ""}
             </div>
           )}
         </div>
@@ -336,7 +336,7 @@ export function QuestionCard({
                 {(field.minItems !== undefined || field.maxItems !== undefined) && (
                   <div className="text-[11px]" style={{ color: "var(--nmd-secondary)" }}>
                     {field.minItems !== undefined ? `Min ${field.minItems}` : ""}
-                    {field.minItems !== undefined && field.maxItems !== undefined ? " · " : ""}
+                    {field.minItems !== undefined && field.maxItems !== undefined ? ", " : ""}
                     {field.maxItems !== undefined ? `Max ${field.maxItems}` : ""}
                   </div>
                 )}

@@ -372,7 +372,7 @@ pub(super) fn render_verify_banner(snapshot: &ProviderStatusSnapshot, cx: &App) 
             let detail = if parts.is_empty() {
                 tr!(cx, "providers_page.status_ready")
             } else {
-                SharedString::from(parts.join(" · "))
+                SharedString::from(parts.join("  "))
             };
 
             (

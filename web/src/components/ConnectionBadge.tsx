@@ -39,7 +39,7 @@ export function ConnectionBadge({ state }: { state?: HostConnectionState }) {
       }
     }
 
-    label = st.rttMs ? `${pathLabel} · ${st.rttMs}ms` : pathLabel;
+    label = st.rttMs ? `${pathLabel} (${st.rttMs}ms)` : pathLabel;
   } else if (st.status === "connecting" || st.status === "reconnecting") {
     dotColor = "var(--nmd-attention)";
     label = st.status === "connecting" ? t(locale, "statusConnecting") : t(locale, "statusReconnecting");

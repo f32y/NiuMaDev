@@ -178,7 +178,8 @@ pub(super) fn render_tool_breakdown_card(
             pills = pills.child(
                 h_stack(5.0)
                     .pad_xy(7.0, 3.0)
-                    .surface(6.0, theme.border_subtle, theme.bg_panel)
+                    .rounded(px(6.0))
+                    .bg(theme.bg_control)
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(10.5))
                     .child(
@@ -387,7 +388,7 @@ pub(super) fn render_top_sessions_card(
 
             let diff_tip = if session.diff_added_lines > 0 || session.diff_deleted_lines > 0 {
                 format!(
-                    "{} · +{} / -{}",
+                    "{} (+{} / -{})",
                     session.workspace_name, session.diff_added_lines, session.diff_deleted_lines
                 )
             } else {

@@ -108,9 +108,7 @@ pub use crate::shortcut::{
 };
 pub use crate::slider::Slider;
 pub use crate::split_button::SplitButton;
-pub use crate::status_indicator::{
-    AnimationClock, DotPulseSpinner, PromptCaretIndicator, UnreadPingDot, render_status_dot_ring,
-};
+pub use crate::status_indicator::{AnimationClock, DotPulseSpinner, PromptCaretIndicator};
 pub use crate::stream_fade::{
     INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, MAX_WAVE_SLICES, MAX_WAVE_STAGGER_MS,
     STREAM_FADE_SETTLE_GRACE_MS, StreamFadeBinding, StreamFadeConfig, StreamFadeElementState,

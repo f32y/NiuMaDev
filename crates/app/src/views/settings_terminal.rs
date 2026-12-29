@@ -625,7 +625,7 @@ impl TerminalSettingsPanel {
                     tr!(cx, "terminal_settings.new_profile"),
                 )
                 .size(UiSize::Xs)
-                .primary()
+                .secondary()
                 .icon(IconName::Plus)
                 .on_click(cx.listener(|this, _ev, _window, cx| {
                     this.create_new_profile(cx);

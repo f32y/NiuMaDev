@@ -201,7 +201,7 @@ impl FeedTaskCard {
         .size(UiSize::Xs)
     }
 
-    fn build_meta_line(&self, cx: &App) -> String {
+    fn build_meta_parts(&self, cx: &App) -> Vec<String> {
         let mut parts = Vec::new();
 
         if !self.data.workspace_name.is_empty() {
@@ -237,17 +237,16 @@ impl FeedTaskCard {
             parts.push(self.data.relative_time.to_string());
         }
 
-        parts.join(" · ")
+        parts
     }
 
     fn render_working_block(&self, working: &FeedWorkingProgress, theme: &Theme) -> AnyElement {
-        let mut block = CardShell::inset()
-            .radius(px(10.0))
-            .border_color(theme.border_subtle)
+        let mut block = v_stack(6.0)
+            .w_full()
+            .pad_xy(10.0, 8.0)
+            .rounded(px(10.0))
             .bg(theme.bg_control.opacity(0.45))
-            .debug_selector(|| "feed-card-working-block".to_string())
-            .gap(px(6.0))
-            .padding(10.0, 8.0);
+            .debug_selector(|| "feed-card-working-block".to_string());
 
         if working.total > 0 {
             let ratio = (working.completed as f32 / working.total as f32).clamp(0.0, 1.0);
@@ -322,15 +321,12 @@ impl FeedTaskCard {
             .gap(px(8.0))
             .w_full()
             .pad_xy(10.0, 8.0)
-            .surface(
-                12.0,
-                if plan.awaiting_review {
-                    theme.warn.opacity(0.38)
-                } else {
-                    theme.border_subtle
-                },
-                theme.bg_control.opacity(0.35),
-            )
+            .rounded(px(10.0))
+            .bg(if plan.awaiting_review {
+                theme.warn_soft.opacity(0.55)
+            } else {
+                theme.bg_control.opacity(0.40)
+            })
             .child(
                 h_stack(8.0)
                     .flex_min_w_0()
@@ -374,13 +370,12 @@ impl FeedTaskCard {
         theme: &Theme,
         cx: &App,
     ) -> AnyElement {
-        let mut box_el = CardShell::inset()
-            .radius(px(12.0))
-            .border_color(theme.warn.opacity(0.40))
+        let mut box_el = v_stack(6.0)
+            .w_full()
+            .pad_xy(10.0, 8.0)
+            .rounded(px(10.0))
             .bg(theme.warn_soft.opacity(0.65))
             .debug_selector(|| "feed-card-blocker".to_string())
-            .gap(px(6.0))
-            .padding(10.0, 8.0)
             .child(
                 h_stack(6.0)
                     .child(Icon::new(IconName::Shield).size(px(13.0)).color(theme.warn))
@@ -460,7 +455,7 @@ impl FeedTaskCard {
             parts.push(tr!(cx, "feed.meta_files", count = self.data.changed_files).to_string());
         }
 
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     fn render_top_accent_bar(&self, theme: &Theme) -> Option<AnyElement> {
@@ -506,7 +501,16 @@ impl FeedTaskCard {
             FeedCardStatus::Unread | FeedCardStatus::Done => theme.border_strong,
         };
 
-        let meta_line = self.build_meta_line(cx);
+        let meta_parts = self.build_meta_parts(cx);
+        let mut meta_row = h_stack(8.0).min_w_0().overflow_hidden();
+
+        for (idx, part) in meta_parts.into_iter().enumerate() {
+            if idx == 0 {
+                meta_row = meta_row.child(trunc_text(11.5, theme.fg_muted, part));
+            } else {
+                meta_row = meta_row.child(shrink0_text(11.5, theme.fg_muted, part));
+            }
+        }
 
         let header = div()
             .flex()
@@ -520,7 +524,8 @@ impl FeedTaskCard {
                     .child(
                         center_box()
                             .size(px(32.0))
-                            .surface(10.0, theme.border_subtle, theme.bg_control)
+                            .rounded(px(10.0))
+                            .bg(theme.bg_control)
                             .flex_shrink_0()
                             .child(
                                 ProviderIcon::new(self.data.provider_logo)
@@ -535,7 +540,7 @@ impl FeedTaskCard {
                                 trunc_text(13.5, theme.fg_primary, self.data.title.clone())
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(trunc_text(11.5, theme.fg_muted, meta_line)),
+                            .child(meta_row),
                     ),
             )
             .child(render_feed_status_pill(&self.id, self.data.status, cx));

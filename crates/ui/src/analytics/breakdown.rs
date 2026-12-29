@@ -52,7 +52,7 @@ impl RankedBarRow {
             bar_color,
             meta_left: None,
             meta_right: None,
-            meta_mono: true,
+            meta_mono: false,
             selected: false,
             on_click: None,
         }
@@ -169,22 +169,17 @@ impl RankedBarRow {
         if let Some(id) = self.id {
             let hover_bg = theme.bg_control_hover;
 
-            let border = if self.selected {
-                theme.accent
-            } else {
-                theme.border_subtle.opacity(0.6)
-            };
-
             let bg = if self.selected {
-                theme.accent.opacity(0.08)
+                theme.accent_soft
             } else {
-                theme.bg_panel.opacity(0.45)
+                theme.bg_control.opacity(0.45)
             };
 
             let mut card = v_stack(4.0)
                 .id(id)
-                .p(px(7.0))
-                .surface(8.0, border, bg)
+                .p(px(8.0))
+                .rounded(px(8.0))
+                .bg(bg)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
                 .child(header)
@@ -355,7 +350,7 @@ impl ProviderShareCard {
             share_pct,
             bar_ratio,
             meta_items: Vec::new(),
-            meta_mono: true,
+            meta_mono: false,
             selected: false,
             flex_fill: false,
             on_click: None,
@@ -395,18 +390,11 @@ impl RenderOnce for ProviderShareCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
-        let hover_border = theme.border_strong;
-
-        let border_color = if self.selected {
-            theme.accent
-        } else {
-            theme.border_subtle
-        };
 
         let bg = if self.selected {
-            theme.accent.opacity(0.08)
+            theme.accent_soft
         } else {
-            theme.bg_frame.opacity(0.55)
+            theme.bg_control.opacity(0.45)
         };
 
         let mut meta_row = h_between_gap(6.0)
@@ -425,9 +413,10 @@ impl RenderOnce for ProviderShareCard {
         let mut card = v_flex()
             .id(self.id)
             .p(px(12.0))
-            .surface(10.0, border_color, bg)
+            .rounded(px(10.0))
+            .bg(bg)
             .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg).border_color(hover_border))
+            .hover(move |style| style.bg(hover_bg))
             .child(
                 h_between_gap(8.0)
                     .child(
@@ -437,7 +426,8 @@ impl RenderOnce for ProviderShareCard {
                                 center_box()
                                     .size(px(27.0))
                                     .flex_shrink_0()
-                                    .surface(7.0, theme.border_subtle, theme.bg_panel)
+                                    .rounded(px(7.0))
+                                    .bg(theme.bg_panel)
                                     .child(
                                         ProviderIcon::new(self.logo)
                                             .size(px(14.0))

@@ -12,9 +12,9 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use gpui::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmd_base::format::{format_compact_tokens, format_elapsed_duration_ms, format_integer_grouped};
+use nmd_base::format::{format_compact_tokens, format_integer_grouped};
 use nmd_base::id::WorkspaceId;
 use nmd_i18n::{ResolvedLocale, UiLocale, tr};
 use nmd_protocol::chat_recap::{
@@ -59,8 +59,6 @@ struct CachedRecapDerivedKey {
 struct CachedRecapDerived {
     period_title: String,
     peak_bucket: Option<RecapBucketPoint>,
-    top_harness_name: Option<String>,
-    top_harness_share: Option<SharedString>,
 }
 
 pub(crate) struct ChatRecapSettingsPanel {
@@ -247,41 +245,11 @@ impl ChatRecapSettingsPanel {
 
         self.cached_derived.get_or_insert_with(key, || {
             let period_title = format_period_title(granularity, anchor_date, locale);
-
-            let (peak_bucket, top_harness_name, top_harness_share) = match snapshot {
-                Some(snap) => {
-                    let peak = snap.peak_bucket().cloned();
-
-                    let (name, share) = match snap.top_harness() {
-                        Some(top) => {
-                            let total_h_prompts: u64 = snap
-                                .harnesses
-                                .iter()
-                                .map(|h| h.prompt_count)
-                                .fold(0, u64::saturating_add);
-
-                            let pct = (total_h_prompts > 0).then(|| {
-                                let val = ((top.prompt_count as f64 / total_h_prompts as f64)
-                                    * 100.0)
-                                    .round() as u32;
-                                SharedString::from(format!("{val}%"))
-                            });
-
-                            (Some(top.name.clone()), pct)
-                        }
-                        None => (None, None),
-                    };
-
-                    (peak, name, share)
-                }
-                None => (None, None, None),
-            };
+            let peak_bucket = snapshot.and_then(|snap| snap.peak_bucket().cloned());
 
             CachedRecapDerived {
                 period_title,
                 peak_bucket,
-                top_harness_name,
-                top_harness_share,
             }
         })
     }
@@ -318,15 +286,10 @@ impl Render for ChatRecapSettingsPanel {
         let at_current = is_current_period(self.granularity, self.anchor_date, today);
         let can_next = can_step_next(self.granularity, self.anchor_date, today);
 
-        let (period_title, peak_bucket, top_harness_name, top_harness_share) = {
+        let (period_title, peak_bucket) = {
             let derived = self.ensure_derived_cache(locale);
 
-            (
-                derived.period_title.clone(),
-                derived.peak_bucket.clone(),
-                derived.top_harness_name.clone(),
-                derived.top_harness_share.clone(),
-            )
+            (derived.period_title.clone(), derived.peak_bucket.clone())
         };
 
         // 1. Period granularity + calendar navigation bar.
@@ -610,7 +573,26 @@ impl Render for ChatRecapSettingsPanel {
         let s = &snapshot.summary;
         let prev = &snapshot.previous;
 
-        // KPI Row 1: Prompts, Tool Calls, Sessions, Top Harness.
+        // Place the dominant activity chart first so it stays above the fold on 14-inch screens.
+        let panel_weak_mode = cx.weak_entity();
+
+        root = root.child(render_activity_chart(
+            snapshot.granularity,
+            &snapshot.buckets,
+            peak_bucket.as_ref(),
+            self.chart_mode,
+            locale,
+            cx,
+            move |mode, _window, cx| {
+                let _ = panel_weak_mode.update(cx, |this, cx| {
+                    if this.chart_mode != mode {
+                        this.chart_mode = mode;
+                        cx.notify();
+                    }
+                });
+            },
+        ));
+
         let tools_hint = s.tools_per_prompt().map(|ratio| {
             tr!(
                 cx,
@@ -627,11 +609,25 @@ impl Render for ChatRecapSettingsPanel {
             )
         });
 
-        let top_harness_val =
-            top_harness_name.unwrap_or_else(|| tr!(cx, "token_usage.not_available").to_string());
-        let top_harness_hint = top_harness_share;
+        let diff_value = if s.total_diff_lines() > 0 {
+            format!(
+                "+{} / -{}",
+                format_compact_tokens(s.diff_added_lines),
+                format_compact_tokens(s.diff_deleted_lines)
+            )
+        } else {
+            "0".to_string()
+        };
 
-        let kpi_row_1 = equal_width_row(
+        let diff_hint = (s.diff_file_count > 0).then(|| {
+            tr!(
+                cx,
+                "chat_recap.kpi_diff_files_hint",
+                count = format_integer_grouped(s.diff_file_count)
+            )
+        });
+
+        let kpi_row = equal_width_row(
             10.0,
             [
                 render_kpi_card(
@@ -641,7 +637,7 @@ impl Render for ChatRecapSettingsPanel {
                         value: format_integer_grouped(s.prompt_count),
                         hint: None,
                         delta: format_delta_badge(s.prompt_count, prev.prompt_count),
-                        icon: IconName::Sparkles,
+                        icon: IconName::Activity,
                     },
                     &theme,
                 ),
@@ -672,82 +668,6 @@ impl Render for ChatRecapSettingsPanel {
                 ),
                 render_kpi_card(
                     KpiCardProps {
-                        debug_key: "top-harness",
-                        label: tr!(cx, "chat_recap.kpi_top_harness"),
-                        value: top_harness_val,
-                        hint: top_harness_hint,
-                        delta: None,
-                        icon: IconName::Layers,
-                    },
-                    &theme,
-                ),
-            ],
-        );
-
-        // KPI Row 2: Input Chars, Output Chars, Code Diffs, AI Turn Duration.
-        let output_ratio_hint = s
-            .output_input_ratio()
-            .map(|r| SharedString::from(format!("{r:.1}x")));
-
-        let diff_value = if s.total_diff_lines() > 0 {
-            format!(
-                "+{} / -{}",
-                format_compact_tokens(s.diff_added_lines),
-                format_compact_tokens(s.diff_deleted_lines)
-            )
-        } else {
-            "0".to_string()
-        };
-
-        let diff_hint = (s.diff_file_count > 0).then(|| {
-            tr!(
-                cx,
-                "chat_recap.kpi_diff_files_hint",
-                count = format_integer_grouped(s.diff_file_count)
-            )
-        });
-
-        let duration_value = if s.total_turn_duration_ms > 0 {
-            format_elapsed_duration_ms(s.total_turn_duration_ms)
-        } else {
-            tr!(cx, "token_usage.not_available").to_string()
-        };
-
-        let duration_hint = s.median_turn_duration_ms.map(|med| {
-            tr!(
-                cx,
-                "chat_recap.kpi_median_turn_hint",
-                time = format_elapsed_duration_ms(med)
-            )
-        });
-
-        let kpi_row_2 = equal_width_row(
-            10.0,
-            [
-                render_kpi_card(
-                    KpiCardProps {
-                        debug_key: "input-chars",
-                        label: tr!(cx, "chat_recap.kpi_input_chars"),
-                        value: format_compact_tokens(s.input_chars),
-                        hint: None,
-                        delta: format_delta_badge(s.input_chars, prev.input_chars),
-                        icon: IconName::ArrowUp,
-                    },
-                    &theme,
-                ),
-                render_kpi_card(
-                    KpiCardProps {
-                        debug_key: "output-chars",
-                        label: tr!(cx, "chat_recap.kpi_output_chars"),
-                        value: format_compact_tokens(s.output_chars),
-                        hint: output_ratio_hint,
-                        delta: format_delta_badge(s.output_chars, prev.output_chars),
-                        icon: IconName::ArrowDown,
-                    },
-                    &theme,
-                ),
-                render_kpi_card(
-                    KpiCardProps {
                         debug_key: "code-diffs",
                         label: tr!(cx, "chat_recap.kpi_code_diffs"),
                         value: diff_value,
@@ -757,40 +677,9 @@ impl Render for ChatRecapSettingsPanel {
                     },
                     &theme,
                 ),
-                render_kpi_card(
-                    KpiCardProps {
-                        debug_key: "ai-time",
-                        label: tr!(cx, "chat_recap.kpi_ai_time"),
-                        value: duration_value,
-                        hint: duration_hint,
-                        delta: None,
-                        icon: IconName::Clock,
-                    },
-                    &theme,
-                ),
             ],
         );
-        root = root.child(kpi_row_1).child(kpi_row_2);
-
-        // Activity chart (24h for Day, 7d for Week, daily for Month).
-        let panel_weak_mode = cx.weak_entity();
-
-        root = root.child(render_activity_chart(
-            snapshot.granularity,
-            &snapshot.buckets,
-            peak_bucket.as_ref(),
-            self.chart_mode,
-            locale,
-            cx,
-            move |mode, _window, cx| {
-                let _ = panel_weak_mode.update(cx, |this, cx| {
-                    if this.chart_mode != mode {
-                        this.chart_mode = mode;
-                        cx.notify();
-                    }
-                });
-            },
-        ));
+        root = root.child(kpi_row);
 
         // Overview row: Week/Month pair Rhythm Heatmap + Text Mix; Day gives Text Mix full width.
         if snapshot.granularity == RecapGranularity::Day {

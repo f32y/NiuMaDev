@@ -388,7 +388,7 @@ impl Render for TokenStatsSettingsPanel {
                     tr!(cx, "token_usage.kpi_total_tokens"),
                     format_compact_token_count(view_model.totals.total_tokens),
                     today_hint,
-                    IconName::Sparkles,
+                    IconName::Gauge,
                     &theme,
                 ),
                 render_stat_card(

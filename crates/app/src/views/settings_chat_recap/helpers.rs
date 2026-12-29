@@ -320,7 +320,7 @@ pub(super) fn format_period_title(
 
             match locale {
                 ResolvedLocale::ZhCn => format!(
-                    "{}年第{}周 · {}月{}日–{}月{}日",
+                    "{}年第{}周 ({}月{}日–{}月{}日)",
                     iso_week.year(),
                     iso_week.week(),
                     start_date.month(),
@@ -329,7 +329,7 @@ pub(super) fn format_period_title(
                     end_date_inclusive.day(),
                 ),
                 ResolvedLocale::En => format!(
-                    "W{} · {} – {}",
+                    "W{} ({} – {})",
                     iso_week.week(),
                     start_date.format("%b %-d"),
                     end_date_inclusive.format("%b %-d, %Y"),

@@ -143,10 +143,7 @@ impl RenderOnce for StackedBarChartCard {
             let segment_heights =
                 compute_stacked_bar_heights(&column.segments, self.max_value, self.plot_height);
 
-            let mut bar_fill = v_flex()
-                .w_full()
-                .rounded_t(px(if compact { 2.0 } else { 3.0 }))
-                .overflow_hidden();
+            let mut bar_fill = v_flex().w_full().overflow_hidden();
 
             // Push reversed inside a bottom-aligned flex column so series stack bottom-to-top.
             for (color, height_px) in segment_heights.into_iter().rev() {
@@ -161,7 +158,6 @@ impl RenderOnce for StackedBarChartCard {
                 .justify_end()
                 .w_full()
                 .h(px(self.plot_height))
-                .rounded_t(px(if compact { 2.5 } else { 4.0 }))
                 .overflow_hidden()
                 .bg(theme.bg_control.opacity(0.60))
                 .tooltip(move |_window, cx| tooltip_data.clone().into_tooltip_view(cx))
@@ -218,7 +214,7 @@ impl RenderOnce for StackedBarChartCard {
         } else if !self.legend_items.is_empty() {
             let interactive = self.legend_items.iter().any(|item| item.click.is_some());
             let mut legend = h_wrap(if interactive { 6.0 } else { 12.0 }).mt(px(10.0));
-            let border_hover = theme.border_strong;
+            let hover_bg = theme.bg_control_hover;
 
             for item in self.legend_items {
                 if interactive {
@@ -231,17 +227,17 @@ impl RenderOnce for StackedBarChartCard {
                     let mut chip = h_stack(6.0)
                         .pad_xy(8.0, 3.0)
                         .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                        .child(div().size(px(7.0)).bg(dot_color))
                         .child(item.label);
 
                     chip = if item.hidden {
-                        chip.text_color(theme.fg_muted).opacity(0.60)
+                        chip.bg(theme.bg_control.opacity(0.45))
+                            .text_color(theme.fg_muted)
+                            .opacity(0.65)
                     } else {
-                        chip.bg(theme.bg_panel).text_color(theme.fg_primary)
+                        chip.bg(theme.bg_control).text_color(theme.fg_primary)
                     };
 
                     if let Some((id, handler)) = item.click {
@@ -252,7 +248,7 @@ impl RenderOnce for StackedBarChartCard {
                             btn.cursor_default()
                         } else {
                             btn.cursor_pointer()
-                                .hover(move |style| style.border_color(border_hover))
+                                .hover(move |style| style.bg(hover_bg))
                                 .on_click(move |ev, window, cx| handler(ev, window, cx))
                         };
 
@@ -265,7 +261,7 @@ impl RenderOnce for StackedBarChartCard {
                         h_stack(5.0)
                             .text_size(px(11.0))
                             .text_color(theme.fg_muted)
-                            .child(div().size(px(7.0)).rounded_full().bg(item.color))
+                            .child(div().size(px(7.0)).bg(item.color))
                             .child(item.label),
                     );
                 }

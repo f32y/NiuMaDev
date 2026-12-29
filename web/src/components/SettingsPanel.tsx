@@ -167,7 +167,7 @@ export function SettingsPanel({
         style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
       >
         <div>
-          <label className="block font-semibold mb-1.5 flex items-center gap-1.5">
+          <label className="font-semibold mb-1.5 flex items-center gap-1.5">
             <Wifi className="h-3.5 w-3.5" style={{ color: "var(--nmd-accent)" }} />
             {t(locale, "networkMode")}
           </label>
@@ -253,8 +253,8 @@ export function SettingsPanel({
                 onClick={() => void (webPushEnabled ? disableWebPush() : enableWebPush())}
                 className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 style={{
-                  background: webPushEnabled ? "var(--nmd-accent)" : "var(--nmd-fill)",
-                  color: webPushEnabled ? "var(--nmd-on-accent)" : "var(--nmd-ink)",
+                  background: webPushEnabled ? "var(--nmd-fill)" : "var(--nmd-accent)",
+                  color: webPushEnabled ? "var(--nmd-ink)" : "var(--nmd-on-accent)",
                 }}
               >
                 {webPushBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -351,7 +351,7 @@ export function SettingsPanel({
           style={{ background: "var(--nmd-code-bg)", color: "var(--nmd-code-text)" }}
         >
           {logs.length === 0 ? (
-            <div className="opacity-60">No diagnostic entries yet.</div>
+            <div className="opacity-60">{t(locale, "noLogs")}</div>
           ) : (
             [...logs].reverse().map((entry) => (
               <div key={entry.id} className="break-words">

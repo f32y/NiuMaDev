@@ -33,7 +33,7 @@ pub(crate) fn render_update_notification_card(
         AppUpdateStatus::Available => (
             tr!(cx, "updates.available_title", version = version),
             Some(snapshot.status_description(cx)),
-            Icon::new(IconName::Sparkles)
+            Icon::new(IconName::Download)
                 .size(px(15.0))
                 .color(theme.accent)
                 .into_any_element(),

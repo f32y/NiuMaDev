@@ -6,7 +6,7 @@ use gpui::{
 use nmd_protocol::chat::ChatFeedBucket;
 use nmd_ui::{
     ActiveTheme, DotPulseSpinner, Icon, IconName, ProgressRing, PromptCaretIndicator, UiTone,
-    UnreadPingDot, center_box, render_status_dot_ring,
+    center_box,
 };
 
 pub const CONTEXT_USAGE_WARN_THRESHOLD: f32 = 0.65;
@@ -131,7 +131,7 @@ impl RenderOnce for AgentStatusIcon {
         match self.status {
             AgentVisualStatus::PendingInteraction { icon } => {
                 let icon_color = self.color.unwrap_or(theme.warn);
-                let ping_size = (size_px * 0.36).clamp(4.0, 6.0);
+                let dot_size = (size_px * 0.36).clamp(4.0, 5.5);
 
                 center_box()
                     .relative()
@@ -141,14 +141,11 @@ impl RenderOnce for AgentStatusIcon {
                     .child(
                         div()
                             .absolute()
-                            .top(px(-ping_size * 0.65))
-                            .right(px(-ping_size * 0.65))
-                            .child(
-                                UnreadPingDot::new((self.id, "ping"))
-                                    .size(px(ping_size))
-                                    .color(theme.warn)
-                                    .animate(self.active),
-                            ),
+                            .top(px(-dot_size * 0.25))
+                            .right(px(-dot_size * 0.25))
+                            .size(px(dot_size))
+                            .rounded_full()
+                            .bg(theme.warn),
                     )
                     .into_any_element()
             }
@@ -164,13 +161,12 @@ impl RenderOnce for AgentStatusIcon {
                 .into_any_element(),
             AgentVisualStatus::Unread => {
                 let accent = self.color.unwrap_or(theme.accent);
-                let core = (size_px * 0.44).clamp(5.0, 7.5);
-                let ring = (core * 1.9).min(size_px);
+                let core = (size_px * 0.46).clamp(5.5, 7.5);
 
                 center_box()
                     .size(px(size_px))
                     .flex_shrink_0()
-                    .child(render_status_dot_ring(accent, px(ring)))
+                    .child(div().size(px(core)).rounded_full().bg(accent))
                     .into_any_element()
             }
             AgentVisualStatus::Completed => Icon::new(IconName::CircleCheck)

@@ -3,7 +3,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, EntityId, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, ScrollEvent, ScrollHandle,
@@ -259,8 +258,11 @@ impl RenderOnce for TabPill {
             .rounded_full()
             .cursor_pointer()
             .bg(bg)
-            .when(is_active, |el| {
-                el.border_1().border_color(theme.border_subtle)
+            .border_1()
+            .border_color(if is_active {
+                theme.border_subtle
+            } else {
+                Hsla::transparent_black()
             })
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -287,11 +289,7 @@ impl RenderOnce for TabPill {
             text_el(11.5, text_color, self.title)
                 .ellipsis()
                 .line_height(px(16.0))
-                .font_weight(if is_active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                }),
+                .font_weight(FontWeight::MEDIUM),
         );
 
         if let Some(badge) = self.badge {

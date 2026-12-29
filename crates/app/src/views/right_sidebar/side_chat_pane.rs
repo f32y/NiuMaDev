@@ -1160,7 +1160,7 @@ impl SideChatPane {
 
     fn render_empty_transcript(cx: &App) -> EmptyState {
         EmptyState::new(
-            IconName::Sparkles,
+            IconName::GitBranch,
             tr!(cx, "side_chat.empty_transcript_hint"),
         )
         .compact()
