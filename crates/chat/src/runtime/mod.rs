@@ -509,9 +509,40 @@ impl ChatRuntime {
         self.builtin_tool_providers.write().push(provider);
     }
 
+    pub fn unregister_builtin_tool_provider(
+        &self,
+        provider: &Arc<dyn BuiltinToolProvider>,
+    ) -> bool {
+        let mut providers = self.builtin_tool_providers.write();
+        let before = providers.len();
+        providers.retain(|existing| !Arc::ptr_eq(existing, provider));
+        providers.len() != before
+    }
+
     pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
         *self.prompt_injector.write() = injector.clone();
         self.for_each_active_chat(|chat| chat.set_prompt_injector(injector.clone()));
+    }
+
+    pub fn unregister_prompt_injector(&self, injector: &Arc<dyn PromptInjector>) -> bool {
+        let matches = {
+            let mut guard = self.prompt_injector.write();
+            let matches = guard
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, injector));
+
+            if matches {
+                *guard = None;
+            }
+
+            matches
+        };
+
+        if matches {
+            self.for_each_active_chat(|chat| chat.set_prompt_injector(None));
+        }
+
+        matches
     }
 
     pub fn emit_attention(&self, event: HostAttentionEvent) {

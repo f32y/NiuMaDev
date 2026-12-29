@@ -140,6 +140,8 @@ impl ChatRecapSettingsPanel {
         let locale = cx.global::<UiLocale>().0;
         let window = build_period_window(self.granularity, self.anchor_date, locale);
 
+        let bots_enabled = self.store.read(cx).bots_enabled();
+
         let query = ChatRecapQuery {
             granularity: self.granularity,
             start_ms: window.start_ms,
@@ -149,7 +151,7 @@ impl ChatRecapSettingsPanel {
             buckets: window.buckets,
             harness_filter: self.harness_filter.clone(),
             workspace_id: self.workspace_filter.clone(),
-            include_bots: self.include_bots,
+            include_bots: bots_enabled && self.include_bots,
             top_sessions_limit: CHAT_RECAP_DEFAULT_TOP_SESSIONS_LIMIT,
         };
 
@@ -477,44 +479,51 @@ impl Render for ChatRecapSettingsPanel {
         )
         .align(SelectAlign::Left);
 
-        let bots_toggle_bg = if self.include_bots {
-            theme.accent.opacity(0.14)
-        } else {
-            theme.bg_panel
-        };
+        let bots_enabled = self.store.read(cx).bots_enabled();
+        let mut left_filters = h_wrap(8.0).child(harness_select).child(ws_select);
 
-        let bots_toggle_border = if self.include_bots {
-            theme.accent
-        } else {
-            theme.border_subtle
-        };
+        if bots_enabled {
+            let bots_toggle_bg = if self.include_bots {
+                theme.accent.opacity(0.14)
+            } else {
+                theme.bg_panel
+            };
 
-        let bots_toggle_fg = if self.include_bots {
-            theme.accent
-        } else {
-            theme.fg_muted
-        };
+            let bots_toggle_border = if self.include_bots {
+                theme.accent
+            } else {
+                theme.border_subtle
+            };
 
-        let bots_chip = h_stack(5.0)
-            .id("chat-recap-include-bots")
-            .h(px(28.0))
-            .px(px(9.0))
-            .surface(7.0, bots_toggle_border, bots_toggle_bg)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(bots_toggle_fg)
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                this.include_bots = !this.include_bots;
-                this.sessions_expanded = false;
-                this.reload(cx);
-            }))
-            .child(
-                Icon::new(IconName::Bot)
-                    .size(px(12.5))
-                    .color(bots_toggle_fg),
-            )
-            .child(tr!(cx, "chat_recap.include_bots"));
+            let bots_toggle_fg = if self.include_bots {
+                theme.accent
+            } else {
+                theme.fg_muted
+            };
+
+            let bots_chip = h_stack(5.0)
+                .id("chat-recap-include-bots")
+                .h(px(28.0))
+                .px(px(9.0))
+                .surface(7.0, bots_toggle_border, bots_toggle_bg)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(bots_toggle_fg)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.include_bots = !this.include_bots;
+                    this.sessions_expanded = false;
+                    this.reload(cx);
+                }))
+                .child(
+                    Icon::new(IconName::Bot)
+                        .size(px(12.5))
+                        .color(bots_toggle_fg),
+                )
+                .child(tr!(cx, "chat_recap.include_bots"));
+
+            left_filters = left_filters.child(bots_chip);
+        }
 
         let has_data = self
             .snapshot
@@ -541,12 +550,7 @@ impl Render for ChatRecapSettingsPanel {
 
         let filter_bar = h_between_gap(8.0)
             .flex_wrap()
-            .child(
-                h_wrap(8.0)
-                    .child(harness_select)
-                    .child(ws_select)
-                    .child(bots_chip),
-            )
+            .child(left_filters)
             .child(h_stack(6.0).child(copy_btn).child(refresh_btn));
 
         let mut root = div()

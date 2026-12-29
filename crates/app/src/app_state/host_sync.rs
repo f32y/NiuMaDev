@@ -423,6 +423,12 @@ impl AppState {
     ) {
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
 
+        let bot_home_workspaces = if self.cfg.prefs.bots_enabled {
+            bot_home_workspaces
+        } else {
+            Vec::new()
+        };
+
         let workspaces_changed = self.workspaces != workspaces;
         let bot_homes_changed = self.bot_home_workspaces != bot_home_workspaces;
         let removed_changed = self.removed_workspaces != removed_workspaces;

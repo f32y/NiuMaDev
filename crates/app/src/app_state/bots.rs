@@ -19,6 +19,10 @@ use crate::app_state::{
 };
 
 impl AppState {
+    pub fn bots_enabled(&self) -> bool {
+        self.cfg.prefs.bots_enabled
+    }
+
     /// Monotonic revision incremented only when `BotCatalogSnapshot` or Bot Home workspaces change.
     pub fn bots_revision(&self) -> u64 {
         self.revs.bots
@@ -113,7 +117,7 @@ impl AppState {
         next: Arc<BotCatalogSnapshot>,
         cx: &mut Context<Self>,
     ) {
-        if *self.bot_catalog == *next {
+        if !self.cfg.prefs.bots_enabled || *self.bot_catalog == *next {
             return;
         }
 
@@ -135,7 +139,7 @@ impl AppState {
             cx.spawn(async move |this, cx| {
                 if let Ok(workspaces) = fut.await {
                     let _ = this.update(cx, |store, cx| {
-                        if store.bot_home_workspaces != workspaces {
+                        if store.cfg.prefs.bots_enabled && store.bot_home_workspaces != workspaces {
                             store.bot_home_workspaces = workspaces;
                             store.notify_bots_only(cx);
                         }
@@ -151,7 +155,7 @@ impl AppState {
         run_chat_ids: &[ChatId],
         cx: &mut Context<Self>,
     ) {
-        if !run_chat_ids.iter().any(|id| !self.has_open_chat(id)) {
+        if !self.cfg.prefs.bots_enabled || !run_chat_ids.iter().any(|id| !self.has_open_chat(id)) {
             return;
         }
 
@@ -160,6 +164,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             if let Ok(records) = fut.await {
                 let _ = this.update(cx, |store, cx| {
+                    if !store.cfg.prefs.bots_enabled {
+                        return;
+                    }
+
                     let incoming = records.into_iter().map(ChatSummary::from);
 
                     if extend_unique(&mut store.chats, incoming, |c| c.chat_id.clone()) {
@@ -171,13 +179,20 @@ impl AppState {
         .detach();
     }
 
-    pub(super) fn start_bot_watchers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_bot_watchers(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.cfg.prefs.bots_enabled {
+            return false;
+        }
+
+        let mut catalog_changed = false;
+
         if let Some(svc) = self.runtime.bot_service() {
             let initial_catalog = svc.catalog_snapshot();
 
             if *self.bot_catalog != *initial_catalog {
                 self.bot_catalog = initial_catalog;
                 bump(&mut self.revs.bots);
+                catalog_changed = true;
             }
 
             self.pending.bot_task = Some(spawn_watch_loop(
@@ -198,6 +213,184 @@ impl AppState {
         self.stores
             .bot_automations
             .update(cx, |store, cx| store.start_watcher(&runtime, app_weak, cx));
+
+        catalog_changed
+    }
+
+    pub(super) fn stop_bot_watchers(&mut self, cx: &mut Context<Self>) {
+        self.pending.bot_task = None;
+        self.stores
+            .bot_items
+            .update(cx, |store, cx| store.stop_watcher(cx));
+        self.stores
+            .bot_automations
+            .update(cx, |store, cx| store.stop_watcher(cx));
+    }
+
+    /// Clears in-memory Bot state when the Bot feature is disabled without deleting persisted data.
+    /// Returns the minimal `StateChange` mask for cleared fields.
+    fn clear_disabled_bot_state(&mut self, cx: &mut Context<Self>) -> StateChange {
+        let mut removed_ws_ids: HashSet<WorkspaceId> = self
+            .bot_home_workspaces
+            .iter()
+            .map(|ws| ws.id.clone())
+            .collect();
+
+        for summary in &self.bot_catalog.bots {
+            removed_ws_ids.insert(summary.bot.workspace_id.clone());
+        }
+
+        let had_bot_workspaces = !self.bot_home_workspaces.is_empty();
+        self.bot_home_workspaces.clear();
+
+        let catalog_changed = !self.bot_catalog.bots.is_empty();
+
+        if catalog_changed {
+            self.bot_catalog = Arc::new(BotCatalogSnapshot::default());
+        }
+
+        let removed_chats: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| chat.bot_id.is_some() || removed_ws_ids.contains(&chat.workspace_id))
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+        let removed_chat_set: HashSet<&ChatId> = removed_chats.iter().collect();
+        self.chats
+            .retain(|chat| !removed_chat_set.contains(&chat.chat_id));
+
+        for chat_id in &removed_chats {
+            self.teardown_chat_shell_state(chat_id, ChatTeardown::Close, cx);
+        }
+
+        let mut rp_changed = false;
+
+        for panel in self.rp.panels.values_mut() {
+            let bot_tab_ids: Vec<AuxTabId> = panel
+                .open_tabs
+                .iter()
+                .filter(|tab| matches!(tab.id, AuxTabId::BotPanel(_)))
+                .map(|tab| tab.id.clone())
+                .collect();
+
+            for tab_id in bot_tab_ids {
+                rp_changed |= panel.remove_open_tab(&tab_id);
+            }
+        }
+
+        if rp_changed {
+            bump(&mut self.revs.right_panel);
+        }
+
+        for ws_id in &removed_ws_ids {
+            self.sel.nav.remove_workspace(ws_id);
+        }
+
+        let active_was_removed = self
+            .sel
+            .chat_id
+            .as_ref()
+            .is_some_and(|id| removed_chat_set.contains(id))
+            || self
+                .sel
+                .workspace_id
+                .as_ref()
+                .is_some_and(|ws_id| removed_ws_ids.contains(ws_id));
+
+        if active_was_removed {
+            self.select_fallback_after_workspace_removal();
+            self.persist_active_selection(PersistLayout::Selection);
+        }
+
+        let mut change = StateChange::EMPTY;
+
+        if had_bot_workspaces || catalog_changed {
+            change = change.union(StateChange::BOTS);
+        }
+
+        if !removed_chats.is_empty() || active_was_removed {
+            change = change
+                .union(StateChange::CHATS_CATALOG)
+                .union(StateChange::FEED);
+        }
+
+        change
+    }
+
+    pub(super) fn sync_bots_enabled_runtime(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> StateChange {
+        if !enabled {
+            self.stop_bot_watchers(cx);
+            let change = self.clear_disabled_bot_state(cx);
+            let fut = self.runtime.set_bots_enabled(false, cx);
+
+            cx.spawn(async move |_, _| {
+                let _ = fut.await;
+            })
+            .detach();
+
+            return change;
+        }
+
+        let fut = self.runtime.set_bots_enabled(true, cx);
+
+        cx.spawn(async move |this, cx| {
+            let Ok(true) = fut.await else {
+                return;
+            };
+
+            let load_fut = this
+                .update(cx, |store, cx| {
+                    if !store.cfg.prefs.bots_enabled {
+                        return None;
+                    }
+
+                    if store.start_bot_watchers(cx) {
+                        store.notify_if_visible(cx);
+                    }
+
+                    Some(store.runtime.load_bot_state_snapshot(cx))
+                })
+                .ok()
+                .flatten();
+
+            let Some(load_fut) = load_fut else {
+                return;
+            };
+
+            if let Ok((workspaces, records)) = load_fut.await {
+                let _ = this.update(cx, |store, cx| {
+                    if !store.cfg.prefs.bots_enabled {
+                        return;
+                    }
+
+                    let ws_changed = store.bot_home_workspaces != workspaces;
+
+                    if ws_changed {
+                        store.bot_home_workspaces = workspaces;
+                    }
+
+                    let incoming = records.into_iter().map(ChatSummary::from);
+                    let chats_changed =
+                        extend_unique(&mut store.chats, incoming, |c| c.chat_id.clone());
+
+                    if chats_changed {
+                        store.notify_changed(
+                            StateChange::CHATS_CATALOG.union(StateChange::BOTS),
+                            cx,
+                        );
+                    } else if ws_changed {
+                        store.notify_bots_only(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+
+        StateChange::EMPTY
     }
 
     pub fn upsert_bot_home_workspace(

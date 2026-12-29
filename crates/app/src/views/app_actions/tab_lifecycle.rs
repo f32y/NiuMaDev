@@ -578,6 +578,11 @@ impl AppActions<'_, '_> {
     /// Toggles a bot's paused flag in the runtime and reports save errors with a localized toast.
     pub(crate) fn toggle_bot_paused(&mut self, bot_id: BotId, paused: bool) {
         let cx = self.target.app_mut();
+
+        if !self.store.read(cx).bots_enabled() {
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
         let patch = BotRecordPatch {
             paused: Some(paused),
@@ -609,6 +614,11 @@ impl AppActions<'_, '_> {
         open_panel: bool,
     ) {
         let cx = self.target.app_mut();
+
+        if !self.store.read(cx).bots_enabled() {
+            return;
+        }
+
         let bot = summary.bot.clone();
 
         if !force_new {
@@ -754,6 +764,11 @@ impl AppActions<'_, '_> {
 
     fn delete_bot_async(&mut self, bot_id: BotId, remove_home_dir: bool) {
         let cx = self.target.app_mut();
+
+        if !self.store.read(cx).bots_enabled() {
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
         let delete_id = bot_id.clone();
         let delete_fut = runtime.call_bot_service(cx, move |svc| async move {

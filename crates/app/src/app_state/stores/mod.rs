@@ -220,6 +220,10 @@ impl<T> WatchSnapshotStore<T> {
         true
     }
 
+    pub(super) fn stop(&mut self) {
+        self.watch_task = None;
+    }
+
     pub(super) fn subscribe<E, V>(
         &mut self,
         rx: watch::Receiver<V>,

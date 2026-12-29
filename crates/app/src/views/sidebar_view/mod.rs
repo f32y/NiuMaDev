@@ -195,7 +195,7 @@ pub(crate) struct SidebarView {
     disclosures: AnimatedDisclosureSet,
     inline_rename: InlineRenameController<SidebarInlineEdit>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
-    bots_section: Entity<SidebarBotsSection>,
+    bots_section: Option<Entity<SidebarBotsSection>>,
     workspaces_header: Entity<CollapsibleSectionHeader>,
     quota_button: Entity<SidebarQuotaButton>,
     token_usage_button: Entity<SidebarTokenUsageButton>,
@@ -255,6 +255,17 @@ impl SidebarView {
                 });
 
                 this.last_slice = next;
+
+                if this.last_slice.bots_enabled && this.bots_section.is_none() {
+                    let store_handle = this.store.clone();
+                    let overlays_handle = this.overlays.clone();
+                    this.bots_section = Some(
+                        cx.new(|cx| SidebarBotsSection::new(store_handle, overlays_handle, cx)),
+                    );
+                } else if !this.last_slice.bots_enabled && this.bots_section.is_some() {
+                    this.bots_section = None;
+                }
+
                 this.rebuild_workspace_indices();
 
                 this.sync_relative_time_timer(cx);
@@ -285,8 +296,9 @@ impl SidebarView {
         let scrollbar =
             cx.new(|cx| SidebarScrollbarView::new(scroll_handle.clone(), sidebar_entity_id, cx));
 
-        let bots_section =
-            cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx));
+        let bots_section = last_slice
+            .bots_enabled
+            .then(|| cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx)));
 
         let workspaces_header_config =
             CollapsibleSectionHeaderConfig::new("sidebar-workspaces", tr!(cx, "workspace.heading"))
@@ -543,12 +555,15 @@ impl Render for SidebarView {
         let section_mounted = self.disclosures.is_mounted(&section_key);
         let section_initial_open = self.disclosures.initial_open(&section_key);
 
-        let mut list_content = v_flex()
-            .w_full()
-            .px(px(8.0))
-            .child(self.bots_section.clone())
-            .child(div().mx(px(2.0)).my(px(4.0)).child(Divider::horizontal()))
-            .child(self.workspaces_header.clone());
+        let mut list_content = v_flex().w_full().px(px(8.0));
+
+        if let Some(bots_section) = &self.bots_section {
+            list_content = list_content
+                .child(bots_section.clone())
+                .child(div().mx(px(2.0)).my(px(4.0)).child(Divider::horizontal()));
+        }
+
+        list_content = list_content.child(self.workspaces_header.clone());
 
         if section_mounted {
             let mut section_body = v_stack(6.0).relative().pb(px(12.0)).w_full();
@@ -815,6 +830,7 @@ impl Render for SidebarView {
 /// sidebar pixels.
 fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms: u64) -> bool {
     a.active_surface == b.active_surface
+        && a.bots_enabled == b.bots_enabled
         && a.active_workspace_id == b.active_workspace_id
         && a.active_chat_id == b.active_chat_id
         && a.active_terminal_id == b.active_terminal_id

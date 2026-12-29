@@ -577,6 +577,8 @@
     "monitor_external_session_changes_desc": "Check imported session logs for external edits on tab switch or window focus.",
     "auto_load_external_images": "Auto-load external Markdown images",
     "auto_load_external_images_desc": "Automatically load remote http(s) images embedded in messages instead of requiring a click.",
+    "bots_enabled": "Enable Bots",
+    "bots_enabled_desc": "Show Bots in the sidebar and run background Bot and automation services.",
     "confirm_close_tab": "Confirm before closing tabs",
     "confirm_close_window": "Confirm before closing window",
     "reduce_motion": "Reduce motion",

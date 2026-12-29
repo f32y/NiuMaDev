@@ -154,11 +154,19 @@ impl AppState {
                 .update(cx, |store, cx| store.set_display_mode(mode, cx));
         }
 
-        let change = if has_terminal_patch {
+        let bot_change = if self.cfg.prefs.bots_enabled != prev.bots_enabled {
+            self.sync_bots_enabled_runtime(self.cfg.prefs.bots_enabled, cx)
+        } else {
+            StateChange::EMPTY
+        };
+
+        let mut change = if has_terminal_patch {
             StateChange::SETTINGS.union(StateChange::TERMINALS)
         } else {
             StateChange::SETTINGS
         };
+
+        change = change.union(bot_change);
 
         self.notify_if(!quota_only, change, cx);
 

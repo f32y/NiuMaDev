@@ -423,6 +423,10 @@ impl ShellOverlayHostView {
                 d.update(cx, |d, cx| d.focus_on_open(window, cx));
             }
             ActiveDialog::BotForm(bot_id) => {
+                if !self.store.read(cx).bots_enabled() {
+                    self.overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
+                    return;
+                }
                 let d = self.ensure_bot_form(window, cx);
                 d.update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
             }

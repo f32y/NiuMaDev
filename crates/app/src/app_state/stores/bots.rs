@@ -28,6 +28,11 @@ impl BotItemsStore {
         self.core.apply(next, cx)
     }
 
+    pub fn stop_watcher(&mut self, cx: &mut Context<Self>) {
+        self.core.stop();
+        self.apply_snapshot(Arc::new(BotItemsSnapshot::default()), cx);
+    }
+
     pub fn start_watcher(&mut self, runtime: &AppRuntime, cx: &mut Context<Self>) {
         if let Some(svc) = runtime.bot_service() {
             self.apply_snapshot(svc.items_snapshot(), cx);
@@ -68,6 +73,11 @@ impl BotAutomationsStore {
                 .filter_map(|run| run.chat_id.clone())
                 .collect(),
         )
+    }
+
+    pub fn stop_watcher(&mut self, cx: &mut Context<Self>) {
+        self.core.stop();
+        let _ = self.apply_snapshot(Arc::new(BotAutomationsSnapshot::default()), cx);
     }
 
     pub fn start_watcher(

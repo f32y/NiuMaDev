@@ -269,6 +269,13 @@ impl BuiltinMcpServer {
         self.tool_providers.write().push(provider);
     }
 
+    pub fn unregister_tool_provider(&self, provider: &Arc<dyn BuiltinToolProvider>) -> bool {
+        let mut providers = self.tool_providers.write();
+        let before = providers.len();
+        providers.retain(|existing| !Arc::ptr_eq(existing, provider));
+        providers.len() != before
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }

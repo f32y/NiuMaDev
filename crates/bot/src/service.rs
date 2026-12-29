@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{
@@ -13,10 +13,11 @@ use nmd_base::id::{
 };
 use nmd_base::time::now_ms;
 use nmd_chat::ChatRuntime;
-use nmd_chat::active_chat::ActiveChat;
+use nmd_chat::active_chat::{ActiveChat, PromptInjector};
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::harness::HarnessRegistry;
 use nmd_chat::host_events::HostEvent;
+use nmd_chat::mcp::BuiltinToolProvider;
 use nmd_chat::runtime::{ResumeChatRequest, new_local_chat_record};
 use nmd_protocol::bot::{
     BotActorType, BotAutomationPatch, BotAutomationPipeline, BotAutomationPrecheck,
@@ -224,6 +225,7 @@ pub struct BotRuntimeService {
     automations_rx: watch::Receiver<Arc<BotAutomationsSnapshot>>,
     bots_root: PathBuf,
     turn_context: Arc<BotTurnContext>,
+    mcp_tool_provider: Weak<dyn BuiltinToolProvider>,
     _actor_guard: Arc<BackgroundActorSlot>,
 }
 
@@ -260,7 +262,7 @@ impl BotRuntimeService {
         actor.hydrate_on_start().await?;
         let handle = tokio::spawn(actor.run(cmd_rx, host_events_rx));
 
-        let service = Self {
+        let mut service = Self {
             db: db_for_handle,
             chat_runtime: Arc::clone(&config.chat_runtime),
             cmd_tx,
@@ -269,12 +271,14 @@ impl BotRuntimeService {
             automations_rx,
             bots_root: config.bots_root,
             turn_context: Arc::clone(&turn_context),
+            mcp_tool_provider: Weak::<BotMcpToolProvider>::new(),
             _actor_guard: BackgroundActorSlot::new(handle),
         };
 
-        config
-            .chat_runtime
-            .register_builtin_tool_provider(Arc::new(BotMcpToolProvider::new(service.clone())));
+        let provider: Arc<dyn BuiltinToolProvider> =
+            Arc::new(BotMcpToolProvider::new(service.clone()));
+        service.mcp_tool_provider = Arc::downgrade(&provider);
+        config.chat_runtime.register_builtin_tool_provider(provider);
         config.chat_runtime.set_prompt_injector(Some(turn_context));
 
         Ok(service)
@@ -715,6 +719,14 @@ impl BotRuntimeService {
     }
 
     pub async fn shutdown(&self) {
+        if let Some(provider) = self.mcp_tool_provider.upgrade() {
+            self.chat_runtime
+                .unregister_builtin_tool_provider(&provider);
+        }
+
+        let injector: Arc<dyn PromptInjector> = self.turn_context.clone();
+        self.chat_runtime.unregister_prompt_injector(&injector);
+
         shutdown_actor(&self.cmd_tx, &self._actor_guard, |reply| {
             BotCommand::Shutdown { reply }
         })

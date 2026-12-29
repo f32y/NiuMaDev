@@ -202,6 +202,8 @@ impl Render for GeneralSettingsPanel {
                 debug: "settings-monitor-external-sessions");
             toggle("settings-auto-load-external-images", auto_load_external_images, "settings.auto_load_external_images",
                 desc: "settings.auto_load_external_images_desc", debug: "settings-auto-load-external-images");
+            toggle("settings-bots-enabled", bots_enabled, "settings.bots_enabled",
+                desc: "settings.bots_enabled_desc", debug: "settings-bots-enabled");
             toggle("settings-confirm-close-tab", confirm_before_close_tab, "settings.confirm_close_tab");
             toggle("settings-confirm-close-window", confirm_before_close_window, "settings.confirm_close_window");
             toggle("settings-reduce-motion", reduce_motion, "settings.reduce_motion", desc: "settings.reduce_motion_desc");

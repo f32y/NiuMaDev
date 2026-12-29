@@ -219,6 +219,8 @@ pub struct AppPreferences {
     pub monitor_external_session_changes: bool,
     #[serde(default)]
     pub auto_load_external_images: bool,
+    #[serde(default)]
+    pub bots_enabled: bool,
     pub notify_on_approval: bool,
     pub notify_on_turn_complete: bool,
     #[serde(default = "default_true")]
@@ -272,6 +274,7 @@ pub fn create_default_preferences() -> AppPreferences {
         auto_pre_trust_workspaces: true,
         monitor_external_session_changes: false,
         auto_load_external_images: false,
+        bots_enabled: false,
         notify_on_approval: true,
         notify_on_turn_complete: false,
         notify_show_output_preview: true,
@@ -336,6 +339,7 @@ define_patch! {
         pub auto_pre_trust_workspaces: opt bool,
         pub monitor_external_session_changes: opt bool,
         pub auto_load_external_images: opt bool,
+        pub bots_enabled: opt bool,
         pub notify_on_approval: opt bool,
         pub notify_on_turn_complete: opt bool,
         pub notify_show_output_preview: opt bool,

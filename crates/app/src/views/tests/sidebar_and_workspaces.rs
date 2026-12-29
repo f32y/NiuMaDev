@@ -4,8 +4,9 @@ use gpui::{TestAppContext, VisualTestContext};
 use nmd_base::id::TranscriptItemId;
 use nmd_protocol::chat::{ChatPatch, ChatPhase, ViewOp};
 use nmd_protocol::fixtures::{ChatSnapshotBuilder, assistant_msg_at, user_msg_at};
+use nmd_storage::preferences::AppPreferencesPatch;
 
-use super::super::test_support::AppTestHarness;
+use super::super::test_support::{AppTestHarness, debug_bounds_of};
 
 #[gpui::test]
 async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
@@ -95,5 +96,52 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
     assert!(
         chat_after > chat_before,
         "ChatView should render streamed chunks"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_hides_bots_section_by_default_and_toggles_with_preference(
+    cx: &mut TestAppContext,
+) {
+    let mut h = AppTestHarness::new(cx);
+    h.park();
+
+    assert!(
+        debug_bounds_of(h.visual_cx, "sidebar-bots-header").is_none(),
+        "Bots section must be hidden in the sidebar while bots_enabled is false"
+    );
+
+    h.store().update(h.visual_cx, |store, cx| {
+        store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    });
+
+    h.park();
+
+    assert!(
+        debug_bounds_of(h.visual_cx, "sidebar-bots-header").is_some(),
+        "Bots section must appear in the sidebar once bots_enabled is enabled"
+    );
+
+    h.store().update(h.visual_cx, |store, cx| {
+        store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(false),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        );
+    });
+
+    h.park();
+
+    assert!(
+        debug_bounds_of(h.visual_cx, "sidebar-bots-header").is_none(),
+        "Bots section must disappear again when bots_enabled is turned off"
     );
 }

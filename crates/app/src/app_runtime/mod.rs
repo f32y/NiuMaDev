@@ -31,9 +31,7 @@ use gpui_tokio::{JoinError, Tokio, run_blocking};
 use nmd_base::FieldPatch;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
-use nmd_bot::{
-    AutomationSchedulerConfig, AutomationSchedulerService, BotRuntimeService, BotServiceConfig,
-};
+use nmd_bot::{AutomationSchedulerService, BotRuntimeService};
 use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
@@ -261,6 +259,8 @@ struct AppRuntimeInner {
     terminal_registry: OnceLock<Arc<TerminalRuntimeRegistry>>,
     bot_service: Mutex<Option<BotRuntimeService>>,
     automation_scheduler: Mutex<Option<AutomationSchedulerService>>,
+    bot_lifecycle_lock: AsyncMutex<()>,
+    bots_enabled: AtomicBool,
     remote_host: Mutex<Option<RemoteHostService>>,
     initial_hydration: Mutex<Option<HydratedShellState>>,
     saved_window_bounds: Option<PersistedWindowBounds>,
@@ -457,24 +457,33 @@ fn hydrate_shell_state_from_db(
     db: DbRead<'_>,
     cipher: &SecretCipher,
 ) -> Result<HydratedShellState, StorageError> {
+    let persisted_app_state = load_persisted_app_state(&db)?;
+    let bots_enabled = persisted_app_state.preferences.bots_enabled;
+
     let chats = db.list_chats(&ChatListFilter {
         workspace_id: None,
         include_archived: false,
-        include_bot_homes: true,
+        include_bot_homes: bots_enabled,
         chat_type: Some(ChatType::Main),
         parent_chat_id: None,
     })?;
 
+    let bot_home_workspaces = if bots_enabled {
+        db.list_bot_home_workspaces()?
+    } else {
+        Vec::new()
+    };
+
     Ok(HydratedShellState {
         workspaces: db.list_workspaces()?,
-        bot_home_workspaces: db.list_bot_home_workspaces()?,
+        bot_home_workspaces,
         removed_workspaces: db.list_removed_workspaces()?,
         providers: db.list_providers_redacted()?,
         global_env: db.get_global_env_redacted()?,
         provider_model_caches: db.list_provider_model_caches()?,
         chats,
         terminals: db.list_terminals()?,
-        persisted_app_state: load_persisted_app_state(&db)?,
+        persisted_app_state,
         custom_themes: Vec::new(),
         mcp_servers: sort_mcp_servers(&db.list_mcp_servers(cipher)?),
         repo_script_trusts: db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?,
@@ -635,6 +644,7 @@ impl AppRuntime {
         startup.state.custom_themes = themes.list_custom_themes();
         let saved_window_bounds = startup.state.persisted_app_state.desktop_ui.window_bounds;
         let prefs = &startup.state.persisted_app_state.preferences;
+        let bots_enabled = prefs.bots_enabled;
         let startup_purge_needs_blob_prune = !startup.purge.chat_ids.is_empty();
 
         let mut config = ChatRuntimeConfig::new(
@@ -674,6 +684,8 @@ impl AppRuntime {
                 terminal_registry: OnceLock::new(),
                 bot_service: Mutex::new(None),
                 automation_scheduler: Mutex::new(None),
+                bot_lifecycle_lock: AsyncMutex::new(()),
+                bots_enabled: AtomicBool::new(bots_enabled),
                 remote_host: Mutex::new(None),
                 initial_hydration: Mutex::new(Some(startup.state)),
                 saved_window_bounds,
@@ -714,17 +726,8 @@ impl AppRuntime {
     pub async fn shutdown(&self) {
         self.shutdown_all_terminals();
 
-        let scheduler = self.inner.automation_scheduler.lock().take();
-
-        if let Some(scheduler) = scheduler {
-            shutdown_with_timeout(scheduler.shutdown()).await;
-        }
-
-        let bot_service = self.inner.bot_service.lock().take();
-
-        if let Some(bot_service) = bot_service {
-            shutdown_with_timeout(bot_service.shutdown()).await;
-        }
+        self.inner.bots_enabled.store(false, Ordering::Release);
+        self.stop_bot_services_in_tokio().await;
 
         if let Some(host) = self.inner.remote_host.lock().take() {
             host.shutdown();
@@ -849,12 +852,18 @@ impl AppRuntime {
         &self,
         cx: &App,
     ) -> impl Future<Output = Result<WorkspacesSnapshot>> + 'static {
-        self.call_runtime(cx, |rt| async move {
+        let bots_enabled = self.bots_enabled();
+
+        self.call_runtime(cx, move |rt| async move {
             rt.db()
-                .read(|rx| {
+                .read(move |rx| {
                     Ok(WorkspacesSnapshot {
                         workspaces: rx.list_workspaces()?,
-                        bot_home_workspaces: rx.list_bot_home_workspaces()?,
+                        bot_home_workspaces: if bots_enabled {
+                            rx.list_bot_home_workspaces()?
+                        } else {
+                            Vec::new()
+                        },
                         removed_workspaces: rx.list_removed_workspaces()?,
                     })
                 })
@@ -1033,9 +1042,8 @@ impl AppRuntime {
             .startup_purge_needs_blob_prune
             .swap(false, Ordering::AcqRel);
         let bridge_for_prune = self.clone();
+        let bridge_for_bots = self.clone();
         let bg_for_prune = cx.background_executor().clone();
-        let db_for_bots = self.inner.db.clone();
-        let bots_root = self.inner.bots_root.clone();
 
         bridge_tokio_err(
             cx,
@@ -1046,24 +1054,7 @@ impl AppRuntime {
 
                 runtime.start_services().await.map_err(|e| e.to_string())?;
 
-                let bot_service = BotRuntimeService::start(BotServiceConfig {
-                    db: db_for_bots.clone(),
-                    chat_runtime: Arc::clone(&runtime),
-                    bots_root,
-                })
-                .await
-                .map_err(|error| warn!(%error, "failed to start BotRuntimeService"))
-                .ok();
-
-                let automation_scheduler = match bot_service.clone() {
-                    Some(service) => AutomationSchedulerService::start(
-                        AutomationSchedulerConfig::new(db_for_bots, Arc::clone(&runtime), service),
-                    )
-                    .await
-                    .map_err(|error| warn!(%error, "failed to start AutomationSchedulerService"))
-                    .ok(),
-                    None => None,
-                };
+                bridge_for_bots.sync_bot_services_in_tokio().await;
 
                 let remote_host = if in_memory_mode {
                     RemoteHostService::start_with_options(
@@ -1080,13 +1071,11 @@ impl AppRuntime {
                         .ok()
                 };
 
-                Ok((bot_service, automation_scheduler, remote_host))
+                Ok(remote_host)
             },
             |err| format!("Tokio runtime join error: {err}"),
             move |outcome, cx| {
-                let final_res = outcome.map(|(bot_service, automation_scheduler, remote_host)| {
-                    *bridge.inner.bot_service.lock() = bot_service;
-                    *bridge.inner.automation_scheduler.lock() = automation_scheduler;
+                let final_res = outcome.map(|remote_host| {
                     *bridge.inner.remote_host.lock() = remote_host;
                     bridge
                         .inner
@@ -1111,11 +1100,18 @@ impl AppRuntime {
         let _ = self.inner.db.flush().await;
         let cipher = Arc::clone(&self.inner.cipher);
 
-        Ok(self
+        let state = self
             .inner
             .db
             .read(move |db| hydrate_shell_state_from_db(db, &cipher))
-            .await?)
+            .await?;
+
+        self.inner.bots_enabled.store(
+            state.persisted_app_state.preferences.bots_enabled,
+            Ordering::Release,
+        );
+
+        Ok(state)
     }
 
     /// Asynchronously re-hydrates persisted shell state after flushing pending writes without

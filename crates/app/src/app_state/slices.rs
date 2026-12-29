@@ -87,6 +87,7 @@ pub struct SidebarSlice {
     pub active_chat_id: Option<ChatId>,
     pub active_terminal_id: Option<TerminalId>,
     pub active_surface: ActiveSurface,
+    pub bots_enabled: bool,
 }
 
 impl SidebarSlice {
@@ -170,7 +171,11 @@ impl AppState {
             workspace_name: self.active_workspace().map(|ws| ws.name.clone()),
             chat_id: active_chat.map(|chat| chat.chat_id.clone()),
             chat_title: active_chat.map(|chat| chat.title.clone()),
-            active_chat_bot_id: active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id)),
+            active_chat_bot_id: if self.cfg.prefs.bots_enabled {
+                active_chat.and_then(|chat| self.chat_bot_id(&chat.chat_id))
+            } else {
+                None
+            },
             active_chat_hibernated: active_chat.is_some_and(|chat| chat.hibernated),
             active_chat_drawer_open: active_chat
                 .and_then(|chat| self.chat_drawer(&chat.chat_id))
@@ -258,6 +263,7 @@ impl AppState {
             active_chat_id: self.sel.chat_id.clone(),
             active_terminal_id: self.sel.terminal_id.clone(),
             active_surface: self.sel.surface,
+            bots_enabled: self.cfg.prefs.bots_enabled,
         }
     }
 

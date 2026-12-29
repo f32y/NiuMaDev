@@ -184,6 +184,10 @@ impl AppState {
         bot_id: BotId,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.cfg.prefs.bots_enabled {
+            return false;
+        }
+
         let panel = self.rp.panels.entry(parent_chat_id.clone()).or_default();
         let changed = open_or_activate_tab(panel, AuxTab::bot_panel(bot_id));
         self.ensure_side_chats_loaded(parent_chat_id, cx);

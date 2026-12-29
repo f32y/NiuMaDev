@@ -2716,3 +2716,98 @@ async fn pipeline_decoupled_polling_item_dedup_partial_success_cancel_and_error_
     scheduler.shutdown().await;
     stack.shutdown().await;
 }
+
+#[tokio::test]
+async fn bot_runtime_shutdown_unregisters_mcp_tools_and_avoids_duplication_on_restart() {
+    let stack = TestBotStack::start().await;
+    let created = stack
+        .create_bot("ToggleBot", Some("Checks toggle lifecycle."), None)
+        .await;
+    let home_dir = stack
+        .service
+        .bot_home_dir(&created.bot.slug)
+        .expect("home dir");
+
+    let ep = stack.issue_grant(
+        &ChatId::from("chat-bot-toggle-mcp"),
+        &home_dir,
+        Some(BotMcpContext {
+            bot_id: created.bot.id.clone(),
+            mode: BotSessionMode::Normal,
+            is_worker_session: false,
+        }),
+    );
+
+    let list_tools = |id: u64| {
+        let url = ep.url.clone();
+        let token = ep.token.clone();
+
+        async move {
+            let resp = post_mcp_loopback_request(
+                &url,
+                &token,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/list",
+                    "params": {}
+                }),
+            )
+            .await
+            .expect("list tools");
+
+            resp["result"]["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let initial_tools = list_tools(1).await;
+
+    assert_eq!(
+        initial_tools
+            .iter()
+            .filter(|name| name.as_str() == BOT_ITEM_ADD_TOOL_NAME)
+            .count(),
+        1,
+        "bot tools should be registered once while BotRuntimeService is running"
+    );
+
+    // Shutting down BotRuntimeService must unregister its MCP tool provider and prompt injector.
+    stack.service.shutdown().await;
+
+    let disabled_tools = list_tools(2).await;
+
+    assert!(
+        !disabled_tools
+            .iter()
+            .any(|name| name.as_str() == BOT_ITEM_ADD_TOOL_NAME),
+        "bot tools must be unregistered after BotRuntimeService::shutdown"
+    );
+
+    // Starting BotRuntimeService again on the same ChatRuntime must re-register tools cleanly once.
+    let restarted = BotRuntimeService::start(BotServiceConfig {
+        db: stack.db.clone(),
+        chat_runtime: Arc::clone(&stack.chat_runtime),
+        bots_root: stack._dir.path().join("bots"),
+    })
+    .await
+    .expect("restart bot service");
+
+    let restarted_tools = list_tools(3).await;
+
+    assert_eq!(
+        restarted_tools
+            .iter()
+            .filter(|name| name.as_str() == BOT_ITEM_ADD_TOOL_NAME)
+            .count(),
+        1,
+        "restarting BotRuntimeService must not duplicate MCP tools"
+    );
+
+    restarted.shutdown().await;
+    stack.chat_runtime.shutdown().await;
+}

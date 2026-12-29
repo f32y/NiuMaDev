@@ -889,7 +889,17 @@ impl AppState {
                     .quota
                     .update(cx, |s, cx| s.start_watchers(app_weak, cx));
                 self.stores.usage.update(cx, |s, cx| s.start_watchers(cx));
-                self.start_bot_watchers(cx);
+
+                if self.cfg.prefs.bots_enabled {
+                    if self.runtime.bot_service().is_some() {
+                        self.start_bot_watchers(cx);
+                    } else {
+                        self.sync_bots_enabled_runtime(true, cx);
+                    }
+                } else if self.runtime.bot_service().is_some() {
+                    self.sync_bots_enabled_runtime(false, cx);
+                }
+
                 self.start_host_event_watcher(cx);
             }
             Err(message) => {

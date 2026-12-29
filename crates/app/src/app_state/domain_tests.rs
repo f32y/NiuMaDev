@@ -1,9 +1,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use gpui::{AppContext, Entity, TestAppContext, WindowAppearance};
 use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_bot::CreateBotInput;
 use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
@@ -473,4 +476,183 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
         chat.chat_id == chat_1.chat_id && chat.effective_title() == "Renamed Alpha Task"
     }));
     assert_eq!(hydrated.persisted_app_state.desktop_ui.sidebar_width, 312);
+}
+
+#[gpui::test]
+async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, runtime, store) = open_store(cx, false);
+    cx.run_until_parked();
+
+    // Default preference is disabled and no Bot services are started on boot.
+    store.read_with(cx, |store, _| {
+        assert!(!store.bots_enabled());
+        assert!(!store.sidebar_slice().bots_enabled);
+        assert!(store.bot_catalog().bots.is_empty());
+    });
+
+    assert!(runtime.bot_service().is_none());
+    assert!(runtime.automation_scheduler().is_none());
+
+    // Create a normal workspace + chat so disabling Bots has a non-bot fallback target.
+    let (_ws_alpha, normal_chat) = store.update(cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/bots-toggle-alpha".to_string(),
+                Some("Alpha".to_string()),
+                cx,
+            )
+            .expect("add alpha workspace");
+
+        let chat = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Alpha Chat".to_string()),
+                cx,
+            )
+            .expect("create alpha chat");
+
+        (ws, chat)
+    });
+
+    // Enable Bots dynamically at runtime.
+    store.update(cx, |store, cx| {
+        assert!(store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        ));
+    });
+
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if runtime.bot_service().is_some() && runtime.automation_scheduler().is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    assert!(runtime.bot_service().is_some());
+    assert!(runtime.automation_scheduler().is_some());
+
+    // Create a Bot and select its Bot chat + open its BotPanel tab in the right sidebar.
+    let provider = store.read_with(cx, |store, _| {
+        store
+            .providers()
+            .iter()
+            .find(|p| p.enabled)
+            .cloned()
+            .expect("enabled provider")
+    });
+
+    let (created_bot, bot_ws) = cx
+        .update(|cx| {
+            runtime.create_bot(
+                CreateBotInput {
+                    name: "Ops Bot".into(),
+                    description: Some("Handles checks".into()),
+                    provider_id: provider.id.clone(),
+                    model_override: None,
+                    thought_level_override: None,
+                    permission_mode: None,
+                    avatar_emoji: None,
+                    avatar_color: None,
+                },
+                cx,
+            )
+        })
+        .await
+        .expect("create bot");
+
+    let bot_chat = cx
+        .update(|cx| {
+            runtime.create_bot_chat(
+                created_bot.bot.clone(),
+                provider,
+                Some("Ops Home".into()),
+                true,
+                cx,
+            )
+        })
+        .await
+        .expect("create bot chat");
+
+    store.update(cx, |store, cx| {
+        store.upsert_bot_home_workspace(bot_ws, cx);
+        store.upsert_bot_chat_summary(bot_chat.clone(), true, true, cx);
+        assert_eq!(store.active_chat_id(), Some(&bot_chat.chat_id));
+        assert_eq!(
+            store.topbar_slice().active_chat_bot_id,
+            Some(created_bot.bot.id.clone())
+        );
+    });
+
+    // Disable Bots dynamically at runtime: services stop, in-memory Bot state clears,
+    // and selection falls back to the normal workspace chat.
+    store.update(cx, |store, cx| {
+        assert!(store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(false),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        ));
+    });
+
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if runtime.bot_service().is_none() && runtime.automation_scheduler().is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    assert!(runtime.bot_service().is_none());
+    assert!(runtime.automation_scheduler().is_none());
+
+    store.read_with(cx, |store, _| {
+        assert!(!store.bots_enabled());
+        assert!(!store.sidebar_slice().bots_enabled);
+        assert!(store.bot_catalog().bots.is_empty());
+        assert_eq!(store.active_chat_id(), Some(&normal_chat.chat_id));
+        assert_eq!(store.topbar_slice().active_chat_bot_id, None);
+        assert!(!store.has_open_chat(&bot_chat.chat_id));
+    });
+
+    // Re-enable Bots: persisted Bot & Bot chat are restored without data loss.
+    store.update(cx, |store, cx| {
+        assert!(store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        ));
+    });
+
+    for _ in 0..100 {
+        cx.run_until_parked();
+        let restored = store.read_with(cx, |store, _| {
+            store.bot_summary(&created_bot.bot.id).is_some()
+                && store.has_open_chat(&bot_chat.chat_id)
+        });
+
+        if restored && runtime.bot_service().is_some() {
+            break;
+        }
+
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    store.read_with(cx, |store, _| {
+        assert!(store.bots_enabled());
+        assert!(store.bot_summary(&created_bot.bot.id).is_some());
+        assert!(store.has_open_chat(&bot_chat.chat_id));
+    });
+
+    runtime.shutdown().await;
 }
