@@ -385,10 +385,11 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> Result<WindowsPty>
     };
 
     let mut startup_info_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
-    let mut title = options.starting_title.as_deref().map(win32_string);
-    startup_info_ex.StartupInfo.lpTitle = title
-        .as_mut()
-        .map_or(ptr::null_mut(), |value| value.as_mut_ptr());
+
+    // A null lpTitle defaults to the executable path, which PowerShell can
+    // restore via OSC 0. An empty title lets the tab fall back to its profile.
+    let mut title = win32_string(options.starting_title.as_deref().unwrap_or_default());
+    startup_info_ex.StartupInfo.lpTitle = title.as_mut_ptr();
     startup_info_ex.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
     startup_info_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
     let mut attr_list = ProcThreadAttributeList::new(1)?;
