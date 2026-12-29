@@ -194,9 +194,8 @@ pub fn render_workspace_trust_modal(
             .surface(10.0, theme.border_subtle, theme.bg_code)
             .overflow_hidden()
             .child(
-                ScrollArea::keyed("workspace-trust-preview")
+                ScrollArea::bounded("workspace-trust-preview", px(280.0))
                     .debug_selector(|| "trust-file-preview".to_string())
-                    .max_h(px(280.0))
                     .pad_xy(12.0, 10.0)
                     .child(
                         text_el(
@@ -310,6 +309,7 @@ pub fn render_workspace_trust_modal(
         .width(px(640.0))
         .priority(OVERLAY_PRIORITY_DIALOG)
         .open(open)
+        .scrollable_body()
         .body(body)
         .footer(footer)
         .on_close(move |window, cx| cancel_close(window, cx))

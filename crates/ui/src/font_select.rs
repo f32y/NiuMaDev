@@ -581,7 +581,9 @@ impl Render for FontSelect {
                 .w_full()
                 .h(list_h)
                 .child(list)
-                .child(Scrollbar::vertical(base_scroll))
+                .child(
+                    Scrollbar::vertical(base_scroll).auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+                )
                 .when(is_open, |vp| {
                     vp.on_hover(cx.listener(|this, &hovered: &bool, _, cx| {
                         if !hovered && this.hovered_row.is_some() {

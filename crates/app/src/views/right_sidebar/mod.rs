@@ -24,7 +24,7 @@ use nmd_protocol::chat::RewoundPromptDraft;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
     ActiveTheme, Badge, Button, ButtonVariant, CollapsiblePaneMotion, ContextMenuItem,
-    DotPulseSpinner, EmptyState, Icon, IconButton, IconName, InsetCanvas, PopoverMenu,
+    DotPulseSpinner, EmptyState, Icon, IconButton, IconName, InsetCanvas, PopoverMenu, ScrollArea,
     ScrollableTabStrip, Selectable, StyledExt, TabPill, TabStripState, UiSize, UiTone, h_between,
     h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
@@ -1250,22 +1250,10 @@ impl RightSidebarPane {
         if !hidden.is_empty()
             && let Some(pid) = parent_id
         {
-            let mut list = v_stack(4.0)
-                .w_full()
-                .max_w(px(300.0))
-                .mt(px(12.0))
-                .pt(px(12.0))
-                .border_t_1()
-                .border_color(theme.border_subtle)
-                .child(
-                    text_el(
-                        11.0,
-                        theme.fg_muted,
-                        tr!(cx, "side_chat.hidden_section_title"),
-                    )
-                    .font_weight(FontWeight::MEDIUM)
-                    .mb(px(4.0)),
-                );
+            let mut rows_scroll =
+                ScrollArea::bounded("right-sidebar-hidden-list-scroll", px(220.0))
+                    .debug_selector(|| "right-sidebar-hidden-list-scroll".to_string())
+                    .gap(px(4.0));
 
             for entry in hidden {
                 let side_id = entry.chat_id.clone();
@@ -1278,7 +1266,7 @@ impl RightSidebarPane {
                 let hover_bg = theme.bg_control;
                 let fg_muted = theme.fg_muted;
 
-                list = list.child(
+                rows_scroll = rows_scroll.child(
                     div()
                         .id(SharedString::from(format!(
                             "right-sidebar-hidden-row-{}",
@@ -1341,6 +1329,24 @@ impl RightSidebarPane {
                         ),
                 );
             }
+
+            let list = v_stack(4.0)
+                .w_full()
+                .max_w(px(300.0))
+                .mt(px(12.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .child(
+                    text_el(
+                        11.0,
+                        theme.fg_muted,
+                        tr!(cx, "side_chat.hidden_section_title"),
+                    )
+                    .font_weight(FontWeight::MEDIUM)
+                    .mb(px(4.0)),
+                )
+                .child(rows_scroll);
 
             empty = empty.footer(list);
         }

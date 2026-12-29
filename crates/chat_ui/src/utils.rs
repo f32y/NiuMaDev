@@ -175,8 +175,7 @@ pub(crate) fn scrollable_mono_box(
     color: Hsla,
     theme: &Theme,
 ) -> AnyElement {
-    ScrollArea::keyed(scroll_id.into())
-        .max_h(px(max_height))
+    ScrollArea::bounded(scroll_id.into(), px(max_height))
         .pad_xy(10.0, 8.0)
         .child(
             text_el(11.5, color, text)

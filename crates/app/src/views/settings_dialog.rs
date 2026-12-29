@@ -553,12 +553,17 @@ impl Render for SettingsDialog {
         let self_entity = cx.entity().clone();
 
         let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
-        let mut nav_list = v_stack(2.0).flex_1().px(px(10.0));
 
-        let build_nav_item = |section: SettingsSection, compact: bool, cx: &Context<Self>| {
+        let mut nav_list = ScrollArea::fill("settings-nav-scroll")
+            .debug_selector(|| "settings-nav-scroll".to_string())
+            .gap(px(1.0))
+            .px(px(10.0))
+            .pb(px(4.0));
+
+        let build_nav_item = |section: SettingsSection, cx: &Context<Self>| {
             let active = self.section == section;
 
-            let mut item = RailItem::new(
+            RailItem::new(
                 (ElementId::from("settings-nav-item"), section.spec().key),
                 section.label(cx),
             )
@@ -566,20 +571,15 @@ impl Render for SettingsDialog {
             .leading_icon(section.icon())
             .selected(active)
             .muted(!active)
+            .compact()
             .on_click(cx.listener(move |this, _event, window, cx| {
                 this.select_section(section, cx);
                 window.focus(&this.focus_handle, cx);
-            }));
-
-            if compact {
-                item = item.compact();
-            }
-
-            item
+            }))
         };
 
         for section in SettingsSection::in_group(SettingsNavGroup::Top) {
-            nav_list = nav_list.child(build_nav_item(section, false, cx));
+            nav_list = nav_list.child(build_nav_item(section, cx));
         }
 
         let agent_active = self.section.is_agent_child();
@@ -590,27 +590,27 @@ impl Render for SettingsDialog {
             theme.fg_muted
         };
 
-        let mut agent_children = v_stack(2.0)
+        let mut agent_children = v_stack(1.0)
             .ml(px(14.0))
             .pl(px(8.0))
             .border_l_1()
             .border_color(theme.border_subtle);
 
         for section in SettingsSection::in_group(SettingsNavGroup::Agent) {
-            agent_children = agent_children.child(build_nav_item(section, true, cx));
+            agent_children = agent_children.child(build_nav_item(section, cx));
         }
 
         nav_list = nav_list.child(
-            v_stack(2.0)
-                .pt(px(4.0))
-                .pb(px(2.0))
+            v_stack(1.0)
+                .pt(px(2.0))
+                .pb(px(1.0))
                 .child(
                     div()
                         .debug_selector(|| "settings-nav-group:Agent".to_string())
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .h(px(28.0))
+                        .h(px(24.0))
                         .px(px(10.0))
                         .child(
                             Icon::new(IconName::Bot)
@@ -626,11 +626,12 @@ impl Render for SettingsDialog {
         );
 
         for section in SettingsSection::in_group(SettingsNavGroup::Bottom) {
-            nav_list = nav_list.child(build_nav_item(section, false, cx));
+            nav_list = nav_list.child(build_nav_item(section, cx));
         }
 
         let mut sidebar_footer = h_between()
-            .pad_xy(14.0, 12.0)
+            .flex_shrink_0()
+            .pad_xy(14.0, 9.0)
             .border_t_1()
             .border_color(theme.border_subtle)
             .child(text_el(11.0, theme.fg_muted, tr!(cx, "nav.settings")));
@@ -649,9 +650,10 @@ impl Render for SettingsDialog {
             .border_color(theme.border_subtle)
             .child(
                 h_stack(8.0)
+                    .flex_shrink_0()
                     .px(px(16.0))
-                    .pt(px(18.0))
-                    .pb(px(14.0))
+                    .pt(px(14.0))
+                    .pb(px(10.0))
                     .child(
                         Icon::new(IconName::Settings)
                             .size(px(15.0))
@@ -703,7 +705,7 @@ impl Render for SettingsDialog {
 
         ModalDialog::new("settings-modal")
             .width(px(980.0))
-            .height(px(640.0))
+            .height(px(660.0))
             .backdrop_padding(px(28.0))
             .show_close_button(false)
             .bleed_body()
@@ -781,6 +783,21 @@ mod tests {
         assert_eq!(
             dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             1
+        );
+
+        // The left nav rail sits inside ScrollArea::fill and keeps the last item visible at 660px.
+        let nav_bounds = h
+            .bounds("settings-nav-scroll")
+            .expect("settings-nav-scroll must mount");
+        let about_bounds = h
+            .bounds("settings-nav-item:About")
+            .expect("settings-nav-item:About must mount");
+
+        assert!(
+            about_bounds.bottom() <= nav_bounds.bottom(),
+            "About nav item must fit inside 660px settings nav viewport (about_bottom={:?}, nav_bottom={:?})",
+            about_bounds.bottom(),
+            nav_bounds.bottom()
         );
 
         // Visiting Providers allocates only ProvidersSettingsPanel.

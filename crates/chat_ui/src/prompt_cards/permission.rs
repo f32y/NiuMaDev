@@ -119,10 +119,10 @@ pub fn render_permission_card(
     {
         card = card.child(
             prompt_code_box(theme).overflow_hidden().child(
-                ScrollArea::keyed(SharedString::from(format!(
-                    "permission-preview-scroll-{req_id_key}"
-                )))
-                .max_h(px(96.0))
+                ScrollArea::bounded(
+                    SharedString::from(format!("permission-preview-scroll-{req_id_key}")),
+                    px(96.0),
+                )
                 .pad_xy(10.0, 7.0)
                 .child(
                     text_el(

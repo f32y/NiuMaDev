@@ -10,14 +10,16 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::labels::ActiveUiLabels;
 use crate::menu_chrome::{
-    menu_option_row, menu_pill_badge, menu_popover_surface, menu_section_header,
+    context_menu_viewport_max_height, menu_option_row, menu_pill_badge, menu_popover_surface,
+    menu_section_header,
 };
 use crate::overlay_host::{
     OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_SUBMODAL_SELECT, OverlayAction,
-    OverlayPlacement, anchored_overlay, transient_popover_surface,
+    OverlayPlacement, anchored_overlay,
 };
+use crate::scroll_area::ScrollArea;
 use crate::shortcut::primary_shortcut_label;
-use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el, v_stack};
+use crate::styled_ext::{DISABLED_OPACITY, h_stack, text_el};
 use crate::theme::ActiveTheme;
 
 pub(crate) struct TextEditContextMenuParams {
@@ -283,25 +285,20 @@ impl ContextMenu {
 }
 
 impl RenderOnce for ContextMenu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let debug_id = self.id.clone();
 
-        let mut items_container = if self.header.is_some() {
-            v_stack(2.0).p(px(5.0))
-        } else {
-            menu_popover_surface(
-                theme,
-                self.open,
-                true,
-                self.min_width,
-                self.on_dismiss.as_ref().map(Rc::clone),
-            )
-        };
+        let mut items_scroll = ScrollArea::bounded(
+            (ElementId::from(self.id.clone()), "context-menu-scroll"),
+            context_menu_viewport_max_height(window),
+        )
+        .gap(px(2.0))
+        .p(px(5.0));
 
         for (index, item) in self.items.into_iter().enumerate() {
-            items_container = match item {
-                ContextMenuItem::Separator => items_container.child(
+            items_scroll = match item {
+                ContextMenuItem::Separator => items_scroll.child(
                     div()
                         .w_full()
                         .h(px(1.0))
@@ -309,7 +306,7 @@ impl RenderOnce for ContextMenu {
                         .bg(theme.border_subtle),
                 ),
                 ContextMenuItem::Section(title) => {
-                    items_container.child(menu_section_header(title, theme).pt(px(6.0)).pb(px(3.0)))
+                    items_scroll.child(menu_section_header(title, theme).pt(px(6.0)).pb(px(3.0)))
                 }
                 ContextMenuItem::Action {
                     label,
@@ -377,26 +374,24 @@ impl RenderOnce for ContextMenu {
                             })
                     });
 
-                    items_container.child(row)
+                    items_scroll.child(row)
                 }
             };
         }
 
-        let mut menu = if let Some(header) = self.header {
-            transient_popover_surface(
-                theme,
-                self.open,
-                true,
-                self.on_dismiss.as_ref().map(Rc::clone),
-            )
-            .flex()
-            .flex_col()
-            .min_w(self.min_width)
-            .child(header)
-            .child(items_container)
-        } else {
-            items_container
-        };
+        let mut menu = menu_popover_surface(
+            theme,
+            self.open,
+            true,
+            self.min_width,
+            self.on_dismiss.as_ref().map(Rc::clone),
+        );
+
+        if let Some(header) = self.header {
+            menu = menu.child(div().flex_shrink_0().child(header));
+        }
+
+        menu = menu.child(items_scroll);
 
         if let Some(width) = self.width {
             menu = menu.w(width);

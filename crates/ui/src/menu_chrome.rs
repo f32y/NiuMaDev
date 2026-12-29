@@ -3,8 +3,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, SharedString, Stateful, Styled, div, point,
-    px,
+    IntoElement, MouseButton, ParentElement, Pixels, SharedString, Stateful, Styled, Window, div,
+    point, px,
 };
 
 use crate::assets::IconName;
@@ -20,6 +20,24 @@ pub enum SelectAlign {
     Right,
 }
 
+const SELECT_MENU_MAX_HEIGHT_PX: f32 = 420.0;
+const MENU_VIEWPORT_VERTICAL_MARGIN_PX: f32 = 32.0;
+const MENU_MIN_HEIGHT_PX: f32 = 120.0;
+
+pub(crate) fn select_menu_viewport_max_height(window: &Window) -> Pixels {
+    px(
+        (f32::from(window.viewport_size().height) - MENU_VIEWPORT_VERTICAL_MARGIN_PX)
+            .clamp(MENU_MIN_HEIGHT_PX, SELECT_MENU_MAX_HEIGHT_PX),
+    )
+}
+
+pub(crate) fn context_menu_viewport_max_height(window: &Window) -> Pixels {
+    px(
+        (f32::from(window.viewport_size().height) - MENU_VIEWPORT_VERTICAL_MARGIN_PX)
+            .max(MENU_MIN_HEIGHT_PX),
+    )
+}
+
 pub(crate) fn menu_popover_surface(
     theme: &Theme,
     open: bool,
@@ -30,9 +48,8 @@ pub(crate) fn menu_popover_surface(
     transient_popover_surface(theme, open, stop_right_click, on_dismiss)
         .flex()
         .flex_col()
-        .gap(px(2.0))
         .min_w(min_width)
-        .p(px(5.0))
+        .overflow_hidden()
 }
 
 pub(crate) fn dropdown_placement(align: SelectAlign, open_upward: bool) -> OverlayPlacement {

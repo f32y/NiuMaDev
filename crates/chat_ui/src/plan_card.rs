@@ -419,10 +419,9 @@ pub fn render_plan_bar(
         .child(header);
 
     if mounted {
-        let mut list = ScrollArea::keyed("composer-plan-steps")
+        let mut list = ScrollArea::bounded("composer-plan-steps", px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
             .debug_selector(|| "composer-plan-steps".to_string())
             .gap(px(PLAN_STEP_LIST_GAP_PX))
-            .max_h(px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
             .pad_xy(PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX);
 
         for (idx, step) in steps.iter().enumerate() {

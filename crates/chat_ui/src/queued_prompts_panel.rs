@@ -500,11 +500,10 @@ impl Render for QueuedPromptsPanel {
                         .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            ScrollArea::keyed(SharedString::from(format!(
-                                "queued-expanded-{}",
-                                item.id
-                            )))
-                            .max_h(px(140.0))
+                            ScrollArea::bounded(
+                                SharedString::from(format!("queued-expanded-{}", item.id)),
+                                px(140.0),
+                            )
                             .pad_xy(8.0, 6.0)
                             .child(
                                 text_el(12.0, theme.fg_primary, item.text.clone())

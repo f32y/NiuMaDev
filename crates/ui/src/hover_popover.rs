@@ -20,6 +20,7 @@ use crate::overlay_host::{
     popover_surface, register_entity_overlay, unregister_transient_overlay,
 };
 use crate::overlay_transition::{AnimatedPresence, OverlayMotion};
+use crate::scroll_area::ScrollArea;
 use crate::styled_ext::{StyledExt, h_between, h_between_gap, h_flex, h_stack, text_el, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 
@@ -505,18 +506,15 @@ impl HoverPopoverFrame {
 }
 
 impl RenderOnce for HoverPopoverFrame {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let viewport_cap = px((f32::from(window.viewport_size().height) - 120.0).max(120.0));
+        let max_body_height = self.max_body_height.min(viewport_cap);
 
-        let mut body = v_stack(self.body_gap)
-            .id(self.body_id)
-            .max_h(self.max_body_height)
-            .overflow_y_scroll()
-            .pad_xy(12.0, 10.0);
-
-        for child in self.children {
-            body = body.child(child);
-        }
+        let body = ScrollArea::bounded(self.body_id, max_body_height)
+            .gap(px(self.body_gap))
+            .pad_xy(12.0, 10.0)
+            .children(self.children);
 
         let header_left = self.header_left.unwrap_or_else(|| div().into_any_element());
         let on_hover = self.on_hover;

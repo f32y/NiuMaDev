@@ -6,11 +6,14 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     StyledText, TestAppContext, VisualTestContext, Window, div, point, px,
 };
-use nmd_ui::{HorizontalScrollArea, ScrollArea, Scrollbar, StyledExt, v_flex, v_stack};
+use nmd_ui::{
+    ContextMenu, ContextMenuItem, HorizontalScrollArea, HoverPopoverFrame, ModalDialog, ScrollArea,
+    Scrollbar, Select, SelectOption, StyledExt, v_flex, v_stack,
+};
 
 use super::common::{
-    advance_clock, assert_idle_frames, click_point, drag_points, init_light_view, mouse_move,
-    require_bounds, scroll_wheel, settle_frames,
+    advance_clock, assert_idle_frames, click_point, drag_points, init_light_view,
+    init_light_window, mouse_move, require_bounds, scroll_wheel, settle_frames,
 };
 
 struct VerticalScrollbarTestView {
@@ -560,25 +563,22 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
             v_stack(12.0)
                 .w(px(300.0))
                 .child(
-                    ScrollArea::keyed("test-vscroll-overflow")
+                    ScrollArea::bounded("test-vscroll-overflow", px(120.0))
                         .handle(self.overflow_handle.clone())
                         .debug_selector(|| "test-vscroll-overflow".to_string())
-                        .max_h(px(120.0))
                         .p(px(8.0))
                         .children(make_rows("overflow", 10)),
                 )
                 .child(
-                    ScrollArea::keyed("test-vscroll-fit")
+                    ScrollArea::bounded("test-vscroll-fit", px(120.0))
                         .handle(self.fit_handle.clone())
                         .debug_selector(|| "test-vscroll-fit".to_string())
-                        .max_h(px(120.0))
                         .p(px(8.0))
                         .child(div().w_full().h(px(30.0)).child("single row")),
                 )
                 .child(
-                    ScrollArea::keyed("test-vscroll-keyed-only")
+                    ScrollArea::bounded("test-vscroll-keyed-only", px(100.0))
                         .debug_selector(|| "test-vscroll-keyed-only".to_string())
-                        .max_h(px(100.0))
                         .children(make_rows("keyed", 8)),
                 )
         }
@@ -599,28 +599,28 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
 
     assert!(
         (f32::from(overflow_bounds.size.height) - 120.0).abs() <= 1.0,
-        "overflowing ScrollArea::keyed must clamp to max_h(120), got {}",
+        "overflowing ScrollArea::bounded must clamp to max_h(120), got {}",
         f32::from(overflow_bounds.size.height)
     );
     assert!(
         (40.0..=56.0).contains(&f32::from(fit_bounds.size.height)),
-        "fitting ScrollArea::keyed must size to natural content height (~46px) without collapsing or stretching, got {}",
+        "fitting ScrollArea::bounded must size to natural content height (~46px) without collapsing or stretching, got {}",
         f32::from(fit_bounds.size.height)
     );
     assert!(
         (f32::from(keyed_only_bounds.size.height) - 100.0).abs() <= 1.0,
-        "internal-handle ScrollArea::keyed must clamp to max_h(100), got {}",
+        "internal-handle ScrollArea::bounded must clamp to max_h(100), got {}",
         f32::from(keyed_only_bounds.size.height)
     );
 
     let max_y = f32::from(overflow_handle.max_offset().y);
     assert!(
         max_y >= 180.0,
-        "10x30px rows in 120px ScrollArea::keyed must report vertical overflow, got max_offset.y = {max_y}"
+        "10x30px rows in 120px ScrollArea::bounded must report vertical overflow, got max_offset.y = {max_y}"
     );
     assert!(
         f32::from(fit_handle.max_offset().y) <= 0.5,
-        "fitting ScrollArea::keyed must not overflow vertically, got max_offset.y = {}",
+        "fitting ScrollArea::bounded must not overflow vertically, got max_offset.y = {}",
         f32::from(fit_handle.max_offset().y)
     );
 
@@ -630,7 +630,7 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     assert_eq!(
         view.read_with(visual_cx, |v, _| v.render_count.get()),
         settled_renders,
-        "settled ScrollArea::keyed instances must incur zero idle redraws"
+        "settled ScrollArea::bounded instances must incur zero idle redraws"
     );
 
     // Clicking the bottom of the vertical scrollbar track must scroll down independently.
@@ -650,7 +650,7 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     );
     assert!(
         f32::from(fit_handle.offset().y).abs() <= 0.5,
-        "scrolling one ScrollArea::keyed must not affect sibling instances"
+        "scrolling one ScrollArea::bounded must not affect sibling instances"
     );
 
     // Clicking the internal-handle sibling's vertical track must run cleanly without redraw churn.
@@ -669,6 +669,282 @@ fn scroll_area_keyed_auto_height_clamps_to_max_h_scrolls_and_avoids_idle_redraws
     assert_eq!(
         view.read_with(visual_cx, |v, _| v.render_count.get()),
         after_interact,
-        "ScrollArea::keyed must settle with zero extra redraws after scrollbar interaction"
+        "ScrollArea::bounded must settle with zero extra redraws after scrollbar interaction"
+    );
+}
+
+#[gpui::test]
+fn scroll_area_fill_works_in_v_flex_and_block_parents_with_default_auto_hide(
+    cx: &mut TestAppContext,
+) {
+    struct FillHost {
+        flex_handle: ScrollHandle,
+        block_handle: ScrollHandle,
+    }
+
+    impl Render for FillHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let make_rows = |prefix: &'static str| {
+                (0..20).map(move |idx| {
+                    div()
+                        .w_full()
+                        .h(px(30.0))
+                        .flex_shrink_0()
+                        .child(format!("{prefix} {idx}"))
+                })
+            };
+
+            div()
+                .flex()
+                .gap(px(12.0))
+                .size_full()
+                .child(
+                    v_flex()
+                        .w(px(220.0))
+                        .h(px(300.0))
+                        .child(div().h(px(50.0)).flex_shrink_0().child("header"))
+                        .child(div().h(px(40.0)).flex_shrink_0().child("tabs"))
+                        .child(
+                            ScrollArea::fill("test-fill-in-vflex")
+                                .handle(self.flex_handle.clone())
+                                .debug_selector(|| "test-fill-in-vflex".to_string())
+                                .children(make_rows("flex")),
+                        ),
+                )
+                .child(
+                    div().w(px(220.0)).h(px(200.0)).child(
+                        ScrollArea::fill("test-fill-in-block")
+                            .handle(self.block_handle.clone())
+                            .debug_selector(|| "test-fill-in-block".to_string())
+                            .children(make_rows("block")),
+                    ),
+                )
+        }
+    }
+
+    let flex_handle = ScrollHandle::new();
+    let block_handle = ScrollHandle::new();
+    let (_window, mut visual_cx) = init_light_window(cx, 500.0, 360.0, |_window, _cx| FillHost {
+        flex_handle: flex_handle.clone(),
+        block_handle: block_handle.clone(),
+    });
+
+    let flex_bounds = require_bounds(&mut visual_cx, "test-fill-in-vflex");
+    let block_bounds = require_bounds(&mut visual_cx, "test-fill-in-block");
+
+    assert!(
+        (f32::from(flex_bounds.size.height) - 210.0).abs() <= 1.0,
+        "ScrollArea::fill inside 300px v_flex with 50px+40px siblings must fill remaining 210px, got {}",
+        f32::from(flex_bounds.size.height)
+    );
+    assert!(
+        (f32::from(block_bounds.size.height) - 200.0).abs() <= 1.0,
+        "ScrollArea::fill inside 200px block div must fill 200px, got {}",
+        f32::from(block_bounds.size.height)
+    );
+    assert!(
+        f32::from(flex_handle.max_offset().y) >= 380.0,
+        "20x30px rows in 210px ScrollArea::fill must report vertical overflow, got {}",
+        f32::from(flex_handle.max_offset().y)
+    );
+    assert!(
+        f32::from(block_handle.max_offset().y) >= 390.0,
+        "20x30px rows in 200px ScrollArea::fill must report vertical overflow, got {}",
+        f32::from(block_handle.max_offset().y)
+    );
+
+    // Default ScrollArea auto-hides at rest with zero idle frames.
+    assert_eq!(
+        find_thumb_quad(&mut visual_cx, flex_bounds.right(), 10.0),
+        None
+    );
+    assert_idle_frames(&mut visual_cx, "ScrollArea::fill must be idle at rest");
+
+    // Scrolling reveals the thumb smoothly, then hides again after DEFAULT_AUTO_HIDE_DELAY.
+    scroll_wheel(
+        &mut visual_cx,
+        flex_bounds.center(),
+        point(px(0.0), px(-120.0)),
+        Modifiers::default(),
+    );
+
+    assert!(
+        -f32::from(flex_handle.offset().y) > 0.0,
+        "wheel scroll must move ScrollArea::fill offset"
+    );
+    settle_frames(&mut visual_cx, 50, 5);
+    assert!(
+        find_thumb_quad(&mut visual_cx, flex_bounds.right(), 10.0).is_some(),
+        "ScrollArea scrollbar must fade in on scroll"
+    );
+    advance_clock(&mut visual_cx, Duration::from_millis(2100));
+    settle_frames(&mut visual_cx, 70, 7);
+
+    assert_eq!(
+        find_thumb_quad(&mut visual_cx, flex_bounds.right(), 10.0),
+        None,
+        "ScrollArea scrollbar must fade out after inactivity timeout"
+    );
+
+    assert_idle_frames(&mut visual_cx, "ScrollArea must return to zero idle frames");
+}
+
+#[gpui::test]
+fn modal_scrollable_body_and_hover_popover_clamp_and_scroll_overflow(cx: &mut TestAppContext) {
+    struct ContainersHost {
+        modal_handle: ScrollHandle,
+        tall_modal: bool,
+    }
+
+    impl Render for ContainersHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let row_count = if self.tall_modal { 24 } else { 2 };
+
+            let rows = (0..row_count).map(|idx| {
+                div()
+                    .w_full()
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .child(format!("field {idx}"))
+            });
+
+            let mut hover = HoverPopoverFrame::new("test-tall-hover", "test-tall-hover-body")
+                .max_body_height(px(140.0))
+                .header_left(div().child("Header"));
+
+            for idx in 0..12 {
+                hover = hover.child(
+                    div()
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .child(format!("row {idx}")),
+                );
+            }
+
+            div().size_full().child(hover).child(
+                ModalDialog::new("test-scroll-modal")
+                    .width(px(420.0))
+                    .title("Tall Form")
+                    .subtitle("Viewport-safe scrollable body")
+                    .body_scroll_handle(self.modal_handle.clone())
+                    .body(v_stack(6.0).children(rows))
+                    .footer(div().h(px(32.0)).child("Save")),
+            )
+        }
+    }
+
+    let modal_handle = ScrollHandle::new();
+
+    let (window, mut visual_cx) =
+        init_light_window(cx, 640.0, 420.0, |_window, _cx| ContainersHost {
+            modal_handle: modal_handle.clone(),
+            tall_modal: true,
+        });
+
+    let card_bounds = require_bounds(&mut visual_cx, "modal-card:test-scroll-modal");
+
+    assert!(
+        f32::from(card_bounds.size.height) <= 376.0,
+        "tall scrollable ModalDialog must stay inside 420px viewport minus backdrop padding, got {}",
+        f32::from(card_bounds.size.height)
+    );
+    assert!(
+        f32::from(modal_handle.max_offset().y) >= 400.0,
+        "tall ModalDialog scrollable_body must report vertical overflow, got {}",
+        f32::from(modal_handle.max_offset().y)
+    );
+
+    let hover_bounds = require_bounds(&mut visual_cx, "test-tall-hover");
+
+    assert!(
+        f32::from(hover_bounds.size.height) <= 210.0,
+        "HoverPopoverFrame with 140px max_body_height must clamp tall content, got {}",
+        f32::from(hover_bounds.size.height)
+    );
+
+    // Switching to short content shrinks the modal snugly with zero overflow.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.tall_modal = false;
+            cx.notify();
+        })
+        .unwrap();
+
+    visual_cx.run_until_parked();
+
+    let short_card_bounds = require_bounds(&mut visual_cx, "modal-card:test-scroll-modal");
+
+    assert!(
+        f32::from(short_card_bounds.size.height) < f32::from(card_bounds.size.height) - 40.0,
+        "short scrollable ModalDialog must shrink to content instead of stretching ({} vs {})",
+        f32::from(short_card_bounds.size.height),
+        f32::from(card_bounds.size.height)
+    );
+    assert!(
+        f32::from(modal_handle.max_offset().y) <= 0.5,
+        "short ModalDialog body must not overflow"
+    );
+}
+
+#[gpui::test]
+fn select_and_context_menu_clamp_tall_lists_and_preserve_wide_label_width(cx: &mut TestAppContext) {
+    struct MenusHost;
+
+    impl Render for MenusHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut options: Vec<SelectOption> = (0..25)
+                .map(|i| SelectOption::new(format!("Option {i}")))
+                .collect();
+            options[0] =
+                SelectOption::new("Very Wide Select Option Label Beyond Default Minimum Width");
+
+            let items: Vec<ContextMenuItem> = (0..25)
+                .map(|i| {
+                    let label = if i == 0 {
+                        "Very Wide Context Menu Action Label Beyond Default Min Width".to_string()
+                    } else {
+                        format!("Action {i}")
+                    };
+
+                    ContextMenuItem::action(label, |_, _| {})
+                })
+                .collect();
+
+            div()
+                .size_full()
+                .p(px(20.0))
+                .child(Select::new("test-tall-select", options, 0, true).min_width(px(172.0)))
+                .child(
+                    ContextMenu::new("test-tall-context-menu", point(px(20.0), px(20.0)), items)
+                        .min_width(px(196.0)),
+                )
+        }
+    }
+
+    let (_window, mut visual_cx) = init_light_window(cx, 900.0, 600.0, |_window, _cx| MenusHost);
+
+    let select_bounds = require_bounds(&mut visual_cx, "select-menu:test-tall-select");
+    let ctx_bounds = require_bounds(&mut visual_cx, "test-tall-context-menu");
+
+    assert!(
+        f32::from(select_bounds.size.height) <= 432.0,
+        "25-option Select menu must clamp height to select cap, got {}",
+        f32::from(select_bounds.size.height)
+    );
+    assert!(
+        f32::from(select_bounds.size.width) > 220.0,
+        "Select menu with wide label must expand beyond min_width(172), got {}",
+        f32::from(select_bounds.size.width)
+    );
+
+    assert!(
+        f32::from(ctx_bounds.size.height) <= 580.0,
+        "25-item ContextMenu must clamp height to viewport height, got {}",
+        f32::from(ctx_bounds.size.height)
+    );
+    assert!(
+        f32::from(ctx_bounds.size.width) > 240.0,
+        "ContextMenu with wide label must expand beyond min_width(196), got {}",
+        f32::from(ctx_bounds.size.width)
     );
 }

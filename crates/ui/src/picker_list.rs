@@ -99,11 +99,11 @@ impl RenderOnce for PickerList {
             (Some(handle), PickerListHeight::Fixed(h)) => {
                 ScrollArea::new(self.scroll_id, handle).h(h)
             }
-            (Some(handle), PickerListHeight::Max(max_h)) => ScrollArea::keyed(self.scroll_id)
-                .handle(handle)
-                .max_h(max_h),
-            (None, PickerListHeight::Fixed(h)) => ScrollArea::keyed(self.scroll_id).h(h),
-            (None, PickerListHeight::Max(max_h)) => ScrollArea::keyed(self.scroll_id).max_h(max_h),
+            (Some(handle), PickerListHeight::Max(max_h)) => {
+                ScrollArea::bounded(self.scroll_id, max_h).handle(handle)
+            }
+            (None, PickerListHeight::Fixed(h)) => ScrollArea::fixed(self.scroll_id, h),
+            (None, PickerListHeight::Max(max_h)) => ScrollArea::bounded(self.scroll_id, max_h),
         };
 
         if let Some(padding) = self.padding {

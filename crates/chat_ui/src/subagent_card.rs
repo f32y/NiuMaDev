@@ -663,9 +663,11 @@ fn render_subagent_preview_body(
             .on_open_url(ctx.on_open_url.as_ref().map(Rc::clone));
 
         body = body.child(
-            ScrollArea::keyed(SharedString::from(format!("{card_key}-preview-scroll")))
-                .max_h(px(MAX_PREVIEW_HEIGHT_PX))
-                .child(render_markdown_blocks(blocks, &md_ctx, pending_md, cx)),
+            ScrollArea::bounded(
+                SharedString::from(format!("{card_key}-preview-scroll")),
+                px(MAX_PREVIEW_HEIGHT_PX),
+            )
+            .child(render_markdown_blocks(blocks, &md_ctx, pending_md, cx)),
         );
     }
 

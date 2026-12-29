@@ -98,8 +98,7 @@ pub fn render_subagent_tree_switcher(
 
     let on_select_main = handlers.on_select_main;
 
-    let mut menu = ScrollArea::keyed("subagent-sheet-switcher-scroll")
-        .max_h(px(420.0))
+    let mut menu = ScrollArea::bounded("subagent-sheet-switcher-scroll", px(420.0))
         .p(px(6.0))
         .child(
             h_stack(7.0)

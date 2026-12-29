@@ -426,6 +426,7 @@ impl Render for BotFormDialog {
             .width(px(500.0))
             .title(title)
             .subtitle(subtitle)
+            .scrollable_body()
             .body(body)
             .footer(ModalFooter::new(
                 Button::new("bot-form-cancel", tr!(cx, "common.cancel"))

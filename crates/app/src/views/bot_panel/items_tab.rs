@@ -360,6 +360,8 @@ impl BotItemsTab {
         let initial_open = self.disclosures.initial_open(&expand_key);
         let item_id_expand = item.id.clone();
         let item_id_toggle = item.id.clone();
+        let header_id = SharedString::from(format!("bot-item-header-{}", item.id.as_str()));
+        let header_debug_id = header_id.clone();
 
         let next_status = if item.status.is_open() {
             BotItemStatus::Done
@@ -374,10 +376,8 @@ impl BotItemsTab {
             h_between_gap(6.0)
                 .child(
                     h_stack(6.0)
-                        .id(SharedString::from(format!(
-                            "bot-item-header-{}",
-                            item.id.as_str()
-                        )))
+                        .id(header_id)
+                        .debug_selector(move || header_debug_id.to_string())
                         .flex_min_w_0()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _ev, _window, cx| {

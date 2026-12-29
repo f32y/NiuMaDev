@@ -1214,7 +1214,10 @@ impl Render for TextAreaView {
                     .bottom(scrollbar_bottom)
                     .right(scrollbar_right)
                     .w(SCROLLBAR_TRACK_WIDTH)
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                    .child(
+                        Scrollbar::vertical(self.scroll_handle.clone())
+                            .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+                    ),
             );
 
         if let Some(menu) =

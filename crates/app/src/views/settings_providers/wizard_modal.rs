@@ -559,6 +559,7 @@ impl ProvidersSettingsPanel {
                     tr!(cx, "providers_page.wizard_title"),
                     cx,
                 )
+                .scrollable_body()
                 .body(fields)
                 .footer(
                     h_between()

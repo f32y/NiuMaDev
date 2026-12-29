@@ -587,8 +587,7 @@ impl BackgroundTaskSheet {
             .line_height(px(18.0));
 
         let code_body: AnyElement = if expanded {
-            ScrollArea::keyed("bgtask-sheet-cmd-scroll")
-                .max_h(px(expanded_max_h))
+            ScrollArea::bounded("bgtask-sheet-cmd-scroll", px(expanded_max_h))
                 .child(code_content)
                 .into_any_element()
         } else {
@@ -689,7 +688,11 @@ impl Render for BackgroundTaskSheet {
                 .min_h_0()
                 .w_full()
                 .child(log_list)
-                .child(Scrollbar::for_list(self.list_state.clone()));
+                .child(
+                    Scrollbar::for_list(self.list_state.clone())
+                        .list_vertical_padding(px(16.0))
+                        .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+                );
 
             if self.show_jump_bottom {
                 log_wrap = log_wrap.child(

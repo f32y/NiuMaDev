@@ -5,14 +5,15 @@ mod automations_tab;
 mod items_tab;
 mod memory_tab;
 
+use std::array;
 use std::fmt::Display;
 use std::future::Future;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, Div, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use nmd_base::id::{BotId, ChatId, ProviderId};
 use nmd_i18n::tr;
@@ -266,6 +267,7 @@ pub(crate) struct BotPanelView {
     items_tab: Option<Entity<BotItemsTab>>,
     automations_tab: Option<Entity<BotAutomationsTab>>,
     memory_tab: Option<Entity<BotMemoryTab>>,
+    tab_scroll_handles: [ScrollHandle; 3],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -306,6 +308,7 @@ impl BotPanelView {
             items_tab: None,
             automations_tab: None,
             memory_tab: None,
+            tab_scroll_handles: array::from_fn(|_| ScrollHandle::new()),
             _subscriptions: subscriptions,
         };
 
@@ -583,6 +586,7 @@ impl Render for BotPanelView {
         ];
 
         let tab_bar = div()
+            .flex_shrink_0()
             .pad_xy(12.0, 8.0)
             .border_b_1()
             .border_color(border_subtle)
@@ -603,6 +607,11 @@ impl Render for BotPanelView {
             );
 
         let header = self.render_header(&summary, cx);
+        let tab_idx = self.active_tab.index();
+        let body_scroll_id = SharedString::from(format!(
+            "bot-panel-body-scroll-{}-{tab_idx}",
+            self.bot_id.as_str(),
+        ));
 
         v_flex()
             .id(SharedString::from(format!(
@@ -610,17 +619,16 @@ impl Render for BotPanelView {
                 self.bot_id.as_str()
             )))
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(bg_canvas)
             .child(header)
             .child(tab_bar)
             .child(
-                div().flex_1().min_h_0().w_full().child(
-                    ScrollArea::keyed(SharedString::from(format!(
-                        "bot-panel-body-scroll-{}",
-                        self.bot_id.as_str()
-                    )))
-                    .child(div().p(px(12.0)).child(body)),
-                ),
+                ScrollArea::new(body_scroll_id, self.tab_scroll_handles[tab_idx].clone())
+                    .debug_selector(|| "bot-panel-body-scroll".to_string())
+                    .p(px(12.0))
+                    .child(body),
             )
             .into_any_element()
     }
@@ -813,6 +821,188 @@ mod tests {
                 .panel
                 .read_with(harness.visual_cx, |p, _| p.memory_tab.is_none()),
             "Memory tab must remain uninitialized until visited"
+        );
+    }
+
+    #[gpui::test]
+    async fn bot_panel_body_scrolls_overflowing_items_via_wheel_and_scrollbar(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{
+            Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px,
+        };
+
+        let bot_id = BotId::from("bot-scroll-test");
+        let bot_id_for_panel = bot_id.clone();
+
+        let harness = PanelTestHarness::mount(cx, move |store, overlays, window, cx| {
+            let summary = BotSummary {
+                bot: BotRecord {
+                    id: bot_id_for_panel.clone(),
+                    name: "Scrollable Bot".to_string(),
+                    slug: "scrollable-bot".to_string(),
+                    workspace_id: WorkspaceId::from("ws-scroll-bot"),
+                    provider_id: ProviderId::from("claude"),
+                    model_override: None,
+                    thought_level_override: None,
+                    permission_mode: None,
+                    avatar_emoji: None,
+                    avatar_color: None,
+                    home_chat_id: None,
+                    first_run: false,
+                    paused: false,
+                    sort_order: 0,
+                    config: json!({}),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                },
+                specialty_preview: Some("Overflow test".to_string()),
+                needs_you_count: 0,
+                active_run_count: 0,
+            };
+
+            let items: Vec<BotItemRecord> = (1..=25)
+                .map(|num| BotItemRecord {
+                    id: BotItemId::from(format!("item-{num}")),
+                    bot_id: bot_id_for_panel.clone(),
+                    number: num,
+                    origin_chat_id: None,
+                    title: format!("Long bot management task item #{num}"),
+                    description: "Detailed task description to make the card tall enough to overflow the right-sidebar management panel.".to_string(),
+                    done_means: String::new(),
+                    status: BotItemStatus::Planned,
+                    wait_note: None,
+                    question: None,
+                    links: Vec::new(),
+                    version: 1,
+                    last_activity_at_ms: 200 + num,
+                    created_at_ms: 200,
+                    updated_at_ms: 200,
+                })
+                .collect();
+
+            store.update(cx, |s, cx| {
+                s.apply_bot_catalog(
+                    Arc::new(BotCatalogSnapshot {
+                        bots: vec![summary],
+                    }),
+                    cx,
+                );
+
+                s.bot_items_store().update(cx, |items_store, cx| {
+                    items_store.apply_snapshot(Arc::new(BotItemsSnapshot { items }), cx);
+                });
+            });
+
+            BotPanelView::new(
+                bot_id_for_panel,
+                store,
+                overlays,
+                window.window_handle(),
+                cx,
+            )
+        });
+
+        let viewport_h = f32::from(
+            harness
+                .visual_cx
+                .update(|window, _| window.viewport_size().height),
+        );
+
+        let scroll_bounds = harness
+            .visual_cx
+            .debug_bounds("bot-panel-body-scroll")
+            .expect("bot panel body scroll container must be mounted");
+        let first_before = harness
+            .visual_cx
+            .debug_bounds("bot-item-header-item-1")
+            .expect("first bot item card must be mounted");
+
+        assert!(
+            f32::from(scroll_bounds.size.height) > 100.0
+                && f32::from(scroll_bounds.size.height) < viewport_h,
+            "bot-panel-body-scroll must clamp inside panel below header & tab bar (got {}, viewport={})",
+            f32::from(scroll_bounds.size.height),
+            viewport_h
+        );
+
+        // 1. Wheel scrolling over the body moves content upward.
+        harness.visual_cx.simulate_event(ScrollEvent {
+            position: scroll_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-240.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::default(),
+        });
+
+        harness.visual_cx.run_until_parked();
+
+        let first_after_wheel = harness
+            .visual_cx
+            .debug_bounds("bot-item-header-item-1")
+            .expect("first bot item bounds after wheel");
+
+        assert!(
+            f32::from(first_after_wheel.origin.y) < f32::from(first_before.origin.y) - 100.0,
+            "wheel scrolling must shift bot items upward (before={}, after={})",
+            f32::from(first_before.origin.y),
+            f32::from(first_after_wheel.origin.y)
+        );
+
+        // 2. Clicking near the bottom of the right-edge overlay scrollbar track jumps further down.
+        let track_bottom = point(
+            scroll_bounds.right() - px(6.0),
+            scroll_bounds.bottom() - px(16.0),
+        );
+        harness
+            .visual_cx
+            .simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
+        harness
+            .visual_cx
+            .simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
+        harness.visual_cx.run_until_parked();
+
+        let first_after_track = harness
+            .visual_cx
+            .debug_bounds("bot-item-header-item-1")
+            .expect("first bot item bounds after scrollbar track click");
+
+        assert!(
+            f32::from(first_after_track.origin.y) < f32::from(first_after_wheel.origin.y) - 100.0,
+            "clicking bottom of overlay scrollbar track must scroll further down (wheel={}, track={})",
+            f32::from(first_after_wheel.origin.y),
+            f32::from(first_after_track.origin.y)
+        );
+
+        // 3. Switching to another sub-tab and back preserves Items' own independent scroll state.
+        harness.panel.update(harness.visual_cx, |panel, cx| {
+            panel.select_tab(BotPanelSubTab::Automations, cx);
+        });
+        harness.visual_cx.run_until_parked();
+
+        assert!(
+            harness
+                .visual_cx
+                .debug_bounds("bot-panel-body-scroll")
+                .is_some(),
+            "Automations sub-tab must also mount the fill ScrollArea"
+        );
+
+        harness.panel.update(harness.visual_cx, |panel, cx| {
+            panel.select_tab(BotPanelSubTab::Items, cx);
+        });
+        harness.visual_cx.run_until_parked();
+        let first_after_return = harness
+            .visual_cx
+            .debug_bounds("bot-item-header-item-1")
+            .expect("first bot item bounds after returning to Items tab");
+
+        assert!(
+            (f32::from(first_after_return.origin.y) - f32::from(first_after_track.origin.y)).abs()
+                <= 1.0,
+            "returning to Items tab must preserve its scrolled offset (expected {}, got {})",
+            f32::from(first_after_track.origin.y),
+            f32::from(first_after_return.origin.y)
         );
     }
 }

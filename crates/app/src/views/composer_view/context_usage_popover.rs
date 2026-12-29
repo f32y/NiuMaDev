@@ -226,10 +226,12 @@ impl ContextUsagePopover {
                 el.child(ProgressBar::new(ratio).tone(usage_tone).height(4.0))
             });
 
-        let mut content = ScrollArea::keyed("composer-context-usage-popover-body")
-            .debug_selector(|| "composer-context-usage-popover-body".to_string())
-            .max_h(popover_max_content_height(window.viewport_size().height))
-            .child(header);
+        let mut content = ScrollArea::bounded(
+            "composer-context-usage-popover-body",
+            popover_max_content_height(window.viewport_size().height),
+        )
+        .debug_selector(|| "composer-context-usage-popover-body".to_string())
+        .child(header);
 
         let segment_rows: Vec<_> = self
             .composition

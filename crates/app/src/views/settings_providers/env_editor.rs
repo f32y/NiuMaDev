@@ -1112,6 +1112,7 @@ impl ProvidersSettingsPanel {
             cx,
         )
         .subtitle(tr!(cx, "providers_page.paste_env_subtitle"))
+        .scrollable_body()
         .body(body)
         .footer(ModalFooter::new(
             self.submodal_cancel_button("paste-env-cancel", cx),

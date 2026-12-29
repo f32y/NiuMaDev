@@ -498,7 +498,7 @@ fn render_running_items_expanded_list(
     handlers: &RunningItemsTrayHandlers,
     cx: &App,
 ) -> AnyElement {
-    let mut list = ScrollArea::keyed("running-items-tray-list").max_h(px(200.0));
+    let mut list = ScrollArea::bounded("running-items-tray-list", px(200.0));
 
     for sub in active_subagents {
         let spec = build_subagent_spec(sub, true, attention_subagents, now_ms, handlers, cx);
@@ -528,9 +528,8 @@ fn render_running_items_popover_content(
 ) -> AnyElement {
     let theme = cx.theme();
 
-    let mut card = ScrollArea::keyed("running-items-popover-card")
+    let mut card = ScrollArea::bounded("running-items-popover-card", px(360.0))
         .w(px(320.0))
-        .max_h(px(360.0))
         .gap(px(6.0))
         .p(px(8.0));
 

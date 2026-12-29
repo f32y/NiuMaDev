@@ -1311,10 +1311,9 @@ impl Render for PromptCardsPanel {
                     wrap = wrap.children(cards);
                 } else {
                     wrap = wrap.child(
-                        ScrollArea::keyed("prompt-cards-stack")
+                        ScrollArea::bounded("prompt-cards-stack", px(360.0))
                             .debug_selector(|| "prompt-cards-stack".to_string())
                             .gap(px(8.0))
-                            .max_h(px(360.0))
                             .children(cards),
                     );
                 }
@@ -1331,9 +1330,8 @@ impl Render for PromptCardsPanel {
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_canvas)
                     .child(
-                        ScrollArea::keyed("subagent-sheet-prompts-scroll")
+                        ScrollArea::bounded("subagent-sheet-prompts-scroll", px(300.0))
                             .gap(px(8.0))
-                            .max_h(px(300.0))
                             .pad_xy(14.0, 10.0)
                             .children(cards),
                     )

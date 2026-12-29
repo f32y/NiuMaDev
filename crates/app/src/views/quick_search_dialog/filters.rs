@@ -10,8 +10,8 @@ use nmd_i18n::tr;
 use nmd_storage::records::GlobalSearchScope;
 use nmd_ui::{
     ActiveTheme, Button, Checkbox, ContextMenuItem, Divider, Icon, IconName,
-    OVERLAY_PRIORITY_DIALOG_SELECT, PopoverMenu, StyledExt, UiSize, center_box, h_between_gap,
-    h_stack, text_el, tooltip_text, trunc_text, v_stack,
+    OVERLAY_PRIORITY_DIALOG_SELECT, PopoverMenu, ScrollArea, StyledExt, UiSize, center_box,
+    h_between_gap, h_stack, text_el, tooltip_text, trunc_text, v_stack,
 };
 
 use crate::views::quick_search_dialog::QuickSearchDialog;
@@ -187,7 +187,9 @@ impl QuickSearchDialog {
                     opts
                 };
 
-                let mut ws_list = v_stack(2.0).max_h(px(132.0));
+                let mut ws_list = ScrollArea::bounded("quick-search-filter-ws-scroll", px(132.0))
+                    .debug_selector(|| "quick-search-filter-ws-scroll".to_string())
+                    .gap(px(2.0));
                 let row_hover = theme.bg_control_hover;
                 let row_active = theme.bg_control;
 

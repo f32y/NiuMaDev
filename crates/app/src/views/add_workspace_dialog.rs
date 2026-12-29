@@ -167,6 +167,7 @@ impl Render for AddWorkspaceDialog {
             .width(px(480.0))
             .title(tr!(cx, "workspace.add"))
             .subtitle(tr!(cx, "workspace.add_subtitle"))
+            .scrollable_body()
             .body(
                 v_stack(12.0)
                     .child(FormField::new(

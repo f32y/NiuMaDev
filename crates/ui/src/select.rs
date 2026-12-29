@@ -11,13 +11,14 @@ use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::menu_chrome::{
     SelectAlign, aligned_dropdown_root, dropdown_placement, dropdown_trigger_pill, menu_option_row,
-    menu_popover_surface, menu_trailing_with_check,
+    menu_popover_surface, menu_trailing_with_check, select_menu_viewport_max_height,
 };
 use crate::overlay_host::{
     OVERLAY_PRIORITY_SELECT, OverlayAction, TransientOverlayKind, active_overlay_matches,
     anchored_overlay, close_presence_overlay, dismiss_active_overlay, open_presence_overlay,
 };
 use crate::overlay_transition::AnimatedPresence;
+use crate::scroll_area::ScrollArea;
 use crate::styled_ext::{Disableable, StyledExt, h_stack, text_el, v_stack};
 use crate::theme::{ActiveTheme, Theme};
 
@@ -394,9 +395,12 @@ impl RenderOnce for Select {
 
         let menu_debug_id = self.id.clone();
 
-        let mut menu =
-            menu_popover_surface(theme, is_open, false, menu_min_width, wrap_open(false))
-                .debug_selector(move || format!("select-menu:{menu_debug_id}"));
+        let mut items_scroll = ScrollArea::bounded(
+            (ElementId::from(self.id.clone()), "select-scroll"),
+            select_menu_viewport_max_height(window),
+        )
+        .gap(px(2.0))
+        .p(px(5.0));
 
         for (index, option) in self.options.into_iter().enumerate() {
             let is_selected = index == self.selected_index;
@@ -458,8 +462,12 @@ impl RenderOnce for Select {
                 })
             });
 
-            menu = menu.child(item);
+            items_scroll = items_scroll.child(item);
         }
+
+        let menu = menu_popover_surface(theme, is_open, false, menu_min_width, wrap_open(false))
+            .debug_selector(move || format!("select-menu:{menu_debug_id}"))
+            .child(items_scroll);
 
         root.child(anchored_overlay(
             (ElementId::from(self.id), "select-sheet"),

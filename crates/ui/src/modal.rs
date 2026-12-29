@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, OperatingSystem, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    deferred, div, px,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, OperatingSystem, ParentElement, Pixels, RenderOnce, ScrollHandle,
+    SharedString, Styled, Window, deferred, div, px,
 };
 
 use crate::assets::IconName;
@@ -18,6 +18,7 @@ use crate::overlay_host::{
 use crate::overlay_transition::{
     OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
 };
+use crate::scroll_area::ScrollArea;
 use crate::styled_ext::{StyledExt, UiSize, UiTone, h_between, h_stack, text_el, v_flex, v_stack};
 use crate::theme::ActiveTheme;
 
@@ -125,6 +126,8 @@ pub struct ModalDialog {
     max_height: Option<Pixels>,
     backdrop_padding: Pixels,
     bleed_body: bool,
+    scrollable_body: bool,
+    body_scroll_handle: Option<ScrollHandle>,
     show_close_button: bool,
     dismiss_on_backdrop: bool,
     open: bool,
@@ -154,6 +157,8 @@ impl ModalDialog {
             max_height: None,
             backdrop_padding: px(24.0),
             bleed_body: false,
+            scrollable_body: false,
+            body_scroll_handle: None,
             show_close_button: true,
             dismiss_on_backdrop: true,
             open: true,
@@ -197,12 +202,33 @@ impl ModalDialog {
         self.bleed_body = true;
         self
     }
+
+    /// Wraps the dialog body in a viewport-capped auto-hiding [`ScrollArea`] so tall forms
+    /// scroll cleanly without overflowing the window while keeping header and footer pinned.
+    pub fn scrollable_body(mut self) -> Self {
+        self.scrollable_body = true;
+        self
+    }
+
+    /// Enables [`Self::scrollable_body`] and binds an external `ScrollHandle` for programmatic
+    /// scroll control or testing.
+    pub fn body_scroll_handle(mut self, handle: ScrollHandle) -> Self {
+        self.scrollable_body = true;
+        self.body_scroll_handle = Some(handle);
+        self
+    }
 }
 
 impl RenderOnce for ModalDialog {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let debug_card_id = self.id.clone();
+        let has_header = self.title.is_some()
+            || self.subtitle.is_some()
+            || self.header_icon.is_some()
+            || self.show_close_button;
+        let has_subtitle = self.subtitle.is_some();
+        let has_footer = self.footer.is_some();
 
         let mut card = v_flex()
             .id((self.id.clone(), 1usize))
@@ -210,18 +236,15 @@ impl RenderOnce for ModalDialog {
             .relative()
             .w(self.width)
             .max_w_full()
+            .max_h_full()
             .surface(16.0, theme.border_strong, theme.bg_panel)
             .shadow(theme.shadow_dialog.clone())
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(self.height, |c, h| c.h(h).max_h_full())
+            .when_some(self.height, |c, h| c.h(h))
             .when_some(self.max_height, |c, max_h| c.max_h(max_h));
 
-        if self.title.is_some()
-            || self.subtitle.is_some()
-            || self.header_icon.is_some()
-            || self.show_close_button
-        {
+        if has_header {
             let title_col = v_stack(4.0)
                 .flex_min_w_0()
                 .when_some(self.title, |col, t| {
@@ -241,6 +264,7 @@ impl RenderOnce for ModalDialog {
 
             let mut header = div()
                 .flex()
+                .flex_shrink_0()
                 .items_start()
                 .justify_between()
                 .gap(px(12.0))
@@ -266,14 +290,50 @@ impl RenderOnce for ModalDialog {
         }
 
         if let Some(body) = self.body {
-            card = card.child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .when(!self.bleed_body, |w| w.px(px(24.0)).pb(px(20.0)))
-                    .child(body),
-            );
+            if self.scrollable_body {
+                let viewport_card_max = (f32::from(window.viewport_size().height)
+                    - f32::from(self.backdrop_padding) * 2.0)
+                    .max(180.0);
+
+                let card_cap = self
+                    .height
+                    .or(self.max_height)
+                    .map_or(viewport_card_max, |limit| {
+                        f32::from(limit).min(viewport_card_max)
+                    });
+
+                let chrome_reserve = if has_header {
+                    if has_subtitle { 96.0 } else { 72.0 }
+                } else {
+                    0.0
+                } + if has_footer { 68.0 } else { 0.0 };
+                let max_body_h = px((card_cap - chrome_reserve).max(120.0));
+                let scroll_debug_id = self.id.clone();
+
+                let mut scroll = ScrollArea::bounded(
+                    (ElementId::from(self.id.clone()), "body-scroll"),
+                    max_body_h,
+                )
+                .debug_selector(move || format!("modal-body-scroll:{scroll_debug_id}"));
+
+                if let Some(handle) = self.body_scroll_handle {
+                    scroll = scroll.handle(handle);
+                }
+                if !self.bleed_body {
+                    scroll = scroll.px(px(24.0)).pb(px(20.0));
+                }
+
+                card = card.child(scroll.child(body));
+            } else {
+                card = card.child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .when(!self.bleed_body, |w| w.px(px(24.0)).pb(px(20.0)))
+                        .child(body),
+                );
+            }
         }
 
         if let Some(footer) = self.footer {

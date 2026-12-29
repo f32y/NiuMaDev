@@ -464,13 +464,15 @@ impl QuestionCardCtx<'_> {
     }
 
     fn render_body(&self, cx: &mut Context<PromptCardsPanel>) -> AnyElement {
-        let mut body = ScrollArea::keyed(SharedString::from(format!(
-            "question-form-scroll-{}",
-            self.prompt.question_request_id
-        )))
+        let mut body = ScrollArea::bounded(
+            SharedString::from(format!(
+                "question-form-scroll-{}",
+                self.prompt.question_request_id
+            )),
+            px(260.0),
+        )
         .debug_selector(|| "question-form-body".to_string())
         .gap(px(8.0))
-        .max_h(px(260.0))
         .pad_xy(14.0, 10.0);
 
         if self.safe_index == 0
