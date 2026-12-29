@@ -1,4 +1,4 @@
-//! External session archive scanning, SQLite summary DB reading, preview, and hydration for Antigravity.
+//! External session archive scanning, SQLite summary DB reading, preview, and full loading for Antigravity.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -34,7 +34,7 @@ use crate::antigravity::session_log::{
     AgDecodeState, AgLogMode, ag_line_may_match_summary, decode_antigravity_record,
 };
 use crate::shared::archive_helpers::{
-    ExternalSessionSource, ResolvedScanRoot, file_uri_to_local_path, hydrate_external_file,
+    ExternalSessionSource, ResolvedScanRoot, file_uri_to_local_path, load_external_file,
     preview_external_file, push_scan_root, scan_external_summary, sort_and_truncate_files,
 };
 use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
@@ -634,7 +634,7 @@ impl HarnessSessionArchive for AntigravityArchive {
         preview_antigravity_file(path, &candidate.external_chat_id, &cwd_index, max_messages)
     }
 
-    fn hydrate_file_blocking(
+    fn load_full_file_blocking(
         &self,
         candidate: &ExternalChatCandidate,
         blobs: &BlobStore,
@@ -643,7 +643,7 @@ impl HarnessSessionArchive for AntigravityArchive {
             return Vec::new();
         };
 
-        hydrate_antigravity_file(Path::new(path_str), blobs)
+        load_antigravity_file(Path::new(path_str), blobs)
     }
 }
 
@@ -915,8 +915,8 @@ fn preview_antigravity_file(
     )
 }
 
-fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    hydrate_external_file(&AntigravitySource, path, blobs)
+fn load_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
+    load_external_file(&AntigravitySource, path, blobs)
 }
 
 fn normalize_prompt_key(raw: &str) -> String {

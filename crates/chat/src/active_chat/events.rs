@@ -35,7 +35,7 @@ use crate::agent_client::{
 };
 use crate::host_events::HostAttentionType;
 use crate::mcp_approvals::{find_native_mcp_allow_option_id, inject_client_mcp_permission_options};
-use crate::subagent_coordinator::SubagentRehydration;
+use crate::subagent_coordinator::SubagentWindowReload;
 use crate::time::now_ms;
 use crate::transcript_reducer::ReducerOutcome;
 
@@ -77,7 +77,7 @@ impl SessionSupervisor {
         }
 
         let persisted_images = persist_event_images(&self.blobs, &self.cwd, &mut event).await;
-        let subagent_rehydration = self.prepare_subagent_event_rehydration(&event).await;
+        let subagent_reload = self.prepare_subagent_event_reload(&event).await;
 
         if self.conn.closed {
             return;
@@ -90,7 +90,7 @@ impl SessionSupervisor {
             self,
             event,
             persisted_images,
-            subagent_rehydration,
+            subagent_reload,
             now,
             &mut effects,
         );
@@ -136,10 +136,7 @@ impl SessionSupervisor {
         }
     }
 
-    async fn prepare_subagent_event_rehydration(
-        &mut self,
-        event: &ClientEvent,
-    ) -> SubagentRehydration {
+    async fn prepare_subagent_event_reload(&mut self, event: &ClientEvent) -> SubagentWindowReload {
         match event {
             ClientEvent::SubagentUpserted(delta)
                 if delta
@@ -147,14 +144,14 @@ impl SessionSupervisor {
                     .as_deref()
                     .is_some_and(|prompt| !prompt.trim().is_empty()) =>
             {
-                self.rehydrate_subagent_window_if_needed(&delta.subagent_id, true)
+                self.reload_subagent_window_if_needed(&delta.subagent_id, true)
                     .await
             }
             ClientEvent::Transcript {
                 target: TranscriptTarget::Subagent { subagent_id, .. },
                 ..
             } => {
-                self.rehydrate_subagent_window_if_needed(subagent_id, false)
+                self.reload_subagent_window_if_needed(subagent_id, false)
                     .await
             }
             ClientEvent::SubagentRebound {
@@ -163,9 +160,9 @@ impl SessionSupervisor {
             } => {
                 self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id)
                     .await;
-                SubagentRehydration::NotNeeded
+                SubagentWindowReload::NotNeeded
             }
-            _ => SubagentRehydration::NotNeeded,
+            _ => SubagentWindowReload::NotNeeded,
         }
     }
 
@@ -231,7 +228,7 @@ fn dispatch_client_event(
     sup: &mut SessionSupervisor,
     event: ClientEvent,
     persisted_images: Vec<BlobRef>,
-    subagent_rehydration: SubagentRehydration,
+    subagent_reload: SubagentWindowReload,
     now: u64,
     effects: &mut EventEffects,
 ) {
@@ -256,7 +253,7 @@ fn dispatch_client_event(
                 parent_subagent_id,
                 event,
                 persisted_images,
-                subagent_rehydration,
+                subagent_reload,
                 now,
                 effects,
             );
@@ -286,7 +283,7 @@ fn dispatch_client_event(
         | ClientEvent::SubagentRebound { .. }
         | ClientEvent::BackgroundTaskUpserted(_)
         | ClientEvent::BackgroundTaskRebound { .. } => {
-            apply_subagent_and_bg_event(sup, event, subagent_rehydration, now, effects);
+            apply_subagent_and_bg_event(sup, event, subagent_reload, now, effects);
         }
         ClientEvent::PermissionRequested { .. }
         | ClientEvent::QuestionRequested { .. }
@@ -405,7 +402,7 @@ fn apply_subagent_transcript_event(
     parent_subagent_id: Option<SubagentId>,
     event: TranscriptEvent,
     persisted_images: Vec<BlobRef>,
-    subagent_rehydration: SubagentRehydration,
+    subagent_reload: SubagentWindowReload,
     now: u64,
     effects: &mut EventEffects,
 ) {
@@ -420,7 +417,7 @@ fn apply_subagent_transcript_event(
         main_turn,
         now,
         &mut sup.publisher,
-        subagent_rehydration,
+        subagent_reload,
     );
 
     if is_new_subagent {
@@ -547,7 +544,7 @@ fn apply_session_meta_event(
 fn apply_subagent_and_bg_event(
     sup: &mut SessionSupervisor,
     event: ClientEvent,
-    subagent_rehydration: SubagentRehydration,
+    subagent_reload: SubagentWindowReload,
     now: u64,
     effects: &mut EventEffects,
 ) {
@@ -568,7 +565,7 @@ fn apply_subagent_and_bg_event(
                 main_turn,
                 now,
                 &mut sup.publisher,
-                subagent_rehydration,
+                subagent_reload,
             );
 
             sup.summary_dirty = true;

@@ -25,7 +25,7 @@ use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublishe
 pub const MAX_TRACKED_SUBAGENTS: usize = 128;
 pub const MAX_HOT_SUBAGENT_STREAMS: usize = 8;
 pub const MAX_SUBAGENT_PREVIEW_CHARS: usize = 4_000;
-pub(crate) const MAX_HYDRATED_SUBAGENT_ITEMS: usize = 5_000;
+pub(crate) const MAX_LOADED_SUBAGENT_ITEMS: usize = 5_000;
 const SUBAGENT_STREAM_BROADCAST_CAPACITY: usize = 256;
 
 const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig {
@@ -35,8 +35,8 @@ const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig {
     default_page_size: DEFAULT_PAGE_SIZE,
 };
 
-/// Result of attempting to rehydrate a cold subagent transcript tail from SQLite.
-pub(crate) enum SubagentRehydration {
+/// Result of attempting to reload a cold subagent transcript tail from SQLite.
+pub(crate) enum SubagentWindowReload {
     NotNeeded,
     Loaded(InitialTranscriptWindow),
     Failed,
@@ -98,9 +98,9 @@ pub enum SubagentPageLookup {
     Missing,
 }
 
-/// Loads persisted child transcript window used to rehydrate a cold subagent stream.
+/// Loads persisted child transcript window used to reload a cold subagent stream.
 ///
-/// Errors are propagated so callers never hydrate an empty fallback window over persisted history.
+/// Errors are propagated so callers never load an empty fallback window over persisted history.
 pub(crate) fn load_subagent_tail_window(
     db: DbRead<'_>,
     chat_id: &ChatId,
@@ -112,7 +112,7 @@ pub(crate) fn load_subagent_tail_window(
             subagent_id,
         },
         None,
-        MAX_HYDRATED_SUBAGENT_ITEMS,
+        MAX_LOADED_SUBAGENT_ITEMS,
     )?;
 
     Ok(initial_window_from_page(page))
@@ -265,24 +265,24 @@ impl SubagentCoordinator {
         self.events_tx.clone()
     }
 
-    /// Returns true if waking `subagent_id`'s hot stream should first rehydrate persisted items
+    /// Returns true if waking `subagent_id`'s hot stream should first reload persisted items
     /// from SQLite before mutating in-memory subagent state.
-    pub fn needs_rehydration(&self, subagent_id: &SubagentId) -> bool {
+    pub fn needs_reload(&self, subagent_id: &SubagentId) -> bool {
         self.entries
             .get(subagent_id)
             .is_some_and(|entry| entry.stream.is_none() && entry.may_have_persisted_items)
     }
 
-    /// Returns true if seeding an initial prompt on `subagent_id` requires rehydrating a cold
+    /// Returns true if seeding an initial prompt on `subagent_id` requires reloading a cold
     /// stream from SQLite first.
-    pub fn needs_initial_prompt_rehydration(&self, subagent_id: &SubagentId) -> bool {
+    pub fn needs_initial_prompt_reload(&self, subagent_id: &SubagentId) -> bool {
         self.entries.get(subagent_id).is_some_and(|entry| {
             !entry.initial_prompt_seeded && entry.stream.is_none() && entry.may_have_persisted_items
         })
     }
 
     /// Extracts a queued evicted persist for `subagent_id` if the stream is currently cold so
-    /// callers can flush it before rehydrating from SQLite.
+    /// callers can flush it before reloading from SQLite.
     pub fn take_pending_evicted_persist_for(
         &mut self,
         subagent_id: &SubagentId,
@@ -394,7 +394,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) -> SubagentSummary {
         let id = delta.subagent_id.clone();
         let initial_prompt = delta.initial_prompt.clone();
@@ -496,7 +496,7 @@ impl SubagentCoordinator {
         if let Some(prompt) = initial_prompt
             && !prompt.trim().is_empty()
         {
-            self.seed_initial_prompt_if_empty(&id, prompt, now, rehydration);
+            self.seed_initial_prompt_if_empty(&id, prompt, now, reload);
         }
 
         self.project_host_card(&summary, now, main_reducer);
@@ -523,7 +523,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) {
         if !self.entries.contains_key(subagent_id) {
             let mut delta = SubagentDelta::new(subagent_id.clone());
@@ -538,11 +538,11 @@ impl SubagentCoordinator {
                 main_turn,
                 now,
                 main_reducer,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
         }
 
-        if !self.ensure_hot_stream(subagent_id, rehydration) {
+        if !self.ensure_hot_stream(subagent_id, reload) {
             return;
         }
 
@@ -842,12 +842,12 @@ impl SubagentCoordinator {
         subagent_id: &SubagentId,
         page_size: Option<usize>,
         force_refresh_unsettled: bool,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
-        if !self.ensure_hot_stream(subagent_id, rehydration) {
+        if !self.ensure_hot_stream(subagent_id, reload) {
             return None;
         }
 
@@ -892,7 +892,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) -> Option<SubagentViewSnapshot> {
         if let Some(mut patch) = history.summary_patch {
             patch.subagent_id = subagent_id.clone();
@@ -902,14 +902,14 @@ impl SubagentCoordinator {
                 main_turn,
                 now,
                 main_reducer,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
         }
 
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
-        if !self.ensure_hot_stream(subagent_id, rehydration) {
+        if !self.ensure_hot_stream(subagent_id, reload) {
             return None;
         }
 
@@ -1266,7 +1266,7 @@ impl SubagentCoordinator {
         subagent_id: &SubagentId,
         prompt: String,
         now: u64,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) {
         let should_seed = self
             .entries
@@ -1276,7 +1276,7 @@ impl SubagentCoordinator {
         if !should_seed {
             return;
         }
-        if !self.ensure_hot_stream(subagent_id, rehydration) {
+        if !self.ensure_hot_stream(subagent_id, reload) {
             return;
         }
 
@@ -1313,7 +1313,7 @@ impl SubagentCoordinator {
     fn ensure_hot_stream(
         &mut self,
         subagent_id: &SubagentId,
-        rehydration: SubagentRehydration,
+        reload: SubagentWindowReload,
     ) -> bool {
         self.access_seq = self.access_seq.saturating_add(1);
         let seq = self.access_seq;
@@ -1333,10 +1333,12 @@ impl SubagentCoordinator {
             return false;
         };
 
-        let initial_window = match rehydration {
-            SubagentRehydration::Loaded(window) => window,
-            SubagentRehydration::NotNeeded if !may_have_persisted => InitialTranscriptWindow::Empty,
-            SubagentRehydration::NotNeeded | SubagentRehydration::Failed => return false,
+        let initial_window = match reload {
+            SubagentWindowReload::Loaded(window) => window,
+            SubagentWindowReload::NotNeeded if !may_have_persisted => {
+                InitialTranscriptWindow::Empty
+            }
+            SubagentWindowReload::NotNeeded | SubagentWindowReload::Failed => return false,
         };
 
         let reducer = TranscriptReducer::from_initial(
@@ -1898,7 +1900,7 @@ mod tests {
     fn with_test_db(chat_id: &ChatId, f: impl FnOnce(&mut DbWrite<'_>)) {
         let dir = TempDir::new().expect("tempdir");
 
-        let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
+        let _ = nmd_storage::Database::open_in_memory_with_init(|db| {
             let ws_id = WorkspaceId::from("ws-sub-test");
 
             db.upsert_workspace(
@@ -1981,13 +1983,13 @@ mod tests {
             delta.initial_prompt = Some("Check tokens".to_string());
             delta.can_stop = Some(false);
             delta.has_transcript = Some(true);
-            coord.upsert(delta, 1, 10_000, &mut main, SubagentRehydration::NotNeeded);
+            coord.upsert(delta, 1, 10_000, &mut main, SubagentWindowReload::NotNeeded);
             assert_eq!(main.items().len(), 1);
             assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
 
             // Open handle before rebind so we verify live Rebound event and RAII Drop.
             let (snapshot, mut handle, _) = coord
-                .open_stream(&prov_id, Some(50), false, SubagentRehydration::NotNeeded)
+                .open_stream(&prov_id, Some(50), false, SubagentWindowReload::NotNeeded)
                 .expect("open provisional");
             let mut rx = handle.take_receiver().expect("rx");
             assert_eq!(snapshot.view.items.len(), 1);
@@ -2000,7 +2002,7 @@ mod tests {
                 1,
                 10_500,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
@@ -2037,7 +2039,7 @@ mod tests {
             gc.label = Some("Leaf Reader".to_string());
             gc.status = Some(SubagentStatus::Running);
             gc.started_at_ms = Some(11_000);
-            coord.upsert(gc, 1, 11_000, &mut main, SubagentRehydration::NotNeeded);
+            coord.upsert(gc, 1, 11_000, &mut main, SubagentWindowReload::NotNeeded);
 
             assert_eq!(
                 main.items().len(),
@@ -2051,7 +2053,7 @@ mod tests {
             done.status = Some(SubagentStatus::Completed);
             done.settled_at_ms = Some(15_000);
             done.last_message = Some("All clear.".to_string());
-            coord.upsert(done, 1, 15_000, &mut main, SubagentRehydration::NotNeeded);
+            coord.upsert(done, 1, 15_000, &mut main, SubagentWindowReload::NotNeeded);
 
             let mut stale_running = SubagentDelta::new(canonical_id.clone());
             stale_running.status = Some(SubagentStatus::Running);
@@ -2062,7 +2064,7 @@ mod tests {
                 1,
                 16_000,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
@@ -2131,14 +2133,14 @@ mod tests {
             let records = db.read().list_chat_subagents(&chat_id).expect("list subs");
             coord.seed_from_storage(records);
 
-            // Failed SQLite rehydration must NOT open an empty overwriting stream.
+            // Failed SQLite reload must NOT open an empty overwriting stream.
             assert!(
                 coord
-                    .open_stream(&sub_id, Some(5), false, SubagentRehydration::Failed)
+                    .open_stream(&sub_id, Some(5), false, SubagentWindowReload::Failed)
                     .is_none()
             );
 
-            // Hydrate a partial tail (first_seq = 6, items = 6..10).
+            // Load a partial tail (first_seq = 6, items = 6..10).
             let partial = InitialTranscriptWindow::PersistedTail {
                 first_seq: 6,
                 total_items: 10,
@@ -2150,7 +2152,7 @@ mod tests {
                     &sub_id,
                     Some(4),
                     false,
-                    SubagentRehydration::Loaded(partial),
+                    SubagentWindowReload::Loaded(partial),
                 )
                 .expect("open partial stream");
             assert_eq!(snap.view.cursor.start_index, 6);
@@ -2179,7 +2181,7 @@ mod tests {
                 1,
                 3_000,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             let first_dirty = coord.take_dirty_for_persist();
@@ -2245,7 +2247,7 @@ mod tests {
                 1,
                 900,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             coord.apply_transcript_event(
@@ -2256,7 +2258,7 @@ mod tests {
                 1,
                 950,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             coord.rebind(&prov_id, &sub_id, 3_500, &mut main);
@@ -2305,7 +2307,7 @@ mod tests {
                 1,
                 3_600,
                 &mut main,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
             );
 
             let stream_after_history = coord.entries[&sub_id].stream.as_ref().expect("hot target");
@@ -2340,7 +2342,7 @@ mod tests {
                     1,
                     1_000 + idx as u64,
                     &mut main,
-                    SubagentRehydration::NotNeeded,
+                    SubagentWindowReload::NotNeeded,
                 );
 
                 coord.apply_transcript_event(
@@ -2351,7 +2353,7 @@ mod tests {
                     1,
                     2_000 + idx as u64,
                     &mut main,
-                    SubagentRehydration::NotNeeded,
+                    SubagentWindowReload::NotNeeded,
                 );
 
                 let mut done = SubagentDelta::new(id);
@@ -2363,7 +2365,7 @@ mod tests {
                     1,
                     3_000 + idx as u64,
                     &mut main,
-                    SubagentRehydration::NotNeeded,
+                    SubagentWindowReload::NotNeeded,
                 );
             }
 
@@ -2408,7 +2410,7 @@ mod tests {
                     &evicted_id,
                     Some(20),
                     false,
-                    SubagentRehydration::Loaded(InitialTranscriptWindow::PersistedComplete(vec![
+                    SubagentWindowReload::Loaded(InitialTranscriptWindow::PersistedComplete(vec![
                         sub_assistant_item("fresh-0", 1, "reloaded"),
                     ])),
                 )

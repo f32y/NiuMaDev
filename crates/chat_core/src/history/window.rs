@@ -45,7 +45,7 @@ impl TranscriptStreamKey {
     }
 }
 
-/// Initial transcript window state used when hydrating a `TranscriptWindow` and its tracker.
+/// Initial transcript window state used when initializing a `TranscriptWindow` and its tracker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitialTranscriptWindow {
     Empty,

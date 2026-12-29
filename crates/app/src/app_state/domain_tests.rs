@@ -30,11 +30,14 @@ fn open_store(cx: &mut TestAppContext, disk: bool) -> (TempDir, AppRuntime, Enti
         AppRuntime::open_in_memory(dir.path()).expect("open in-memory runtime")
     };
 
-    let hydrated = runtime.hydrate_initial_state().expect("hydrate state");
+    let snapshot = runtime
+        .take_initial_shell_state()
+        .expect("initial shell state");
 
     let store = cx.update(|cx| {
-        let store =
-            cx.new(|cx| AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx));
+        let store = cx.new(|cx| {
+            AppState::from_snapshot(runtime.clone(), snapshot, WindowAppearance::Light, cx)
+        });
         let store_for_boot = store.downgrade();
 
         runtime.boot_async_runtime(cx, move |outcome, async_cx| {
@@ -163,12 +166,12 @@ impl NotificationTestRig {
 }
 
 #[gpui::test]
-async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
+async fn onboarding_fresh_vs_existing_user_startup_load(cx: &mut TestAppContext) {
     let (_fresh_dir, _fresh_runtime, fresh_store) = open_store(cx, false);
     assert!(!fresh_store.read_with(cx, |s, _| s.onboarding_completed()));
     assert!(fresh_store.read_with(cx, |s, _| s.should_show_onboarding_on_startup()));
 
-    // Pre-populate a workspace before hydrating to simulate an existing user upgrading.
+    // Pre-populate a workspace before loading startup state to simulate an existing user upgrading.
     let existing_dir = TempDir::new().expect("existing temp dir");
     let existing_bridge =
         AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("open existing bridge");
@@ -193,27 +196,28 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
 
     let reopened =
         AppRuntime::open_at(existing_dir.path().to_path_buf()).expect("reopen seeded bridge");
-    let hydrated = reopened.hydrate_initial_state().expect("hydrate legacy");
+    let snapshot = reopened
+        .take_initial_shell_state()
+        .expect("load legacy shell state");
+
     let existing_store = cx.update(|cx| {
-        cx.new(|cx| AppState::hydrate(reopened.clone(), hydrated, WindowAppearance::Light, cx))
+        cx.new(|cx| {
+            AppState::from_snapshot(reopened.clone(), snapshot, WindowAppearance::Light, cx)
+        })
     });
+
     cx.run_until_parked();
 
     assert!(existing_store.read_with(cx, |s, _| s.onboarding_completed()));
     assert!(!existing_store.read_with(cx, |s, _| s.should_show_onboarding_on_startup()));
 
     // Persisted desktop UI state should also reflect onboarding_completed = true.
-    let hydrated_again = reopened
-        .rehydrate_state_for_test()
+    let reloaded = reopened
+        .reload_shell_state_for_test()
         .await
-        .expect("re-hydrate legacy bridge");
+        .expect("reload legacy bridge");
 
-    assert!(
-        hydrated_again
-            .persisted_app_state
-            .desktop_ui
-            .onboarding_completed
-    );
+    assert!(reloaded.persisted_app_state.desktop_ui.onboarding_completed);
 }
 
 #[gpui::test]
@@ -468,14 +472,16 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     runtime.flush_db().await;
 
     let reopened = AppRuntime::open_at(dir.path().to_path_buf()).expect("reopen bridge");
-    let hydrated = reopened.hydrate_initial_state().expect("rehydrate state");
-    assert_eq!(hydrated.workspaces.len(), 2);
-    assert_eq!(hydrated.workspaces[0].id, ws_alpha.id);
-    assert_eq!(hydrated.chats.len(), 2);
-    assert!(hydrated.chats.iter().any(|chat| {
+    let snapshot = reopened
+        .take_initial_shell_state()
+        .expect("reload shell state");
+    assert_eq!(snapshot.workspaces.len(), 2);
+    assert_eq!(snapshot.workspaces[0].id, ws_alpha.id);
+    assert_eq!(snapshot.chats.len(), 2);
+    assert!(snapshot.chats.iter().any(|chat| {
         chat.chat_id == chat_1.chat_id && chat.effective_title() == "Renamed Alpha Task"
     }));
-    assert_eq!(hydrated.persisted_app_state.desktop_ui.sidebar_width, 312);
+    assert_eq!(snapshot.persisted_app_state.desktop_ui.sidebar_width, 312);
 }
 
 #[gpui::test]

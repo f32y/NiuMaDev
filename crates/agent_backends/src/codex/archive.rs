@@ -1,4 +1,4 @@
-//! External session archive scanning, preview, and hydration for Codex (`rollout-*.jsonl`).
+//! External session archive scanning, preview, and full loading for Codex (`rollout-*.jsonl`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -25,7 +25,7 @@ use crate::codex::config::{CodexConfigOps, decode_codex_async_question_replies};
 use crate::codex::descriptor::CODEX_DESCRIPTOR;
 use crate::codex::session_log::{codex_line_may_match_summary, decode_codex_record};
 use crate::shared::archive_helpers::{
-    ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
+    ExternalSessionSource, file_stem_lossy, load_external_file, preview_external_file,
     resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,
 };
 use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
@@ -162,7 +162,7 @@ impl HarnessSessionArchive for CodexArchive {
         )
     }
 
-    fn hydrate_file_blocking(
+    fn load_full_file_blocking(
         &self,
         candidate: &ExternalChatCandidate,
         blobs: &BlobStore,
@@ -171,7 +171,7 @@ impl HarnessSessionArchive for CodexArchive {
             return Vec::new();
         };
 
-        hydrate_codex_file(Path::new(path_str), blobs)
+        load_codex_file(Path::new(path_str), blobs)
     }
 }
 
@@ -302,8 +302,8 @@ pub(crate) fn preview_codex_file(
     })
 }
 
-pub(crate) fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    let mut items = hydrate_external_file(&CodexSource, path, blobs);
+pub(crate) fn load_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
+    let mut items = load_external_file(&CodexSource, path, blobs);
 
     for item in &mut items {
         if let TranscriptItem::UserMessage(user) = item

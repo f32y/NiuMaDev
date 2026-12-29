@@ -54,7 +54,7 @@ use uuid::Uuid;
 use self::fork::rename_chat_in_db;
 use self::sessions::ChatLifecycleState;
 use crate::active_chat::{
-    ActiveChat, MAX_HYDRATED_TRANSCRIPT_ITEMS, PromptInjector, RewindChatOutcome,
+    ActiveChat, MAX_LOADED_TRANSCRIPT_ITEMS, PromptInjector, RewindChatOutcome,
 };
 use crate::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient, UrlDecision,
@@ -226,9 +226,9 @@ pub struct ChatRuntime {
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     mcp_approvals_rx: watch::Receiver<Arc<[McpServerApproval]>>,
-    needs_mcp_approvals_hydrate: AtomicBool,
-    needs_external_sync_hydrate: AtomicBool,
-    needs_mcp_idle_hydrate: AtomicBool,
+    needs_mcp_approvals_load: AtomicBool,
+    needs_external_sync_load: AtomicBool,
+    needs_mcp_idle_load: AtomicBool,
     host_events: HostEventBus,
     quota_service: ProviderQuotaService,
     quota_actor_runner: Mutex<Option<QuotaActorRunner>>,
@@ -321,7 +321,7 @@ impl ChatRuntime {
             .thought_level_memory
             .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
 
-        let (mcp_approvals, needs_mcp_approvals_hydrate) = match config.initial_mcp_approvals {
+        let (mcp_approvals, needs_mcp_approvals_load) = match config.initial_mcp_approvals {
             Some(persisted) => (
                 Arc::new(Mutex::new(McpApprovalStore::from_persisted(persisted))),
                 false,
@@ -331,13 +331,13 @@ impl ChatRuntime {
 
         let mcp_approvals_rx = mcp_approvals.lock().subscribe();
 
-        let (external_sync_monitoring_enabled, needs_external_sync_hydrate) =
+        let (external_sync_monitoring_enabled, needs_external_sync_load) =
             match config.initial_external_sync_monitoring_enabled {
                 Some(enabled) => (enabled, false),
                 None => (false, true),
             };
 
-        let (initial_mcp_idle_shutdown, needs_mcp_idle_hydrate) =
+        let (initial_mcp_idle_shutdown, needs_mcp_idle_load) =
             match config.initial_mcp_shared_idle_shutdown {
                 Some(policy) => (policy, false),
                 None => (McpSharedIdleShutdown::default(), true),
@@ -370,9 +370,9 @@ impl ChatRuntime {
             thought_level_memory,
             mcp_approvals,
             mcp_approvals_rx,
-            needs_mcp_approvals_hydrate: AtomicBool::new(needs_mcp_approvals_hydrate),
-            needs_external_sync_hydrate: AtomicBool::new(needs_external_sync_hydrate),
-            needs_mcp_idle_hydrate: AtomicBool::new(needs_mcp_idle_hydrate),
+            needs_mcp_approvals_load: AtomicBool::new(needs_mcp_approvals_load),
+            needs_external_sync_load: AtomicBool::new(needs_external_sync_load),
+            needs_mcp_idle_load: AtomicBool::new(needs_mcp_idle_load),
             host_events: HostEventBus::new(),
             quota_service,
             quota_actor_runner: Mutex::new(Some(quota_actor_runner)),
@@ -392,22 +392,18 @@ impl ChatRuntime {
     }
 
     /// Starts async background services (the built-in MCP server, Tokio handle propagation, and
-    /// deferred startup state hydration) for a runtime constructed via [`Self::new`]. Safe to call
+    /// deferred startup state loading) for a runtime constructed via [`Self::new`]. Safe to call
     /// multiple times.
     pub async fn start_services(self: &Arc<Self>) -> Result<(), ChatError> {
-        let hydrate_mcp = self
-            .needs_mcp_approvals_hydrate
-            .swap(false, Ordering::AcqRel);
-        let hydrate_sync = self
-            .needs_external_sync_hydrate
-            .swap(false, Ordering::AcqRel);
-        let hydrate_mcp_idle = self.needs_mcp_idle_hydrate.swap(false, Ordering::AcqRel);
+        let load_mcp = self.needs_mcp_approvals_load.swap(false, Ordering::AcqRel);
+        let load_sync = self.needs_external_sync_load.swap(false, Ordering::AcqRel);
+        let load_mcp_idle = self.needs_mcp_idle_load.swap(false, Ordering::AcqRel);
 
-        if (hydrate_mcp || hydrate_sync || hydrate_mcp_idle)
+        if (load_mcp || load_sync || load_mcp_idle)
             && let Ok((loaded_mcp, loaded_sync, loaded_mcp_idle)) = self
                 .db
                 .read(move |db| {
-                    let mcp = hydrate_mcp.then(|| match db.get_mcp_approvals() {
+                    let mcp = load_mcp.then(|| match db.get_mcp_approvals() {
                         Ok(persisted) => persisted,
                         Err(error) => {
                             warn!(%error, "failed to load persisted mcp_approvals; starting empty");
@@ -415,17 +411,17 @@ impl ChatRuntime {
                         }
                     });
 
-                    let prefs = (hydrate_sync || hydrate_mcp_idle)
+                    let prefs = (load_sync || load_mcp_idle)
                         .then(|| db.get_preferences().ok())
                         .flatten();
 
-                    let sync = hydrate_sync.then(|| {
+                    let sync = load_sync.then(|| {
                         prefs
                             .as_ref()
                             .is_some_and(|p| p.monitor_external_session_changes)
                     });
 
-                    let mcp_idle = hydrate_mcp_idle.then(|| {
+                    let mcp_idle = load_mcp_idle.then(|| {
                         prefs
                             .as_ref()
                             .map(|p| p.mcp_shared_idle_shutdown)
@@ -1082,7 +1078,7 @@ impl ChatRuntime {
     pub async fn restore_workspace_with<T, F>(
         &self,
         workspace: WorkspaceConfig,
-        hydrate: F,
+        load: F,
     ) -> Result<T, ChatError>
     where
         T: Send + 'static,
@@ -1093,12 +1089,12 @@ impl ChatRuntime {
         let workspace_id = workspace.id.clone();
         let cipher = Arc::clone(&self.cipher);
 
-        let hydrated = self
+        let loaded = self
             .commit_write_and_emit(
                 CommitMode::Await,
                 move |db| {
                     let _ = db.restore_workspace(&workspace)?;
-                    Ok(hydrate(db.read(), &workspace.id, &cipher)?)
+                    Ok(load(db.read(), &workspace.id, &cipher)?)
                 },
                 |_| Some(HostEvent::WorkspacesChanged),
             )
@@ -1107,7 +1103,7 @@ impl ChatRuntime {
 
         self.file_index.invalidate(Some(&workspace_id));
 
-        Ok(hydrated)
+        Ok(loaded)
     }
 
     pub async fn effective_mcp_servers(
@@ -2323,7 +2319,7 @@ mod tests {
             .await
             .expect("seed transcript");
 
-        // Hydrate active chat starting at first_seq = 3 (starts with turn 2's assistant message!).
+        // Load active chat starting at first_seq = 3 (starts with turn 2's assistant message!).
         let init = ActiveChatInit {
             record,
             initial_window: InitialTranscriptWindow::PersistedTail {

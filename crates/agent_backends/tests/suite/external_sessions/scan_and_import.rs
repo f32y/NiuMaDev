@@ -23,7 +23,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
+async fn scans_previews_imports_and_syncs_claude_codex_and_antigravity() {
     let tmp = TempDir::new().expect("tempdir");
     let ws_dir = tmp.path().join("repo");
     let claude_dir = tmp.path().join("custom-claude");
@@ -332,7 +332,7 @@ async fn scans_previews_hydrates_and_syncs_claude_codex_and_antigravity() {
     assert_eq!(preview.messages.len(), 2);
     assert_eq!(preview.messages[0].text, "Inspect main.rs");
 
-    // Import Claude session lazily into SQLite history (Closed) and verify hydrated items.
+    // Import Claude session lazily into SQLite history (Closed) and verify loaded items.
     let (record, outcome) = import_external_chat(
         harnesses.clone(),
         &db,

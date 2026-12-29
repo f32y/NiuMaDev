@@ -610,31 +610,31 @@ mod tests {
         );
 
         // Non-empty initial publisher requires FullReplace until mark_all_persisted() is called.
-        let mut hydrated = ViewPublisher::with_items(
+        let mut loaded = ViewPublisher::with_items(
             chat_id,
             vec![user_item("u1", 1, "one"), assistant_item("a1", 1, "hi")],
             ViewSlots::default(),
             ViewPublisherConfig::default(),
         );
-        hydrated.mark_all_persisted();
+        loaded.mark_all_persisted();
         assert_eq!(
-            hydrated.take_persistence_plan(),
+            loaded.take_persistence_plan(),
             TranscriptPersistencePlan::NoChange
         );
 
         // set_streaming alone does not dirty persistence (SQLite stores without_streaming()).
-        hydrated.set_streaming(1, &TranscriptItemId::from("a1"), false);
+        loaded.set_streaming(1, &TranscriptItemId::from("a1"), false);
         assert_eq!(
-            hydrated.take_persistence_plan(),
+            loaded.take_persistence_plan(),
             TranscriptPersistencePlan::NoChange
         );
 
         // Push + append_text + replace_item produce sorted, deduplicated incremental upserts.
-        let idx = hydrated.push_item(assistant_item("a2", 2, "hel"));
-        hydrated.append_text(idx, &TranscriptItemId::from("a2"), "lo");
-        hydrated.replace_item(0, user_item("u1", 1, "one-edited"));
+        let idx = loaded.push_item(assistant_item("a2", 2, "hel"));
+        loaded.append_text(idx, &TranscriptItemId::from("a2"), "lo");
+        loaded.replace_item(0, user_item("u1", 1, "one-edited"));
 
-        match hydrated.take_persistence_plan() {
+        match loaded.take_persistence_plan() {
             TranscriptPersistencePlan::Incremental {
                 truncate_from_seq,
                 upserts,
@@ -654,18 +654,18 @@ mod tests {
 
         // Subsequent take is clean.
         assert_eq!(
-            hydrated.take_persistence_plan(),
+            loaded.take_persistence_plan(),
             TranscriptPersistencePlan::NoChange
         );
 
         // Truncate + push before checkpoint emits both truncate_from_seq and new upserts.
         assert_eq!(
-            hydrated.truncate_from(1),
+            loaded.truncate_from(1),
             TruncateResult::WithinWindow { removed_count: 2 }
         );
-        hydrated.push_item(user_item("u2-new", 2, "rewound"));
+        loaded.push_item(user_item("u2-new", 2, "rewound"));
 
-        match hydrated.take_persistence_plan() {
+        match loaded.take_persistence_plan() {
             TranscriptPersistencePlan::Incremental {
                 truncate_from_seq,
                 upserts,
@@ -679,9 +679,9 @@ mod tests {
         }
 
         // mark_rewrite_loaded_window on a complete prefix forces FullReplace.
-        hydrated.mark_rewrite_loaded_window();
+        loaded.mark_rewrite_loaded_window();
         assert!(matches!(
-            hydrated.take_persistence_plan(),
+            loaded.take_persistence_plan(),
             TranscriptPersistencePlan::FullReplace(items) if items.len() == 2
         ));
     }

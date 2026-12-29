@@ -102,7 +102,7 @@ pub struct ChatRightPanelState {
     pub open_tabs: Vec<AuxTab>,
     pub active_tab: Option<AuxTabId>,
     pub side_chats: Vec<SideChatEntry>,
-    pub hydrated: bool,
+    pub loaded: bool,
     pub loading: bool,
 }
 

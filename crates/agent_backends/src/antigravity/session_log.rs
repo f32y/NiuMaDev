@@ -1,5 +1,5 @@
 //! Unified Antigravity JSONL record decoder shared by live subagent history/enrichment
-//! (`antigravity/subagent_loader`) and external session summary/preview/hydration scans.
+//! (`antigravity/subagent_loader`) and external session summary/preview/full-load scans.
 
 use std::collections::{HashMap, VecDeque};
 

@@ -84,7 +84,7 @@ pub(crate) struct RemoteSettingsPanel {
     status: Option<RemoteHostStatus>,
     status_task: Option<Task<()>>,
     busy: bool,
-    inputs_hydrated: bool,
+    inputs_initialized: bool,
     section: SectionGuard,
     _subscriptions: Vec<Subscription>,
 }
@@ -145,14 +145,14 @@ impl RemoteSettingsPanel {
             status: None,
             status_task: None,
             busy: false,
-            inputs_hydrated: false,
+            inputs_initialized: false,
             section: SectionGuard::new(),
             _subscriptions: subscriptions,
         }
     }
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
-        self.inputs_hydrated = false;
+        self.inputs_initialized = false;
         self.section.activate();
         self.start_status_poller(cx);
         self.refresh_status(cx);
@@ -202,10 +202,10 @@ impl RemoteSettingsPanel {
 
     fn apply_refreshed_status(&mut self, next: Option<RemoteHostStatus>, cx: &mut Context<Self>) {
         if self.section.is_active()
-            && !self.inputs_hydrated
+            && !self.inputs_initialized
             && let Some(ref status) = next
         {
-            self.inputs_hydrated = true;
+            self.inputs_initialized = true;
             let port = status.lan_port.to_string();
             let lan_wss = status.lan_wss_urls.join(", ");
             let web_app_url = status.web_app_url.as_deref().unwrap_or("");
@@ -264,7 +264,7 @@ impl RemoteSettingsPanel {
 
                 match outcome {
                     Ok(status) => {
-                        this.inputs_hydrated = false;
+                        this.inputs_initialized = false;
 
                         // update_config returns the status after reconciling transports.
                         this.apply_refreshed_status(Some(status), cx);

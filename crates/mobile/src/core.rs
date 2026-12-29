@@ -129,7 +129,7 @@ impl MobileCore {
             shutdown_tx,
         });
 
-        // Spawn clients and kick off off-thread disk cache hydration for all persisted hosts.
+        // Spawn clients and kick off off-thread disk cache loading for all persisted hosts.
         let persisted_hosts = core.store.list();
 
         info!(

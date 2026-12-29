@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_hydrate_reads_full_transcript_instead_of_truncated_compact_file() {
+    fn antigravity_full_load_reads_full_transcript_instead_of_truncated_compact_file() {
         let reg = test_registry();
         let temp = tempdir().expect("temp dir");
         let ag_root = temp.path().join("ag-root");
@@ -227,7 +227,7 @@ mod tests {
         );
 
         let blobs = BlobStore::open(temp.path().join("blobs")).expect("open blob store");
-        let items = ag_archive.hydrate_file_blocking(&candidate, &blobs);
+        let items = ag_archive.load_full_file_blocking(&candidate, &blobs);
 
         let assistant_text = items
             .iter()
@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_hydration_preserves_tool_metadata_from_raw_jsonl() {
+    fn archive_full_load_preserves_tool_metadata_from_raw_jsonl() {
         let reg = test_registry();
         let temp = tempdir().expect("temp dir");
         let blobs = BlobStore::open(temp.path().join("blobs")).expect("open blob store");
@@ -250,7 +250,7 @@ mod tests {
             provider_type: source,
             backend_id: source.as_str().to_string(),
             external_chat_id: ExternalChatId::from(id),
-            title: "Hydration test".to_string(),
+            title: "Full load test".to_string(),
             cwd: Some("/tmp/ws".to_string()),
             cwd_matches_workspace: true,
             created_at_ms: 1_700_000_000_000,
@@ -269,7 +269,7 @@ mod tests {
             has_external_update: None,
         };
 
-        // Antigravity JSONL: update_focus + call_mcp_tool through full hydrate_file_blocking.
+        // Antigravity JSONL: update_focus + call_mcp_tool through full load_full_file_blocking.
         let ag_path = temp.path().join("ag_transcript_full.jsonl");
 
         fs::write(
@@ -286,7 +286,7 @@ mod tests {
         let ag_archive = harness_of(&reg, HarnessType::Antigravity)
             .archive()
             .expect("ag archive");
-        let ag_items = ag_archive.hydrate_file_blocking(
+        let ag_items = ag_archive.load_full_file_blocking(
             &make_candidate(HarnessType::Antigravity, "ag-meta", &ag_path),
             &blobs,
         );
@@ -297,7 +297,7 @@ mod tests {
                 TranscriptItem::ToolCall(tc) if tc.tool_call_id.as_str() == "ag-focus" => Some(tc),
                 _ => None,
             })
-            .expect("hydrated update_focus");
+            .expect("loaded update_focus");
         assert!(ag_focus.is_internal_progress);
         assert_eq!(ag_focus.focus_label.as_deref(), Some("Auditing build"));
 
@@ -307,7 +307,7 @@ mod tests {
                 TranscriptItem::ToolCall(tc) if tc.tool_call_id.as_str() == "ag-mcp" => Some(tc),
                 _ => None,
             })
-            .expect("hydrated call_mcp_tool");
+            .expect("loaded call_mcp_tool");
 
         assert_eq!(
             ag_mcp.mcp_target,
@@ -318,7 +318,7 @@ mod tests {
         );
         assert_eq!(ag_mcp.input_summary.as_deref(), Some("gpui"));
 
-        // Claude JSONL: Read image through full hydrate_file_blocking.
+        // Claude JSONL: Read image through full load_full_file_blocking.
         let claude_path = temp.path().join("claude_session.jsonl");
 
         fs::write(
@@ -335,7 +335,7 @@ mod tests {
         let claude_archive = harness_of(&reg, HarnessType::Claude)
             .archive()
             .expect("claude archive");
-        let claude_items = claude_archive.hydrate_file_blocking(
+        let claude_items = claude_archive.load_full_file_blocking(
             &make_candidate(HarnessType::Claude, "cl-meta", &claude_path),
             &blobs,
         );
@@ -346,7 +346,7 @@ mod tests {
                 TranscriptItem::ToolCall(tc) if tc.tool_call_id.as_str() == "cl-img" => Some(tc),
                 _ => None,
             })
-            .expect("hydrated Read image");
+            .expect("loaded Read image");
 
         assert_eq!(
             claude_read.local_image_paths,

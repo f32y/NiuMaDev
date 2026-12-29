@@ -263,9 +263,11 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
 
     // 7. Reopen SQLite + secret.key from disk and verify everything survived & decrypts.
     let reopened = AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
-    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+    let snapshot = reopened
+        .take_initial_shell_state()
+        .expect("reload initial shell state");
 
-    let persisted_gemini = hydrated
+    let persisted_gemini = snapshot
         .providers
         .iter()
         .find(|p| p.id == created_id)
@@ -281,14 +283,14 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     assert_eq!(persisted_key.redacted, Some(true));
     assert!(persisted_key.value.is_empty());
 
-    let persisted_claude = hydrated
+    let persisted_claude = snapshot
         .providers
         .iter()
         .find(|p| p.id == ProviderId::from("claude"))
         .expect("claude survived restart");
     assert_eq!(persisted_claude.name, "Claude Renamed");
 
-    let persisted_global_token = hydrated
+    let persisted_global_token = snapshot
         .global_env
         .iter()
         .find(|entry| entry.name == "SHARED_API_TOKEN")
@@ -296,7 +298,7 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     assert_eq!(persisted_global_token.redacted, Some(true));
     assert!(persisted_global_token.value.is_empty());
 
-    let persisted_no_proxy = hydrated
+    let persisted_no_proxy = snapshot
         .global_env
         .iter()
         .find(|entry| entry.name == "NO_PROXY")

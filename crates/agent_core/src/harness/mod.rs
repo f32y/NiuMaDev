@@ -76,7 +76,7 @@ pub trait Harness: Send + Sync {
         None
     }
 
-    /// Optional two-stage external session archive scanning, preview, and hydration capability.
+    /// Optional two-stage external session archive scanning, preview, and full loading capability.
     fn archive(&self) -> Option<&dyn HarnessSessionArchive> {
         None
     }

@@ -236,7 +236,7 @@ impl AppState {
     pub fn ensure_side_chats_loaded(&mut self, parent_chat_id: &ChatId, cx: &mut Context<Self>) {
         let panel = self.rp.panels.entry(parent_chat_id.clone()).or_default();
 
-        if panel.hydrated || panel.loading {
+        if panel.loaded || panel.loading {
             return;
         }
 
@@ -281,7 +281,7 @@ impl AppState {
                 }
 
                 panel.side_chats.sort_by_key(|e| Reverse(e.updated_at_ms));
-                panel.hydrated = true;
+                panel.loaded = true;
 
                 if *panel != before {
                     this.notify_right_panel_only(cx);

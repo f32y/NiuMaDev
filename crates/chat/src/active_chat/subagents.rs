@@ -1,4 +1,4 @@
-//! Subagent transcript hydration, pagination, stopping, and background task stop dispatch
+//! Subagent transcript reloading, pagination, stopping, and background task stop dispatch
 //! managed by `SessionSupervisor`.
 
 use std::sync::Arc;
@@ -24,8 +24,8 @@ use crate::agent_client::{LoadedSubagentHistory, SharedAgentClient, SubagentDelt
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
 use crate::subagent_coordinator::{
-    DirtySubagentPersist, FailedSubagentPersist, SubagentPageLookup, SubagentRehydration,
-    SubagentStreamHandle, load_dormant_subagent_page, load_subagent_tail_window,
+    DirtySubagentPersist, FailedSubagentPersist, SubagentPageLookup, SubagentStreamHandle,
+    SubagentWindowReload, load_dormant_subagent_page, load_subagent_tail_window,
     persist_dirty_subagents,
 };
 use crate::time::now_ms;
@@ -171,11 +171,11 @@ async fn flush_dirty_subagents_and_notify(
     }
 }
 
-async fn load_subagent_tail_rehydration(
+async fn load_subagent_tail_from_db(
     db: &Database,
     chat_id: &ChatId,
     subagent_id: &SubagentId,
-) -> SubagentRehydration {
+) -> SubagentWindowReload {
     let chat_id_read = chat_id.clone();
     let sub_id_read = subagent_id.clone();
 
@@ -183,36 +183,36 @@ async fn load_subagent_tail_rehydration(
         .read(move |db| load_subagent_tail_window(db, &chat_id_read, &sub_id_read))
         .await
     {
-        Ok(window) => SubagentRehydration::Loaded(window),
+        Ok(window) => SubagentWindowReload::Loaded(window),
         Err(error) => {
             warn!(
                 chat_id = chat_id.as_str(),
                 subagent_id = subagent_id.as_str(),
                 %error,
-                "failed to rehydrate subagent transcript tail from SQLite"
+                "failed to reload subagent transcript tail from SQLite"
             );
 
-            SubagentRehydration::Failed
+            SubagentWindowReload::Failed
         }
     }
 }
 
 /// Flushes any pending evicted persist before loading the subagent transcript tail from SQLite.
 ///
-/// Aborts rehydration with [`SubagentRehydration::Failed`] if the pending flush fails so stale
+/// Aborts reload with [`SubagentWindowReload::Failed`] if the pending flush fails so stale
 /// SQLite rows never overwrite unpersisted in-memory messages or clear the retry queue.
-async fn flush_pending_and_rehydrate_subagent(
+async fn flush_pending_and_reload_subagent(
     db: &Database,
     chat_id: &ChatId,
     subagent_id: &SubagentId,
     pending_evicted: Option<DirtySubagentPersist>,
     internal_tx: &mpsc::UnboundedSender<InternalEvent>,
-) -> SubagentRehydration {
+) -> SubagentWindowReload {
     if let Some(pending) = pending_evicted {
         match persist_dirty_subagents_in_db(db, chat_id, vec![pending]).await {
             Ok(failed) if !failed.is_empty() => {
                 let _ = internal_tx.send(InternalEvent::SubagentPersistFailed(failed));
-                return SubagentRehydration::Failed;
+                return SubagentWindowReload::Failed;
             }
             Ok(_) => {}
             Err(error) => {
@@ -220,15 +220,15 @@ async fn flush_pending_and_rehydrate_subagent(
                     chat_id = chat_id.as_str(),
                     subagent_id = subagent_id.as_str(),
                     %error,
-                    "failed to flush pending evicted subagent persist before rehydration"
+                    "failed to flush pending evicted subagent persist before reload"
                 );
 
-                return SubagentRehydration::Failed;
+                return SubagentWindowReload::Failed;
             }
         }
     }
 
-    load_subagent_tail_rehydration(db, chat_id, subagent_id).await
+    load_subagent_tail_from_db(db, chat_id, subagent_id).await
 }
 
 impl SessionSupervisor {
@@ -246,21 +246,21 @@ impl SessionSupervisor {
         });
     }
 
-    pub(super) async fn rehydrate_subagent_window_if_needed(
+    pub(super) async fn reload_subagent_window_if_needed(
         &mut self,
         subagent_id: &SubagentId,
         only_for_initial_prompt: bool,
-    ) -> SubagentRehydration {
+    ) -> SubagentWindowReload {
         let needs_load = if only_for_initial_prompt {
             self.subagent
                 .subagents
-                .needs_initial_prompt_rehydration(subagent_id)
+                .needs_initial_prompt_reload(subagent_id)
         } else {
-            self.subagent.subagents.needs_rehydration(subagent_id)
+            self.subagent.subagents.needs_reload(subagent_id)
         };
 
         if !needs_load {
-            return SubagentRehydration::NotNeeded;
+            return SubagentWindowReload::NotNeeded;
         }
 
         if let Some(pending) = self
@@ -273,7 +273,7 @@ impl SessionSupervisor {
                     self.subagent
                         .subagents
                         .restore_dirty_after_persist_failure(failed);
-                    return SubagentRehydration::Failed;
+                    return SubagentWindowReload::Failed;
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -281,15 +281,15 @@ impl SessionSupervisor {
                         chat_id = self.chat_id.as_str(),
                         subagent_id = subagent_id.as_str(),
                         %error,
-                        "failed to flush pending evicted subagent persist before rehydration"
+                        "failed to flush pending evicted subagent persist before reload"
                     );
 
-                    return SubagentRehydration::Failed;
+                    return SubagentWindowReload::Failed;
                 }
             }
         }
 
-        load_subagent_tail_rehydration(&self.db, &self.chat_id, subagent_id).await
+        load_subagent_tail_from_db(&self.db, &self.chat_id, subagent_id).await
     }
 
     pub(super) async fn prepare_db_for_subagent_rebind(
@@ -345,11 +345,11 @@ impl SessionSupervisor {
         page_size: Option<usize>,
         reply: oneshot::Sender<Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)>>,
     ) {
-        if !self.subagent.subagents.needs_rehydration(&subagent_id) {
-            self.handle_open_subagent_rehydrated(
+        if !self.subagent.subagents.needs_reload(&subagent_id) {
+            self.handle_open_subagent_reloaded(
                 subagent_id,
                 page_size,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
                 reply,
             );
 
@@ -365,7 +365,7 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            let rehydrated = flush_pending_and_rehydrate_subagent(
+            let reloaded = flush_pending_and_reload_subagent(
                 &db,
                 &chat_id,
                 &subagent_id,
@@ -374,20 +374,20 @@ impl SessionSupervisor {
             )
             .await;
 
-            let _ = internal_tx.send(InternalEvent::SubagentOpenRehydrated {
+            let _ = internal_tx.send(InternalEvent::SubagentOpenReloaded {
                 subagent_id,
                 page_size,
-                rehydrated,
+                reloaded,
                 reply,
             });
         });
     }
 
-    pub(super) fn handle_open_subagent_rehydrated(
+    pub(super) fn handle_open_subagent_reloaded(
         &mut self,
         subagent_id: SubagentId,
         page_size: Option<usize>,
-        rehydrated: SubagentRehydration,
+        reloaded: SubagentWindowReload,
         reply: oneshot::Sender<Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)>>,
     ) {
         let force_refresh_unsettled = self
@@ -398,7 +398,7 @@ impl SessionSupervisor {
             &subagent_id,
             page_size,
             force_refresh_unsettled,
-            rehydrated,
+            reloaded,
         );
 
         if res.is_some() {
@@ -446,12 +446,12 @@ impl SessionSupervisor {
             return;
         }
 
-        if !self.subagent.subagents.needs_rehydration(&subagent_id) {
-            self.handle_subagent_history_rehydrated(
+        if !self.subagent.subagents.needs_reload(&subagent_id) {
+            self.handle_subagent_history_reloaded(
                 subagent_id,
                 history,
                 persisted_event_images,
-                SubagentRehydration::NotNeeded,
+                SubagentWindowReload::NotNeeded,
                 reply,
             );
 
@@ -467,7 +467,7 @@ impl SessionSupervisor {
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
-            let rehydrated = flush_pending_and_rehydrate_subagent(
+            let reloaded = flush_pending_and_reload_subagent(
                 &db,
                 &chat_id,
                 &subagent_id,
@@ -476,25 +476,25 @@ impl SessionSupervisor {
             )
             .await;
 
-            let _ = internal_tx.send(InternalEvent::SubagentHistoryRehydrated {
+            let _ = internal_tx.send(InternalEvent::SubagentHistoryReloaded {
                 subagent_id,
                 history: Box::new(history),
                 persisted_event_images,
-                rehydrated,
+                reloaded,
                 reply,
             });
         });
     }
 
-    pub(super) fn handle_subagent_history_rehydrated(
+    pub(super) fn handle_subagent_history_reloaded(
         &mut self,
         subagent_id: SubagentId,
         history: LoadedSubagentHistory,
         persisted_event_images: Vec<Vec<BlobRef>>,
-        rehydrated: SubagentRehydration,
+        reloaded: SubagentWindowReload,
         reply: oneshot::Sender<Option<SubagentViewSnapshot>>,
     ) {
-        if self.conn.closed || matches!(rehydrated, SubagentRehydration::Failed) {
+        if self.conn.closed || matches!(reloaded, SubagentWindowReload::Failed) {
             let _ = reply.send(None);
             return;
         }
@@ -516,7 +516,7 @@ impl SessionSupervisor {
             main_turn,
             now,
             &mut self.publisher,
-            rehydrated,
+            reloaded,
         );
 
         self.publisher.flush();
@@ -731,7 +731,7 @@ impl SessionSupervisor {
                     main_turn,
                     now,
                     &mut self.publisher,
-                    SubagentRehydration::NotNeeded,
+                    SubagentWindowReload::NotNeeded,
                 );
 
                 self.publisher.flush();

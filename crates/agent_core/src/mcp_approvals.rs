@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn approval_store_matches_case_insensitively_and_roundtrips_sqlite() {
-        let _ = nmd_storage::Database::open_in_memory_and_hydrate(|db| {
+        let _ = nmd_storage::Database::open_in_memory_with_init(|db| {
             let mut store = McpApprovalStore::load_from_db(db.read());
             assert!(!store.is_always_allowed("fastsh"));
             store.grant_always_allow("FastSh", 1234);

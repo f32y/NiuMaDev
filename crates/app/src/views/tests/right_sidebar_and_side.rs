@@ -57,10 +57,10 @@ async fn side_chat_persists_draft_across_restart_and_hands_off_on_promote(cx: &m
 
     assert!(
         pump_until(h.visual_cx, |vcx| {
-            reopened_store.read_with(vcx, |s, _| s.right_panel_state(&main_chat_id).hydrated)
+            reopened_store.read_with(vcx, |s, _| s.right_panel_state(&main_chat_id).loaded)
         })
         .await,
-        "right panel side chats must hydrate from SQLite"
+        "right panel side chats must load from SQLite"
     );
 
     h.update_store(|store, cx| store.open_side_chat_tab(&main_chat_id, &side_1_id, cx));

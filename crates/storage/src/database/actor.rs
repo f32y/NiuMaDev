@@ -168,51 +168,51 @@ pub struct Database {
 
 impl Database {
     /// Opens a file-backed WAL database, runs declarative migrations, executes a one-shot startup
-    /// hydration closure on the writer connection before spawning background worker threads, and
-    /// returns the live `Database` handle together with the hydrated payload.
-    pub fn open_and_hydrate<H, F>(
+    /// initialization closure on the writer connection before spawning background worker threads,
+    /// and returns the live `Database` handle together with the initialization result.
+    pub fn open_with_init<T, F>(
         db_path: impl AsRef<Path>,
-        hydrate: F,
-    ) -> Result<(Self, H), StorageError>
+        init: F,
+    ) -> Result<(Self, T), StorageError>
     where
-        F: FnOnce(&mut DbWrite<'_>) -> Result<H, StorageError>,
+        F: FnOnce(&mut DbWrite<'_>) -> Result<T, StorageError>,
     {
         let mut conn = SqliteConn::open(db_path)?;
 
-        let hydrated = {
+        let result = {
             let mut tx = DbWrite { conn: &mut conn };
-            hydrate(&mut tx)?
+            init(&mut tx)?
         };
 
         let db = Self::start_actors(conn)?;
-        Ok((db, hydrated))
+        Ok((db, result))
     }
 
-    /// Opens a file-backed WAL database without a startup hydration payload.
+    /// Opens a file-backed WAL database without a startup initialization payload.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let (db, ()) = Self::open_and_hydrate(db_path, |_| Ok(()))?;
+        let (db, ()) = Self::open_with_init(db_path, |_| Ok(()))?;
         Ok(db)
     }
 
-    /// Opens an in-memory database and runs a one-shot startup hydration closure.
-    pub fn open_in_memory_and_hydrate<H, F>(hydrate: F) -> Result<(Self, H), StorageError>
+    /// Opens an in-memory database and runs a one-shot startup initialization closure.
+    pub fn open_in_memory_with_init<T, F>(init: F) -> Result<(Self, T), StorageError>
     where
-        F: FnOnce(&mut DbWrite<'_>) -> Result<H, StorageError>,
+        F: FnOnce(&mut DbWrite<'_>) -> Result<T, StorageError>,
     {
         let mut conn = SqliteConn::open_in_memory()?;
 
-        let hydrated = {
+        let result = {
             let mut tx = DbWrite { conn: &mut conn };
-            hydrate(&mut tx)?
+            init(&mut tx)?
         };
 
         let db = Self::start_actors(conn)?;
-        Ok((db, hydrated))
+        Ok((db, result))
     }
 
-    /// Opens an in-memory database without a startup hydration payload.
+    /// Opens an in-memory database without a startup initialization payload.
     pub fn open_in_memory() -> Result<Self, StorageError> {
-        let (db, ()) = Self::open_in_memory_and_hydrate(|_| Ok(()))?;
+        let (db, ()) = Self::open_in_memory_with_init(|_| Ok(()))?;
         Ok(db)
     }
 

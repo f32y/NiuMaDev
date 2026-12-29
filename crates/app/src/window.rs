@@ -14,7 +14,7 @@ use gpui::{
 use nmd_ui::Theme;
 use tracing::error;
 
-use crate::app_runtime::{AppRuntime, GlobalAppRuntime, HydratedShellState};
+use crate::app_runtime::{AppRuntime, GlobalAppRuntime, ShellStateSnapshot};
 use crate::views::MainView;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
@@ -169,13 +169,13 @@ pub fn open_main_window(
     cx.spawn(async move |cx| {
         let opened: Result<(
             AppRuntime,
-            HydratedShellState,
+            ShellStateSnapshot,
             Option<PersistedWindowBounds>,
         )> = if let Some(bridge) = existing_runtime {
-            match bridge.rehydrate_shell_state(cx.background_executor()).await {
-                Ok(hydrated) => {
-                    let bounds = hydrated.persisted_app_state.desktop_ui.window_bounds;
-                    Ok((bridge, hydrated, bounds))
+            match bridge.reload_shell_state(cx.background_executor()).await {
+                Ok(snapshot) => {
+                    let bounds = snapshot.persisted_app_state.desktop_ui.window_bounds;
+                    Ok((bridge, snapshot, bounds))
                 }
                 Err(err) => Err(err),
             }
@@ -195,13 +195,13 @@ pub fn open_main_window(
                 .await;
             let saved_bounds = bridge.load_saved_window_bounds();
 
-            match bridge.hydrate_initial_state() {
-                Ok(hydrated) => Ok((bridge, hydrated, saved_bounds)),
+            match bridge.take_initial_shell_state() {
+                Ok(snapshot) => Ok((bridge, snapshot, saved_bounds)),
                 Err(err) => Err(err),
             }
         };
 
-        let (bridge, hydrated, saved_bounds) = match opened {
+        let (bridge, snapshot, saved_bounds) = match opened {
             Ok(tuple) => tuple,
             Err(err) => {
                 cx.update_global::<GlobalAppRuntime, _>(|global, _cx| {
@@ -221,7 +221,7 @@ pub fn open_main_window(
             cx.open_window(options, move |window, cx| {
                 Theme::init(cx, window.appearance());
                 cx.new(|cx| {
-                    MainView::new_with_hydrated_bridge(started_at, bridge, hydrated, window, cx)
+                    MainView::new_with_shell_state(started_at, bridge, snapshot, window, cx)
                 })
             })
         });

@@ -1,4 +1,4 @@
-//! Unified Codex rollout JSONL record decoder for summary, preview, and hydration scans.
+//! Unified Codex rollout JSONL record decoder for summary, preview, and full-load scans.
 
 use nmd_agent_core::agent_client::InlineImageSource;
 use nmd_agent_core::json_serde as js;

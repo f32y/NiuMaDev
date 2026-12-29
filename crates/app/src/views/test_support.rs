@@ -35,7 +35,7 @@ use super::settings_dialog::{SettingsDialog, SettingsSection};
 use super::sidebar_view::SidebarView;
 use super::topbar_view::TopbarView;
 use super::{MainView, ShellOverlayState, WorkspaceView};
-use crate::app_runtime::{AppRuntime, HydratedShellState};
+use crate::app_runtime::{AppRuntime, ShellStateSnapshot};
 use crate::app_state::{ActiveSurface, AppState, ChatSummary, SideChatEntry, sync_ui_labels};
 use crate::update::{AppUpdateStatus, UpdaterController, UpdaterRuntimeConfig};
 
@@ -260,7 +260,7 @@ impl AppTestBuilder {
         if let Some(seed) = self.seed_db {
             let root = temp_dir.path().to_path_buf();
             let (db, ()) =
-                Database::open_and_hydrate(root.join("nmd.sqlite"), move |db| seed(db, &root))
+                Database::open_with_init(root.join("nmd.sqlite"), move |db| seed(db, &root))
                     .expect("seed sqlite");
             drop(db);
         }
@@ -305,9 +305,9 @@ impl AppTestBuilder {
                 .expect("seed in-memory sqlite");
 
             runtime
-                .refresh_initial_hydration_for_test()
+                .refresh_initial_shell_state_for_test()
                 .await
-                .expect("refresh hydration");
+                .expect("refresh initial shell state");
 
             Self::mount_runtime(
                 temp_dir,
@@ -628,11 +628,11 @@ impl<'a> AppTestHarness<'a> {
         self.temp_dir
     }
 
-    pub(super) fn rehydrate_from_disk(&self) -> HydratedShellState {
+    pub(super) fn reload_from_disk(&self) -> ShellStateSnapshot {
         AppRuntime::open_at(self.temp_dir.path().to_path_buf())
             .expect("reopen bridge")
-            .hydrate_initial_state()
-            .expect("rehydrate")
+            .take_initial_shell_state()
+            .expect("reload shell state")
     }
 
     pub(super) fn select_chat(&mut self, chat_id: &ChatId) {
@@ -867,7 +867,7 @@ impl<'a> AppTestHarness<'a> {
     }
 }
 
-/// Lightweight test harness for mounting a single panel view directly with hydrated `AppState`
+/// Lightweight test harness for mounting a single panel view directly with initialized `AppState`
 /// and `ShellOverlayState` without constructing the full `MainView` shell.
 #[allow(dead_code)]
 pub(super) struct PanelTestHarness<'a, V: 'static> {
@@ -905,12 +905,14 @@ impl<'a, V: Render + 'static> PanelTestHarness<'a, V> {
     ) -> Self {
         let temp_dir = TempDir::new().expect("temp data dir");
         let runtime = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory runtime");
-        let hydrated = runtime.hydrate_initial_state().expect("hydrate state");
+        let snapshot = runtime
+            .take_initial_shell_state()
+            .expect("initial shell state");
         init_test_app(cx);
 
         let (store, overlays) = cx.update(|cx| {
             let store = cx.new(|cx| {
-                AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx)
+                AppState::from_snapshot(runtime.clone(), snapshot, WindowAppearance::Light, cx)
             });
             setup_store(&store, cx);
             let overlays = cx.new(ShellOverlayState::new);

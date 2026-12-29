@@ -83,7 +83,7 @@ use crate::view_publisher::ViewPublisherConfig;
 const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
 const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
-pub(crate) const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+pub(crate) const MAX_LOADED_TRANSCRIPT_ITEMS: usize = 50_000;
 
 /// Alias preserving existing call sites while exposing the lock-free `ChatHandle` name.
 pub type ActiveChat = ChatHandle;

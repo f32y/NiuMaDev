@@ -21,7 +21,7 @@ use crate::background_task_output::load_background_task_output_with_registry;
 use crate::error::ChatError;
 use crate::external_sessions::jsonl::read_file_watermark;
 use crate::external_sessions::{
-    DiscoveredRemoteChat, hydrate_external_chat_file, inspect_chat_external_sync,
+    DiscoveredRemoteChat, inspect_chat_external_sync, load_external_chat_file,
 };
 use crate::provider_ops::{EffectiveProviderEnv, apply_resolved_env};
 use crate::runtime::{ChatRuntime, ResumeChatRequest};
@@ -295,7 +295,7 @@ impl ChatRuntime {
         let path_buf = PathBuf::from(&file_path);
 
         let (items, disk_watermark) = spawn_blocking(move || {
-            let items = hydrate_external_chat_file(&harnesses, source, &path_buf, &blobs);
+            let items = load_external_chat_file(&harnesses, source, &path_buf, &blobs);
             let watermark = read_file_watermark(&path_buf);
             (items, watermark)
         })

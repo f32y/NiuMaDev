@@ -8,7 +8,7 @@ pub use service::{
     DEFAULT_MAX_FILES_PER_SOURCE, DEFAULT_PREVIEW_MAX_MESSAGES, DiscoveredRemoteChat,
     ExternalScanCacheUpdates, ExternalScanDbSnapshot, MAX_PREVIEW_MESSAGES,
     PreparedExternalChatImport, commit_external_scan_cache_updates, commit_prepared_external_chat,
-    hydrate_external_chat_file, import_external_chat, load_external_scan_db_snapshot,
+    import_external_chat, load_external_chat_file, load_external_scan_db_snapshot,
     merge_remote_external_chats, prepare_external_chat_import, preview_external_chat_file,
     resolve_resume_cwd, run_parallel_external_disk_scan, scan_external_chats_on_disk,
 };

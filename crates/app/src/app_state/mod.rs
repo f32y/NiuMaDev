@@ -84,12 +84,12 @@ use uuid::Uuid;
 use self::chats::{ActiveTarget, ChatTeardown, PersistLayout, UnreadClear};
 use self::models::{
     FallbackActiveTarget, apply_workspace_tab_order, clamp_terminal_drawer_height,
-    hydrate_right_panel_sizing, partition_pinned_first, resolve_fallback_active_target,
+    partition_pinned_first, resolve_fallback_active_target, resolve_initial_right_panel_sizing,
 };
 use self::theme_locale::{
     contrast_from_preference, initial_system_locale, resolve_theme_from_file,
 };
-use crate::app_runtime::{AppRuntime, HydratedShellState, RestoredWorkspaceData, now_ms};
+use crate::app_runtime::{AppRuntime, RestoredWorkspaceData, ShellStateSnapshot, now_ms};
 use crate::menus::refresh_app_menus;
 #[cfg(test)]
 use crate::notifications::DesktopNotificationSink;
@@ -514,16 +514,16 @@ macro_rules! delegate_getters {
 }
 
 impl AppState {
-    pub fn hydrate(
+    pub fn from_snapshot(
         runtime: AppRuntime,
-        hydrated: HydratedShellState,
+        snapshot: ShellStateSnapshot,
         system_appearance: WindowAppearance,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut workspaces = hydrated.workspaces;
+        let mut workspaces = snapshot.workspaces;
         partition_pinned_first(&mut workspaces, |ws| ws.pinned);
         let mut chats: Vec<ChatSummary> =
-            hydrated.chats.into_iter().map(ChatSummary::from).collect();
+            snapshot.chats.into_iter().map(ChatSummary::from).collect();
 
         let ws_roots: HashMap<&WorkspaceId, &str> = workspaces
             .iter()
@@ -533,7 +533,7 @@ impl AppState {
 
         // Always reset workspace terminals to their workspace root on app restart;
         // runtime CWD changes stay in memory for the lifetime of the running session.
-        let terminals: Vec<TerminalSummary> = hydrated
+        let terminals: Vec<TerminalSummary> = snapshot
             .terminals
             .into_iter()
             .map(|record| {
@@ -545,10 +545,10 @@ impl AppState {
             })
             .collect();
 
-        let ui = hydrated.persisted_app_state.desktop_ui;
-        let prefs = hydrated.persisted_app_state.preferences;
+        let ui = snapshot.persisted_app_state.desktop_ui;
+        let prefs = snapshot.persisted_app_state.preferences;
 
-        let drafts = hydrated
+        let drafts = snapshot
             .persisted_app_state
             .drafts
             .into_iter()
@@ -557,7 +557,7 @@ impl AppState {
 
         let has_user_data = !workspaces.is_empty()
             || !chats.is_empty()
-            || !hydrated.provider_model_caches.is_empty();
+            || !snapshot.provider_model_caches.is_empty();
         let onboarding_done = ui.onboarding_completed || has_user_data;
         let persist_legacy_onboarding = !ui.onboarding_completed && has_user_data;
 
@@ -587,7 +587,7 @@ impl AppState {
                 resolve_fallback_active_target(
                     ui.active_workspace_id.as_ref(),
                     &workspaces,
-                    &hydrated.bot_home_workspaces,
+                    &snapshot.bot_home_workspaces,
                     &tab_order,
                     &chats,
                     &terminals,
@@ -641,8 +641,8 @@ impl AppState {
         let mut store = Self {
             runtime,
             workspaces,
-            bot_home_workspaces: hydrated.bot_home_workspaces,
-            removed_workspaces: hydrated.removed_workspaces,
+            bot_home_workspaces: snapshot.bot_home_workspaces,
+            removed_workspaces: snapshot.removed_workspaces,
             bot_catalog: Arc::new(BotCatalogSnapshot::default()),
             chats,
             terminals,
@@ -668,17 +668,20 @@ impl AppState {
                 last_evicted_chat: None,
             },
             rp: RightPanelState {
-                sizing: hydrate_right_panel_sizing(ui.right_panel_width_bps, ui.right_panel_width),
+                sizing: resolve_initial_right_panel_sizing(
+                    ui.right_panel_width_bps,
+                    ui.right_panel_width,
+                ),
                 panels: HashMap::new(),
             },
             cfg: SettingsState {
                 prefs,
-                providers: hydrated.providers,
-                global_env: hydrated.global_env,
-                model_caches: hydrated.provider_model_caches,
-                custom_themes: hydrated.custom_themes,
-                mcp_servers: hydrated.mcp_servers,
-                trusts: hydrated.repo_script_trusts,
+                providers: snapshot.providers,
+                global_env: snapshot.global_env,
+                model_caches: snapshot.provider_model_caches,
+                custom_themes: snapshot.custom_themes,
+                mcp_servers: snapshot.mcp_servers,
+                trusts: snapshot.repo_script_trusts,
                 detected_profiles: Vec::new(),
                 onboarding_done,
             },
@@ -1367,7 +1370,7 @@ impl AppState {
         if restored {
             let restore_fut = self
                 .runtime
-                .restore_workspace_and_hydrate(workspace.clone(), cx);
+                .restore_workspace_and_load(workspace.clone(), cx);
 
             cx.spawn(async move |this, cx| {
                 if let Ok(data) = restore_fut.await {
@@ -1762,9 +1765,14 @@ mod tests {
     fn open_test_store(cx: &mut TestAppContext) -> (TempDir, AppRuntime, Entity<AppState>) {
         let dir = TempDir::new().expect("temp dir");
         let bridge = AppRuntime::open_in_memory(dir.path()).expect("open in-memory bridge");
-        let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
+        let snapshot = bridge
+            .take_initial_shell_state()
+            .expect("initial shell state");
+
         let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), hydrated, WindowAppearance::Dark, cx))
+            cx.new(|cx| {
+                AppState::from_snapshot(bridge.clone(), snapshot, WindowAppearance::Dark, cx)
+            })
         });
 
         (dir, bridge, store)
@@ -1870,7 +1878,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn terminal_cwd_stays_in_memory_and_resets_to_workspace_root_on_hydrate(
+    async fn terminal_cwd_stays_in_memory_and_resets_to_workspace_root_on_reload(
         cx: &mut TestAppContext,
     ) {
         cx.background_executor.allow_parking();
@@ -1884,9 +1892,15 @@ mod tests {
         );
 
         let bridge = AppRuntime::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
-        let initial = bridge.rehydrate_state_for_test().await.expect("hydrate");
+        let initial = bridge
+            .reload_shell_state_for_test()
+            .await
+            .expect("load initial shell state");
+
         let store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), initial, WindowAppearance::Dark, cx))
+            cx.new(|cx| {
+                AppState::from_snapshot(bridge.clone(), initial, WindowAppearance::Dark, cx)
+            })
         });
 
         let (workspace, term) = store.update(cx, |s, cx| {
@@ -1918,12 +1932,18 @@ mod tests {
             )
         });
 
-        let rehydrated = bridge.rehydrate_state_for_test().await.expect("rehydrate");
-        let rehydrated_store = cx.update(|cx| {
-            cx.new(|cx| AppState::hydrate(bridge.clone(), rehydrated, WindowAppearance::Dark, cx))
+        let reloaded = bridge
+            .reload_shell_state_for_test()
+            .await
+            .expect("reload shell state");
+
+        let reloaded_store = cx.update(|cx| {
+            cx.new(|cx| {
+                AppState::from_snapshot(bridge.clone(), reloaded, WindowAppearance::Dark, cx)
+            })
         });
 
-        rehydrated_store.read_with(cx, |s, _| {
+        reloaded_store.read_with(cx, |s, _| {
             assert_eq!(
                 s.terminal_by_id(&term.id).expect("terminal").cwd,
                 workspace.root_path

@@ -284,15 +284,11 @@ async fn evicted_subagent_reopen_aborts_on_flush_failure_and_recovers_without_da
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
-    let opened = ActiveChatHarness::new(
-        "chat-sub-rehydrate-fail",
-        "ws-sub-fail",
-        ProviderType::Codex,
-    )
-    .with_client(Arc::new(IdleTestClient), events_rx)
-    .with_coalesce_ms(0)
-    .open()
-    .await;
+    let opened = ActiveChatHarness::new("chat-sub-reload-fail", "ws-sub-fail", ProviderType::Codex)
+        .with_client(Arc::new(IdleTestClient), events_rx)
+        .with_coalesce_ms(0)
+        .open()
+        .await;
     let active = opened.active;
     let db = opened.db;
 

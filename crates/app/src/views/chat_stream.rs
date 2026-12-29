@@ -1,6 +1,6 @@
 //! Shared live chat stream lifecycle controller for `WorkspaceView` and `SideChatPane`.
 //!
-//! Owns initial snapshot hydration, empty-snapshot preservation, batched `ChatPatch`
+//! Owns initial snapshot loading, empty-snapshot preservation, batched `ChatPatch`
 //! pumping, and incremental lag/gap recovery inside a single drop-cancelling GPUI task.
 
 use std::cell::Cell;

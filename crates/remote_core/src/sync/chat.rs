@@ -162,7 +162,7 @@ struct PendingPromptSubmit {
 }
 
 /// Sans-I/O state machine governing one active remote chat stream, its windowed replica,
-/// cache hydration, singleflight gap resync, wake-before-prompt sequencing, and pagination.
+/// cache preloading, singleflight gap resync, wake-before-prompt sequencing, and pagination.
 #[derive(Clone, Debug)]
 pub struct ChatSyncEngine {
     page_config: SyncPageConfig,
@@ -439,17 +439,17 @@ impl ChatSyncEngine {
             return;
         }
 
-        let mut hydrated = false;
+        let mut loaded_from_cache = false;
 
         if let Some(snap) = snapshot
             && snap.chat_id == active.chat_id
         {
             self.replace_replica(*snap);
-            hydrated = true;
+            loaded_from_cache = true;
         }
 
         if self.conn_state.is_online() {
-            if hydrated {
+            if loaded_from_cache {
                 effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
             }
 
@@ -468,7 +468,7 @@ impl ChatSyncEngine {
             }
 
             effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
-        } else if hydrated {
+        } else if loaded_from_cache {
             effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
         }
     }
@@ -1302,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn open_hydrates_cache_and_catches_up_with_since_revision_and_verifies_current_revision() {
+    fn open_loads_cache_and_catches_up_with_since_revision_and_verifies_current_revision() {
         let mut engine = ChatSyncEngine::new(SyncPageConfig {
             initial_page_size: 25,
             older_page_size: 40,

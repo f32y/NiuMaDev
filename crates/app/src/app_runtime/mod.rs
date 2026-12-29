@@ -173,9 +173,9 @@ pub struct OpenedSubagent {
     pub handle: SubagentStreamHandle,
 }
 
-/// Initial persisted desktop state hydrated synchronously on startup before the first frame.
+/// Initial persisted desktop state loaded synchronously on startup before the first frame.
 #[derive(Clone, Debug)]
-pub struct HydratedShellState {
+pub struct ShellStateSnapshot {
     pub workspaces: Vec<WorkspaceConfig>,
     pub bot_home_workspaces: Vec<WorkspaceConfig>,
     pub removed_workspaces: Vec<WorkspaceConfig>,
@@ -190,7 +190,7 @@ pub struct HydratedShellState {
     pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
 }
 
-/// Persisted child records re-hydrated when a previously soft-removed workspace is added again.
+/// Persisted child records reloaded when a previously soft-removed workspace is added again.
 #[derive(Clone, Debug)]
 pub struct RestoredWorkspaceData {
     pub workspace_id: WorkspaceId,
@@ -201,8 +201,8 @@ pub struct RestoredWorkspaceData {
     pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
 }
 
-struct StartupDbHydration {
-    state: HydratedShellState,
+struct StartupDbSnapshot {
+    state: ShellStateSnapshot,
     persisted_mcp_approvals: PersistedMcpApprovals,
     purge: TemporaryWorkspacePurge,
 }
@@ -262,7 +262,7 @@ struct AppRuntimeInner {
     bot_lifecycle_lock: AsyncMutex<()>,
     bots_enabled: AtomicBool,
     remote_host: Mutex<Option<RemoteHostService>>,
-    initial_hydration: Mutex<Option<HydratedShellState>>,
+    initial_shell_state: Mutex<Option<ShellStateSnapshot>>,
     saved_window_bounds: Option<PersistedWindowBounds>,
     startup_purge_needs_blob_prune: AtomicBool,
     pending_options: Mutex<HashMap<ChatId, PendingChatOptions>>,
@@ -453,10 +453,10 @@ fn cleanup_temporary_workspaces_in_db(
     Ok(purge)
 }
 
-fn hydrate_shell_state_from_db(
+fn load_shell_state_from_db(
     db: DbRead<'_>,
     cipher: &SecretCipher,
-) -> Result<HydratedShellState, StorageError> {
+) -> Result<ShellStateSnapshot, StorageError> {
     let persisted_app_state = load_persisted_app_state(&db)?;
     let bots_enabled = persisted_app_state.preferences.bots_enabled;
 
@@ -474,7 +474,7 @@ fn hydrate_shell_state_from_db(
         Vec::new()
     };
 
-    Ok(HydratedShellState {
+    Ok(ShellStateSnapshot {
         workspaces: db.list_workspaces()?,
         bot_home_workspaces,
         removed_workspaces: db.list_removed_workspaces()?,
@@ -496,15 +496,15 @@ fn build_app_harness_registry() -> Arc<HarnessRegistry> {
     })
 }
 
-fn run_startup_db_hydration(
+fn init_startup_db_state(
     db: &mut DbWrite<'_>,
     cipher: &SecretCipher,
     harnesses: &HarnessRegistry,
-) -> Result<StartupDbHydration, StorageError> {
+) -> Result<StartupDbSnapshot, StorageError> {
     ensure_default_providers_in_db(db, harnesses)?;
 
     // Purge any temporary workspaces left behind by an earlier crash or forced exit before
-    // hydrating the shell state so ephemeral directories never survive across restarts.
+    // loading the shell state so ephemeral directories never survive across restarts.
     let purge = cleanup_temporary_workspaces_in_db(db).unwrap_or_else(|err| {
         warn!(
             ?err,
@@ -514,9 +514,9 @@ fn run_startup_db_hydration(
     });
 
     let persisted_mcp_approvals = db.read().get_mcp_approvals()?;
-    let state = hydrate_shell_state_from_db(db.read(), cipher)?;
+    let state = load_shell_state_from_db(db.read(), cipher)?;
 
-    Ok(StartupDbHydration {
+    Ok(StartupDbSnapshot {
         state,
         persisted_mcp_approvals,
         purge,
@@ -569,8 +569,8 @@ impl AppRuntime {
         let harnesses = build_app_harness_registry();
         let cipher_for_init = Arc::clone(&cipher);
         let harnesses_for_init = Arc::clone(&harnesses);
-        let (db, startup) = Database::open_and_hydrate(&db_path, move |db| {
-            run_startup_db_hydration(db, &cipher_for_init, &harnesses_for_init)
+        let (db, startup) = Database::open_with_init(&db_path, move |db| {
+            init_startup_db_state(db, &cipher_for_init, &harnesses_for_init)
         })
         .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
 
@@ -601,8 +601,8 @@ impl AppRuntime {
         let harnesses = build_app_harness_registry();
         let cipher_for_init = Arc::clone(&cipher);
         let harnesses_for_init = Arc::clone(&harnesses);
-        let (db, startup) = Database::open_in_memory_and_hydrate(move |db| {
-            run_startup_db_hydration(db, &cipher_for_init, &harnesses_for_init)
+        let (db, startup) = Database::open_in_memory_with_init(move |db| {
+            init_startup_db_state(db, &cipher_for_init, &harnesses_for_init)
         })
         .context("failed to open in-memory SQLite")?;
 
@@ -624,7 +624,7 @@ impl AppRuntime {
         storage_root: &Path,
         trust_agent_home: Option<PathBuf>,
         db: Database,
-        mut startup: StartupDbHydration,
+        mut startup: StartupDbSnapshot,
         cipher: Arc<SecretCipher>,
         harnesses: Arc<HarnessRegistry>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
@@ -687,7 +687,7 @@ impl AppRuntime {
                 bot_lifecycle_lock: AsyncMutex::new(()),
                 bots_enabled: AtomicBool::new(bots_enabled),
                 remote_host: Mutex::new(None),
-                initial_hydration: Mutex::new(Some(startup.state)),
+                initial_shell_state: Mutex::new(Some(startup.state)),
                 saved_window_bounds,
                 startup_purge_needs_blob_prune: AtomicBool::new(startup_purge_needs_blob_prune),
                 pending_options: Mutex::new(HashMap::new()),
@@ -1087,23 +1087,23 @@ impl AppRuntime {
         );
     }
 
-    /// Consumes the one-shot startup hydration snapshot captured when the database was opened.
-    pub fn hydrate_initial_state(&self) -> Result<HydratedShellState> {
+    /// Consumes the one-shot startup shell state snapshot captured when the database was opened.
+    pub fn take_initial_shell_state(&self) -> Result<ShellStateSnapshot> {
         self.inner
-            .initial_hydration
+            .initial_shell_state
             .lock()
             .take()
-            .context("startup hydration state was already consumed")
+            .context("startup shell state snapshot was already consumed")
     }
 
-    async fn rehydrate_shell_state_db(&self) -> Result<HydratedShellState> {
+    async fn reload_shell_state_db(&self) -> Result<ShellStateSnapshot> {
         let _ = self.inner.db.flush().await;
         let cipher = Arc::clone(&self.inner.cipher);
 
         let state = self
             .inner
             .db
-            .read(move |db| hydrate_shell_state_from_db(db, &cipher))
+            .read(move |db| load_shell_state_from_db(db, &cipher))
             .await?;
 
         self.inner.bots_enabled.store(
@@ -1114,13 +1114,10 @@ impl AppRuntime {
         Ok(state)
     }
 
-    /// Asynchronously re-hydrates persisted shell state after flushing pending writes without
+    /// Asynchronously reloads persisted shell state after flushing pending writes without
     /// re-opening SQLite or re-reading OS keyring secrets (used by macOS `on_reopen`).
-    pub async fn rehydrate_shell_state(
-        &self,
-        bg: &BackgroundExecutor,
-    ) -> Result<HydratedShellState> {
-        let mut state = self.rehydrate_shell_state_db().await?;
+    pub async fn reload_shell_state(&self, bg: &BackgroundExecutor) -> Result<ShellStateSnapshot> {
+        let mut state = self.reload_shell_state_db().await?;
         let inner = Arc::clone(&self.inner);
         state.custom_themes = bg
             .spawn(async move { inner.themes.list_custom_themes() })
@@ -1128,20 +1125,20 @@ impl AppRuntime {
         Ok(state)
     }
 
-    /// Asynchronously re-hydrates persisted state after flushing pending writes (used by tests).
+    /// Asynchronously reloads persisted state after flushing pending writes (used by tests).
     #[cfg(test)]
-    pub async fn rehydrate_state_for_test(&self) -> Result<HydratedShellState> {
-        let mut state = self.rehydrate_shell_state_db().await?;
+    pub async fn reload_shell_state_for_test(&self) -> Result<ShellStateSnapshot> {
+        let mut state = self.reload_shell_state_db().await?;
         state.custom_themes = self.inner.themes.list_custom_themes();
         Ok(state)
     }
 
-    /// Re-populates the cached startup hydration snapshot after tests seed SQLite directly before
+    /// Re-populates the cached startup shell state snapshot after tests seed SQLite directly before
     /// mounting `MainView`.
     #[cfg(test)]
-    pub async fn refresh_initial_hydration_for_test(&self) -> Result<()> {
-        let state = self.rehydrate_state_for_test().await?;
-        *self.inner.initial_hydration.lock() = Some(state);
+    pub async fn refresh_initial_shell_state_for_test(&self) -> Result<()> {
+        let state = self.reload_shell_state_for_test().await?;
+        *self.inner.initial_shell_state.lock() = Some(state);
         Ok(())
     }
 
@@ -1310,7 +1307,7 @@ impl AppRuntime {
         );
     }
 
-    pub fn restore_workspace_and_hydrate(
+    pub fn restore_workspace_and_load(
         &self,
         workspace: WorkspaceConfig,
         cx: &App,

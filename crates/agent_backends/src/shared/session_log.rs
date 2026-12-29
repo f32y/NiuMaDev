@@ -1,5 +1,5 @@
 //! Harness-agnostic JSONL session log intermediate representation and reusable sinks shared
-//! across live subagent history loaders and external session archive scanning/hydration.
+//! across live subagent history loaders and external session archive scanning/loading.
 
 use nmd_agent_core::agent_client::{
     InlineImageSource, LoadedSubagentHistory, SubagentDelta, ToolCallNormalizedMeta,

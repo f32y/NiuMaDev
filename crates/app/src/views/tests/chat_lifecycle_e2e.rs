@@ -270,7 +270,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
     );
     assert!(h.bounds("hibernated-chat-card").is_some());
 
-    // Pause the next harness spawn so we can observe immediate message hydration and
+    // Pause the next harness spawn so we can observe immediate message loading and
     // concurrent prompt submission while background warm-up is still in flight.
     pause_next.store(true, Ordering::SeqCst);
     h.click("hibernated-resume-btn");

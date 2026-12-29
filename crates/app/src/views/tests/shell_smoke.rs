@@ -42,13 +42,15 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     h.runtime.flush_db().await;
 
     let reopened = AppRuntime::open_at(h.temp_dir.path().to_path_buf()).expect("reopen bridge");
-    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+    let snapshot = reopened
+        .take_initial_shell_state()
+        .expect("reload initial shell state");
     assert_eq!(
-        hydrated.persisted_app_state.preferences.locale,
+        snapshot.persisted_app_state.preferences.locale,
         LocalePreference::ZhCn
     );
     assert_eq!(
-        hydrated.persisted_app_state.preferences.theme,
+        snapshot.persisted_app_state.preferences.theme,
         ThemePreference::Dark
     );
 }

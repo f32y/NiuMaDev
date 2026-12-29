@@ -595,8 +595,8 @@ async fn foreground_runtime_chat_ops_execute_on_tokio_without_main_thread_runtim
     let runtime = AppRuntime::open_in_memory(temp.path()).expect("open in-memory runtime");
 
     let provider = runtime
-        .hydrate_initial_state()
-        .expect("hydrate")
+        .take_initial_shell_state()
+        .expect("initial shell state")
         .providers
         .into_iter()
         .next()

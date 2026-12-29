@@ -1038,7 +1038,7 @@ pub fn right_panel_bps_to_ratio(bps: u16) -> f32 {
 
 /// Resolves initial right-panel sizing from persisted `DesktopUiState`, migrating custom legacy
 /// pixel widths while letting default installations use [`RIGHT_PANEL_DEFAULT_RATIO`].
-pub fn hydrate_right_panel_sizing(
+pub fn resolve_initial_right_panel_sizing(
     persisted_ratio_bps: Option<u16>,
     legacy_width_px: u32,
 ) -> RightPanelSizing {

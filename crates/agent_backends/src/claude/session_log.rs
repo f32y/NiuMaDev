@@ -1,5 +1,5 @@
 //! Unified Claude Code JSONL record decoder shared by live subagent history loading and
-//! external session summary/preview/hydration scans.
+//! external session summary/preview/full-load scans.
 
 use std::collections::HashMap;
 use std::mem;

@@ -140,7 +140,7 @@ impl CollapsiblePane {
 
     /// Controls whether size transitions animate (`true`) or snap immediately (`false`).
     ///
-    /// Pass `false` during live drag resizing, initial hydration if desired, or when
+    /// Pass `false` during live drag resizing, initial load if desired, or when
     /// switching between chats with different per-chat pane states.
     pub fn animate(mut self, animate: bool) -> Self {
         self.animate = animate;

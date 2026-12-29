@@ -70,7 +70,7 @@ use crate::mcp_approvals::McpApprovalStore;
 use crate::metrics_tracker::{MetricsUpdate, SessionMetricsTracker};
 use crate::prompt_queue::PromptQueue;
 use crate::subagent_coordinator::{
-    FailedSubagentPersist, SubagentCoordinator, SubagentRehydration, SubagentStreamHandle,
+    FailedSubagentPersist, SubagentCoordinator, SubagentStreamHandle, SubagentWindowReload,
 };
 use crate::thought_level_memory::{ModelThoughtLevelMemory, SessionThoughtLevelTracker};
 use crate::time::now_ms;
@@ -545,17 +545,17 @@ pub(super) enum InternalEvent {
     RewindRpcFinished(Box<RewindRpcOutcome>),
     RewindBoundaryLoaded(Box<RewindBoundaryOutcome>),
     RewindPersistFinished(Box<RewindPersistOutcome>),
-    SubagentOpenRehydrated {
+    SubagentOpenReloaded {
         subagent_id: SubagentId,
         page_size: Option<usize>,
-        rehydrated: SubagentRehydration,
+        reloaded: SubagentWindowReload,
         reply: oneshot::Sender<Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)>>,
     },
-    SubagentHistoryRehydrated {
+    SubagentHistoryReloaded {
         subagent_id: SubagentId,
         history: Box<LoadedSubagentHistory>,
         persisted_event_images: Vec<Vec<BlobRef>>,
-        rehydrated: SubagentRehydration,
+        reloaded: SubagentWindowReload,
         reply: oneshot::Sender<Option<SubagentViewSnapshot>>,
     },
     SubagentPersistFailed(Vec<FailedSubagentPersist>),
@@ -1193,26 +1193,26 @@ impl SessionSupervisor {
             InternalEvent::RewindPersistFinished(outcome) => {
                 self.handle_rewind_persist_finished(*outcome);
             }
-            InternalEvent::SubagentOpenRehydrated {
+            InternalEvent::SubagentOpenReloaded {
                 subagent_id,
                 page_size,
-                rehydrated,
+                reloaded,
                 reply,
             } => {
-                self.handle_open_subagent_rehydrated(subagent_id, page_size, rehydrated, reply);
+                self.handle_open_subagent_reloaded(subagent_id, page_size, reloaded, reply);
             }
-            InternalEvent::SubagentHistoryRehydrated {
+            InternalEvent::SubagentHistoryReloaded {
                 subagent_id,
                 history,
                 persisted_event_images,
-                rehydrated,
+                reloaded,
                 reply,
             } => {
-                self.handle_subagent_history_rehydrated(
+                self.handle_subagent_history_reloaded(
                     subagent_id,
                     *history,
                     persisted_event_images,
-                    rehydrated,
+                    reloaded,
                     reply,
                 );
             }

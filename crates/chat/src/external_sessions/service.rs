@@ -475,7 +475,7 @@ pub fn preview_external_chat_file(
 }
 
 /// Reconstructs transcript items from a local external session file.
-pub fn hydrate_external_chat_file(
+pub fn load_external_chat_file(
     harnesses: &HarnessRegistry,
     source: ExternalChatSource,
     file_path: &Path,
@@ -485,7 +485,7 @@ pub fn hydrate_external_chat_file(
         return Vec::new();
     };
     let candidate = minimal_file_candidate(source, ExternalChatId::from(""), file_path);
-    archive.hydrate_file_blocking(&candidate, blobs)
+    archive.load_full_file_blocking(&candidate, blobs)
 }
 
 /// Disk and blob-store artifacts prepared off the SQLite writer thread before committing an import.
@@ -495,12 +495,12 @@ pub struct PreparedExternalChatImport {
     pub disk_watermark: Option<FileWatermark>,
 }
 
-/// Performs pure disk and `BlobStore` hydration for an external chat import without touching SQLite.
+/// Performs pure disk and `BlobStore` loading for an external chat import without touching SQLite.
 pub fn prepare_external_chat_import(
     harnesses: &HarnessRegistry,
     blobs: &BlobStore,
     candidate: &ExternalChatCandidate,
-    should_hydrate: bool,
+    should_load: bool,
 ) -> PreparedExternalChatImport {
     let Some(file_path) = candidate.file_path.as_deref() else {
         return PreparedExternalChatImport::default();
@@ -508,12 +508,12 @@ pub fn prepare_external_chat_import(
 
     let path = Path::new(file_path);
 
-    let items = if should_hydrate {
+    let items = if should_load {
         harnesses
             .get(candidate.source)
             .and_then(|h| h.archive())
             .map_or_else(Vec::new, |archive| {
-                archive.hydrate_file_blocking(candidate, blobs)
+                archive.load_full_file_blocking(candidate, blobs)
             })
     } else {
         Vec::new()
@@ -742,7 +742,7 @@ pub fn commit_prepared_external_chat(
 /// Performs lazy SQLite import into history (`ChatLifecycle::Closed`) without spawning any
 /// agent subprocess or automatically opening a tab.
 ///
-/// Disk hydration and `BlobStore` writes execute on a blocking worker before the brief SQLite
+/// Disk loading and `BlobStore` writes execute on a blocking worker before the brief SQLite
 /// write transaction commits the imported records.
 pub async fn import_external_chat(
     harnesses: Arc<HarnessRegistry>,
@@ -765,13 +765,13 @@ pub async fn import_external_chat(
     let exists = db
         .read(move |db| Ok(db.find_chat_by_external_id(ty, &ext_id)?.is_some()))
         .await?;
-    let should_hydrate = !exists || candidate.has_external_update == Some(true);
+    let should_load = !exists || candidate.has_external_update == Some(true);
 
     let prepared = if candidate.file_path.is_some() {
         let candidate_for_io = candidate.clone();
 
         spawn_blocking(move || {
-            prepare_external_chat_import(&harnesses, &blobs, &candidate_for_io, should_hydrate)
+            prepare_external_chat_import(&harnesses, &blobs, &candidate_for_io, should_load)
         })
         .await
         .map_err(|err| {

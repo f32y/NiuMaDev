@@ -187,7 +187,7 @@ fn decrypt_entries(
         .collect()
 }
 
-fn assemble_mcp_server(
+fn decode_mcp_server_row(
     raw: RawMcpServerRow,
     encrypted_map: &BTreeMap<(String, String), Vec<u8>>,
     cipher: &SecretCipher,
@@ -275,7 +275,7 @@ fn assemble_mcp_server(
 }
 
 impl DbRead<'_> {
-    fn hydrate_mcp_servers(
+    fn load_mcp_servers_with_secrets(
         &self,
         raw_rows: Vec<RawMcpServerRow>,
         cipher: &SecretCipher,
@@ -310,7 +310,7 @@ impl DbRead<'_> {
             .into_iter()
             .filter_map(|raw| {
                 let encrypted_map = secrets_by_server.get(&raw.id).unwrap_or(&empty_map);
-                assemble_mcp_server(raw, encrypted_map, cipher)
+                decode_mcp_server_row(raw, encrypted_map, cipher)
             })
             .collect())
     }
@@ -330,7 +330,7 @@ impl DbRead<'_> {
             map_raw_mcp_row,
         )?;
 
-        self.hydrate_mcp_servers(raw_rows, cipher)
+        self.load_mcp_servers_with_secrets(raw_rows, cipher)
     }
 
     pub fn list_workspace_mcp_servers(
@@ -348,7 +348,7 @@ impl DbRead<'_> {
             map_raw_mcp_row,
         )?;
 
-        self.hydrate_mcp_servers(raw_rows, cipher)
+        self.load_mcp_servers_with_secrets(raw_rows, cipher)
     }
 }
 

@@ -34,7 +34,7 @@ use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
 use crate::mcp::{BotMcpContext, BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::runtime::{
-    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS,
+    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_LOADED_TRANSCRIPT_ITEMS,
     ResumeChatRequest, WriteCommit, new_local_chat_record,
 };
 use crate::time::now_ms;
@@ -526,7 +526,7 @@ impl ChatRuntime {
                 let mut page = db.load_transcript_page(
                     TranscriptStorageTarget::Main(&req_chat_id),
                     None,
-                    MAX_HYDRATED_TRANSCRIPT_ITEMS,
+                    MAX_LOADED_TRANSCRIPT_ITEMS,
                 )?;
                 ensure_items_diffs_precomputed(&mut page.items);
 
@@ -854,7 +854,7 @@ impl ChatRuntime {
                 let mut page = db.load_transcript_page(
                     TranscriptStorageTarget::Main(&chat_id_read),
                     None,
-                    MAX_HYDRATED_TRANSCRIPT_ITEMS,
+                    MAX_LOADED_TRANSCRIPT_ITEMS,
                 )?;
                 ensure_items_diffs_precomputed(&mut page.items);
                 let resolved_provider_id = record

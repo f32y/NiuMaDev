@@ -636,7 +636,7 @@ impl AppState {
         term.updated_at_ms = now_ms();
 
         // Keep runtime CWD updates in memory only; app restarts reset terminals
-        // back to their workspace root during hydrate.
+        // back to their workspace root on startup reload.
         if title_changed {
             let entry = (term.title.clone(), term.cwd.clone(), term.shell.clone());
             self.pending.term_meta.insert(terminal_id.clone(), entry);

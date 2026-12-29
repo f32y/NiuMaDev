@@ -1,4 +1,4 @@
-//! Two-stage external session archive scanning, previewing, and full hydration interfaces.
+//! Two-stage external session archive scanning, previewing, and full transcript loading interfaces.
 
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ pub trait PreparedArchiveRoot: Send + Sync {
     ) -> Option<ParsedExternalSummary>;
 }
 
-/// Optional external session archive discovery, preview, and hydration interface.
+/// Optional external session archive discovery, preview, and full transcript loading interface.
 ///
 /// All `_blocking` methods perform filesystem or SQLite I/O and must run off the UI thread.
 pub trait HarnessSessionArchive: Send + Sync {
@@ -93,7 +93,7 @@ pub trait HarnessSessionArchive: Send + Sync {
     ) -> Option<ExternalChatPreview>;
 
     /// Decodes the full transcript of an external session candidate into persisted items.
-    fn hydrate_file_blocking(
+    fn load_full_file_blocking(
         &self,
         candidate: &ExternalChatCandidate,
         blobs: &BlobStore,

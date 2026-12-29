@@ -153,7 +153,7 @@ impl<D> InputHistoryNavigator<D> {
     /// Merges asynchronously loaded history entries ahead of any optimistically recorded
     /// entries from the current session, deduplicating boundary overlap and preserving the
     /// active browse cursor if the user was already navigating.
-    pub fn hydrate_loaded_entries(&mut self, loaded: Vec<String>) {
+    pub fn merge_loaded_entries(&mut self, loaded: Vec<String>) {
         let normalized_loaded = normalize_entries(loaded, self.max_entries);
 
         if self.entries.is_empty() {
@@ -298,7 +298,7 @@ mod tests {
     use super::{HistoryStepDown, HistoryStepUp, InputHistoryNavigator};
 
     #[test]
-    fn hydrate_loaded_entries_merges_overlap_and_preserves_cursor() {
+    fn merge_loaded_entries_merges_overlap_and_preserves_cursor() {
         let mut nav: InputHistoryNavigator<String> = InputHistoryNavigator::new(10);
         nav.record_submitted("p3");
         nav.record_submitted("p4");
@@ -319,7 +319,7 @@ mod tests {
             })
         );
 
-        nav.hydrate_loaded_entries(vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
+        nav.merge_loaded_entries(vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
 
         assert_eq!(nav.entries(), &["p1", "p2", "p3", "p4"]);
         assert!(nav.can_step_up());

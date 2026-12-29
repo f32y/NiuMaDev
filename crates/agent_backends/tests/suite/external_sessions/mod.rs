@@ -1,4 +1,4 @@
-mod scan_and_hydrate;
+mod scan_and_import;
 mod sync_and_reimport;
 
 use std::path::Path;

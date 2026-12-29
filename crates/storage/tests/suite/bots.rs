@@ -122,7 +122,7 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
     let (bot_ws, bot) =
         make_bot_and_home("bot-1", "scout", "ws-bot-1", "claude", "/data/bots/scout");
 
-    let _ = Database::open_in_memory_and_hydrate(|tx| {
+    let _ = Database::open_in_memory_with_init(|tx| {
         tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.upsert_workspace(&std_ws, Some(0))?;
         tx.create_bot_with_home_workspace(&bot_ws, &bot)?;
@@ -219,7 +219,7 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
     let (ws_a, bot_a) = make_bot_and_home("bot-a", "alpha", "ws-bot-a", "claude", "/bots/alpha");
     let (ws_b, bot_b) = make_bot_and_home("bot-b", "beta", "ws-bot-b", "claude", "/bots/beta");
 
-    let _ = Database::open_in_memory_and_hydrate(|tx| {
+    let _ = Database::open_in_memory_with_init(|tx| {
         tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.create_bot_with_home_workspace(&ws_a, &bot_a)?;
         tx.create_bot_with_home_workspace(&ws_b, &bot_b)?;
@@ -338,7 +338,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
     let cipher = SecretCipher::ephemeral();
     let (ws, bot) = make_bot_and_home("bot-auto", "cronbot", "ws-bot-auto", "claude", "/bots/cron");
 
-    let _ = Database::open_in_memory_and_hydrate(|tx| {
+    let _ = Database::open_in_memory_with_init(|tx| {
         tx.save_provider_with_secrets(&claude_provider(), &cipher, 100)?;
         tx.create_bot_with_home_workspace(&ws, &bot)?;
 

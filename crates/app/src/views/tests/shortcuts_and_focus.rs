@@ -76,7 +76,7 @@ async fn find_in_chat_shortcut_opens_find_bar_and_loads_earlier_history_matches(
                 .is_some_and(|pane| pane.read_with(vcx, |p, _| p.items().len() == 100))
         })
         .await,
-        "initial 100-item transcript tail should hydrate before find-in-chat"
+        "initial 100-item transcript tail should load before find-in-chat"
     );
 
     h.visual_cx.update(|window, cx| {

@@ -1338,7 +1338,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       pendingPairUri: hashPair,
     });
 
-    // Hydrate cached host catalogs immediately for 0ms cold-start UI rendering.
+    // Load cached host catalogs immediately for 0ms cold-start UI rendering.
     await Promise.all(
       init.hosts.map((host) => {
         const effects = stepCatalogSync({ kind: "register_host", hostId: host.hostId });

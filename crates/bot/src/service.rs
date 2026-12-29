@@ -230,7 +230,7 @@ pub struct BotRuntimeService {
 }
 
 impl BotRuntimeService {
-    /// Starts the Bot actor, hydrates initial snapshots and `MEMORY.md` baselines, and registers
+    /// Starts the Bot actor, loads initial snapshots and `MEMORY.md` baselines, and registers
     /// `BotMcpToolProvider` and `BotTurnContext` on `config.chat_runtime`.
     pub async fn start(config: BotServiceConfig) -> BotResult<Self> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -259,7 +259,7 @@ impl BotRuntimeService {
             items_tx,
             automations_tx,
         };
-        actor.hydrate_on_start().await?;
+        actor.load_bots_on_start().await?;
         let handle = tokio::spawn(actor.run(cmd_rx, host_events_rx));
 
         let mut service = Self {
@@ -762,7 +762,7 @@ struct BotActor {
 }
 
 impl BotActor {
-    async fn hydrate_on_start(&mut self) -> BotResult<()> {
+    async fn load_bots_on_start(&mut self) -> BotResult<()> {
         let bots = self.db.read(|db| db.list_bots()).await?;
         let root = self.bots_root.clone();
 
@@ -773,7 +773,7 @@ impl BotActor {
 
         let instruction_shims = self.chat_runtime.harnesses().collect_instruction_shims();
 
-        let hydrated = run_blocking_io("Bot startup hydration", move || {
+        let loaded_bots = run_blocking_io("Bot startup load", move || {
             let mut results = Vec::with_capacity(seed_inputs.len());
 
             for (bot_id, slug, name) in seed_inputs {
@@ -799,7 +799,7 @@ impl BotActor {
         })
         .await?;
 
-        for (bot_id, files) in hydrated {
+        for (bot_id, files) in loaded_bots {
             self.memory_guard.seed(bot_id.clone(), &files.memory);
             self.specialty_cache
                 .insert(bot_id, extract_specialty_preview(&files.soul));

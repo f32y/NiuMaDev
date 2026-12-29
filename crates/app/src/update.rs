@@ -1565,7 +1565,9 @@ pub(crate) mod tests {
 
             let runtime =
                 AppRuntime::open_at(temp_dir.path().to_path_buf()).expect("open disk runtime");
-            let hydrated = runtime.hydrate_initial_state().expect("hydrate state");
+            let snapshot = runtime
+                .take_initial_shell_state()
+                .expect("initial shell state");
 
             let release_zips = releases
                 .into_iter()
@@ -1577,7 +1579,7 @@ pub(crate) mod tests {
                     spawn_dynamic_mock_update_feed_server(initial_version, release_zips, app);
                 let config = test_updater_config(updates_dir, install_dir, feed_base_url);
                 let store = app.new(|cx| {
-                    AppState::hydrate(runtime.clone(), hydrated, WindowAppearance::Light, cx)
+                    AppState::from_snapshot(runtime.clone(), snapshot, WindowAppearance::Light, cx)
                 });
                 let updater = app.new(|cx| {
                     UpdaterController::new_with_config(store.clone(), config.clone(), cx)

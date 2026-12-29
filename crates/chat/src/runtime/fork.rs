@@ -18,7 +18,7 @@ use crate::agent_client::normalize_chat_title;
 use crate::error::ChatError;
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::runtime::{
-    ChatRuntime, ForkChatRequest, MAX_HYDRATED_TRANSCRIPT_ITEMS, ResumeChatRequest,
+    ChatRuntime, ForkChatRequest, MAX_LOADED_TRANSCRIPT_ITEMS, ResumeChatRequest,
 };
 use crate::time::now_ms;
 
@@ -308,7 +308,7 @@ fn fork_local_chat_in_db_with_options(
         let page = db.read().load_transcript_page(
             TranscriptStorageTarget::Main(source_chat_id),
             Some(max_seq_i64.saturating_add(1)),
-            MAX_HYDRATED_TRANSCRIPT_ITEMS,
+            MAX_LOADED_TRANSCRIPT_ITEMS,
         )?;
 
         let truncated = total_items > 0 && max_seq.saturating_add(1) < total_items;

@@ -184,7 +184,7 @@ impl ChatDraftController {
         chat_id: ChatId,
         bridge: &AppRuntime,
         controller: fn(&mut V) -> &mut Self,
-        on_hydrated: impl FnOnce(&mut V, &mut Context<V>) + 'static,
+        on_loaded: impl FnOnce(&mut V, &mut Context<V>) + 'static,
         cx: &mut Context<V>,
     ) {
         let expected_gen = self.bump_history_load_gen();
@@ -200,8 +200,8 @@ impl ChatDraftController {
                 if ctrl.history_load_gen != expected_gen {
                     return;
                 }
-                ctrl.history.hydrate_loaded_entries(prompts);
-                on_hydrated(this, cx);
+                ctrl.history.merge_loaded_entries(prompts);
+                on_loaded(this, cx);
             });
         })
         .detach();

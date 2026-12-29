@@ -1,4 +1,4 @@
-//! External session archive scanning, preview, and hydration for Claude Code (`~/.claude/projects`).
+//! External session archive scanning, preview, and full loading for Claude Code (`~/.claude/projects`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use crate::claude::session_log::{
     extract_claude_title_from_record,
 };
 use crate::shared::archive_helpers::{
-    ExternalSessionSource, file_stem_lossy, hydrate_external_file, preview_external_file,
+    ExternalSessionSource, file_stem_lossy, load_external_file, preview_external_file,
     resolve_provider_scan_roots, scan_external_summary, sort_and_truncate_files,
 };
 use crate::shared::session_log::{DecodeDetail, LogRecord, SessionMetaAcc};
@@ -140,7 +140,7 @@ impl HarnessSessionArchive for ClaudeArchive {
         )
     }
 
-    fn hydrate_file_blocking(
+    fn load_full_file_blocking(
         &self,
         candidate: &ExternalChatCandidate,
         blobs: &BlobStore,
@@ -149,7 +149,7 @@ impl HarnessSessionArchive for ClaudeArchive {
             return Vec::new();
         };
 
-        hydrate_claude_file(Path::new(path_str), blobs)
+        load_claude_file(Path::new(path_str), blobs)
     }
 }
 
@@ -250,6 +250,6 @@ pub(crate) fn preview_claude_file(
     )
 }
 
-pub(crate) fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
-    hydrate_external_file(&ClaudeSource, path, blobs)
+pub(crate) fn load_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem> {
+    load_external_file(&ClaudeSource, path, blobs)
 }

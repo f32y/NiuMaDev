@@ -31,7 +31,7 @@ use super::sqlite_fixtures::{
 
 #[test]
 fn temporary_workspaces_activate_and_purge_cascade() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         for (id, path, temporary) in [
             ("ws-perm", "/repo/perm", false),
             ("ws-temp-keep", "/repo/temp-keep", true),
@@ -95,7 +95,7 @@ fn remove_workspace_keep_data_hides_and_restores_all_child_records() {
     let db_path = dir.path().join("keep-data-workspace.sqlite");
     let cipher = SecretCipher::new(&[0x5Au8; 32]);
 
-    let _ = Database::open_and_hydrate(&db_path, |db| {
+    let _ = Database::open_with_init(&db_path, |db| {
         let mut ws = make_workspace("ws-keep", "/tmp/keep-data-repo", Some("prov-1"));
         ws.name = "Keep Data Repo".to_string();
         db.upsert_provider(&make_claude_provider("prov-1"), 1_000)?;
@@ -900,7 +900,7 @@ fn legacy_v16_provider_payload_preserves_encrypted_custom_api_key_through_save_r
 
     // Seed a real encrypted secret for custom_api_key alongside a provider row.
     {
-        let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
+        let (db, ()) = Database::open_with_init(&db_path, |db| {
             let mut initial = make_claude_provider("prov-legacy-secret");
 
             initial
@@ -952,7 +952,7 @@ fn legacy_v16_provider_payload_preserves_encrypted_custom_api_key_through_save_r
 
     drop(raw);
 
-    let (_db, ()) = Database::open_and_hydrate(&db_path, |db| {
+    let (_db, ()) = Database::open_with_init(&db_path, |db| {
         let loaded = db
             .read()
             .get_provider_redacted(&ProviderId::from("prov-legacy-secret"))?

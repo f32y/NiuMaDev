@@ -23,7 +23,7 @@ fn page_ids(page: &TranscriptPage) -> Vec<&str> {
 
 #[test]
 fn apply_persistence_plan_handles_main_and_subagent_streams_uniformly() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         db.upsert_workspace(&make_workspace("ws-plan", "/repo/plan", None), None)?;
         let chat = make_chat("chat-plan", "ws-plan", None);
         db.upsert_chat(&chat)?;
@@ -166,7 +166,7 @@ fn apply_persistence_plan_handles_main_and_subagent_streams_uniformly() {
 
 #[test]
 fn partial_window_subagent_delta_preserves_unloaded_prefix_rows() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         db.upsert_workspace(&make_workspace("ws-sub-win", "/repo/sub-win", None), None)?;
         let chat = make_chat("chat-sub-win", "ws-sub-win", None);
         db.upsert_chat(&chat)?;
@@ -201,7 +201,7 @@ fn partial_window_subagent_delta_preserves_unloaded_prefix_rows() {
         ];
         db.apply_persistence_plan(target, &PersistencePlan::FullReplace(seeded))?;
 
-        // Hydrate only the tail 2 rows (first_seq = 3, total = 5) into TranscriptWindow.
+        // Load only the tail 2 rows (first_seq = 3, total = 5) into TranscriptWindow.
         let tail = db.read().load_transcript_page(target, None, 2)?;
         assert_eq!(tail.first_seq, Some(3));
         assert_eq!(tail.last_seq, Some(4));
@@ -262,7 +262,7 @@ fn build_keyset_page_skips_corrupt_json_rows_accurately_for_main_and_subagent() 
     let chat_all_corrupt = ChatId::from("chat-all-corrupt");
 
     {
-        let (db, ()) = Database::open_and_hydrate(&db_path, |tx| {
+        let (db, ()) = Database::open_with_init(&db_path, |tx| {
             tx.upsert_workspace(&make_workspace("ws-c", "/repo/c", None), None)?;
 
             for cid in [
@@ -338,7 +338,7 @@ fn build_keyset_page_skips_corrupt_json_rows_accurately_for_main_and_subagent() 
         .unwrap();
     }
 
-    let _ = Database::open_and_hydrate(&db_path, |tx| {
+    let _ = Database::open_with_init(&db_path, |tx| {
         let reader = tx.read();
 
         // 1. Middle corrupt row (seq = 2) on both main and subagent streams.

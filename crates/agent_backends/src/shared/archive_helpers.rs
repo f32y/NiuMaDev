@@ -55,7 +55,7 @@ pub(crate) struct ResolvedScanRoot {
     pub(crate) provider_ids: Vec<ProviderId>,
 }
 
-/// Source codec hooks shared by the bounded summary scan, preview, and full hydration helpers.
+/// Source codec hooks shared by the bounded summary scan, preview, and full load helpers.
 pub(crate) trait ExternalSessionSource {
     type State: Default;
 
@@ -319,28 +319,28 @@ pub(crate) fn preview_external_file<S: ExternalSessionSource>(
     )
 }
 
-/// Runs the shared full transcript hydration pass for any [`ExternalSessionSource`].
+/// Runs the shared full transcript loading pass for any [`ExternalSessionSource`].
 ///
 /// Always reads `path` directly (never the lightweight `source.read_path(path)` shortcut used for
 /// summary and preview scans) so full tool outputs and fields are preserved on import.
-pub(crate) fn hydrate_external_file<S: ExternalSessionSource>(
+pub(crate) fn load_external_file<S: ExternalSessionSource>(
     source: &S,
     path: &Path,
     blobs: &BlobStore,
 ) -> Vec<TranscriptItem> {
     let mut state = S::State::default();
-    let mut hydrator = DualChannelHydrator::new(S::SOURCE.as_str());
+    let mut replayer = DualChannelReplayer::new(S::SOURCE.as_str());
     let mut image_importer = ExternalImageImporter::new(blobs);
     let mut records = Vec::new();
 
     let _ = for_each_jsonl_value(path, |record| {
         records.clear();
         source.decode(&record, DecodeDetail::Full, &mut state, &mut records);
-        hydrator.apply_records(records.drain(..), &mut image_importer);
+        replayer.apply_records(records.drain(..), &mut image_importer);
         true
     });
 
-    hydrator.into_items()
+    replayer.into_items()
 }
 
 /// Bounded image importer backed by `BlobStore`.
@@ -450,13 +450,13 @@ impl<'a> ExternalImageImporter<'a> {
     }
 }
 
-struct ExternalReplayHydrator {
+struct ExternalTranscriptReplayer {
     source_prefix: &'static str,
     seq: u64,
     reducer: TranscriptReducer,
 }
 
-impl ExternalReplayHydrator {
+impl ExternalTranscriptReplayer {
     fn new(source_prefix: &'static str) -> Self {
         Self {
             source_prefix,
@@ -623,18 +623,18 @@ impl ExternalReplayHydrator {
     }
 }
 
-/// Routes decoded `LogRecord`s into primary and legacy hydrator tracks, selecting primary when
+/// Routes decoded `LogRecord`s into primary and legacy replay tracks, selecting primary when
 /// non-empty so logs that mirror legacy event formats do not duplicate transcript items.
-pub(crate) struct DualChannelHydrator {
-    primary: ExternalReplayHydrator,
-    legacy: ExternalReplayHydrator,
+pub(crate) struct DualChannelReplayer {
+    primary: ExternalTranscriptReplayer,
+    legacy: ExternalTranscriptReplayer,
 }
 
-impl DualChannelHydrator {
+impl DualChannelReplayer {
     pub(crate) fn new(source_prefix: &'static str) -> Self {
         Self {
-            primary: ExternalReplayHydrator::new(source_prefix),
-            legacy: ExternalReplayHydrator::new(source_prefix),
+            primary: ExternalTranscriptReplayer::new(source_prefix),
+            legacy: ExternalTranscriptReplayer::new(source_prefix),
         }
     }
 

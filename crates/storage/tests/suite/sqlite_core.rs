@@ -55,7 +55,7 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
     assert!(matches!(err, StorageError::SchemaMismatch(_)));
 
     let fresh_path = dir.path().join("v3.db");
-    let (db, version) = Database::open_and_hydrate(&fresh_path, |tx| tx.read().schema_version())
+    let (db, version) = Database::open_with_init(&fresh_path, |tx| tx.read().schema_version())
         .expect("open fresh v3 db");
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
     drop(db);
@@ -70,7 +70,7 @@ fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
 
 #[test]
 fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let cipher = SecretCipher::ephemeral();
         let mut provider = make_claude_provider("claude-custom");
 
@@ -141,7 +141,7 @@ fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
 
 #[test]
 fn global_secrets_are_stored_separately_and_bound_with_global_aad() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let cipher = SecretCipher::ephemeral();
         let submitted = vec![make_secret_env("g-1", "GLOBAL_TOKEN", "tok-999")];
 
@@ -195,7 +195,7 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
     };
 
     {
-        let (db, ()) = Database::open_and_hydrate(&db_path, |db| {
+        let (db, ()) = Database::open_with_init(&db_path, |db| {
             db.upsert_workspace(&ws, None)?;
             db.upsert_mcp_server(&http_server, &cipher)?;
             assert_eq!(
@@ -251,8 +251,7 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
     // Deleting server cascades mcp_secrets.
     {
         let (db, deleted) =
-            Database::open_and_hydrate(&db_path, |db| db.delete_mcp_server(&http_server.id))
-                .unwrap();
+            Database::open_with_init(&db_path, |db| db.delete_mcp_server(&http_server.id)).unwrap();
         assert!(deleted);
         drop(db);
     }
@@ -266,7 +265,7 @@ fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
 
 #[test]
 fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         db.upsert_workspace(&make_workspace("ws-tr", "/repo/tr", None), None)?;
         let chat = make_chat("chat-tr", "ws-tr", None);
         db.upsert_chat(&chat)?;
@@ -387,7 +386,7 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
 
 #[test]
 fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let mut prefs = create_default_preferences();
         prefs.theme = ThemePreference::Light;
         prefs.font_size = 18.0;
@@ -414,7 +413,7 @@ fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
 
 #[test]
 fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let provider = ProviderConfig {
             options: HarnessOptions {
                 allow_bypass_permissions: true,
@@ -621,7 +620,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
 
 #[test]
 fn repo_trust_external_cache_and_remote_tables_roundtrip() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let ws = make_workspace("ws-misc", "/repo/misc", None);
         db.upsert_workspace(&ws, None)?;
 
@@ -772,7 +771,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
 
 #[test]
 fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
-    let _ = Database::open_in_memory_and_hydrate(|db| {
+    let _ = Database::open_in_memory_with_init(|db| {
         let workspace = make_workspace("ws-term", "/repo/term", None);
         let chat_a = make_chat("chat-a", "ws-term", None);
         let chat_b = make_chat("chat-b", "ws-term", None);

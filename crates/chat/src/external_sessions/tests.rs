@@ -166,7 +166,7 @@ impl HarnessSessionArchive for MockSessionArchive {
         })
     }
 
-    fn hydrate_file_blocking(
+    fn load_full_file_blocking(
         &self,
         candidate: &ExternalChatCandidate,
         _blobs: &BlobStore,
@@ -356,7 +356,7 @@ async fn scan_caches_watermarks_merges_remote_previews_imports_and_tracks_sync()
     assert_eq!(preview.messages.len(), 2);
     assert!(preview.truncated);
 
-    // Import hydrates transcript and records watermark.
+    // Import loads transcript and records watermark.
     let (record, outcome) = import_external_chat(
         Arc::clone(&harnesses),
         &db,

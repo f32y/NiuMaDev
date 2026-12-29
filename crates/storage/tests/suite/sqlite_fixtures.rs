@@ -231,14 +231,14 @@ pub(super) fn run_migration_roundtrip(
     let db_path = dir.path().join(db_name);
 
     {
-        let (db, ()) = Database::open_and_hydrate(&db_path, seed).expect("seed db");
+        let (db, ()) = Database::open_with_init(&db_path, seed).expect("seed db");
         drop(db);
         let raw = Connection::open(&db_path).expect("open raw sqlite for downgrade");
         raw.execute_batch(downgrade_sql)
             .expect("apply downgrade sql");
     }
 
-    let (upgraded, ()) = Database::open_and_hydrate(&db_path, |db| {
+    let (upgraded, ()) = Database::open_with_init(&db_path, |db| {
         assert_eq!(db.read().schema_version()?, CURRENT_SCHEMA_VERSION);
         verify(db)
     })
