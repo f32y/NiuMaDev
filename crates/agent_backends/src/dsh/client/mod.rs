@@ -86,6 +86,32 @@ struct DshClientState {
 }
 
 impl DshClientState {
+    #[cfg(test)]
+    pub(super) fn new_for_test() -> Self {
+        Self {
+            session: ClientSessionCore::new("DeepSeek Harness"),
+            config: DshConfigSnapshot {
+                catalog: None,
+                permission_catalog: None,
+                permissions: None,
+                plan: DshPlanProjection::default(),
+                fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
+                current_model_slug: None,
+                current_effort: None,
+                allow_bypass_permissions: false,
+            },
+            registered_commands: HashSet::new(),
+            last_turn_usage: None,
+            context_used_tokens: None,
+            context_window_tokens: None,
+            cumulative_usage: None,
+            stream_tracker: DshAssistantStreamTracker::default(),
+            tool_calls_by_id: HashMap::new(),
+            child_sessions: HashMap::new(),
+            discovery_task: None,
+        }
+    }
+
     fn refresh_context_usage(&mut self) -> Option<ContextUsage> {
         let merged = build_dsh_context_usage(
             self.context_used_tokens,

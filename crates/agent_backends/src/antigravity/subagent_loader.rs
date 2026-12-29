@@ -106,6 +106,7 @@ pub struct AntigravitySubagentObserver {
 pub struct ObservedAntigravityUpdate {
     pub events: Vec<ClientEvent>,
     pub should_scan_brain: bool,
+    pub suppress_tool_call: bool,
 }
 
 impl AntigravitySubagentObserver {
@@ -232,20 +233,29 @@ impl AntigravitySubagentObserver {
             return ObservedAntigravityUpdate {
                 events,
                 should_scan_brain: true,
+                suppress_tool_call: false,
             };
         }
 
-        let is_spawn_tool = bare_tool == "invoke_subagent"
+        let is_invoke_subagent = bare_tool == "invoke_subagent";
+        let is_swarm_add =
+            bare_tool == "swarm" && tracked_snapshot.action.as_deref() == Some("add");
+        let is_spawn_tool = is_invoke_subagent
             || (bare_tool == "swarm"
                 && matches!(tracked_snapshot.action.as_deref(), None | Some("add")));
+        let is_failed_or_cancelled = matches!(status_str, "failed" | "cancelled");
 
-        if is_spawn_tool
-            && let Some(conv_id) = extract_conversation_id_from_tool_payload(
-                update.get("rawOutput"),
-                update.get("content"),
-            )
-            && is_valid_antigravity_id(&conv_id)
-        {
+        let extracted_conv_id = is_spawn_tool
+            .then(|| {
+                extract_conversation_id_from_tool_payload(
+                    update.get("rawOutput"),
+                    update.get("content"),
+                )
+            })
+            .flatten()
+            .filter(|id| is_valid_antigravity_id(id));
+
+        if let Some(conv_id) = extracted_conv_id {
             let label = tracked_snapshot
                 .role
                 .clone()
@@ -267,11 +277,66 @@ impl AntigravitySubagentObserver {
                     .with_has_transcript(true)
                     .with_initial_prompt(tracked_snapshot.prompt),
             ));
+
+            return ObservedAntigravityUpdate {
+                events,
+                should_scan_brain: is_settled,
+                suppress_tool_call: true,
+            };
+        }
+
+        if is_invoke_subagent {
+            if is_failed_or_cancelled {
+                let now = now_ms();
+
+                let terminal = if status_str == "cancelled" {
+                    SubagentStatus::Stopped
+                } else {
+                    SubagentStatus::Failed
+                };
+
+                let label = tracked_snapshot
+                    .role
+                    .clone()
+                    .or_else(|| tracked_snapshot.agent_type.clone());
+                let error = (terminal == SubagentStatus::Failed).then(|| {
+                    extract_tool_payload_text(update.get("rawOutput"), update.get("content"))
+                        .unwrap_or_else(|| "Subagent launch failed".to_string())
+                });
+
+                events.push(ClientEvent::SubagentUpserted(
+                    SubagentDelta::new(format!("failed-spawn:{tool_call_id}"))
+                        .with_label(label)
+                        .with_agent_type(tracked_snapshot.agent_type)
+                        .with_model(tracked_snapshot.model)
+                        .with_started_at(Some(now))
+                        .settle(terminal, now)
+                        .with_error(error)
+                        .with_can_stop(false)
+                        .with_has_transcript(false)
+                        .with_initial_prompt(tracked_snapshot.prompt),
+                ));
+            }
+
+            return ObservedAntigravityUpdate {
+                events,
+                should_scan_brain: is_settled && !is_failed_or_cancelled,
+                suppress_tool_call: true,
+            };
+        }
+
+        if is_swarm_add && !is_failed_or_cancelled {
+            return ObservedAntigravityUpdate {
+                events,
+                should_scan_brain: is_settled,
+                suppress_tool_call: true,
+            };
         }
 
         ObservedAntigravityUpdate {
             events,
             should_scan_brain: is_settled,
+            suppress_tool_call: false,
         }
     }
 }
@@ -701,6 +766,45 @@ fn is_antigravity_subagent_tool(name: &str) -> bool {
         || lower.ends_with(":swarm")
 }
 
+fn content_entry_text(entry: &Value) -> Option<&str> {
+    entry.get("text").and_then(Value::as_str).or_else(|| {
+        entry
+            .get("content")
+            .and_then(|inner| inner.get("text"))
+            .and_then(Value::as_str)
+    })
+}
+
+fn extract_tool_payload_text(
+    raw_output: Option<&Value>,
+    content: Option<&Value>,
+) -> Option<String> {
+    if let Some(obj) = raw_output.and_then(Value::as_object)
+        && let Some(msg) = extract_str_any(obj, &["error", "message", "shortError", "detail"])
+    {
+        return Some(truncate_chars_plain(&msg, MAX_PREVIEW_CHARS));
+    }
+
+    if let Some(text) = raw_output
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(truncate_chars_plain(text, MAX_PREVIEW_CHARS));
+    }
+
+    content
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries.iter().find_map(|entry| {
+                content_entry_text(entry)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .map(|text| truncate_chars_plain(text, MAX_PREVIEW_CHARS))
+}
+
 fn extract_conversation_id_from_tool_payload(
     raw_output: Option<&Value>,
     content: Option<&Value>,
@@ -716,16 +820,10 @@ fn extract_conversation_id_from_tool_payload(
         return Some(id);
     }
 
-    content.and_then(Value::as_array)?.iter().find_map(|entry| {
-        let text = entry.get("text").and_then(Value::as_str).or_else(|| {
-            entry
-                .get("content")
-                .and_then(|inner| inner.get("text"))
-                .and_then(Value::as_str)
-        })?;
-
-        scan_conversation_id_in_text(text)
-    })
+    content
+        .and_then(Value::as_array)?
+        .iter()
+        .find_map(|entry| scan_conversation_id_in_text(content_entry_text(entry)?))
 }
 
 fn scan_conversation_id_in_text(text: &str) -> Option<String> {
@@ -903,5 +1001,108 @@ mod tests {
             TranscriptEvent::AssistantTextDelta(text)
                 if text == "Audit complete and detailed report sent to the caller agent."
         ));
+    }
+
+    #[test]
+    fn antigravity_subagent_observer_suppresses_spawn_tools_and_preserves_failures() {
+        let mut observer = AntigravitySubagentObserver::default();
+
+        // 1. Live `invoke_subagent` start suppresses raw ToolCall without emitting a premature card.
+        let start_1 = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-1",
+            "name": "invoke_subagent",
+            "status": "in_progress",
+            "rawInput": {
+                "Role": "UI Auditor",
+                "TypeName": "research",
+                "Prompt": "Audit UI tests"
+            }
+        });
+        let out_start_1 = observer.observe_session_update(start_1.as_object().unwrap());
+
+        assert!(out_start_1.suppress_tool_call);
+        assert!(out_start_1.events.is_empty());
+        assert!(!out_start_1.should_scan_brain);
+
+        // 2. Completion returns conversationId: still suppresses ToolCall and emits SubagentUpserted.
+        let done_1 = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-1",
+            "status": "completed",
+            "rawOutput": { "conversationId": "conv-sub-1" }
+        });
+        let out_done_1 = observer.observe_session_update(done_1.as_object().unwrap());
+
+        assert!(out_done_1.suppress_tool_call);
+        assert!(out_done_1.should_scan_brain);
+        assert_eq!(out_done_1.events.len(), 1);
+        assert!(matches!(
+            &out_done_1.events[0],
+            ClientEvent::SubagentUpserted(delta)
+                if delta.subagent_id.as_str() == "conv-sub-1"
+                    && delta.label.as_deref() == Some("UI Auditor")
+                    && delta.agent_type.as_deref() == Some("research")
+                    && delta.status == Some(SubagentStatus::Running)
+        ));
+
+        // 3. Failed `invoke_subagent` without conversationId surfaces a failed subagent entry.
+        let fail_start = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-fail",
+            "name": "default_api:invoke_subagent",
+            "status": "in_progress",
+            "rawInput": { "Role": "Broken Auditor", "TypeName": "research" }
+        });
+        let out_fail_start = observer.observe_session_update(fail_start.as_object().unwrap());
+        assert!(out_fail_start.suppress_tool_call);
+
+        let fail_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-fail",
+            "status": "failed",
+            "rawOutput": { "error": "quota exceeded" }
+        });
+        let out_fail_done = observer.observe_session_update(fail_done.as_object().unwrap());
+
+        assert!(out_fail_done.suppress_tool_call);
+        assert_eq!(out_fail_done.events.len(), 1);
+        assert!(matches!(
+            &out_fail_done.events[0],
+            ClientEvent::SubagentUpserted(delta)
+                if delta.subagent_id.as_str() == "failed-spawn:tc-fail"
+                    && delta.status == Some(SubagentStatus::Failed)
+                    && delta.error.as_deref() == Some("quota exceeded")
+                    && delta.has_transcript == Some(false)
+        ));
+
+        // 4. `swarm` add suppresses raw ToolCall, while `swarm` status stays visible.
+        let swarm_add = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-swarm-add",
+            "name": "swarm",
+            "status": "in_progress",
+            "rawInput": { "action": "add", "name": "worker-a" }
+        });
+
+        assert!(
+            observer
+                .observe_session_update(swarm_add.as_object().unwrap())
+                .suppress_tool_call
+        );
+
+        let swarm_status = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-swarm-status",
+            "name": "swarm",
+            "status": "completed",
+            "rawInput": { "action": "status" }
+        });
+
+        assert!(
+            !observer
+                .observe_session_update(swarm_status.as_object().unwrap())
+                .suppress_tool_call
+        );
     }
 }

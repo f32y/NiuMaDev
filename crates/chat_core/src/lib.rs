@@ -27,6 +27,7 @@ pub use self::interactions::{
 };
 pub use self::legacy_compat::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, ASYNC_QUESTION_REPLY_OPEN_TAG, is_legacy_focus_tool_name,
+    is_legacy_subagent_spawn_tool_name, is_suppressed_legacy_subagent_tool,
     parse_async_question_reply_message,
 };
 pub use self::preview::{
@@ -40,7 +41,8 @@ pub use self::question_form::{
 };
 pub use self::transcript::{
     extract_focus_label, extract_focus_label_from_value, extract_thought_headline,
-    is_inline_sigil_boundary, is_internal_progress_tool, normalize_focus_label_text,
+    is_empty_settled_assistant_message, is_inline_sigil_boundary, is_internal_progress_tool,
+    is_invisible_work_item, is_subagent_bridge_item, normalize_focus_label_text,
     normalize_update_focus_tool, push_prompt_history_dedup, push_prompt_history_dedup_with_replies,
     push_prompt_history_entry,
 };

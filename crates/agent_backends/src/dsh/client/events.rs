@@ -1053,11 +1053,13 @@ pub(super) fn handle_session_event(
                 let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
                 state.lock().cache_tool_call(parsed.clone());
 
-                emit_transcript_event(
-                    events_tx,
-                    &TranscriptTarget::Main,
-                    dsh_tool_call_started_event(parsed),
-                );
+                if !is_subagent_tool {
+                    emit_transcript_event(
+                        events_tx,
+                        &TranscriptTarget::Main,
+                        dsh_tool_call_started_event(parsed),
+                    );
+                }
 
                 return is_subagent_tool;
             }
@@ -1067,14 +1069,49 @@ pub(super) fn handle_session_event(
                 return false;
             }
 
-            if let Some(ev) = dsh_tool_result_event(data, |cid| {
+            let call_id = data.and_then(extract_dsh_tool_result_call_id);
+
+            let cached_name = call_id.as_deref().and_then(|cid| {
                 state
                     .lock()
                     .tool_calls_by_id
                     .get(cid)
                     .map(|tc| tc.name.clone())
-            }) {
+            });
+
+            let is_subagent_tool = cached_name
+                .as_deref()
+                .is_some_and(is_dsh_subagent_tool_name);
+
+            if let Some(ev) = dsh_tool_result_event(data, |_| cached_name) {
+                if is_subagent_tool {
+                    let is_failed = matches!(
+                        &ev,
+                        TranscriptEvent::ToolCallUpdated(update)
+                            if update.status == Some(ToolCallStatus::Failed)
+                    );
+
+                    if is_failed {
+                        if let Some(parsed) = call_id
+                            .as_deref()
+                            .and_then(|cid| state.lock().tool_calls_by_id.get(cid).cloned())
+                        {
+                            emit_transcript_event(
+                                events_tx,
+                                &TranscriptTarget::Main,
+                                dsh_tool_call_started_event(parsed),
+                            );
+                        }
+
+                        emit_transcript_event(events_tx, &TranscriptTarget::Main, ev);
+                    }
+
+                    return true;
+                }
+
                 emit_transcript_event(events_tx, &TranscriptTarget::Main, ev);
+            } else if is_subagent_tool {
+                return true;
             }
         }
         "todo/write" => {

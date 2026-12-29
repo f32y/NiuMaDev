@@ -30,6 +30,19 @@ import { sanitizeExternalHttpUrl } from "../protocol/urlSafety";
 import { useAppStore } from "../state/appStore";
 import { BlobImage } from "./BlobImage";
 
+function SubagentStatusIcon({ status }: { status: string }) {
+  if (status === "pending" || status === "running") {
+    return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--nmd-accent)" }} />;
+  }
+  if (status === "completed") {
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-online)" }} />;
+  }
+  if (status === "failed") {
+    return <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-danger)" }} />;
+  }
+  return <Bot className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-secondary)" }} />;
+}
+
 function ToolStatusIcon({ status }: { status: string }) {
   if (status === "completed") {
     return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-online)" }} />;
@@ -347,31 +360,100 @@ export function TranscriptRow({
         </div>
       );
 
-    case "subagent_group":
-      return (
-        <div className="space-y-1.5">
-          {row.items.map((sub) => (
-            <button
-              key={sub.subagentId}
-              type="button"
-              onClick={() => void openSubagent(hostId, chatId, sub.subagentId)}
-              className="w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer hover:opacity-90"
-              style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
+    case "subagent_group": {
+      if (row.items.length === 1) {
+        const sub = row.items[0];
+        return (
+          <button
+            type="button"
+            onClick={() => void openSubagent(hostId, chatId, sub.subagentId)}
+            className="w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer hover:opacity-90"
+            style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <SubagentStatusIcon status={sub.status} />
+              <span className="font-medium truncate">{sub.label}</span>
+            </span>
+            <span
+              className="rounded-full px-2 py-0.5 text-[11px] shrink-0"
+              style={{ background: "var(--nmd-fill)", color: "var(--nmd-secondary)" }}
             >
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <Bot className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--nmd-accent)" }} />
-                <span className="font-medium truncate">{sub.label}</span>
-              </span>
-              <span
-                className="rounded-full px-2 py-0.5 text-[11px] shrink-0"
-                style={{ background: "var(--nmd-fill)", color: "var(--nmd-secondary)" }}
-              >
-                {sub.status}
-              </span>
-            </button>
-          ))}
+              {sub.status}
+            </span>
+          </button>
+        );
+      }
+
+      const runningCount = row.items.filter(
+        (sub) => sub.status === "pending" || sub.status === "running",
+      ).length;
+      const failedCount = row.items.filter((sub) => sub.status === "failed").length;
+      const groupStatus =
+        runningCount > 0
+          ? "running"
+          : failedCount > 0
+            ? "failed"
+            : row.items.some((sub) => sub.status === "completed")
+              ? "completed"
+              : "idle";
+      const label = (
+        runningCount > 0 ? t(locale, "subagentsStarting") : t(locale, "subagentsStarted")
+      ).replace("{count}", String(row.items.length));
+
+      return (
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setGroupOpen((o) => !o)}
+            className="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs cursor-pointer hover:opacity-90"
+            style={{ color: "var(--nmd-secondary)" }}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <SubagentStatusIcon status={groupStatus} />
+              <span className="truncate">{label}</span>
+              {groupOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              {failedCount > 0 && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] shrink-0"
+                  style={{ background: "var(--nmd-fill)", color: "var(--nmd-danger)" }}
+                >
+                  {t(locale, "subagentsFailedCount").replace("{count}", String(failedCount))}
+                </span>
+              )}
+            </span>
+          </button>
+
+          {groupOpen && (
+            <div className="pl-3 space-y-1 max-h-[300px] overflow-y-auto">
+              {row.items.map((sub) => (
+                <button
+                  key={sub.subagentId}
+                  type="button"
+                  onClick={() => void openSubagent(hostId, chatId, sub.subagentId)}
+                  className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer hover:opacity-90"
+                  style={{ background: "var(--nmd-fill)", color: "var(--nmd-ink)" }}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <SubagentStatusIcon status={sub.status} />
+                    <span className="font-medium truncate">{sub.label}</span>
+                  </span>
+                  <span
+                    className="text-[11px] shrink-0"
+                    style={{ color: "var(--nmd-secondary)" }}
+                  >
+                    {sub.status}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       );
+    }
 
     case "background_task_group":
       return (

@@ -27,9 +27,11 @@ use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::{
     ASYNC_QUESTION_REPLY_CLOSE_TAG, AnsweredAsyncQuestionIndex, AnsweredAsyncQuestionKey,
     AsyncQuestionReplyEntry, OUTLINE_PREVIEW_MAX_CHARS, TurnDiffAccumulator,
-    async_question_answers_to_reply_entries, extract_thought_headline,
-    format_assistant_reply_preview, parse_answered_async_question_key,
-    parse_async_question_reply_message, parse_user_message_async_question_replies,
+    async_question_answers_to_reply_entries, extract_focus_label, extract_thought_headline,
+    format_assistant_reply_preview, is_empty_settled_assistant_message, is_internal_progress_tool,
+    is_invisible_work_item, is_subagent_bridge_item, is_suppressed_legacy_subagent_tool,
+    parse_answered_async_question_key, parse_async_question_reply_message,
+    parse_user_message_async_question_replies,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAnswer, ChatSnapshot, PlanStep, PlanStepStatus, ThoughtItem,
@@ -1264,10 +1266,17 @@ impl TranscriptGrouper {
 
         let mut turn_outcomes: FxHashMap<u32, TurnOutcome> = FxHashMap::default();
         let mut turn_plans: BTreeMap<u32, Cow<'_, [PlanStep]>> = BTreeMap::new();
+        let mut turns_with_subagents: FxHashSet<u32> = FxHashSet::default();
         let mut last_work_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
         let mut last_content_idx_by_turn: FxHashMap<u32, usize> = FxHashMap::default();
 
         let mut seen_async_reply_ids: FxHashSet<&TranscriptItemId> = FxHashSet::default();
+
+        for item in items {
+            if let TranscriptItem::Subagent(sub) = item {
+                turns_with_subagents.insert(sub.summary.turn);
+            }
+        }
 
         for (idx, item) in items.iter().enumerate() {
             let turn = item.turn();
@@ -1284,8 +1293,10 @@ impl TranscriptGrouper {
                     }
                 }
                 TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_) => {
-                    last_work_idx_by_turn.insert(turn, idx);
-                    last_content_idx_by_turn.insert(turn, idx);
+                    if !is_invisible_work_item(item, turns_with_subagents.contains(&turn)) {
+                        last_work_idx_by_turn.insert(turn, idx);
+                        last_content_idx_by_turn.insert(turn, idx);
+                    }
                 }
                 TranscriptItem::UserMessage(user) => {
                     let item_version = versions.map(|v| v[idx]);
@@ -1439,13 +1450,7 @@ impl TranscriptGrouper {
                         footer.has_copy_text = true;
                     }
 
-                    let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
-
-                    if !msg.text.is_empty()
-                        || msg.streaming
-                        || has_images
-                        || msg.async_questions.is_some()
-                    {
+                    if !is_empty_settled_assistant_message(msg) {
                         let async_q_row = msg.async_questions.as_ref().map(|aq| {
                             let answered = self
                                 .answered_async_index
@@ -1486,39 +1491,52 @@ impl TranscriptGrouper {
                     });
 
                     let slice = &items[start..index];
+                    let turn_has_subagent = turns_with_subagents.contains(&item_turn);
                     let next_item_ts = items
                         .get(index)
                         .filter(|next| next.turn() == item_turn)
                         .map(TranscriptItem::created_at_ms);
+
                     let is_last_work_in_turn = last_work_idx_by_turn
                         .get(&item_turn)
                         .is_none_or(|&last| last < index);
                     let is_latest_turn = latest_turn == Some(item_turn);
                     let turn_is_live_latest = is_latest_turn && show_live_plan_card;
+                    let has_visible_work_item = slice
+                        .iter()
+                        .any(|entry| !is_invisible_work_item(entry, turn_has_subagent));
 
-                    let attached_turn_plan = if is_last_work_in_turn && !turn_is_live_latest {
-                        turn_plans.get(&item_turn).map(Cow::as_ref)
+                    let attached_turn_plan =
+                        if has_visible_work_item && is_last_work_in_turn && !turn_is_live_latest {
+                            turn_plans.get(&item_turn).map(Cow::as_ref)
+                        } else {
+                            None
+                        };
+
+                    let (show_plan_done, show_plan_total, work_plan_steps) = if let Some(steps) =
+                        attached_turn_plan
+                    {
+                        turn_plan_attached.insert(item_turn);
+                        (count_completed_plan_steps(steps), steps.len(), steps)
+                    } else if has_visible_work_item && is_last_work_in_turn && turn_is_live_latest {
+                        (count_completed_plan_steps(plan), plan.len(), &[][..])
                     } else {
-                        None
+                        (0, 0, &[][..])
                     };
 
-                    let (show_plan_done, show_plan_total, work_plan_steps) =
-                        if let Some(steps) = attached_turn_plan {
-                            turn_plan_attached.insert(item_turn);
-                            (count_completed_plan_steps(steps), steps.len(), steps)
-                        } else if is_last_work_in_turn && turn_is_live_latest {
-                            (count_completed_plan_steps(plan), plan.len(), &[][..])
-                        } else {
-                            (0, 0, &[][..])
-                        };
+                    let mut has_streaming_item = false;
 
                     for (offset, entry) in slice.iter().enumerate() {
                         match entry {
                             TranscriptItem::Thought(thought) if thought.streaming => {
+                                has_streaming_item = true;
                                 footer.has_streaming = true;
                             }
                             TranscriptItem::ToolCall(tool) => {
-                                if tool.status.is_active() {
+                                if !is_suppressed_legacy_subagent_tool(tool, turn_has_subagent)
+                                    && tool.status.is_active()
+                                {
+                                    has_streaming_item = true;
                                     footer.has_streaming = true;
                                 }
 
@@ -1548,22 +1566,42 @@ impl TranscriptGrouper {
                         is_latest_turn.then_some(active_plan_step).flatten();
                     let work_turn_focus = is_active_tail.then_some(turn_focus).flatten();
 
-                    let cached = build_or_reuse_work_group(
-                        slice,
-                        versions.map(|v| &v[start..index]),
-                        item_turn,
-                        next_item_ts,
-                        is_active_tail,
-                        group_waiting_approval,
-                        group_outcome,
-                        show_plan_done,
-                        show_plan_total,
-                        work_plan_steps,
-                        work_active_plan_step,
-                        work_turn_focus,
-                        &prev_by_key,
-                    );
-                    next_cached.push(cached);
+                    let has_live_focus = group_outcome.is_none()
+                        && is_active_tail
+                        && (work_turn_focus.is_some()
+                            || work_active_plan_step.is_some()
+                            || slice.iter().any(|entry| {
+                                matches!(
+                                    entry,
+                                    TranscriptItem::ToolCall(tool)
+                                        if is_internal_progress_tool(tool)
+                                            && extract_focus_label(tool).is_some()
+                                )
+                            }));
+
+                    if has_visible_work_item
+                        || has_streaming_item
+                        || !work_plan_steps.is_empty()
+                        || has_live_focus
+                    {
+                        let cached = build_or_reuse_work_group(
+                            slice,
+                            versions.map(|v| &v[start..index]),
+                            item_turn,
+                            turn_has_subagent,
+                            next_item_ts,
+                            is_active_tail,
+                            group_waiting_approval,
+                            group_outcome,
+                            show_plan_done,
+                            show_plan_total,
+                            work_plan_steps,
+                            work_active_plan_step,
+                            work_turn_focus,
+                            &prev_by_key,
+                        );
+                        next_cached.push(cached);
+                    }
                 }
                 TranscriptItem::Notice(notice) => {
                     next_cached.push(build_or_reuse_notice(
@@ -1586,15 +1624,30 @@ impl TranscriptGrouper {
                     let parent_id = first.summary.parent_subagent_id.clone();
                     let anchor_id = first.id.clone();
                     let start = index;
+                    let mut scan = start;
+                    let mut last_subagent_end = start;
 
-                    index = scan_run(items, start, |item| {
-                        matches!(
-                            item,
+                    while scan < items.len() {
+                        match &items[scan] {
                             TranscriptItem::Subagent(sub)
                                 if sub.summary.turn == turn
-                                    && sub.summary.parent_subagent_id == parent_id
-                        )
-                    });
+                                    && sub.summary.parent_subagent_id == parent_id =>
+                            {
+                                scan += 1;
+                                last_subagent_end = scan;
+                            }
+                            other if is_subagent_bridge_item(other, turn, true) => {
+                                scan += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+
+                    index = last_subagent_end;
+
+                    for bridged in &items[start..index] {
+                        footer.last_ts = footer.last_ts.max(bridged.created_at_ms());
+                    }
 
                     next_cached.push(build_or_reuse_subagent_group(
                         &items[start..index],

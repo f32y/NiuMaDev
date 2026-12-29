@@ -4,7 +4,9 @@ use std::hash::Hash;
 
 use gpui::SharedString;
 use nmd_base::format::collapse_whitespace;
-use nmd_chat_core::legacy_compat::is_legacy_image_viewer_tool_name;
+use nmd_chat_core::legacy_compat::{
+    is_legacy_image_viewer_tool_name, is_suppressed_legacy_subagent_tool,
+};
 use nmd_chat_core::{
     WorkGroupStepKind, WorkGroupStepMeta, compact_tool_label, effective_tool_type,
     extract_focus_label, extract_thought_headline, is_internal_progress_tool,
@@ -34,6 +36,7 @@ pub(super) fn build_or_reuse_work_group(
     slice: &[TranscriptItem],
     versions: Option<&[u64]>,
     turn: u32,
+    turn_has_subagent: bool,
     next_item_ts: Option<u64>,
     is_active_tail: bool,
     waiting_approval: bool,
@@ -50,9 +53,11 @@ pub(super) fn build_or_reuse_work_group(
 
     let fp = fingerprint_of(|hasher| {
         turn.hash(hasher);
+        turn_has_subagent.hash(hasher);
         next_item_ts.hash(hasher);
         is_active_tail.hash(hasher);
         waiting_approval.hash(hasher);
+
         outcome.map(|status| status as u8).hash(hasher);
         plan_completed.hash(hasher);
         plan_total.hash(hasher);
@@ -127,15 +132,26 @@ pub(super) fn build_or_reuse_work_group(
 
         let has_streaming_item = slice.iter().any(|item| match item {
             TranscriptItem::Thought(thought) => thought.streaming,
-            TranscriptItem::ToolCall(tool) => tool.status.is_active(),
+            TranscriptItem::ToolCall(tool) => {
+                !is_suppressed_legacy_subagent_tool(tool, turn_has_subagent)
+                    && tool.status.is_active()
+            }
             _ => false,
         });
         let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
         let ended_at_ms =
             (!streaming).then(|| next_item_ts.unwrap_or(last_item_ts).max(started_at_ms));
-        let focus_label = derive_focus_label(slice, streaming, active_plan_step, turn_focus);
-        let semantic_groups = build_semantic_groups(key, slice);
-        let viewed_images = collect_work_group_viewed_images(slice);
+
+        let focus_label = derive_focus_label(
+            slice,
+            turn_has_subagent,
+            streaming,
+            active_plan_step,
+            turn_focus,
+        );
+
+        let semantic_groups = build_semantic_groups(key, slice, turn_has_subagent);
+        let viewed_images = collect_work_group_viewed_images(slice, turn_has_subagent);
         let html_renders = collect_work_group_html_renders(slice);
 
         PreparedRow::WorkGroup(WorkGroupRow {
@@ -159,6 +175,7 @@ pub(super) fn build_or_reuse_work_group(
 
 fn derive_focus_label(
     slice: &[TranscriptItem],
+    turn_has_subagent: bool,
     streaming: bool,
     active_plan_step: Option<&str>,
     turn_focus: Option<&str>,
@@ -181,6 +198,9 @@ fn derive_focus_label(
                     if let Some(label) = extract_focus_label(tool) {
                         return SharedString::from(label);
                     }
+                    continue;
+                }
+                if is_suppressed_legacy_subagent_tool(tool, turn_has_subagent) {
                     continue;
                 }
 
@@ -238,7 +258,11 @@ fn step_category(step: &WorkStep) -> SemanticCategory {
     }
 }
 
-fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<SemanticWorkGroup> {
+fn build_semantic_groups(
+    group_key: &str,
+    slice: &[TranscriptItem],
+    turn_has_subagent: bool,
+) -> Vec<SemanticWorkGroup> {
     let mut flat_steps: Vec<WorkStep> = Vec::with_capacity(slice.len());
 
     for item in slice {
@@ -255,7 +279,10 @@ fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<Seman
                     });
                 }
             }
-            TranscriptItem::ToolCall(tool) if !is_internal_progress_tool(tool) => {
+            TranscriptItem::ToolCall(tool)
+                if !is_internal_progress_tool(tool)
+                    && !is_suppressed_legacy_subagent_tool(tool, turn_has_subagent) =>
+            {
                 push_tool_steps(group_key, tool, &mut flat_steps);
             }
             _ => {}
@@ -454,7 +481,10 @@ fn push_blob_viewed_images(
     }
 }
 
-fn collect_work_group_viewed_images(slice: &[TranscriptItem]) -> Vec<WorkGroupViewedImage> {
+fn collect_work_group_viewed_images(
+    slice: &[TranscriptItem],
+    turn_has_subagent: bool,
+) -> Vec<WorkGroupViewedImage> {
     let mut out: Vec<WorkGroupViewedImage> = Vec::new();
     let mut seen_blobs: FxHashSet<String> = FxHashSet::default();
     let mut path_index: FxHashMap<SharedString, usize> = FxHashMap::default();
@@ -464,7 +494,10 @@ fn collect_work_group_viewed_images(slice: &[TranscriptItem]) -> Vec<WorkGroupVi
             continue;
         };
 
-        if is_internal_progress_tool(tool) || tool.status.is_failed() {
+        if is_internal_progress_tool(tool)
+            || is_suppressed_legacy_subagent_tool(tool, turn_has_subagent)
+            || tool.status.is_failed()
+        {
             continue;
         }
 

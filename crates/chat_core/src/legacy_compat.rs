@@ -101,3 +101,27 @@ pub fn is_legacy_image_viewer_tool_name(name: &str) -> bool {
         .iter()
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
+
+/// Returns whether `name` is a legacy subagent-spawning tool name persisted alongside
+/// `TranscriptItem::Subagent` rows by older Antigravity or DSH runs.
+pub fn is_legacy_subagent_spawn_tool_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    let bare = trimmed.rsplit(':').next().unwrap_or(trimmed);
+
+    bare.eq_ignore_ascii_case("invoke_subagent")
+        || bare.eq_ignore_ascii_case("invoke subagent")
+        || bare.eq_ignore_ascii_case("subagent")
+        || bare.eq_ignore_ascii_case("subagent_fork")
+        || bare.eq_ignore_ascii_case("spawn_subagent")
+}
+
+/// Returns whether a persisted `ToolCallItem` is a redundant legacy subagent-spawn call that
+/// should be folded out of `WorkGroup` rows when the same turn already renders `Subagent` rows.
+pub fn is_suppressed_legacy_subagent_tool(tool: &ToolCallItem, turn_has_subagent: bool) -> bool {
+    turn_has_subagent
+        && !tool.status.is_failed()
+        && tool.diffs.as_deref().is_none_or(<[_]>::is_empty)
+        && tool.images.as_deref().is_none_or(<[_]>::is_empty)
+        && tool.html_render.is_none()
+        && is_legacy_subagent_spawn_tool_name(&tool.name)
+}

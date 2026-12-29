@@ -632,9 +632,12 @@ fn process_dsh_child_transcript_event(
         }
         "tool/call" => {
             if let Some(parsed) = parse_dsh_tool_call_data(data) {
+                let is_subagent_tool = is_dsh_subagent_tool_name(&parsed.name);
                 tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
                 on_tool_call(&parsed);
-                on_event(dsh_tool_call_started_event(parsed));
+                if !is_subagent_tool {
+                    on_event(dsh_tool_call_started_event(parsed));
+                }
             }
         }
         "tool/result" => {
@@ -642,7 +645,14 @@ fn process_dsh_child_transcript_event(
                 return;
             }
 
-            if let Some(ev) = dsh_tool_result_event(data, |cid| tool_names.get(cid).cloned()) {
+            let mut is_subagent_tool = false;
+
+            if let Some(ev) = dsh_tool_result_event(data, |cid| {
+                let name = tool_names.get(cid).cloned();
+                is_subagent_tool = name.as_deref().is_some_and(is_dsh_subagent_tool_name);
+                name
+            }) && !is_subagent_tool
+            {
                 on_event(ev);
             }
         }
@@ -1013,5 +1023,129 @@ mod subagent_tests {
         let fallback_cov =
             tracker.take_streamed_coverage_for_message(unstreamed.as_object().unwrap());
         assert_eq!(fallback_cov, StreamedMessageCoverage::default());
+    }
+
+    #[test]
+    fn dsh_suppresses_subagent_spawn_tool_calls_but_preserves_failures() {
+        use nmd_protocol::chat::ToolCallStatus;
+
+        use super::super::events::handle_session_event;
+
+        let state = Arc::new(Mutex::new(DshClientState::new_for_test()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        // 1. Successful `subagent` spawn emits no ToolCallStarted/ToolCallUpdated and triggers discovery.
+        let spawn_call = json!({
+            "type": "tool/call",
+            "data": {
+                "callId": "call-sub-1",
+                "name": "subagent",
+                "arguments": "{\"prompt\":\"audit\"}"
+            }
+        });
+
+        assert!(handle_session_event(
+            &state,
+            &tx,
+            spawn_call.as_object().unwrap()
+        ));
+        assert!(rx.try_recv().is_err());
+
+        let spawn_ok = json!({
+            "type": "tool/result",
+            "data": {
+                "message": {
+                    "toolCallId": "call-sub-1",
+                    "content": [{
+                        "type": "tool-result",
+                        "toolCallId": "call-sub-1",
+                        "isError": false,
+                        "content": [{ "type": "text", "text": "spawned child-1" }]
+                    }]
+                }
+            }
+        });
+
+        assert!(handle_session_event(
+            &state,
+            &tx,
+            spawn_ok.as_object().unwrap()
+        ));
+        assert!(rx.try_recv().is_err());
+
+        // 2. Failed `spawn_subagent` re-emits start + failed update so errors remain visible.
+        let fail_call = json!({
+            "type": "tool/call",
+            "data": {
+                "callId": "call-sub-fail",
+                "name": "spawn_subagent",
+                "arguments": "{\"prompt\":\"fail\"}"
+            }
+        });
+
+        assert!(handle_session_event(
+            &state,
+            &tx,
+            fail_call.as_object().unwrap()
+        ));
+        assert!(rx.try_recv().is_err());
+
+        let fail_result = json!({
+            "type": "tool/result",
+            "data": {
+                "message": {
+                    "toolCallId": "call-sub-fail",
+                    "content": [{
+                        "type": "tool-result",
+                        "toolCallId": "call-sub-fail",
+                        "isError": true,
+                        "content": [{ "type": "text", "text": "spawn rejected" }]
+                    }]
+                }
+            }
+        });
+
+        assert!(handle_session_event(
+            &state,
+            &tx,
+            fail_result.as_object().unwrap()
+        ));
+        assert!(matches!(
+            rx.try_recv().expect("re-emitted start"),
+            ClientEvent::Transcript {
+                event: TranscriptEvent::ToolCallStarted { name, .. },
+                ..
+            } if name == "spawn_subagent"
+        ));
+        assert!(matches!(
+            rx.try_recv().expect("re-emitted failure"),
+            ClientEvent::Transcript {
+                event: TranscriptEvent::ToolCallUpdated(update),
+                ..
+            } if update.status == Some(ToolCallStatus::Failed)
+        ));
+
+        // 3. Regular tools still emit normally.
+        let bash_call = json!({
+            "type": "tool/call",
+            "data": {
+                "callId": "call-bash-1",
+                "name": "bash",
+                "arguments": "{\"command\":\"ls\"}"
+            }
+        });
+
+        assert!(!handle_session_event(
+            &state,
+            &tx,
+            bash_call.as_object().unwrap()
+        ));
+        assert!(matches!(
+            rx.try_recv().expect("regular tool"),
+            ClientEvent::Transcript {
+                event: TranscriptEvent::ToolCallStarted { name, .. },
+                ..
+            } if name == "bash"
+        ));
     }
 }

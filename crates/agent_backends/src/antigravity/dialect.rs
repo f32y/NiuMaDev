@@ -239,15 +239,29 @@ impl AcpDialectHook for AntigravityDialectPlugin {
     fn observe_session_update(
         &self,
         update: &Map<String, Value>,
-        normalized: &mut [ClientEvent],
+        normalized: &mut Vec<ClientEvent>,
         replaying: bool,
     ) -> AcpHookUpdateOutcome {
         let mut state = self.state.lock();
 
+        let observed = state.subagent_observer.observe_session_update(update);
+
+        if observed.suppress_tool_call {
+            normalized.retain(|event| {
+                !matches!(
+                    event,
+                    ClientEvent::Transcript {
+                        event: TranscriptEvent::ToolCallStarted { .. }
+                            | TranscriptEvent::ToolCallUpdated(_),
+                        ..
+                    }
+                )
+            });
+        }
+
         let (before, mut after) = state
             .background_observer
             .observe_session_update(update, normalized, replaying);
-        let observed = state.subagent_observer.observe_session_update(update);
 
         if !replaying {
             for event in normalized.iter() {

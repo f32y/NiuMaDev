@@ -5,6 +5,7 @@ pub use nmd_base::format::format_compact_tokens;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, Styled, Window, div, px,
@@ -33,6 +34,8 @@ use crate::subagent_header::display_subagent_label;
 use crate::utils::{card_icon_action_btn, hover_stop_action_btn};
 
 const MAX_PREVIEW_HEIGHT_PX: f32 = 220.0;
+const MAX_GROUP_LIST_HEIGHT_PX: f32 = 300.0;
+const GROUP_SCROLL_THRESHOLD: usize = 8;
 const MIN_SETTLED_DURATION_MS: u64 = 100;
 
 pub type SubagentToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -193,6 +196,7 @@ fn render_subagent_group_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let font_size = theme.typography.compact_font_size;
     let disclosure = ctx
         .disclosures
         .kind_state(DisclosureKind::SubagentGroup, row.key.as_ref());
@@ -201,8 +205,6 @@ fn render_subagent_group_card(
         .entries
         .iter()
         .any(|entry| ctx.attention_subagents.contains(&entry.summary.subagent_id));
-    let border_color =
-        subagent_card_border(any_attention, stats.running > 0, stats.failed > 0, theme);
 
     let group_title = if stats.running > 0 {
         tr!(cx, "subagent.group_starting", count = row.entries.len())
@@ -211,37 +213,51 @@ fn render_subagent_group_card(
     };
 
     let hover_bg = theme.bg_control;
+    let hover_fg = theme.fg_primary;
     let selector_key = row.key.clone();
 
-    let mut left = h_stack(7.0)
+    let title_el: AnyElement = if stats.running > 0 && !disclosure.open {
+        ShimmerText::new(
+            SharedString::from(format!("{}-grp-shimmer", row.key)),
+            group_title,
+        )
+        .active(true)
+        .truncate()
+        .font_size(px(font_size))
+        .colors(theme.fg_muted, theme.fg_primary)
+        .into_any_element()
+    } else {
+        let color = if any_attention {
+            theme.fg_primary
+        } else {
+            theme.fg_muted
+        };
+
+        shrink0_text(font_size, color, group_title).into_any_element()
+    };
+
+    let mut left = h_stack(6.0)
         .flex_min_w_0()
-        .child(render_rotating_chevron(
-            SharedString::from(format!("{}-grp-chevron", row.key)),
-            disclosure.open,
-            px(13.0),
-            theme.fg_muted,
-        ))
         .child(subagent_status_icon_for(
             SharedString::from(format!("{}-grp-status", row.key)),
             stats.status,
             any_attention,
             false,
-            px(13.5),
+            px(13.0),
             theme,
         ))
-        .child(shrink0_text(13.0, theme.fg_primary, group_title).font_weight(FontWeight::MEDIUM));
+        .child(title_el)
+        .child(render_rotating_chevron(
+            SharedString::from(format!("{}-grp-chevron", row.key)),
+            disclosure.open,
+            px((font_size - 0.5).max(11.0)),
+            theme.fg_muted,
+        ));
 
-    if stats.running > 0 {
+    if any_attention {
         left = left.child(
-            Badge::new(tr!(cx, "subagent.count_running", count = stats.running))
-                .colors(theme.accent, theme.accent_soft),
-        );
-    }
-
-    if stats.completed > 0 {
-        left = left.child(
-            Badge::new(tr!(cx, "subagent.count_completed", count = stats.completed))
-                .colors(theme.ok, theme.ok_soft),
+            Badge::new(tr!(cx, "subagent.tree_needs_attention"))
+                .colors(theme.warn, theme.warn_soft),
         );
     }
 
@@ -249,13 +265,6 @@ fn render_subagent_group_card(
         left = left.child(
             Badge::new(tr!(cx, "subagent.count_failed", count = stats.failed))
                 .colors(theme.danger, theme.danger_soft),
-        );
-    }
-
-    if stats.stopped > 0 {
-        left = left.child(
-            Badge::new(tr!(cx, "subagent.count_stopped", count = stats.stopped))
-                .colors(theme.fg_muted, theme.bg_control),
         );
     }
 
@@ -276,17 +285,26 @@ fn render_subagent_group_card(
         ));
     }
 
+    let mut header_row = h_between()
+        .id(SharedString::from(format!("{}-grp-header", row.key)))
+        .debug_selector(move || format!("subagent-group-header:{selector_key}"))
+        .gap(px(10.0))
+        .min_h(px(28.0))
+        .px(px(6.0))
+        .py(px(3.0))
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .text_color(theme.fg_muted)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(left)
+        .child(right);
+
+    if any_attention {
+        header_row = header_row.bg(theme.warn_soft.opacity(0.30));
+    }
+
     let header = attach_disclosure_toggle(
-        h_between()
-            .id(SharedString::from(format!("{}-grp-header", row.key)))
-            .debug_selector(move || format!("subagent-group-header:{selector_key}"))
-            .gap(px(10.0))
-            .min_h(px(38.0))
-            .pad_xy(12.0, 7.0)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .child(left)
-            .child(right),
+        header_row,
         DisclosureKind::SubagentGroup,
         row.key.clone(),
         ctx.on_toggle_disclosure.as_ref(),
@@ -294,38 +312,36 @@ fn render_subagent_group_card(
 
     let root_selector = row.key.clone();
 
-    let bg = if any_attention {
-        theme.warn_soft.opacity(0.35)
-    } else {
-        theme.bg_panel
-    };
-
-    let mut card = CardShell::panel()
-        .radius(px(12.0))
-        .border_color(border_color)
-        .bg(bg)
+    let mut root = v_flex()
+        .w_full()
+        .my(px(4.0))
         .debug_selector(move || format!("subagent-group-card:{root_selector}"))
         .child(header);
 
     if disclosure.mounted {
-        let mut children = v_flex().w_full();
+        let mut children = v_stack(2.0).w_full().pl(px(10.0)).pt(px(2.0));
 
         for entry in &row.entries {
-            children = children.child(
-                div()
-                    .w_full()
-                    .border_t_1()
-                    .border_color(theme.border_subtle)
-                    .child(render_subagent_run_card(
-                        &row.key, entry, true, ctx, pending_md, cx,
-                    )),
-            );
+            children = children.child(render_subagent_run_card(
+                &row.key, entry, true, ctx, pending_md, cx,
+            ));
         }
 
-        card = card.child(disclosure.reveal(format!("{}-grp-reveal", row.key), children));
+        let content: AnyElement = if row.entries.len() > GROUP_SCROLL_THRESHOLD {
+            ScrollArea::bounded(
+                SharedString::from(format!("{}-grp-scroll", row.key)),
+                px(MAX_GROUP_LIST_HEIGHT_PX),
+            )
+            .child(children)
+            .into_any_element()
+        } else {
+            children.into_any_element()
+        };
+
+        root = root.child(disclosure.reveal(format!("{}-grp-reveal", row.key), content));
     }
 
-    div().w_full().my(px(6.0)).child(card).into_any_element()
+    root.into_any_element()
 }
 
 fn render_subagent_run_card(
@@ -506,8 +522,12 @@ fn render_subagent_run_card(
             .debug_selector(move || format!("subagent-card-header:{}", header_selector.as_str()))
             .group(hover_group)
             .gap(px(8.0))
-            .min_h(px(36.0))
-            .pad_xy(12.0, 7.0)
+            .min_h(if nested { px(30.0) } else { px(36.0) })
+            .pad_xy(
+                if nested { 8.0 } else { 12.0 },
+                if nested { 4.5 } else { 7.0 },
+            )
+            .when(nested, |el| el.rounded(px(7.0)))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .child(left)
@@ -520,7 +540,7 @@ fn render_subagent_run_card(
     let card_selector = summary.subagent_id.clone();
 
     let body_reveal = disclosure.mounted.then(|| {
-        let body = render_subagent_preview_body(&card_key, entry, ctx, pending_md, cx);
+        let body = render_subagent_preview_body(&card_key, entry, nested, ctx, pending_md, cx);
         disclosure.reveal(format!("{card_key}-reveal"), body)
     });
 
@@ -528,6 +548,7 @@ fn render_subagent_run_card(
         let mut el = v_flex()
             .relative()
             .w_full()
+            .rounded(px(7.0))
             .debug_selector(move || format!("subagent-card:{}", card_selector.as_str()))
             .child(header);
 
@@ -571,6 +592,7 @@ fn render_subagent_run_card(
 fn render_subagent_preview_body(
     card_key: &SharedString,
     entry: &SubagentEntry,
+    nested: bool,
     ctx: &SubagentCardRenderContext<'_>,
     pending_md: &mut MarkdownPendingRequests<'_>,
     cx: &App,
@@ -581,8 +603,10 @@ fn render_subagent_preview_body(
     let mut body = v_stack(8.0)
         .w_full()
         .pad_xy(12.0, 10.0)
-        .border_t_1()
-        .border_color(theme.border_subtle)
+        .when(!nested, |el| {
+            el.border_t_1().border_color(theme.border_subtle)
+        })
+        .when(nested, |el| el.rounded(px(8.0)))
         .bg(theme.bg_control.opacity(0.35))
         .child(render_metadata_pills(summary, theme, cx));
 
@@ -679,7 +703,16 @@ fn render_subagent_preview_body(
         ));
     }
 
-    body.into_any_element()
+    if nested {
+        div()
+            .w_full()
+            .pl(px(22.0))
+            .pt(px(2.0))
+            .child(body)
+            .into_any_element()
+    } else {
+        body.into_any_element()
+    }
 }
 
 fn render_metadata_pills(summary: &SubagentSummary, theme: &Theme, cx: &App) -> AnyElement {
@@ -743,9 +776,7 @@ pub(crate) fn append_subagent_meta_chips(
 struct GroupAggregateStats {
     status: SubagentStatus,
     running: usize,
-    completed: usize,
     failed: usize,
-    stopped: usize,
     total_tokens: u64,
     elapsed: Option<SharedString>,
 }
@@ -806,9 +837,7 @@ fn aggregate_group_stats(entries: &[SubagentEntry], now_ms: u64) -> GroupAggrega
     GroupAggregateStats {
         status,
         running,
-        completed,
         failed,
-        stopped,
         total_tokens,
         elapsed,
     }

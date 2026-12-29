@@ -2,14 +2,14 @@
 //! and thought headline extraction.
 
 use nmd_base::format::{collapse_whitespace_truncated, truncate_chars_bounded};
-use nmd_protocol::chat::{AsyncQuestionAnswer, ToolCallItem};
+use nmd_protocol::chat::{AssistantMessageItem, AsyncQuestionAnswer, ToolCallItem, TranscriptItem};
 
 use crate::interactions::{
     async_question_answers_to_reply_entries, format_async_question_reply_display,
 };
 use crate::legacy_compat::{
     extract_legacy_focus_label, is_legacy_focus_tool_name, is_legacy_internal_progress_tool,
-    parse_async_question_reply_message,
+    is_suppressed_legacy_subagent_tool, parse_async_question_reply_message,
 };
 
 const MAX_FOCUS_LABEL_CHARS: usize = 120;
@@ -155,6 +155,48 @@ pub fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
     }
 
     extract_legacy_focus_label(tool)
+}
+
+/// Returns whether a settled `AssistantMessageItem` has no renderable body content.
+pub fn is_empty_settled_assistant_message(msg: &AssistantMessageItem) -> bool {
+    !msg.streaming
+        && msg.text.is_empty()
+        && msg.images.as_ref().is_none_or(Vec::is_empty)
+        && msg.async_questions.is_none()
+}
+
+/// Returns whether a `Thought` or `ToolCall` transcript item produces no visible work-group step
+/// on its own (settled whitespace-only thoughts, internal progress bookkeeping tools, or legacy
+/// subagent-spawn calls superseded by `Subagent` cards in the same turn).
+pub fn is_invisible_work_item(item: &TranscriptItem, turn_has_subagent: bool) -> bool {
+    match item {
+        TranscriptItem::Thought(thought) => !thought.streaming && thought.text.trim().is_empty(),
+        TranscriptItem::ToolCall(tool) => {
+            !tool.status.is_active()
+                && (is_internal_progress_tool(tool)
+                    || is_suppressed_legacy_subagent_tool(tool, turn_has_subagent))
+                && tool.diffs.as_deref().is_none_or(<[_]>::is_empty)
+                && tool.images.as_deref().is_none_or(<[_]>::is_empty)
+                && tool.html_render.is_none()
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `item` is an invisible gap item in `turn` that can be bridged without
+/// splitting a run of consecutive `TranscriptItem::Subagent` entries.
+pub fn is_subagent_bridge_item(item: &TranscriptItem, turn: u32, turn_has_subagent: bool) -> bool {
+    if item.turn() != turn {
+        return false;
+    }
+
+    match item {
+        TranscriptItem::AssistantMessage(msg) => is_empty_settled_assistant_message(msg),
+        TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_) => {
+            is_invisible_work_item(item, turn_has_subagent)
+        }
+        _ => false,
+    }
 }
 
 /// Extracts the first meaningful headline line (>= 4 bytes after stripping Markdown markers) from

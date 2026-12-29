@@ -1105,6 +1105,61 @@ mod tests {
                 event: TranscriptEvent::AssistantTextDelta(text),
             } if subagent_id.as_str() == "oc-child-1" && text == "Checking files"
         ));
+
+        let ag_plugin = create_dialect_hook(AcpDialect::Antigravity, &BTreeMap::new());
+
+        for (idx, role) in [(1, "UI Auditor"), (2, "Core Auditor")] {
+            handle_untyped_notification(
+                "session/update",
+                &json!({
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": format!("tc-ag-{idx}"),
+                        "name": "invoke_subagent",
+                        "status": "in_progress",
+                        "rawInput": { "Role": role, "TypeName": "research" }
+                    }
+                }),
+                ag_plugin.as_ref(),
+                &shared,
+                &tx,
+            );
+
+            handle_untyped_notification(
+                "session/update",
+                &json!({
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": format!("tc-ag-{idx}"),
+                        "status": "completed",
+                        "rawOutput": { "conversationId": format!("ag-sub-{idx}") }
+                    }
+                }),
+                ag_plugin.as_ref(),
+                &shared,
+                &tx,
+            );
+        }
+
+        let mut ag_events = Vec::new();
+
+        while let Ok(ev) = rx.try_recv() {
+            ag_events.push(ev);
+        }
+
+        assert_eq!(ag_events.len(), 2);
+        assert!(matches!(
+            &ag_events[0],
+            ClientEvent::SubagentUpserted(delta)
+                if delta.subagent_id.as_str() == "ag-sub-1"
+                    && delta.label.as_deref() == Some("UI Auditor")
+        ));
+        assert!(matches!(
+            &ag_events[1],
+            ClientEvent::SubagentUpserted(delta)
+                if delta.subagent_id.as_str() == "ag-sub-2"
+                    && delta.label.as_deref() == Some("Core Auditor")
+        ));
     }
 
     #[test]

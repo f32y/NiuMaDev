@@ -91,7 +91,7 @@ pub(crate) trait AcpDialectHook: Send + Sync {
     fn observe_session_update(
         &self,
         _update: &Map<String, Value>,
-        _normalized: &mut [ClientEvent],
+        _normalized: &mut Vec<ClientEvent>,
         _replaying: bool,
     ) -> AcpHookUpdateOutcome {
         AcpHookUpdateOutcome::default()

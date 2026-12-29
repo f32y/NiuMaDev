@@ -442,3 +442,162 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
     grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&info_unloaded));
     assert!(grouper.is_empty());
 }
+
+#[test]
+fn subagent_groups_bridge_invisible_gaps_and_legacy_spawn_tools_without_empty_work_groups() {
+    use nmd_base::id::{SubagentId, ToolCallId};
+    use nmd_protocol::chat::{SubagentItem, SubagentStatus, SubagentSummary, ToolCallItem};
+
+    let make_subagent = |id: &str, turn: u32, parent: Option<&str>, ts: u64| {
+        TranscriptItem::Subagent(Box::new(SubagentItem {
+            id: TranscriptItemId::from(format!("sub-{id}")),
+            summary: SubagentSummary {
+                subagent_id: SubagentId::from(id),
+                parent_subagent_id: parent.map(SubagentId::from),
+                turn,
+                label: format!("Auditor {id}"),
+                agent_type: Some("research".to_string()),
+                model: None,
+                effort: None,
+                status: SubagentStatus::Running,
+                started_at_ms: ts,
+                settled_at_ms: None,
+                tokens: None,
+                tool_count: None,
+                current_operation: None,
+                last_message: None,
+                error: None,
+                is_background: true,
+                can_stop: false,
+                has_transcript: true,
+            },
+            created_at_ms: ts,
+        }))
+    };
+
+    let make_spawn_tool = |id: &str, turn: u32, name: &str, status: ToolCallStatus, ts: u64| {
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            tool_call_id: ToolCallId::from(id),
+            title: name.to_string(),
+            name: name.to_string(),
+            tool_type: ToolCallType::Other,
+            status,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: None,
+            output_text: None,
+            exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: ts,
+        }))
+    };
+
+    // 1. Legacy interleaved `invoke_subagent`, empty thoughts, empty assistant messages, and
+    //    `update_focus` collapse cleanly into one SubagentGroup with zero empty WorkGroups.
+    let items = vec![
+        user_item("u1", 1, "Audit all tests", 1_000),
+        make_spawn_tool(
+            "t-spawn-1",
+            1,
+            "invoke_subagent",
+            ToolCallStatus::Completed,
+            1_100,
+        ),
+        make_subagent("a", 1, None, 1_200),
+        make_spawn_tool(
+            "t-spawn-2",
+            1,
+            "default_api:invoke_subagent",
+            ToolCallStatus::Completed,
+            1_300,
+        ),
+        make_subagent("b", 1, None, 1_400),
+        TranscriptItem::Thought(Box::new(ThoughtItem {
+            id: TranscriptItemId::from("th-empty"),
+            turn: 1,
+            text: "   ".to_string(),
+            streaming: false,
+            created_at_ms: 1_500,
+        })),
+        assistant_item("a-empty", 1, "", false, 1_600),
+        make_spawn_tool(
+            "t-focus",
+            1,
+            "update_focus",
+            ToolCallStatus::Completed,
+            1_700,
+        ),
+        make_subagent("c", 1, None, 1_800),
+        assistant_item("a-final", 1, "Started 3 auditors.", false, 1_900),
+        turn_status_item("ts-1", 1, TurnOutcome::Completed, 2_000),
+    ];
+
+    let mut grouper = TranscriptGrouper::new();
+    grouper.reconcile(&items, &[], false);
+
+    assert!(
+        !has_row(&grouper, |r| matches!(r, PreparedRow::WorkGroup(_))),
+        "suppressed legacy spawn calls and empty thoughts must not emit empty WorkGroup rows"
+    );
+
+    let groups: Vec<&[super::SubagentEntry]> = grouper
+        .rows()
+        .iter()
+        .filter_map(|row| match row.as_ref() {
+            PreparedRow::SubagentGroup(grp) => Some(grp.entries.as_slice()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].len(), 3);
+    assert_eq!(groups[0][0].summary.subagent_id.as_str(), "a");
+    assert_eq!(groups[0][1].summary.subagent_id.as_str(), "b");
+    assert_eq!(groups[0][2].summary.subagent_id.as_str(), "c");
+
+    // 2. Real visible tools, failed spawn tools, or different parents still split groups.
+    let split_items = vec![
+        user_item("u1", 1, "Audit with tool in between", 1_000),
+        make_subagent("a", 1, None, 1_100),
+        done_tool("t-read", 1, ToolCallType::Read, "Read README.md", 1_200),
+        make_subagent("b", 1, None, 1_300),
+        make_spawn_tool(
+            "t-fail",
+            1,
+            "invoke_subagent",
+            ToolCallStatus::Failed,
+            1_400,
+        ),
+        make_subagent("c", 1, None, 1_500),
+        make_subagent("d", 1, Some("parent-x"), 1_600),
+    ];
+
+    let mut split_grouper = TranscriptGrouper::new();
+    split_grouper.reconcile(&split_items, &[], false);
+
+    let split_groups: Vec<usize> = split_grouper
+        .rows()
+        .iter()
+        .filter_map(|row| match row.as_ref() {
+            PreparedRow::SubagentGroup(grp) => Some(grp.entries.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(split_groups, vec![1, 1, 1, 1]);
+    assert_eq!(
+        split_grouper
+            .rows()
+            .iter()
+            .filter(|r| matches!(r.as_ref(), PreparedRow::WorkGroup(_)))
+            .count(),
+        2
+    );
+}

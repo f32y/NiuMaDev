@@ -1,11 +1,14 @@
+use std::collections::HashSet;
 use std::mem;
 
+use nmd_base::id::SubagentId;
 use nmd_chat_core::diff::{
     MaterializedDiffLineType, format_tool_diff_unified_patch, materialize_tool_diff,
 };
 use nmd_chat_core::{
     TurnDiffAccumulator, WorkGroupStepMeta, async_question_replies_to_receipt_entries,
-    extract_focus_label, extract_thought_headline, is_internal_progress_tool,
+    extract_focus_label, extract_thought_headline, is_empty_settled_assistant_message,
+    is_internal_progress_tool, is_invisible_work_item, is_suppressed_legacy_subagent_tool,
     normalize_focus_label_text, normalize_question_receipt_entries,
     parse_user_message_async_question_replies, summarize_work_group, tool_preview_label,
 };
@@ -145,6 +148,7 @@ struct GrouperState {
     work_focus: Option<String>,
     subagent_buf: Vec<SubagentItem>,
     subagent_turn: Option<u32>,
+    subagent_parent: Option<Option<SubagentId>>,
     bgtask_buf: Vec<BackgroundTaskItem>,
     bgtask_turn: Option<u32>,
     turn_diffs: TurnDiffAccumulator,
@@ -238,6 +242,8 @@ impl GrouperState {
     }
 
     fn flush_subagents(&mut self) {
+        self.subagent_parent = None;
+
         if let Some(turn) = self.subagent_turn.take()
             && !self.subagent_buf.is_empty()
         {
@@ -294,6 +300,14 @@ pub fn group_transcript_with_focus(
     let mut saw_turn_status = false;
     let live_turn_focus = turn_focus.and_then(normalize_focus_label_text);
 
+    let turns_with_subagents: HashSet<u32> = items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Subagent(sub) => Some(sub.summary.turn),
+            _ => None,
+        })
+        .collect();
+
     for item in items {
         let item_turn = item.turn();
 
@@ -322,6 +336,10 @@ pub fn group_transcript_with_focus(
 
         match item {
             TranscriptItem::Thought(thought) => {
+                if is_invisible_work_item(item, false) {
+                    continue;
+                }
+
                 state.flush_subagents();
                 state.flush_bgtasks();
 
@@ -345,6 +363,13 @@ pub fn group_transcript_with_focus(
                     continue;
                 }
 
+                if is_suppressed_legacy_subagent_tool(
+                    tool,
+                    turns_with_subagents.contains(&tool.turn),
+                ) {
+                    continue;
+                }
+
                 state.flush_subagents();
                 state.flush_bgtasks();
 
@@ -363,11 +388,15 @@ pub fn group_transcript_with_focus(
                 state.flush_work();
                 state.flush_bgtasks();
 
-                if state.subagent_turn != Some(sub.summary.turn) {
+                let same_group = state.subagent_turn == Some(sub.summary.turn)
+                    && state.subagent_parent.as_ref() == Some(&sub.summary.parent_subagent_id);
+
+                if !same_group {
                     state.flush_subagents();
                 }
 
                 state.subagent_turn = Some(sub.summary.turn);
+                state.subagent_parent = Some(sub.summary.parent_subagent_id.clone());
                 state.subagent_buf.push(sub.as_ref().clone());
             }
             TranscriptItem::BackgroundTask(task) => {
@@ -405,6 +434,10 @@ pub fn group_transcript_with_focus(
                 }
             }
             TranscriptItem::AssistantMessage(msg) => {
+                if is_empty_settled_assistant_message(msg) {
+                    continue;
+                }
+
                 state.flush_all_groups();
                 state.rows.push(GroupedRow::Assistant { item: msg.clone() });
             }
@@ -516,4 +549,153 @@ pub fn compute_diff_lines(diff: &ToolDiff) -> Vec<DiffLine> {
 /// Formats a `ToolDiff` into standard unified diff text suitable for clipboard export.
 pub fn format_unified_patch(diff: &ToolDiff) -> String {
     format_tool_diff_unified_patch(diff, MAX_DISPLAY_DIFF_LINES)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_base::id::{SubagentId, ToolCallId, TranscriptItemId};
+    use nmd_protocol::chat::{
+        AssistantMessageItem, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
+        ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, UserMessageItem,
+    };
+
+    use super::{GroupedRow, group_transcript};
+
+    fn subagent_item(id: &str, turn: u32, parent: Option<&str>, ts: u64) -> TranscriptItem {
+        TranscriptItem::Subagent(Box::new(SubagentItem {
+            id: TranscriptItemId::from(format!("sub-{id}")),
+            summary: SubagentSummary {
+                subagent_id: SubagentId::from(id),
+                parent_subagent_id: parent.map(SubagentId::from),
+                turn,
+                label: format!("Auditor {id}"),
+                agent_type: Some("research".to_string()),
+                model: None,
+                effort: None,
+                status: SubagentStatus::Running,
+                started_at_ms: ts,
+                settled_at_ms: None,
+                tokens: None,
+                tool_count: None,
+                current_operation: None,
+                last_message: None,
+                error: None,
+                is_background: true,
+                can_stop: false,
+                has_transcript: true,
+            },
+            created_at_ms: ts,
+        }))
+    }
+
+    fn tool_item(
+        id: &str,
+        turn: u32,
+        name: &str,
+        tool_type: ToolCallType,
+        status: ToolCallStatus,
+        ts: u64,
+    ) -> TranscriptItem {
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            tool_call_id: ToolCallId::from(id),
+            title: name.to_string(),
+            name: name.to_string(),
+            tool_type,
+            status,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: None,
+            output_text: None,
+            exit_code: None,
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: ts,
+        }))
+    }
+
+    #[test]
+    fn remote_grouper_merges_subagents_across_legacy_spawn_tools_and_empty_gaps() {
+        let items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u1"),
+                turn: 1,
+                text: "Audit".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                async_question_replies: None,
+                created_at_ms: 1_000,
+            })),
+            tool_item(
+                "tc-1",
+                1,
+                "invoke_subagent",
+                ToolCallType::Other,
+                ToolCallStatus::Completed,
+                1_100,
+            ),
+            subagent_item("a", 1, None, 1_200),
+            tool_item(
+                "tc-2",
+                1,
+                "subagent",
+                ToolCallType::Other,
+                ToolCallStatus::Completed,
+                1_300,
+            ),
+            TranscriptItem::Thought(Box::new(ThoughtItem {
+                id: TranscriptItemId::from("th-empty"),
+                turn: 1,
+                text: "  ".to_string(),
+                streaming: false,
+                created_at_ms: 1_350,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-empty"),
+                turn: 1,
+                text: String::new(),
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 1_380,
+            })),
+            subagent_item("b", 1, None, 1_400),
+            tool_item(
+                "tc-read",
+                1,
+                "read_file",
+                ToolCallType::Read,
+                ToolCallStatus::Completed,
+                1_500,
+            ),
+            subagent_item("c", 1, None, 1_600),
+            subagent_item("d", 1, Some("p-1"), 1_700),
+        ];
+
+        let rows = group_transcript(&items, None);
+
+        let sub_counts: Vec<usize> = rows
+            .iter()
+            .filter_map(|row| match row {
+                GroupedRow::SubagentGroup(grp) => Some(grp.items.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sub_counts, vec![2, 1, 1]);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(
+                    r,
+                    GroupedRow::SingleToolCall { .. } | GroupedRow::WorkGroup(_)
+                ))
+                .count(),
+            1
+        );
+    }
 }
