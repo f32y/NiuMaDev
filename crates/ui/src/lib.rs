@@ -63,7 +63,7 @@ pub use crate::menu_chrome::{
 pub use crate::menu_nav::{
     MenuNavAction, edge_selectable_index, parse_menu_nav_key, step_selectable_index,
 };
-pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog, ModalFooter};
+pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog, ModalFooter, ModalResizeConfig};
 pub use crate::motion::{
     ACTION_FADE_SPRING, CHECKBOX_SPRING, RADIO_SPRING, SEGMENT_SPRING, TOGGLE_SPRING,
 };

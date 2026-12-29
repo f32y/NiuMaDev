@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, OperatingSystem, ParentElement, Render, SharedString, Styled, TestAppContext,
-    VisualTestContext, Window, div, point, px,
+    MouseButton, MouseDownEvent, OperatingSystem, ParentElement, Pixels, Render, SharedString,
+    Size, Styled, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use nmd_ui::{
     ActiveTheme, AnimatedPresence, ButtonVariant, ConfirmDialog, ConfirmTone, HoverPopoverFrame,
-    MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion, PopoverChecklistRow,
-    ToastQueue, ToastTone, ToastViewport, popover_kv_row, popover_kv_section, v_flex,
+    MAX_TOASTS, ModalDialog, ModalResizeConfig, OverlayHost, OverlayLayer, OverlayMotion,
+    PopoverChecklistRow, ToastQueue, ToastTone, ToastViewport, popover_kv_row, popover_kv_section,
+    v_flex,
 };
 
 use super::common::{
@@ -601,4 +602,239 @@ fn hover_popover_frame_and_checklist_row_render_and_toggle(cx: &mut TestAppConte
 
     click_selector(visual_cx, "test-checklist-row");
     assert!(!view.read_with(visual_cx, |v, _| v.checked));
+}
+
+#[gpui::test]
+fn resizable_modal_dialog_supports_edge_corner_drag_clamping_and_double_click_reset(
+    cx: &mut TestAppContext,
+) {
+    const DEFAULT_SIZE: Size<Pixels> = size(px(500.0), px(360.0));
+    const BACKDROP_PADDING: f32 = 24.0;
+
+    struct ResizableModalTestView {
+        focus_handle: FocusHandle,
+        open: bool,
+        dialog_size: Size<Pixels>,
+        close_hits: usize,
+        resize_end_hits: usize,
+        reset_hits: usize,
+    }
+
+    impl Render for ResizableModalTestView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity_resize = cx.entity().clone();
+            let entity_end = cx.entity().clone();
+            let entity_reset = cx.entity().clone();
+            let entity_close = cx.entity().clone();
+
+            let mut host = OverlayHost::new();
+
+            if self.open {
+                let dialog = ModalDialog::new("resizable-test-modal")
+                    .width(self.dialog_size.width)
+                    .height(self.dialog_size.height)
+                    .backdrop_padding(px(BACKDROP_PADDING))
+                    .focus_handle(self.focus_handle.clone())
+                    .resizable(ModalResizeConfig::new(px(320.0), px(240.0)))
+                    .title("Resizable Modal")
+                    .body(div().size_full().child("Drag edges or corners"))
+                    .on_resize(move |next, _window, cx| {
+                        entity_resize.update(cx, |this, cx| {
+                            this.dialog_size = next;
+                            cx.notify();
+                        });
+                    })
+                    .on_resize_end(move |final_size, _window, cx| {
+                        entity_end.update(cx, |this, cx| {
+                            this.dialog_size = final_size;
+                            this.resize_end_hits += 1;
+                            cx.notify();
+                        });
+                    })
+                    .on_resize_reset(move |_window, cx| {
+                        entity_reset.update(cx, |this, cx| {
+                            this.dialog_size = DEFAULT_SIZE;
+                            this.reset_hits += 1;
+                            cx.notify();
+                        });
+                    })
+                    .on_close(move |_window, cx| {
+                        entity_close.update(cx, |this, cx| {
+                            this.open = false;
+                            this.close_hits += 1;
+                            cx.notify();
+                        });
+                    });
+
+                host = host.mount(OverlayLayer::Dialog, dialog);
+            }
+
+            v_flex().relative().size_full().child(host)
+        }
+    }
+
+    let (window, mut visual_cx) = init_light_window(cx, 1000.0, 700.0, |window, cx| {
+        cx.set_reduce_motion(true);
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+
+        ResizableModalTestView {
+            focus_handle,
+            open: true,
+            dialog_size: DEFAULT_SIZE,
+            close_hits: 0,
+            resize_end_hits: 0,
+            reset_hits: 0,
+        }
+    });
+
+    let initial = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(initial.size.width) - 500.0).abs() <= 1.0);
+    assert!((f32::from(initial.size.height) - 360.0).abs() <= 1.0);
+
+    // 1. Drag from the outer overhang (+2px past right border) to confirm symmetric 2x sizing
+    // and that clicking the overhang does NOT dismiss the modal backdrop.
+    let east_start = point(initial.right() + px(2.0), initial.center().y);
+    visual_cx.simulate_mouse_down(east_start, MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(east_start.x + px(50.0), east_start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        point(east_start.x + px(50.0), east_start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let after_east = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_east.size.width) - 600.0).abs() <= 1.0);
+    assert!((f32::from(after_east.size.height) - 360.0).abs() <= 1.0);
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.close_hits, v.resize_end_hits))
+            .expect("read modal stats"),
+        (0, 1)
+    );
+
+    // 2. Drag the SouthEast corner to resize both axes simultaneously.
+    let se_start = point(after_east.right(), after_east.bottom());
+    visual_cx.simulate_mouse_down(se_start, MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(se_start.x + px(40.0), se_start.y + px(30.0)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        point(se_start.x + px(40.0), se_start.y + px(30.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let after_se = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_se.size.width) - 680.0).abs() <= 1.0);
+    assert!((f32::from(after_se.size.height) - 420.0).abs() <= 1.0);
+
+    // 3. Drag West edge far inward and verify clamping at min_width (320px).
+    let west_start = point(after_se.left(), after_se.center().y);
+    visual_cx.simulate_mouse_down(west_start, MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(west_start.x + px(300.0), west_start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        point(west_start.x + px(300.0), west_start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let after_min = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_min.size.width) - 320.0).abs() <= 1.0);
+
+    // 4. Drag East edge far outward and verify clamping at available viewport width (1000 - 48 = 952).
+    let east_max_start = point(after_min.right(), after_min.center().y);
+    visual_cx.simulate_mouse_down(east_max_start, MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(east_max_start.x + px(600.0), east_max_start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    // Simulate releasing mouse outside the window (MouseMove with pressed_button = None).
+    visual_cx.simulate_mouse_move(
+        point(east_max_start.x + px(200.0), east_max_start.y),
+        None,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let after_max = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_max.size.width) - (1000.0 - BACKDROP_PADDING * 2.0)).abs() <= 1.0);
+
+    // 5. Double-clicking an edge invokes on_resize_reset and restores the default size.
+    let reset_pos = point(after_max.center().x, after_max.bottom());
+
+    visual_cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: reset_pos,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_reset = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_reset.size.width) - 500.0).abs() <= 1.0);
+    assert!((f32::from(after_reset.size.height) - 360.0).abs() <= 1.0);
+    assert_eq!(
+        window
+            .read_with(&visual_cx, |v, _| (v.close_hits, v.reset_hits))
+            .expect("read reset stats"),
+        (0, 1)
+    );
+
+    // 6. Pressing Escape mid-drag under reduce_motion unmounts immediately without leaving stale
+    // active drag state when reopened.
+    let esc_drag_start = point(after_reset.right(), after_reset.center().y);
+    visual_cx.simulate_mouse_down(esc_drag_start, MouseButton::Left, Modifiers::none());
+    press_keys(&mut visual_cx, "escape");
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:resizable-test-modal")
+            .is_none()
+    );
+
+    update_view(window, &mut visual_cx, |view, _| view.open = true);
+
+    visual_cx.simulate_mouse_move(
+        point(esc_drag_start.x + px(80.0), esc_drag_start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let after_reopen = require_bounds(&mut visual_cx, "modal-card:resizable-test-modal");
+    assert!((f32::from(after_reopen.size.width) - 500.0).abs() <= 1.0);
+    assert_idle_frames(
+        &mut visual_cx,
+        "settled resizable modal must not schedule idle frames",
+    );
 }

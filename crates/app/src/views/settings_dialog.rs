@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 use gpui::point;
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
-    Subscription, WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    Size, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{
-    ActiveTheme, Icon, IconButton, IconName, Kbd, ModalDialog, OVERLAY_PRIORITY_DIALOG, RailItem,
-    ScrollArea, StyledExt, UiSize, dismiss_active_select, ensure_system_fonts_loaded, h_between,
-    h_between_gap, h_stack, text_el, v_flex, v_stack,
+    ActiveTheme, Icon, IconButton, IconName, Kbd, ModalDialog, ModalResizeConfig,
+    OVERLAY_PRIORITY_DIALOG, RailItem, ScrollArea, StyledExt, UiSize, dismiss_active_select,
+    ensure_system_fonts_loaded, h_between, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -41,6 +41,51 @@ use crate::views::settings_workspaces::WorkspacesSettingsPanel;
 use crate::views::shell_overlays::SettingsTarget;
 use crate::views::view_helpers::observe_active_theme_locale;
 use crate::views::workspace_view::WorkspaceView;
+
+const SETTINGS_BACKDROP_PADDING_PX: f32 = 28.0;
+const SETTINGS_MIN_WIDTH_PX: f32 = 740.0;
+const SETTINGS_MIN_HEIGHT_PX: f32 = 520.0;
+const SETTINGS_DEFAULT_MIN_WIDTH_PX: f32 = 980.0;
+const SETTINGS_DEFAULT_MAX_WIDTH_PX: f32 = 1360.0;
+const SETTINGS_DEFAULT_MIN_HEIGHT_PX: f32 = 660.0;
+const SETTINGS_DEFAULT_MAX_HEIGHT_PX: f32 = 940.0;
+const SETTINGS_VIEWPORT_WIDTH_RATIO: f32 = 0.82;
+const SETTINGS_VIEWPORT_HEIGHT_RATIO: f32 = 0.84;
+const SETTINGS_COMPACT_SIDEBAR_THRESHOLD_PX: f32 = 820.0;
+const SETTINGS_SIDEBAR_WIDTH_PX: f32 = 200.0;
+const SETTINGS_SIDEBAR_COMPACT_WIDTH_PX: f32 = 176.0;
+
+/// Resolves the Settings modal dimensions against the current window viewport.
+///
+/// When no user-dragged `custom_size` is active, the dialog scales proportionally with the window
+/// within comfortable defaults; in all modes it stays clamped within the available viewport.
+fn resolve_settings_dialog_size(
+    viewport: Size<Pixels>,
+    custom_size: Option<Size<Pixels>>,
+) -> (Pixels, Pixels) {
+    let avail_w = (f32::from(viewport.width) - SETTINGS_BACKDROP_PADDING_PX * 2.0).max(320.0);
+    let avail_h = (f32::from(viewport.height) - SETTINGS_BACKDROP_PADDING_PX * 2.0).max(320.0);
+
+    let (desired_w, desired_h) = match custom_size {
+        Some(custom) => (
+            f32::from(custom.width).max(SETTINGS_MIN_WIDTH_PX),
+            f32::from(custom.height).max(SETTINGS_MIN_HEIGHT_PX),
+        ),
+        None => (
+            (f32::from(viewport.width) * SETTINGS_VIEWPORT_WIDTH_RATIO)
+                .clamp(SETTINGS_DEFAULT_MIN_WIDTH_PX, SETTINGS_DEFAULT_MAX_WIDTH_PX),
+            (f32::from(viewport.height) * SETTINGS_VIEWPORT_HEIGHT_RATIO).clamp(
+                SETTINGS_DEFAULT_MIN_HEIGHT_PX,
+                SETTINGS_DEFAULT_MAX_HEIGHT_PX,
+            ),
+        ),
+    };
+
+    (
+        px(desired_w.min(avail_w).round()),
+        px(desired_h.min(avail_h).round()),
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsNavGroup {
@@ -297,6 +342,7 @@ pub(crate) struct SettingsDialog {
     section: SettingsSection,
     applied_settings_request_seq: u64,
     was_open: bool,
+    custom_size: Option<Size<Pixels>>,
     cold_start_duration: Duration,
     _subscriptions: Vec<Subscription>,
 }
@@ -350,8 +396,29 @@ impl SettingsDialog {
             section: SettingsSection::General,
             applied_settings_request_seq: 0,
             was_open: false,
+            custom_size: None,
             cold_start_duration,
             _subscriptions: vec![store_sub, overlay_sub, theme_sub, locale_sub],
+        }
+    }
+
+    fn apply_custom_size(&mut self, next: Size<Pixels>, cx: &mut Context<Self>) {
+        if let Some(current) = self.custom_size
+            && (f32::from(current.width) - f32::from(next.width)).abs() < 0.5
+            && (f32::from(current.height) - f32::from(next.height)).abs() < 0.5
+        {
+            return;
+        }
+
+        dismiss_active_select(cx);
+        self.custom_size = Some(next);
+        cx.notify();
+    }
+
+    fn reset_custom_size(&mut self, cx: &mut Context<Self>) {
+        if self.custom_size.take().is_some() {
+            dismiss_active_select(cx);
+            cx.notify();
         }
     }
 
@@ -525,8 +592,16 @@ impl SettingsDialog {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.overlays.read(cx).is_settings_open();
+        let (modal_width, modal_height) =
+            resolve_settings_dialog_size(window.viewport_size(), self.custom_size);
+
+        let sidebar_width = if f32::from(modal_width) < SETTINGS_COMPACT_SIDEBAR_THRESHOLD_PX {
+            px(SETTINGS_SIDEBAR_COMPACT_WIDTH_PX)
+        } else {
+            px(SETTINGS_SIDEBAR_WIDTH_PX)
+        };
 
         let content_body: AnyElement = if !is_open {
             div().into_any_element()
@@ -551,6 +626,8 @@ impl Render for SettingsDialog {
         let overlays_dismiss = self.overlays.clone();
         let overlays_close = self.overlays.clone();
         let self_entity = cx.entity().clone();
+        let self_resize = self_entity.clone();
+        let self_reset = self_entity.clone();
 
         let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
 
@@ -641,7 +718,7 @@ impl Render for SettingsDialog {
         }
 
         let sidebar = v_flex()
-            .w(px(200.0))
+            .w(sidebar_width)
             .flex_shrink_0()
             .h_full()
             .rounded_l(px(15.0))
@@ -704,14 +781,24 @@ impl Render for SettingsDialog {
             .child(content);
 
         ModalDialog::new("settings-modal")
-            .width(px(980.0))
-            .height(px(660.0))
-            .backdrop_padding(px(28.0))
+            .width(modal_width)
+            .height(modal_height)
+            .backdrop_padding(px(SETTINGS_BACKDROP_PADDING_PX))
             .show_close_button(false)
             .bleed_body()
             .priority(OVERLAY_PRIORITY_DIALOG)
             .focus_handle(self.focus_handle.clone())
             .open(is_open)
+            .resizable(ModalResizeConfig::new(
+                px(SETTINGS_MIN_WIDTH_PX),
+                px(SETTINGS_MIN_HEIGHT_PX),
+            ))
+            .on_resize(move |next_size, _window, cx| {
+                self_resize.update(cx, |this, cx| this.apply_custom_size(next_size, cx));
+            })
+            .on_resize_reset(move |_window, cx| {
+                self_reset.update(cx, |this, cx| this.reset_custom_size(cx));
+            })
             .body(shell)
             .on_escape(move |_window, cx| {
                 if dismiss_active_select(cx) {
@@ -736,11 +823,60 @@ impl Render for SettingsDialog {
 mod tests {
     use std::collections::HashSet;
 
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px, size};
     use nmd_i18n::{ResolvedLocale, translate_for};
 
-    use super::SettingsSection;
+    use super::{
+        SETTINGS_BACKDROP_PADDING_PX, SETTINGS_DEFAULT_MAX_HEIGHT_PX,
+        SETTINGS_DEFAULT_MAX_WIDTH_PX, SETTINGS_DEFAULT_MIN_HEIGHT_PX,
+        SETTINGS_DEFAULT_MIN_WIDTH_PX, SETTINGS_MIN_HEIGHT_PX, SETTINGS_MIN_WIDTH_PX,
+        SettingsSection, resolve_settings_dialog_size,
+    };
     use crate::views::test_support::AppTestHarness;
+
+    #[test]
+    fn resolve_settings_dialog_size_adapts_to_viewport_and_clamps_custom_size() {
+        // Minimum app window clamps cleanly inside viewport minus backdrop padding.
+        let (w, h) = resolve_settings_dialog_size(size(px(720.0), px(480.0)), None);
+        assert_eq!(f32::from(w), 720.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0);
+        assert_eq!(f32::from(h), 480.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0);
+
+        // Standard 1024x768 keeps comfortable default floor bounded by viewport.
+        let (w, h) = resolve_settings_dialog_size(size(px(1024.0), px(768.0)), None);
+        assert_eq!(f32::from(w), 1024.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0);
+        assert_eq!(f32::from(h), SETTINGS_DEFAULT_MIN_HEIGHT_PX);
+
+        // Large 1920x1080 grows smoothly above default minimum and caps width at default max.
+        let (w, h) = resolve_settings_dialog_size(size(px(1920.0), px(1080.0)), None);
+        assert_eq!(f32::from(w), SETTINGS_DEFAULT_MAX_WIDTH_PX);
+        assert!(f32::from(h) > SETTINGS_DEFAULT_MIN_HEIGHT_PX);
+        assert!(f32::from(h) <= SETTINGS_DEFAULT_MAX_HEIGHT_PX);
+
+        // Ultrawide caps adaptive height at default max as well.
+        let (w, h) = resolve_settings_dialog_size(size(px(2560.0), px(1440.0)), None);
+        assert_eq!(f32::from(w), SETTINGS_DEFAULT_MAX_WIDTH_PX);
+        assert_eq!(f32::from(h), SETTINGS_DEFAULT_MAX_HEIGHT_PX);
+
+        // User-dragged custom size can exceed adaptive max on large viewports and shrink down
+        // to SETTINGS_MIN_* while still clamping cleanly when the window shrinks.
+        let custom = Some(size(px(1500.0), px(980.0)));
+        let (w, h) = resolve_settings_dialog_size(size(px(1920.0), px(1080.0)), custom);
+        assert_eq!(f32::from(w), 1500.0);
+        assert_eq!(f32::from(h), 980.0);
+
+        let (w, h) = resolve_settings_dialog_size(size(px(900.0), px(620.0)), custom);
+        assert_eq!(f32::from(w), 900.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0);
+        assert_eq!(f32::from(h), 620.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0);
+
+        let tiny_custom = Some(size(px(400.0), px(300.0)));
+        let (w, h) = resolve_settings_dialog_size(size(px(1440.0), px(900.0)), tiny_custom);
+        assert_eq!(f32::from(w), SETTINGS_MIN_WIDTH_PX);
+        assert_eq!(f32::from(h), SETTINGS_MIN_HEIGHT_PX);
+
+        let (w, h) = resolve_settings_dialog_size(size(px(1200.0), px(760.0)), None);
+        assert!(f32::from(w) >= SETTINGS_DEFAULT_MIN_WIDTH_PX);
+        assert!(f32::from(h) >= SETTINGS_DEFAULT_MIN_HEIGHT_PX);
+    }
 
     #[test]
     fn settings_section_specs_have_unique_keys_and_valid_translations() {
@@ -818,6 +954,146 @@ mod tests {
         assert_eq!(
             dialog.read_with(h.visual_cx, |d, _| d.initialized_panel_count_for_test()),
             3
+        );
+    }
+
+    #[gpui::test]
+    async fn settings_dialog_adapts_to_window_resize_and_supports_drag_resize_and_reset(
+        cx: &mut TestAppContext,
+    ) {
+        let mut h = AppTestHarness::new(cx);
+        h.visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+        let overlays = h.overlays();
+        overlays.update(h.visual_cx, |o, cx| o.open_settings(cx));
+        h.park();
+
+        // 1. Expanding the window grows SettingsDialog adaptively.
+        h.visual_cx.simulate_resize(size(px(1920.0), px(1080.0)));
+        h.park();
+        let large_bounds = h
+            .bounds("modal-card:settings-modal")
+            .expect("settings modal must render on large window");
+
+        assert!(
+            (f32::from(large_bounds.size.width) - SETTINGS_DEFAULT_MAX_WIDTH_PX).abs() <= 1.0,
+            "expected adaptive width {}, got {:?}",
+            SETTINGS_DEFAULT_MAX_WIDTH_PX,
+            large_bounds.size
+        );
+        assert!(
+            f32::from(large_bounds.size.height) >= 900.0,
+            "expected adaptive height >= 900 on 1080p viewport, got {:?}",
+            large_bounds.size
+        );
+
+        // 2. Shrinking the window contracts SettingsDialog to stay inside the viewport.
+        h.visual_cx.simulate_resize(size(px(800.0), px(560.0)));
+        h.park();
+        let small_bounds = h
+            .bounds("modal-card:settings-modal")
+            .expect("settings modal must render on compact window");
+
+        assert!(
+            (f32::from(small_bounds.size.width) - (800.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0))
+                .abs()
+                <= 1.0
+        );
+        assert!(
+            (f32::from(small_bounds.size.height) - (560.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0))
+                .abs()
+                <= 1.0
+        );
+
+        // 3. Dragging the SouthEast corner on a large window sets a custom size beyond the
+        // adaptive cap without closing the modal.
+        h.visual_cx.simulate_resize(size(px(1920.0), px(1080.0)));
+        h.park();
+        let before_drag = h
+            .bounds("modal-card:settings-modal")
+            .expect("settings modal bounds before drag");
+        let corner = point(before_drag.right(), before_drag.bottom());
+        h.visual_cx
+            .simulate_mouse_down(corner, MouseButton::Left, Modifiers::none());
+
+        h.visual_cx.simulate_mouse_move(
+            point(corner.x + px(80.0), corner.y + px(35.0)),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+
+        h.visual_cx.simulate_mouse_up(
+            point(corner.x + px(80.0), corner.y + px(35.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+
+        h.park();
+
+        assert!(overlays.read_with(h.visual_cx, |o, _| o.is_settings_open()));
+        let after_drag = h
+            .bounds("modal-card:settings-modal")
+            .expect("settings modal bounds after drag");
+
+        assert!(
+            (f32::from(after_drag.size.width) - (f32::from(before_drag.size.width) + 160.0)).abs()
+                <= 2.0,
+            "expected symmetric corner drag width +160, before={:?}, after={:?}",
+            before_drag.size,
+            after_drag.size
+        );
+        assert!(
+            (f32::from(after_drag.size.height) - (f32::from(before_drag.size.height) + 70.0)).abs()
+                <= 2.0,
+            "expected symmetric corner drag height +70, before={:?}, after={:?}",
+            before_drag.size,
+            after_drag.size
+        );
+
+        // 4. Shrinking then expanding the window clamps the custom size and restores it afterward.
+        h.visual_cx.simulate_resize(size(px(900.0), px(620.0)));
+        h.park();
+        let clamped_custom = h
+            .bounds("modal-card:settings-modal")
+            .expect("clamped custom bounds");
+        assert!(
+            f32::from(clamped_custom.size.width)
+                <= 900.0 - SETTINGS_BACKDROP_PADDING_PX * 2.0 + 1.0
+        );
+
+        h.visual_cx.simulate_resize(size(px(1920.0), px(1080.0)));
+        h.park();
+        let restored_custom = h
+            .bounds("modal-card:settings-modal")
+            .expect("restored custom bounds");
+        assert!(
+            (f32::from(restored_custom.size.width) - f32::from(after_drag.size.width)).abs() <= 1.0
+        );
+        assert!(
+            (f32::from(restored_custom.size.height) - f32::from(after_drag.size.height)).abs()
+                <= 1.0
+        );
+
+        // 5. Double-clicking an edge resets back to window-adaptive sizing.
+        let reset_edge = point(restored_custom.right(), restored_custom.center().y);
+
+        h.visual_cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: reset_edge,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+
+        h.park();
+
+        let after_reset = h
+            .bounds("modal-card:settings-modal")
+            .expect("bounds after reset");
+        assert!(
+            (f32::from(after_reset.size.width) - f32::from(before_drag.size.width)).abs() <= 1.0
+        );
+        assert!(
+            (f32::from(after_reset.size.height) - f32::from(before_drag.size.height)).abs() <= 1.0
         );
     }
 }

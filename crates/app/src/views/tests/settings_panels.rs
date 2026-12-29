@@ -3,7 +3,7 @@ use std::fs;
 
 use gpui::{
     Focusable, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource,
-    TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px,
+    TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext, point, px, size,
 };
 use nmd_base::FieldPatch;
 use nmd_base::id::{ProviderId, TerminalProfileId, ThemeId};
@@ -1495,6 +1495,9 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 #[gpui::test]
 async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut TestAppContext) {
     let mut h = AppTestHarness::new(cx);
+    // Size the window to a compact desktop viewport so the adaptive Settings dialog stays at its
+    // 660px baseline height and exercises nested outer+inner scroll chaining.
+    h.visual_cx.simulate_resize(size(px(1200.0), px(760.0)));
     let store = h.store();
 
     let profiles: Vec<TerminalProfile> = (0..16)

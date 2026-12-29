@@ -2,9 +2,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, OperatingSystem, ParentElement, Pixels, RenderOnce, ScrollHandle,
-    SharedString, Styled, Window, deferred, div, px,
+    AnyElement, App, Bounds, Corners, CursorStyle, DispatchPhase, ElementId, FocusHandle,
+    FontWeight, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, ParentElement, Pixels, Point,
+    RenderOnce, ScrollHandle, SharedString, Size, Styled, Window, canvas, deferred, div, fill,
+    point, px, size,
 };
 
 use crate::assets::IconName;
@@ -23,6 +25,299 @@ use crate::styled_ext::{StyledExt, UiSize, UiTone, h_between, h_stack, text_el, 
 use crate::theme::ActiveTheme;
 
 type CheckboxHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+type ModalResizeHandler = Rc<dyn Fn(Size<Pixels>, &mut Window, &mut App)>;
+
+const RESIZE_HANDLE_OUTER_PX: f32 = 4.0;
+const RESIZE_HANDLE_INNER_PX: f32 = 2.0;
+const RESIZE_CORNER_INNER_PX: f32 = 8.0;
+const RESIZE_INDICATOR_THICKNESS_PX: f32 = 2.0;
+const RESIZE_INDICATOR_CORNER_INSET_PX: f32 = 18.0;
+
+/// Configuration for interactive edge- and corner-drag resizing on a centered [`ModalDialog`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModalResizeConfig {
+    pub min_width: Pixels,
+    pub min_height: Pixels,
+    pub max_width: Option<Pixels>,
+    pub max_height: Option<Pixels>,
+}
+
+impl ModalResizeConfig {
+    pub const fn new(min_width: Pixels, min_height: Pixels) -> Self {
+        Self {
+            min_width,
+            min_height,
+            max_width: None,
+            max_height: None,
+        }
+    }
+
+    pub const fn max_width(mut self, max_width: Pixels) -> Self {
+        self.max_width = Some(max_width);
+        self
+    }
+
+    pub const fn max_height(mut self, max_height: Pixels) -> Self {
+        self.max_height = Some(max_height);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModalResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthWest,
+    NorthEast,
+    SouthWest,
+    SouthEast,
+}
+
+impl ModalResizeEdge {
+    const fn cursor_style(self) -> CursorStyle {
+        match self {
+            Self::North | Self::South => CursorStyle::ResizeUpDown,
+            Self::East | Self::West => CursorStyle::ResizeLeftRight,
+            Self::NorthWest | Self::SouthEast => CursorStyle::ResizeUpLeftDownRight,
+            Self::NorthEast | Self::SouthWest => CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
+
+    const fn axis_signs(self) -> (f32, f32) {
+        match self {
+            Self::North => (0.0, -1.0),
+            Self::South => (0.0, 1.0),
+            Self::East => (1.0, 0.0),
+            Self::West => (-1.0, 0.0),
+            Self::NorthWest => (-1.0, -1.0),
+            Self::NorthEast => (1.0, -1.0),
+            Self::SouthWest => (-1.0, 1.0),
+            Self::SouthEast => (1.0, 1.0),
+        }
+    }
+
+    const fn highlights_sides(self) -> (bool, bool, bool, bool) {
+        match self {
+            Self::North => (true, false, false, false),
+            Self::South => (false, true, false, false),
+            Self::West => (false, false, true, false),
+            Self::East => (false, false, false, true),
+            Self::NorthWest => (true, false, true, false),
+            Self::NorthEast => (true, false, false, true),
+            Self::SouthWest => (false, true, true, false),
+            Self::SouthEast => (false, true, false, true),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveModalResize {
+    edge: ModalResizeEdge,
+    start_pos: Point<Pixels>,
+    start_size: Size<Pixels>,
+    last_size: Size<Pixels>,
+    changed: bool,
+}
+
+#[derive(Default)]
+struct ModalResizeState {
+    active: Option<ActiveModalResize>,
+}
+
+fn modal_resize_handle_rects(card: Bounds<Pixels>) -> [(ModalResizeEdge, Bounds<Pixels>); 8] {
+    let x0 = f32::from(card.left());
+    let x1 = f32::from(card.right());
+    let y0 = f32::from(card.top());
+    let y1 = f32::from(card.bottom());
+    let w = f32::from(card.size.width);
+    let h = f32::from(card.size.height);
+
+    let edge_thick = RESIZE_HANDLE_OUTER_PX + RESIZE_HANDLE_INNER_PX;
+    let corner = RESIZE_HANDLE_OUTER_PX + RESIZE_CORNER_INNER_PX;
+    let edge_w = (w - RESIZE_CORNER_INNER_PX * 2.0).max(0.0);
+    let edge_h = (h - RESIZE_CORNER_INNER_PX * 2.0).max(0.0);
+
+    [
+        (
+            ModalResizeEdge::North,
+            Bounds::new(
+                point(
+                    px(x0 + RESIZE_CORNER_INNER_PX),
+                    px(y0 - RESIZE_HANDLE_OUTER_PX),
+                ),
+                size(px(edge_w), px(edge_thick)),
+            ),
+        ),
+        (
+            ModalResizeEdge::South,
+            Bounds::new(
+                point(
+                    px(x0 + RESIZE_CORNER_INNER_PX),
+                    px(y1 - RESIZE_HANDLE_INNER_PX),
+                ),
+                size(px(edge_w), px(edge_thick)),
+            ),
+        ),
+        (
+            ModalResizeEdge::West,
+            Bounds::new(
+                point(
+                    px(x0 - RESIZE_HANDLE_OUTER_PX),
+                    px(y0 + RESIZE_CORNER_INNER_PX),
+                ),
+                size(px(edge_thick), px(edge_h)),
+            ),
+        ),
+        (
+            ModalResizeEdge::East,
+            Bounds::new(
+                point(
+                    px(x1 - RESIZE_HANDLE_INNER_PX),
+                    px(y0 + RESIZE_CORNER_INNER_PX),
+                ),
+                size(px(edge_thick), px(edge_h)),
+            ),
+        ),
+        (
+            ModalResizeEdge::NorthWest,
+            Bounds::new(
+                point(
+                    px(x0 - RESIZE_HANDLE_OUTER_PX),
+                    px(y0 - RESIZE_HANDLE_OUTER_PX),
+                ),
+                size(px(corner), px(corner)),
+            ),
+        ),
+        (
+            ModalResizeEdge::NorthEast,
+            Bounds::new(
+                point(
+                    px(x1 - RESIZE_CORNER_INNER_PX),
+                    px(y0 - RESIZE_HANDLE_OUTER_PX),
+                ),
+                size(px(corner), px(corner)),
+            ),
+        ),
+        (
+            ModalResizeEdge::SouthWest,
+            Bounds::new(
+                point(
+                    px(x0 - RESIZE_HANDLE_OUTER_PX),
+                    px(y1 - RESIZE_CORNER_INNER_PX),
+                ),
+                size(px(corner), px(corner)),
+            ),
+        ),
+        (
+            ModalResizeEdge::SouthEast,
+            Bounds::new(
+                point(
+                    px(x1 - RESIZE_CORNER_INNER_PX),
+                    px(y1 - RESIZE_CORNER_INNER_PX),
+                ),
+                size(px(corner), px(corner)),
+            ),
+        ),
+    ]
+}
+
+/// Computes the next size for a centered modal dragged from `edge`, applying symmetric `2x` deltas
+/// so the dragged edge tracks the cursor while the modal stays centered in the viewport.
+fn compute_resized_modal_size(
+    edge: ModalResizeEdge,
+    start_pos: Point<Pixels>,
+    current_pos: Point<Pixels>,
+    start_size: Size<Pixels>,
+    config: ModalResizeConfig,
+    viewport: Size<Pixels>,
+    backdrop_padding: Pixels,
+) -> Size<Pixels> {
+    let avail_w = (f32::from(viewport.width) - f32::from(backdrop_padding) * 2.0).max(1.0);
+    let avail_h = (f32::from(viewport.height) - f32::from(backdrop_padding) * 2.0).max(1.0);
+
+    let max_w = config
+        .max_width
+        .map_or(avail_w, |m| f32::from(m).min(avail_w))
+        .max(1.0);
+    let max_h = config
+        .max_height
+        .map_or(avail_h, |m| f32::from(m).min(avail_h))
+        .max(1.0);
+    let min_w = f32::from(config.min_width).min(max_w);
+    let min_h = f32::from(config.min_height).min(max_h);
+
+    let (sx, sy) = edge.axis_signs();
+    let start_w = f32::from(start_size.width);
+    let start_h = f32::from(start_size.height);
+
+    let next_w = if sx != 0.0 {
+        let dx = f32::from(current_pos.x) - f32::from(start_pos.x);
+        (start_w + sx * dx * 2.0).round().clamp(min_w, max_w)
+    } else {
+        start_w.round().clamp(min_w, max_w)
+    };
+
+    let next_h = if sy != 0.0 {
+        let dy = f32::from(current_pos.y) - f32::from(start_pos.y);
+        (start_h + sy * dy * 2.0).round().clamp(min_h, max_h)
+    } else {
+        start_h.round().clamp(min_h, max_h)
+    };
+
+    size(px(next_w), px(next_h))
+}
+
+fn paint_modal_resize_indicator(
+    edge: ModalResizeEdge,
+    card_bounds: Bounds<Pixels>,
+    accent: Hsla,
+    window: &mut Window,
+) {
+    let (top, bottom, left, right) = edge.highlights_sides();
+    let inset = RESIZE_INDICATOR_CORNER_INSET_PX;
+    let thick = RESIZE_INDICATOR_THICKNESS_PX;
+    let radius = Corners::all(px(thick * 0.5));
+    let h_len = (f32::from(card_bounds.size.width) - inset * 2.0).max(0.0);
+    let v_len = (f32::from(card_bounds.size.height) - inset * 2.0).max(0.0);
+    let mut paint_bar = |rect| window.paint_quad(fill(rect, accent).corner_radii(radius));
+
+    if top && h_len > 0.0 {
+        paint_bar(Bounds::new(
+            point(card_bounds.left() + px(inset), card_bounds.top()),
+            size(px(h_len), px(thick)),
+        ));
+    }
+
+    if bottom && h_len > 0.0 {
+        paint_bar(Bounds::new(
+            point(
+                card_bounds.left() + px(inset),
+                card_bounds.bottom() - px(thick),
+            ),
+            size(px(h_len), px(thick)),
+        ));
+    }
+
+    if left && v_len > 0.0 {
+        paint_bar(Bounds::new(
+            point(card_bounds.left(), card_bounds.top() + px(inset)),
+            size(px(thick), px(v_len)),
+        ));
+    }
+
+    if right && v_len > 0.0 {
+        paint_bar(Bounds::new(
+            point(
+                card_bounds.right() - px(thick),
+                card_bounds.top() + px(inset),
+            ),
+            size(px(thick), px(v_len)),
+        ));
+    }
+}
 
 macro_rules! noinline_setters {
     ($($name:ident($arg:ty => $conv:expr) -> $inner:ident($ty:ty) |$this:ident, $v:ident| $body:expr;)*) => {
@@ -138,6 +433,10 @@ pub struct ModalDialog {
     on_close: Option<OverlayAction>,
     on_escape: Option<EscapeAction>,
     on_enter: Option<OverlayAction>,
+    resize: Option<ModalResizeConfig>,
+    on_resize: Option<ModalResizeHandler>,
+    on_resize_end: Option<ModalResizeHandler>,
+    on_resize_reset: Option<OverlayAction>,
 }
 
 impl ModalDialog {
@@ -169,6 +468,10 @@ impl ModalDialog {
             on_close: None,
             on_escape: None,
             on_enter: None,
+            resize: None,
+            on_resize: None,
+            on_resize_end: None,
+            on_resize_reset: None,
         }
     }
 
@@ -181,6 +484,9 @@ impl ModalDialog {
         on_close(impl Fn(&mut Window, &mut App) + 'static => Rc::new) -> on_close_rc(OverlayAction) |this, v| this.on_close = Some(v);
         on_escape(impl Fn(&mut Window, &mut App) -> bool + 'static => Rc::new) -> on_escape_rc(EscapeAction) |this, v| this.on_escape = Some(v);
         on_enter(impl Fn(&mut Window, &mut App) + 'static => Rc::new) -> on_enter_rc(OverlayAction) |this, v| this.on_enter = Some(v);
+        on_resize(impl Fn(Size<Pixels>, &mut Window, &mut App) + 'static => Rc::new) -> on_resize_rc(ModalResizeHandler) |this, v| this.on_resize = Some(v);
+        on_resize_end(impl Fn(Size<Pixels>, &mut Window, &mut App) + 'static => Rc::new) -> on_resize_end_rc(ModalResizeHandler) |this, v| this.on_resize_end = Some(v);
+        on_resize_reset(impl Fn(&mut Window, &mut App) + 'static => Rc::new) -> on_resize_reset_rc(OverlayAction) |this, v| this.on_resize_reset = Some(v);
     );
 
     define_setters!(@val
@@ -196,6 +502,7 @@ impl ModalDialog {
         height(Pixels) => height;
         max_height(Pixels) => max_height;
         focus_handle(FocusHandle) => focus_handle;
+        resizable(ModalResizeConfig) => resize;
     );
 
     pub fn bleed_body(mut self) -> Self {
@@ -230,19 +537,31 @@ impl RenderOnce for ModalDialog {
         let has_subtitle = self.subtitle.is_some();
         let has_footer = self.footer.is_some();
 
+        let is_resizable = self.resize.is_some();
+
         let mut card = v_flex()
             .id((self.id.clone(), 1usize))
             .debug_selector(move || format!("modal-card:{debug_card_id}"))
             .relative()
-            .w(self.width)
             .max_w_full()
             .max_h_full()
             .surface(16.0, theme.border_strong, theme.bg_panel)
             .shadow(theme.shadow_dialog.clone())
             .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(self.height, |c, h| c.h(h))
-            .when_some(self.max_height, |c, max_h| c.max_h(max_h));
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if is_resizable {
+            card = card
+                .min_w_0()
+                .min_h_0()
+                .w_full()
+                .when(self.height.is_some(), |c| c.h_full());
+        } else {
+            card = card
+                .w(self.width)
+                .when_some(self.height, |c, h| c.h(h))
+                .when_some(self.max_height, |c, max_h| c.max_h(max_h));
+        }
 
         if has_header {
             let title_col = v_stack(4.0)
@@ -349,11 +668,232 @@ impl RenderOnce for ModalDialog {
             );
         }
 
+        let resize_accent = theme.accent.opacity(0.85);
+        let backdrop_color = theme.backdrop_dialog;
+
+        let (surface, resize_state_for_escape): (
+            AnyElement,
+            Option<gpui::Entity<ModalResizeState>>,
+        ) = if let Some(resize_config) = self.resize {
+            let resize_state = window.use_keyed_state((self.id.clone(), 102usize), cx, |_, _| {
+                ModalResizeState::default()
+            });
+
+            if !self.open && resize_state.read(cx).active.is_some() {
+                resize_state.update(cx, |state, _| {
+                    state.active = None;
+                });
+            }
+
+            let mut wrapper = v_flex()
+                .relative()
+                .min_w_0()
+                .min_h_0()
+                .w(self.width)
+                .max_w_full()
+                .max_h_full()
+                .when_some(self.height, |el, h| el.h(h))
+                .when_some(self.max_height, |el, max_h| el.max_h(max_h))
+                .child(card);
+
+            if self.open {
+                let active_edge = resize_state.read(cx).active.map(|drag| drag.edge);
+                let accent = resize_accent;
+                let backdrop_padding = self.backdrop_padding;
+                let on_resize = self.on_resize;
+                let on_resize_end = self.on_resize_end;
+                let on_resize_reset = self.on_resize_reset;
+                let resize_state_overlay = resize_state.clone();
+
+                let resize_overlay = canvas(
+                    |bounds, window, _cx| {
+                        let card_bounds =
+                            Bounds::new(
+                                point(
+                                    bounds.origin.x + px(RESIZE_HANDLE_OUTER_PX),
+                                    bounds.origin.y + px(RESIZE_HANDLE_OUTER_PX),
+                                ),
+                                size(
+                                    px((f32::from(bounds.size.width)
+                                        - RESIZE_HANDLE_OUTER_PX * 2.0)
+                                        .max(0.0)),
+                                    px((f32::from(bounds.size.height)
+                                        - RESIZE_HANDLE_OUTER_PX * 2.0)
+                                        .max(0.0)),
+                                ),
+                            );
+
+                        let handles = modal_resize_handle_rects(card_bounds).map(|(edge, rect)| {
+                            (f32::from(rect.size.width) > 0.0 && f32::from(rect.size.height) > 0.0)
+                                .then(|| (edge, window.insert_hitbox(rect, HitboxBehavior::Normal)))
+                        });
+
+                        (card_bounds, handles)
+                    },
+                    move |_bounds, (card_bounds, handles), window, _cx| {
+                        for &(edge, ref hb) in handles.iter().flatten() {
+                            window.set_cursor_style(edge.cursor_style(), hb);
+                        }
+
+                        if let Some(edge) = active_edge {
+                            window.set_window_cursor_style(edge.cursor_style());
+                            paint_modal_resize_indicator(edge, card_bounds, accent, window);
+                        }
+
+                        let state_down = resize_state_overlay.clone();
+                        let reset_down = on_resize_reset.clone();
+
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                                return;
+                            }
+
+                            let Some(edge) = handles
+                                .iter()
+                                .rev()
+                                .flatten()
+                                .find(|(_, hb)| hb.is_hovered(window))
+                                .map(|(edge, _)| *edge)
+                            else {
+                                return;
+                            };
+
+                            cx.stop_propagation();
+
+                            if event.click_count >= 2 {
+                                state_down.update(cx, |state, cx| {
+                                    if state.active.take().is_some() {
+                                        cx.notify();
+                                    }
+                                });
+
+                                if let Some(handler) = &reset_down {
+                                    handler(window, cx);
+                                }
+
+                                return;
+                            }
+
+                            state_down.update(cx, |state, cx| {
+                                state.active = Some(ActiveModalResize {
+                                    edge,
+                                    start_pos: event.position,
+                                    start_size: card_bounds.size,
+                                    last_size: card_bounds.size,
+                                    changed: false,
+                                });
+
+                                cx.notify();
+                            });
+                        });
+
+                        let state_move = resize_state_overlay.clone();
+                        let resize_move = on_resize.clone();
+                        let resize_end_move = on_resize_end.clone();
+
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+
+                            let Some(active) = state_move.read(cx).active else {
+                                return;
+                            };
+
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                state_move.update(cx, |state, cx| {
+                                    state.active = None;
+                                    cx.notify();
+                                });
+
+                                if active.changed
+                                    && let Some(handler) = &resize_end_move
+                                {
+                                    handler(active.last_size, window, cx);
+                                }
+
+                                return;
+                            }
+
+                            cx.stop_propagation();
+
+                            let next_size = compute_resized_modal_size(
+                                active.edge,
+                                active.start_pos,
+                                event.position,
+                                active.start_size,
+                                resize_config,
+                                window.viewport_size(),
+                                backdrop_padding,
+                            );
+
+                            let dw = (f32::from(next_size.width)
+                                - f32::from(active.last_size.width))
+                            .abs();
+                            let dh = (f32::from(next_size.height)
+                                - f32::from(active.last_size.height))
+                            .abs();
+
+                            if dw >= 1.0 || dh >= 1.0 {
+                                state_move.update(cx, |state, _| {
+                                    if let Some(drag) = state.active.as_mut() {
+                                        drag.last_size = next_size;
+                                        drag.changed = true;
+                                    }
+                                });
+
+                                if let Some(handler) = &resize_move {
+                                    handler(next_size, window, cx);
+                                }
+                            }
+                        });
+
+                        let state_up = resize_state_overlay.clone();
+                        let resize_end_up = on_resize_end.clone();
+
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                                return;
+                            }
+
+                            let Some(active) = state_up.read(cx).active else {
+                                return;
+                            };
+
+                            cx.stop_propagation();
+
+                            state_up.update(cx, |state, cx| {
+                                state.active = None;
+                                cx.notify();
+                            });
+
+                            if active.changed
+                                && let Some(handler) = &resize_end_up
+                            {
+                                handler(active.last_size, window, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top(px(-RESIZE_HANDLE_OUTER_PX))
+                .bottom(px(-RESIZE_HANDLE_OUTER_PX))
+                .left(px(-RESIZE_HANDLE_OUTER_PX))
+                .right(px(-RESIZE_HANDLE_OUTER_PX));
+
+                wrapper = wrapper.child(resize_overlay);
+            }
+
+            (wrapper.into_any_element(), Some(resize_state))
+        } else {
+            (card.into_any_element(), None)
+        };
+
         let animated_card = overlay_surface_transition(
             (self.id.clone(), 100usize),
             self.open,
             OverlayMotion::dialog(),
-            card,
+            surface,
         );
 
         let mut backdrop = div()
@@ -381,6 +921,12 @@ impl RenderOnce for ModalDialog {
                         });
 
                         if !consumed && let Some(close) = &on_close_key {
+                            if let Some(state) = &resize_state_for_escape {
+                                state.update(cx, |s, _| {
+                                    s.active = None;
+                                });
+                            }
+
                             cx.stop_propagation();
                             close(window, cx);
                         }
@@ -405,7 +951,7 @@ impl RenderOnce for ModalDialog {
         deferred(overlay_backdrop_transition(
             (self.id, 101usize),
             self.open,
-            theme.backdrop_dialog,
+            backdrop_color,
             backdrop,
         ))
         .with_priority(self.priority)
