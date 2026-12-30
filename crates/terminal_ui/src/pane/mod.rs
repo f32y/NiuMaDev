@@ -7,6 +7,7 @@ mod selection;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use gpui::{
@@ -30,6 +31,8 @@ use crate::pane::links::LinkProbeState;
 use crate::pane::render::alignment_for_prompt;
 use crate::pane::search::FindWorkerState;
 use crate::viewport::{HitTestResult, ViewportMode, resolve_viewport_mode};
+
+const HIDDEN_CACHE_RELEASE_GRACE: Duration = Duration::from_secs(30);
 
 /// Creates a paired `WakeHook` (for `SessionConfig::wake`) and `(WakeSignal, WakeReceiver)`
 /// for coalesced `Termio` -> `TerminalPane` UI wakeups.
@@ -113,6 +116,7 @@ pub struct TerminalPane {
     last_cwd: Option<String>,
     visible: bool,
     dirty_while_hidden: bool,
+    hidden_cache_release_task: Option<Task<()>>,
     focused: bool,
     wake_signal: Option<WakeSignal>,
     kitty_deltas: KittyDeltaState,
@@ -238,6 +242,7 @@ impl TerminalPane {
             last_cwd: None,
             visible: true,
             dirty_while_hidden: false,
+            hidden_cache_release_task: None,
             focused: false,
             wake_signal,
             kitty_deltas: KittyDeltaState::default(),
@@ -324,14 +329,33 @@ impl TerminalPane {
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.visible != visible {
-            self.visible = visible;
-            self.session.set_visible(visible);
+        if self.visible == visible {
+            return;
+        }
 
-            if visible && self.dirty_while_hidden {
+        self.visible = visible;
+        self.session.set_visible(visible);
+
+        if visible {
+            self.hidden_cache_release_task = None;
+
+            if self.dirty_while_hidden {
                 self.dirty_while_hidden = false;
                 cx.notify();
             }
+        } else if self.render_state.borrow().has_releasable_caches() {
+            self.hidden_cache_release_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(HIDDEN_CACHE_RELEASE_GRACE)
+                    .await;
+
+                let _ = weak.update(cx, |this, _cx| {
+                    if !this.visible {
+                        this.render_state.borrow_mut().release_hidden_caches();
+                        this.hidden_cache_release_task = None;
+                    }
+                });
+            }));
         }
     }
 
@@ -399,8 +423,9 @@ impl TerminalPane {
 
         {
             let mut state = self.render_state.borrow_mut();
+            state.shaped_cache.clear_and_release();
             state.frozen.clear_all();
-            state.live_scrollback_rows.clear();
+            state.live_scrollback_rows.clear_and_release();
             state.last_live_scrollback_request = None;
         }
 

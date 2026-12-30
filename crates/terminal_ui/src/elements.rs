@@ -152,9 +152,20 @@ impl FrozenCacheBundle {
         self.pending.rows.clear();
     }
 
+    /// Drops cached frozen rows and releases backing hash table capacity while hidden.
+    pub fn release_rows(&mut self) {
+        self.invalidate_rows();
+        self.rows.clear_and_release();
+        self.block_cols = FxHashMap::default();
+    }
+
+    pub fn has_allocated_row_capacity(&self) -> bool {
+        self.rows.capacity() > 0 || self.block_cols.capacity() > 0
+    }
+
     pub fn clear_all(&mut self) {
         self.images.clear();
-        self.invalidate_rows();
+        self.release_rows();
         self.in_flight_images.clear();
         self.pending.images.clear();
     }
@@ -179,6 +190,7 @@ impl FrozenCacheBundle {
     pub fn estimated_bytes(&self) -> usize {
         self.rows
             .estimated_bytes()
+            .saturating_add(self.rows.table_capacity_bytes())
             .saturating_add(self.images.estimated_bytes())
     }
 
@@ -315,12 +327,32 @@ impl TerminalRenderState {
         self.live_scrollback_rows.clear();
     }
 
+    pub fn has_releasable_caches(&self) -> bool {
+        self.frame_cache.has_allocated_capacity()
+            || self.shaped_cache.has_allocated_capacity()
+            || self.frozen.has_allocated_row_capacity()
+            || self.live_scrollback_rows.capacity() > 0
+            || self.last_live_scrollback_request.is_some()
+    }
+
+    /// Releases transient row and shaped-line caches (including backing table capacity) once a
+    /// hidden terminal passes its grace period.
+    pub fn release_hidden_caches(&mut self) {
+        self.frame_cache.clear_and_release();
+        self.shaped_cache.clear_and_release();
+        self.frozen.release_rows();
+        self.live_scrollback_rows.clear_and_release();
+        self.last_live_scrollback_request = None;
+    }
+
     pub fn estimated_memory_bytes(&self) -> (usize, usize) {
         let history_ui = self
             .frame_cache
             .estimated_bytes()
             .saturating_add(self.live_scrollback_rows.estimated_bytes())
+            .saturating_add(self.live_scrollback_rows.table_capacity_bytes())
             .saturating_add(self.shaped_cache.estimated_bytes());
+
         (history_ui, self.frozen.estimated_bytes())
     }
 

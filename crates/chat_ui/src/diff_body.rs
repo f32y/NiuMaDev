@@ -28,10 +28,10 @@ use crate::highlight::{
 
 pub const DIFF_ROW_HEIGHT_PX: f32 = 18.0;
 pub const DIFF_BODY_PADDING_Y_PX: f32 = 4.0;
-pub const DIFF_SHAPED_LINE_CACHE_CAPACITY: usize = 2_048;
+pub const DIFF_SHAPED_LINE_CACHE_CAPACITY: usize = 512;
 
 const DIFF_SHAPED_CODE_GEN_LIMIT: usize = DIFF_SHAPED_LINE_CACHE_CAPACITY / 2;
-const DIFF_GUTTER_CACHE_GEN_LIMIT: usize = 512;
+const DIFF_GUTTER_CACHE_GEN_LIMIT: usize = 128;
 const DIFF_SEPARATOR_CACHE_LIMIT: usize = 64;
 const MAX_SHAPED_CODE_LINE_BYTES: usize = 4 * 1024;
 const DIFF_PAD_X_PX: f32 = 8.0;
@@ -72,10 +72,10 @@ struct DiffSeparatorKey {
 }
 
 struct DiffShapedLineCache {
-    code: TwoGenCache<DiffShapedLineKey, ShapedLine>,
-    gutter: TwoGenCache<DiffGutterKey, ShapedLine>,
-    separators: FxHashMap<DiffSeparatorKey, ShapedLine>,
-    markers: [Option<(ShapedFontKey, ShapedLine)>; 2],
+    code: TwoGenCache<DiffShapedLineKey, Box<ShapedLine>>,
+    gutter: TwoGenCache<DiffGutterKey, Box<ShapedLine>>,
+    separators: FxHashMap<DiffSeparatorKey, Box<ShapedLine>>,
+    markers: [Option<(ShapedFontKey, Box<ShapedLine>)>; 2],
 }
 
 impl Default for DiffShapedLineCache {
@@ -101,14 +101,19 @@ impl DiffShapedLineCache {
         default_fg: Hsla,
         window: &mut Window,
     ) -> &ShapedLine {
-        self.code.get_or_insert_with(key, || {
-            let display_text = cap_code_line_text(text);
-            let runs =
-                build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
-            window
-                .text_system()
-                .shape_line(display_text, font_size, &runs, None)
-        })
+        self.code
+            .get_or_insert_with(key, || {
+                let display_text = cap_code_line_text(text);
+                let runs =
+                    build_code_text_runs(display_text.as_ref(), highlights, base_font, default_fg);
+
+                Box::new(
+                    window
+                        .text_system()
+                        .shape_line(display_text, font_size, &runs, None),
+                )
+            })
+            .as_ref()
     }
 
     fn get_or_shape_gutter(
@@ -119,15 +124,17 @@ impl DiffShapedLineCache {
         color: Hsla,
         window: &mut Window,
     ) -> &ShapedLine {
-        self.gutter.get_or_insert_with(key, || {
-            shape_single_run(
-                SharedString::from(line_num.to_string()),
-                key.font.font_size_bits,
-                font,
-                color,
-                window,
-            )
-        })
+        self.gutter
+            .get_or_insert_with(key, || {
+                Box::new(shape_single_run(
+                    SharedString::from(line_num.to_string()),
+                    key.font.font_size_bits,
+                    font,
+                    color,
+                    window,
+                ))
+            })
+            .as_ref()
     }
 
     fn get_or_shape_marker(
@@ -143,17 +150,21 @@ impl DiffShapedLineCache {
             .as_ref()
             .is_some_and(|(cached_key, _)| *cached_key == key)
         {
-            let shaped = shape_single_run(
+            let shaped = Box::new(shape_single_run(
                 SharedString::new_static(symbol),
                 key.font_size_bits,
                 font,
                 color,
                 window,
-            );
+            ));
             self.markers[slot] = Some((key, shaped));
         }
 
-        &self.markers[slot].as_ref().expect("populated marker").1
+        self.markers[slot]
+            .as_ref()
+            .expect("populated marker")
+            .1
+            .as_ref()
     }
 
     fn get_or_shape_separator(
@@ -164,27 +175,31 @@ impl DiffShapedLineCache {
         window: &mut Window,
     ) -> &ShapedLine {
         if self.separators.contains_key(&key) {
-            return self.separators.get(&key).expect("verified separator hit");
+            return self
+                .separators
+                .get(&key)
+                .expect("verified separator hit")
+                .as_ref();
         }
         if self.separators.len() >= DIFF_SEPARATOR_CACHE_LIMIT {
             self.separators.clear();
         }
 
-        let shaped = shape_single_run(
+        let shaped = Box::new(shape_single_run(
             key.text.clone(),
             key.font.font_size_bits,
             font,
             color,
             window,
-        );
+        ));
 
         self.separators.entry(key).insert_entry(shaped).into_mut()
     }
 
     fn clear(&mut self) {
-        self.code.clear();
-        self.gutter.clear();
-        self.separators.clear();
+        self.code.clear_and_release();
+        self.gutter.clear_and_release();
+        self.separators = FxHashMap::default();
         self.markers = [None, None];
     }
 }

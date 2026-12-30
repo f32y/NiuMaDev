@@ -54,8 +54,20 @@ where
         self.current.len() + self.previous.len()
     }
 
+    pub fn capacity(&self) -> usize {
+        self.current
+            .capacity()
+            .saturating_add(self.previous.capacity())
+    }
+
     pub fn estimated_bytes(&self) -> usize {
         self.current_bytes.saturating_add(self.previous_bytes)
+    }
+
+    /// Estimates the backing hash-table slot allocation bytes across both generations.
+    pub fn table_capacity_bytes(&self) -> usize {
+        self.capacity()
+            .saturating_mul(mem::size_of::<(K, V)>().saturating_add(1))
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
@@ -69,6 +81,14 @@ where
     pub fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
+        self.current_bytes = 0;
+        self.previous_bytes = 0;
+    }
+
+    /// Drops all cached entries and releases both backing hash table allocations.
+    pub fn clear_and_release(&mut self) {
+        self.current = FxHashMap::default();
+        self.previous = FxHashMap::default();
         self.current_bytes = 0;
         self.previous_bytes = 0;
     }
@@ -535,6 +555,11 @@ mod tests {
         assert_eq!(*cache.get_or_insert_with(4, || "d"), "d");
         assert_eq!(cache.get_promoted(2), None);
         assert_eq!(cache.get_promoted(1), Some(&"a"));
+
+        cache.clear_and_release();
+        assert!(cache.is_empty());
+        assert_eq!(cache.capacity(), 0);
+        assert_eq!(cache.table_capacity_bytes(), 0);
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]

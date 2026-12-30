@@ -5,8 +5,9 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use gpui::{
-    Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, ShapedRun, SharedString,
-    StrikethroughStyle, TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
+    Font, FontStyle, FontWeight, Hsla, LineLayout, Pixels, ShapedGlyph, ShapedLine, ShapedRun,
+    SharedString, StrikethroughStyle, TextRun, UnderlineStyle as GpuiUnderlineStyle, Window, px,
+    rgb,
 };
 use nmd_terminal::{
     CellFlags, CellWide, CursorShape, PLACEHOLDER, PublishedFrame, Rgb, SnapshotRow, UnderlineStyle,
@@ -16,7 +17,7 @@ use rustc_hash::FxHasher;
 
 use crate::config::{TerminalTheme, rgb_to_u32};
 
-const SHAPED_LINE_CACHE_GEN_LIMIT: usize = 1024;
+const SHAPED_LINE_CACHE_GEN_LIMIT: usize = 256;
 const HEADER_CACHE_GEN_LIMIT: usize = 32;
 
 type ShapedLineCacheKey = (u64, u32, u32);
@@ -301,14 +302,25 @@ pub fn build_display_line(
     }))
 }
 
-fn shaped_line_bytes(line: &ShapedLine) -> usize {
-    size_of::<ShapedLine>() + line.text.len() + line.runs.len() * size_of::<ShapedRun>()
+#[allow(clippy::borrowed_box)]
+fn shaped_line_bytes(line: &Box<ShapedLine>) -> usize {
+    let glyphs_bytes: usize = line
+        .runs
+        .iter()
+        .map(|run| run.glyphs.len().saturating_mul(size_of::<ShapedGlyph>()))
+        .sum();
+
+    size_of::<ShapedLine>()
+        .saturating_add(size_of::<LineLayout>())
+        .saturating_add(line.text.len())
+        .saturating_add(line.runs.capacity().saturating_mul(size_of::<ShapedRun>()))
+        .saturating_add(glyphs_bytes)
 }
 
 /// Bounded two-generation per-pane cache of GPUI `ShapedLine`s for terminal rows and headers.
 pub struct ShapedLineCache {
-    lines: TwoGenCache<ShapedLineCacheKey, ShapedLine>,
-    headers: TwoGenCache<HeaderCacheKey, ShapedLine>,
+    lines: TwoGenCache<ShapedLineCacheKey, Box<ShapedLine>>,
+    headers: TwoGenCache<HeaderCacheKey, Box<ShapedLine>>,
 }
 
 impl Default for ShapedLineCache {
@@ -322,14 +334,25 @@ impl Default for ShapedLineCache {
 
 impl ShapedLineCache {
     pub fn invalidate_font(&mut self) {
-        self.lines.clear();
-        self.headers.clear();
+        self.clear_and_release();
+    }
+
+    /// Drops all cached shaped lines and releases the backing hash tables.
+    pub fn clear_and_release(&mut self) {
+        self.lines.clear_and_release();
+        self.headers.clear_and_release();
+    }
+
+    pub fn has_allocated_capacity(&self) -> bool {
+        self.lines.capacity() > 0 || self.headers.capacity() > 0
     }
 
     pub fn estimated_bytes(&self) -> usize {
         self.lines
             .estimated_bytes()
+            .saturating_add(self.lines.table_capacity_bytes())
             .saturating_add(self.headers.estimated_bytes())
+            .saturating_add(self.headers.table_capacity_bytes())
     }
 
     pub fn shape_line(
@@ -346,20 +369,22 @@ impl ShapedLineCache {
             f32::from(font_size).to_bits(),
         );
 
-        self.lines.get_or_insert_matching(
-            key,
-            |cached| cached.text == line.text,
-            || {
-                let runs = build_gpui_runs(line, base_run);
+        self.lines
+            .get_or_insert_matching(
+                key,
+                |cached| cached.text == line.text,
+                || {
+                    let runs = build_gpui_runs(line, base_run);
 
-                window.text_system().shape_line(
-                    line.text.clone(),
-                    font_size,
-                    &runs,
-                    Some(px(cell_w)),
-                )
-            },
-        )
+                    Box::new(window.text_system().shape_line(
+                        line.text.clone(),
+                        font_size,
+                        &runs,
+                        Some(px(cell_w)),
+                    ))
+                },
+            )
+            .as_ref()
     }
 
     pub fn shape_header(
@@ -378,20 +403,24 @@ impl ShapedLineCache {
             fg.a.to_bits(),
         );
 
-        self.headers.get_or_insert_with(key, || {
-            let run = TextRun {
-                len: header.len(),
-                font: font.clone(),
-                color: fg,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
+        self.headers
+            .get_or_insert_with(key, || {
+                let run = TextRun {
+                    len: header.len(),
+                    font: font.clone(),
+                    color: fg,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
 
-            window
-                .text_system()
-                .shape_line(header.clone(), font_size, &[run], None)
-        })
+                Box::new(
+                    window
+                        .text_system()
+                        .shape_line(header.clone(), font_size, &[run], None),
+                )
+            })
+            .as_ref()
     }
 }
 
@@ -450,6 +479,17 @@ pub struct TerminalFrameCache {
 impl TerminalFrameCache {
     pub fn invalidate_theme(&mut self) {
         self.theme_epoch = self.theme_epoch.wrapping_add(1);
+    }
+
+    /// Drops cached viewport `DisplayLine`s and releases backing vector allocations.
+    pub fn clear_and_release(&mut self) {
+        self.cached_lines = Vec::new();
+        self.cached_lines_bytes = 0;
+        self.cached_keys = Vec::new();
+    }
+
+    pub fn has_allocated_capacity(&self) -> bool {
+        self.cached_lines.capacity() > 0 || self.cached_keys.capacity() > 0
     }
 
     pub fn estimated_bytes(&self) -> usize {
