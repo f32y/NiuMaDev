@@ -29,6 +29,7 @@ use nmd_storage::records::WorkspaceConfig;
 use nmd_storage::secret_cipher::SecretCipher;
 use parking_lot::Mutex;
 use tempfile::TempDir;
+use tokio::time::sleep;
 
 struct RecordingTrustWorkspace {
     granted: Arc<Mutex<Vec<PathBuf>>>,
@@ -213,6 +214,18 @@ async fn workspace_file_index_walk_fuzzy_top_k_dedup_invalidation_and_resolve() 
             .await
             .is_none()
     );
+
+    // 7. Background TTL reaper evicts expired workspace entries without another search.
+    let short_ttl_index = WorkspaceFileIndex::new(WorkspaceFileIndexOptions {
+        cache_ttl: Duration::from_millis(80),
+        max_cached_workspaces: 4,
+        max_index_files: 500,
+        max_index_entries: 1000,
+    });
+    let _ = short_ttl_index.search(&ws, "main", 5).await;
+    assert_eq!(short_ttl_index.cached_workspace_count(), 1);
+    sleep(Duration::from_millis(220)).await;
+    assert_eq!(short_ttl_index.cached_workspace_count(), 0);
 }
 
 #[tokio::test]

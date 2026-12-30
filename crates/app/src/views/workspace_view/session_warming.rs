@@ -285,6 +285,8 @@ impl WorkspaceView {
             for chat_id in &evicted_chats {
                 runtime.release_idle_chat_broadcast(chat_id);
             }
+
+            runtime.evict_excess_dormant_chats(cx);
         }
     }
 

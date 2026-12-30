@@ -14,18 +14,23 @@ use nmd_platform::path::to_native_path_buf;
 use nmd_platform::process_stdio::spawn_with_async_stdio;
 use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_storage::records::WorkspaceConfig;
+use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::runtime::Handle as TokioHandle;
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 
 use crate::workspace::build_additional_dir_labels;
 use crate::workspace::singleflight_cache::SingleflightLruCache;
 
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
-pub const DEFAULT_MAX_CACHED_WORKSPACES: usize = 8;
+pub const DEFAULT_MAX_CACHED_WORKSPACES: usize = 4;
 pub const DEFAULT_MAX_INDEX_FILES: usize = 20_000;
 pub const DEFAULT_MAX_INDEX_ENTRIES: usize = 25_000;
 const MAX_WALK_DEPTH: usize = 14;
 const GIT_MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const REAPER_SLEEP_FLOOR: Duration = Duration::from_millis(50);
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -72,18 +77,66 @@ pub struct WorkspaceFileSearchResult {
 }
 
 #[derive(Clone, Debug)]
+struct IndexedRoot {
+    root_dir: PathBuf,
+    prefix_len: usize,
+}
+
+#[derive(Clone, Debug)]
 struct IndexedEntry {
-    file_ref: FileReference,
-    lower_path: String,
-    lower_base: String,
-    depth: usize,
+    relative_path: String,
+    /// Allocated only when `relative_path` differs from its lowercased form.
+    lower_path: Option<String>,
+    lower_base_offset: u32,
+    root_idx: u16,
+    depth: u16,
+    reference_type: FileReferenceType,
+}
+
+impl IndexedEntry {
+    fn lower_path(&self) -> &str {
+        self.lower_path.as_deref().unwrap_or(&self.relative_path)
+    }
+
+    fn lower_base(&self) -> &str {
+        let lower = self.lower_path();
+        lower
+            .get(self.lower_base_offset as usize..)
+            .unwrap_or(lower)
+            .trim_end_matches('/')
+    }
+
+    fn to_file_reference(&self, roots: &[IndexedRoot]) -> FileReference {
+        let absolute_path = roots
+            .get(self.root_idx as usize)
+            .map(|root| {
+                let rel_in_root = self
+                    .relative_path
+                    .get(root.prefix_len..)
+                    .unwrap_or(self.relative_path.as_str());
+                clean_display_path(&root.root_dir.join(rel_in_root))
+            })
+            .unwrap_or_else(|| self.relative_path.clone());
+
+        FileReference {
+            relative_path: self.relative_path.clone(),
+            absolute_path,
+            reference_type: self.reference_type,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 struct WorkspaceCacheEntry {
     expires_at: Instant,
+    roots: Arc<[IndexedRoot]>,
     entries: Arc<[IndexedEntry]>,
     truncated: bool,
+}
+
+struct FileIndexInner {
+    cache: SingleflightLruCache<WorkspaceId, WorkspaceCacheEntry, WorkspaceCacheEntry>,
+    reaper_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// Indexes workspace roots using `git ls-files` (falling back to a bounded directory walk),
@@ -92,7 +145,15 @@ struct WorkspaceCacheEntry {
 pub struct WorkspaceFileIndex {
     options: WorkspaceFileIndexOptions,
     build_count: AtomicU64,
-    cache: SingleflightLruCache<WorkspaceId, WorkspaceCacheEntry, WorkspaceCacheEntry>,
+    inner: Arc<FileIndexInner>,
+}
+
+impl Drop for WorkspaceFileIndex {
+    fn drop(&mut self) {
+        if let Some(handle) = self.inner.reaper_task.lock().take() {
+            handle.abort();
+        }
+    }
 }
 
 impl WorkspaceFileIndex {
@@ -109,7 +170,10 @@ impl WorkspaceFileIndex {
                 max_index_entries,
             },
             build_count: AtomicU64::new(0),
-            cache: SingleflightLruCache::new(max_cached_workspaces),
+            inner: Arc::new(FileIndexInner {
+                cache: SingleflightLruCache::new(max_cached_workspaces),
+                reaper_task: Mutex::new(None),
+            }),
         }
     }
 
@@ -117,8 +181,12 @@ impl WorkspaceFileIndex {
         self.build_count.load(AtomicOrdering::SeqCst)
     }
 
+    pub fn cached_workspace_count(&self) -> usize {
+        self.inner.cache.len()
+    }
+
     pub fn invalidate(&self, workspace_id: Option<&WorkspaceId>) {
-        self.cache.invalidate(workspace_id);
+        self.inner.cache.invalidate(workspace_id);
     }
 
     pub async fn search(
@@ -134,7 +202,7 @@ impl WorkspaceFileIndex {
             .filter(|t| !t.is_empty())
             .collect();
         let safe_limit = limit.clamp(1, 100);
-        let files = rank_top_k(&cached.entries, &terms, safe_limit);
+        let files = rank_top_k(&cached.entries, &cached.roots, &terms, safe_limit);
         WorkspaceFileSearchResult {
             files,
             truncated: cached.truncated,
@@ -234,7 +302,9 @@ impl WorkspaceFileIndex {
     }
 
     async fn get_or_build_index(&self, workspace: &WorkspaceConfig) -> WorkspaceCacheEntry {
-        self.cache
+        let entry = self
+            .inner
+            .cache
             .get_or_run(
                 workspace.id.clone(),
                 |entry| Some(entry.clone()),
@@ -245,7 +315,65 @@ impl WorkspaceFileIndex {
                 },
                 || async { self.build_index_snapshot(workspace).await },
             )
-            .await
+            .await;
+
+        self.arm_expiry_reaper();
+
+        entry
+    }
+
+    fn arm_expiry_reaper(&self) {
+        if self.inner.cache.len() == 0 {
+            return;
+        }
+
+        let mut reaper_guard = self.inner.reaper_task.lock();
+
+        if reaper_guard
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            return;
+        }
+
+        let Ok(rt) = TokioHandle::try_current() else {
+            return;
+        };
+
+        let weak_inner = Arc::downgrade(&self.inner);
+
+        let handle = rt.spawn(async move {
+            loop {
+                let Some(inner) = weak_inner.upgrade() else {
+                    break;
+                };
+
+                let now = Instant::now();
+                let next_deadline = inner.cache.prune_and_next_deadline(
+                    |entry| entry.expires_at <= now,
+                    |entry| entry.expires_at,
+                );
+
+                if let Some(deadline) = next_deadline {
+                    drop(inner);
+                    let wait = deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(REAPER_SLEEP_FLOOR);
+                    sleep(wait).await;
+                    continue;
+                }
+
+                // Clear the slot under lock only after confirming no concurrent insert arrived.
+                let mut guard = inner.reaper_task.lock();
+
+                if inner.cache.len() == 0 {
+                    *guard = None;
+                    break;
+                }
+            }
+        });
+
+        *reaper_guard = Some(handle);
     }
 
     async fn build_index_snapshot(&self, workspace: &WorkspaceConfig) -> WorkspaceCacheEntry {
@@ -256,17 +384,25 @@ impl WorkspaceFileIndex {
         let additional_labels = build_additional_dir_labels(&workspace.additional_dirs);
 
         for (dir, label) in workspace.additional_dirs.iter().zip(additional_labels) {
-            if !dir.trim().is_empty() {
+            if !dir.trim().is_empty() && roots.len() < usize::from(u16::MAX) {
                 roots.push((PathBuf::from(dir), Some(label)));
             }
         }
 
+        let mut indexed_roots = Vec::with_capacity(roots.len());
         let mut entries = Vec::new();
         let mut seen_paths = HashSet::new();
         let mut file_count = 0_usize;
         let mut truncated = false;
 
         for (root_dir, prefix) in roots {
+            let root_idx = indexed_roots.len() as u16;
+            let prefix_len = prefix.as_ref().map_or(0, |label| label.len() + 1);
+            indexed_roots.push(IndexedRoot {
+                root_dir: root_dir.clone(),
+                prefix_len,
+            });
+
             let remaining_files = self
                 .options
                 .max_index_files
@@ -303,13 +439,11 @@ impl WorkspaceFileIndex {
 
                 if seen_paths.insert(display_path.clone()) {
                     file_count += 1;
-                    let abs_path = clean_display_path(&root_dir.join(&rel_file));
-
-                    entries.push(build_indexed_entry(FileReference {
-                        relative_path: display_path,
-                        absolute_path: abs_path,
-                        reference_type: FileReferenceType::File,
-                    }));
+                    entries.push(build_indexed_entry(
+                        display_path,
+                        root_idx,
+                        FileReferenceType::File,
+                    ));
                 }
 
                 let segments: Vec<&str> = rel_file.split('/').collect();
@@ -338,18 +472,17 @@ impl WorkspaceFileIndex {
                     continue;
                 }
 
-                let abs_path = clean_display_path(&root_dir.join(&rel_dir));
-
-                entries.push(build_indexed_entry(FileReference {
-                    relative_path: display_path,
-                    absolute_path: abs_path,
-                    reference_type: FileReferenceType::Directory,
-                }));
+                entries.push(build_indexed_entry(
+                    display_path,
+                    root_idx,
+                    FileReferenceType::Directory,
+                ));
             }
         }
 
         WorkspaceCacheEntry {
             expires_at: Instant::now() + self.options.cache_ttl,
+            roots: Arc::from(indexed_roots),
             entries: Arc::from(entries),
             truncated,
         }
@@ -378,18 +511,12 @@ impl WorstFirstCandidate<'_> {
             .then_with(|| self.entry.depth.cmp(&other.entry.depth))
             .then_with(|| {
                 self.entry
-                    .file_ref
                     .relative_path
                     .len()
-                    .cmp(&other.entry.file_ref.relative_path.len())
+                    .cmp(&other.entry.relative_path.len())
             })
-            .then_with(|| self.entry.lower_path.cmp(&other.entry.lower_path))
-            .then_with(|| {
-                self.entry
-                    .file_ref
-                    .relative_path
-                    .cmp(&other.entry.file_ref.relative_path)
-            })
+            .then_with(|| self.entry.lower_path().cmp(other.entry.lower_path()))
+            .then_with(|| self.entry.relative_path.cmp(&other.entry.relative_path))
     }
 }
 
@@ -415,7 +542,12 @@ impl Ord for WorstFirstCandidate<'_> {
     }
 }
 
-fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<FileReference> {
+fn rank_top_k(
+    entries: &[IndexedEntry],
+    roots: &[IndexedRoot],
+    terms: &[&str],
+    limit: usize,
+) -> Vec<FileReference> {
     let mut heap: BinaryHeap<WorstFirstCandidate<'_>> = BinaryHeap::with_capacity(limit + 1);
 
     for entry in entries {
@@ -446,35 +578,37 @@ fn rank_top_k(entries: &[IndexedEntry], terms: &[&str], limit: usize) -> Vec<Fil
 
     ranked
         .into_iter()
-        .map(|item| item.entry.file_ref.clone())
+        .map(|item| item.entry.to_file_reference(roots))
         .collect()
 }
 
 fn score_entry(entry: &IndexedEntry, terms: &[&str]) -> Option<i64> {
     if terms.is_empty() {
-        let file_bonus = if entry.file_ref.reference_type == FileReferenceType::File {
+        let file_bonus = if entry.reference_type == FileReferenceType::File {
             4
         } else {
             0
         };
 
-        return Some(100 - (entry.depth as i64) * 8 + file_bonus);
+        return Some(100 - i64::from(entry.depth) * 8 + file_bonus);
     }
 
+    let lower_path = entry.lower_path();
+    let lower_base = entry.lower_base();
     let mut total = 0_i64;
 
     for &term in terms {
-        let term_score = if entry.lower_base == term {
+        let term_score = if lower_base == term {
             160
-        } else if entry.lower_base.starts_with(term) {
+        } else if lower_base.starts_with(term) {
             125
-        } else if entry.lower_base.contains(term) {
+        } else if lower_base.contains(term) {
             95
-        } else if entry.lower_path.contains(term) {
+        } else if lower_path.contains(term) {
             70
         } else {
-            let sub_base = subsequence_score(&entry.lower_base, term);
-            let sub_path = subsequence_score(&entry.lower_path, term);
+            let sub_base = subsequence_score(lower_base, term);
+            let sub_path = subsequence_score(lower_path, term);
             if sub_base == 0 && sub_path == 0 {
                 return None;
             }
@@ -484,13 +618,13 @@ fn score_entry(entry: &IndexedEntry, terms: &[&str]) -> Option<i64> {
         total += term_score;
     }
 
-    let file_bonus = if entry.file_ref.reference_type == FileReferenceType::File {
+    let file_bonus = if entry.reference_type == FileReferenceType::File {
         5
     } else {
         0
     };
 
-    Some(total + file_bonus - (entry.depth as i64) * 2)
+    Some(total + file_bonus - i64::from(entry.depth) * 2)
 }
 
 fn subsequence_score(target: &str, query: &str) -> i64 {
@@ -698,20 +832,39 @@ fn walk_directory_sync(root_dir: &Path, max_files: usize) -> (Vec<String>, bool)
     (files, truncated)
 }
 
-fn build_indexed_entry(file_ref: FileReference) -> IndexedEntry {
-    let lower_path = file_ref.relative_path.to_lowercase();
-    let parts: Vec<&str> = lower_path.split('/').filter(|p| !p.is_empty()).collect();
-    let lower_base = parts
-        .last()
-        .map(|s| (*s).to_string())
-        .unwrap_or_else(|| lower_path.clone());
-    let depth = parts.len();
+fn build_indexed_entry(
+    relative_path: String,
+    root_idx: u16,
+    reference_type: FileReferenceType,
+) -> IndexedEntry {
+    let lower_path =
+        if relative_path.is_ascii() && relative_path.bytes().all(|b| !b.is_ascii_uppercase()) {
+            None
+        } else {
+            let lowered = relative_path.to_lowercase();
+            (lowered != relative_path).then_some(lowered)
+        };
+
+    let lower = lower_path.as_deref().unwrap_or(&relative_path);
+    let trimmed = lower.trim_end_matches('/');
+    let lower_base_offset = trimmed
+        .rfind('/')
+        .map_or(0, |pos| pos.saturating_add(1))
+        .min(u32::MAX as usize) as u32;
+
+    let depth = lower
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .count()
+        .min(usize::from(u16::MAX)) as u16;
 
     IndexedEntry {
-        file_ref,
+        relative_path,
         lower_path,
-        lower_base,
+        lower_base_offset,
+        root_idx,
         depth,
+        reference_type,
     }
 }
 

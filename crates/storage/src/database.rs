@@ -45,6 +45,8 @@ use crate::records::StorageStats;
 static SAVEPOINT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const PREPARED_STATEMENT_CACHE_CAPACITY: usize = 64;
+pub(crate) const READER_CACHE_SIZE_KIB: i32 = -2_000;
+pub(crate) const SEARCH_CACHE_SIZE_KIB: i32 = -4_000;
 
 /// Crate-private owner of a single SQLite connection bound to one actor OS thread.
 pub(crate) struct SqliteConn {
@@ -158,20 +160,29 @@ impl SqliteConn {
         })
     }
 
-    pub(crate) fn open_readonly(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
+    pub(crate) fn open_readonly(
+        db_path: impl AsRef<Path>,
+        cache_size_kib: i32,
+    ) -> Result<Self, StorageError> {
         let path = db_path.as_ref().to_path_buf();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&path, flags)?;
         conn.pragma_update(None, "busy_timeout", 3000)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "query_only", "ON")?;
-        conn.pragma_update(None, "cache_size", -8000)?;
+        conn.pragma_update(None, "cache_size", cache_size_kib)?;
         conn.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
 
         Ok(Self {
             conn,
             db_path: Some(path),
         })
+    }
+
+    pub(crate) fn shrink_memory(&self) {
+        if let Err(error) = self.conn.execute_batch("PRAGMA shrink_memory;") {
+            warn!(%error, "sqlite PRAGMA shrink_memory failed");
+        }
     }
 
     pub(crate) fn open_in_memory() -> Result<Self, StorageError> {

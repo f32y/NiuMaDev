@@ -256,6 +256,19 @@ impl SubagentCoordinator {
         }
     }
 
+    pub(crate) fn has_live_or_dirty(&self) -> bool {
+        !self.pending_evicted_persists.is_empty()
+            || self.entries.values().any(|entry| {
+                entry.dirty_meta
+                    || entry.has_dirty_items()
+                    || entry.summary.status == SubagentStatus::Running
+                    || entry
+                        .stream
+                        .as_ref()
+                        .is_some_and(|stream| stream.subscriber_count() > 0)
+            })
+    }
+
     pub(crate) fn events_sender(&self) -> broadcast::Sender<SubagentStreamEvent> {
         self.events_tx.clone()
     }

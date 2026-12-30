@@ -2,17 +2,22 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::Duration;
 
 use nmd_base::id::{ChatId, ProviderId, TerminalId};
+use nmd_base::now_ms;
 use nmd_chat_core::PersistencePlan;
 use nmd_platform::worker::{PollWork, WorkerHandler, WorkerPool, WorkerPoolConfig};
 use parking_lot::Mutex;
 use rusqlite::InterruptHandle;
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use tracing::{error, warn};
 
-use crate::database::{DbRead, DbWrite, SqliteConn};
+use crate::database::{DbRead, DbWrite, READER_CACHE_SIZE_KIB, SEARCH_CACHE_SIZE_KIB, SqliteConn};
 use crate::error::{DatabaseErrorType, StorageError};
 use crate::records::{
     EarlierChatFindSummary, GlobalSearchQuery, GlobalSearchResponse, TranscriptPage,
@@ -21,6 +26,11 @@ use crate::records::{
 
 const WAL_READER_THREADS: usize = 2;
 const WRITER_ORDERED_BATCH_LIMIT: usize = 64;
+const IDLE_SHRINK_DELAY: Duration = Duration::from_secs(60);
+const IDLE_SHRINK_SLEEP_FLOOR: Duration = Duration::from_millis(25);
+const DIRTY_WRITER: u8 = 1 << 0;
+const DIRTY_READERS: u8 = 1 << 1;
+const DIRTY_SEARCH: u8 = 1 << 2;
 
 /// Coalescing key for high-frequency non-critical writes.
 ///
@@ -58,6 +68,7 @@ struct WriterQueue {
     ordered: VecDeque<WriterJob>,
     coalesced_order: VecDeque<CoalesceKey>,
     coalesced_jobs: HashMap<CoalesceKey, BoxedCoalescedJob>,
+    shrink_pending: bool,
     shutdown_requested: bool,
     closed: bool,
 }
@@ -65,6 +76,7 @@ struct WriterQueue {
 struct WriterBatch {
     ordered: Vec<WriterJob>,
     coalesced: Vec<(CoalesceKey, BoxedCoalescedJob)>,
+    shrink_memory: bool,
 }
 
 struct WriterHandler;
@@ -102,10 +114,21 @@ impl WorkerHandler for WriterHandler {
         }
 
         if !ordered.is_empty() || !coalesced.is_empty() {
-            PollWork::Item(WriterBatch { ordered, coalesced })
+            PollWork::Item(WriterBatch {
+                ordered,
+                coalesced,
+                shrink_memory: false,
+            })
         } else if queue.shutdown_requested {
             queue.closed = true;
             PollWork::Shutdown
+        } else if queue.shrink_pending {
+            queue.shrink_pending = false;
+            PollWork::Item(WriterBatch {
+                ordered,
+                coalesced,
+                shrink_memory: true,
+            })
         } else {
             PollWork::Idle
         }
@@ -137,6 +160,10 @@ impl WorkerHandler for WriterHandler {
             }
             let _ = ack.send(());
         }
+
+        if batch.shrink_memory {
+            conn.shrink_memory();
+        }
     }
 
     fn on_shutdown(&self, conn: &mut Self::State, queue_lock: &Mutex<Self::Queue>) {
@@ -157,24 +184,35 @@ impl WorkerHandler for WriterHandler {
     }
 }
 
+struct ReaderSlot {
+    conn: SqliteConn,
+    shrink_epoch: u64,
+}
+
+enum ReaderWork {
+    Job(BoxedReadJob),
+    Shrink(u64),
+}
+
 #[derive(Default)]
 struct ReaderQueue {
     jobs: VecDeque<BoxedReadJob>,
+    target_shrink_epoch: u64,
     shutdown_requested: bool,
 }
 
 struct ReaderHandler;
 
 impl WorkerHandler for ReaderHandler {
-    type State = SqliteConn;
+    type State = ReaderSlot;
 
     type Queue = ReaderQueue;
 
-    type Work = BoxedReadJob;
+    type Work = ReaderWork;
 
     fn poll_work(&self, queue: &mut Self::Queue) -> PollWork<Self::Work> {
         if let Some(job) = queue.jobs.pop_front() {
-            PollWork::Item(job)
+            PollWork::Item(ReaderWork::Job(job))
         } else if queue.shutdown_requested {
             PollWork::Shutdown
         } else {
@@ -182,9 +220,33 @@ impl WorkerHandler for ReaderHandler {
         }
     }
 
-    fn execute(&self, conn: &mut Self::State, job: Self::Work) {
-        if catch_unwind(AssertUnwindSafe(|| job(conn))).is_err() {
-            error!("panic inside Database::read closure");
+    fn poll_work_for_slot(
+        &self,
+        slot: &Self::State,
+        queue: &mut Self::Queue,
+    ) -> PollWork<Self::Work> {
+        if let Some(job) = queue.jobs.pop_front() {
+            PollWork::Item(ReaderWork::Job(job))
+        } else if queue.shutdown_requested {
+            PollWork::Shutdown
+        } else if slot.shrink_epoch < queue.target_shrink_epoch {
+            PollWork::Item(ReaderWork::Shrink(queue.target_shrink_epoch))
+        } else {
+            PollWork::Idle
+        }
+    }
+
+    fn execute(&self, slot: &mut Self::State, work: Self::Work) {
+        match work {
+            ReaderWork::Job(job) => {
+                if catch_unwind(AssertUnwindSafe(|| job(&slot.conn))).is_err() {
+                    error!("panic inside Database::read closure");
+                }
+            }
+            ReaderWork::Shrink(epoch) => {
+                slot.conn.shrink_memory();
+                slot.shrink_epoch = epoch;
+            }
         }
     }
 }
@@ -194,9 +256,15 @@ struct SearchRequest {
     reply: oneshot::Sender<Result<GlobalSearchResponse, StorageError>>,
 }
 
+enum SearchWork {
+    Query(SearchRequest),
+    Shrink,
+}
+
 #[derive(Default)]
 struct SearchSlot {
     pending: Option<SearchRequest>,
+    shrink_pending: bool,
     shutdown_requested: bool,
 }
 
@@ -210,20 +278,29 @@ impl WorkerHandler for SearchHandler {
 
     type Queue = SearchSlot;
 
-    type Work = SearchRequest;
+    type Work = SearchWork;
 
     fn poll_work(&self, slot: &mut Self::Queue) -> PollWork<Self::Work> {
         if slot.shutdown_requested {
             slot.pending = None;
+            slot.shrink_pending = false;
             PollWork::Shutdown
         } else if let Some(request) = slot.pending.take() {
-            PollWork::Item(request)
+            PollWork::Item(SearchWork::Query(request))
+        } else if slot.shrink_pending {
+            slot.shrink_pending = false;
+            PollWork::Item(SearchWork::Shrink)
         } else {
             PollWork::Idle
         }
     }
 
-    fn execute(&self, conn: &mut Self::State, request: Self::Work) {
+    fn execute(&self, conn: &mut Self::State, work: Self::Work) {
+        let SearchWork::Query(request) = work else {
+            conn.shrink_memory();
+            return;
+        };
+
         struct InFlightGuard<'a>(&'a AtomicBool);
 
         impl Drop for InFlightGuard<'_> {
@@ -256,6 +333,59 @@ struct DatabaseInner {
     writer: WorkerPool<WriterHandler>,
     readers: Option<WorkerPool<ReaderHandler>>,
     search: Option<WorkerPool<SearchHandler>>,
+    dirty_connections: AtomicU8,
+    last_activity_ms: AtomicU64,
+    shrink_armed: AtomicBool,
+    shrink_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl DatabaseInner {
+    fn dispatch_shrink(&self, dirty_mask: u8) {
+        if dirty_mask & DIRTY_WRITER != 0 {
+            self.writer.update_queue(|queue| {
+                if queue.closed || queue.shutdown_requested {
+                    return ((), false);
+                }
+
+                queue.shrink_pending = true;
+                ((), true)
+            });
+        }
+
+        if dirty_mask & DIRTY_READERS != 0
+            && let Some(readers) = &self.readers
+        {
+            readers.update_queue_wake_all(|queue| {
+                if queue.shutdown_requested {
+                    return ((), false);
+                }
+
+                queue.target_shrink_epoch = queue.target_shrink_epoch.wrapping_add(1).max(1);
+                ((), true)
+            });
+        }
+
+        if dirty_mask & DIRTY_SEARCH != 0
+            && let Some(search) = &self.search
+        {
+            search.update_queue(|slot| {
+                if slot.shutdown_requested {
+                    return ((), false);
+                }
+
+                slot.shrink_pending = true;
+                ((), true)
+            });
+        }
+    }
+
+    fn cancel_idle_shrink(&self) {
+        self.shrink_armed.store(false, Ordering::Release);
+
+        if let Some(handle) = self.shrink_task.lock().take() {
+            handle.abort();
+        }
+    }
 }
 
 /// Thread-safe, cheaply cloneable handle to the NiuMaDev SQLite actor system.
@@ -394,14 +524,20 @@ impl Database {
 
     #[inline(never)]
     fn enqueue_ordered_job(&self, job: BoxedOrderedJob) -> bool {
-        self.inner.writer.update_queue(|queue| {
+        let accepted = self.inner.writer.update_queue(|queue| {
             if queue.closed || queue.shutdown_requested {
                 return (false, false);
             }
 
             queue.ordered.push_back(WriterJob::Ordered(job));
             (true, true)
-        })
+        });
+
+        if accepted {
+            self.mark_activity(DIRTY_WRITER);
+        }
+
+        accepted
     }
 
     #[inline(never)]
@@ -417,22 +553,26 @@ impl Database {
 
     #[inline(never)]
     fn enqueue_coalesced_job(&self, key: CoalesceKey, job: BoxedCoalescedJob) {
-        self.inner.writer.update_queue(|queue| {
+        let accepted = self.inner.writer.update_queue(|queue| {
             if queue.closed || queue.shutdown_requested {
-                return ((), false);
+                return (false, false);
             }
             if queue.coalesced_jobs.insert(key.clone(), job).is_none() {
                 queue.coalesced_order.push_back(key);
             }
 
-            ((), true)
+            (true, true)
         });
+
+        if accepted {
+            self.mark_activity(DIRTY_WRITER);
+        }
     }
 
     #[inline(never)]
     fn enqueue_read_job(&self, job: BoxedReadJob) -> bool {
         if let Some(readers) = &self.inner.readers {
-            return readers.update_queue(|queue| {
+            let accepted = readers.update_queue(|queue| {
                 if queue.shutdown_requested {
                     return (false, false);
                 }
@@ -440,11 +580,93 @@ impl Database {
                 queue.jobs.push_back(job);
                 (true, true)
             });
+
+            if accepted {
+                self.mark_activity(DIRTY_READERS);
+            }
+
+            return accepted;
         }
 
         self.enqueue_ordered_job(Box::new(move |conn: &mut SqliteConn| {
             job(conn);
         }))
+    }
+
+    fn mark_activity(&self, dirty_bit: u8) {
+        self.inner
+            .dirty_connections
+            .fetch_or(dirty_bit, Ordering::SeqCst);
+        self.inner
+            .last_activity_ms
+            .store(now_ms(), Ordering::Release);
+
+        if self.inner.shrink_armed.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let Ok(rt) = TokioHandle::try_current() else {
+            return;
+        };
+
+        let mut task_guard = self.inner.shrink_task.lock();
+
+        if task_guard
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            return;
+        }
+
+        self.inner.shrink_armed.store(true, Ordering::Release);
+        let weak = Arc::downgrade(&self.inner);
+        let delay_ms = u64::try_from(IDLE_SHRINK_DELAY.as_millis()).unwrap_or(u64::MAX);
+
+        let handle = rt.spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+
+                let elapsed_ms =
+                    now_ms().saturating_sub(inner.last_activity_ms.load(Ordering::Acquire));
+
+                if elapsed_ms < delay_ms {
+                    drop(inner);
+                    let remaining = Duration::from_millis(delay_ms.saturating_sub(elapsed_ms))
+                        .max(IDLE_SHRINK_SLEEP_FLOOR);
+                    sleep(remaining).await;
+                    continue;
+                }
+
+                let dirty = inner.dirty_connections.swap(0, Ordering::AcqRel);
+
+                if dirty != 0 {
+                    inner.dispatch_shrink(dirty);
+                }
+
+                let mut guard = inner.shrink_task.lock();
+                inner.shrink_armed.store(false, Ordering::SeqCst);
+
+                if inner.dirty_connections.load(Ordering::SeqCst) != 0 {
+                    inner.shrink_armed.store(true, Ordering::Release);
+                    drop(guard);
+                    continue;
+                }
+
+                *guard = None;
+
+                break;
+            }
+        });
+
+        *task_guard = Some(handle);
+    }
+
+    /// Requests asynchronous `PRAGMA shrink_memory` across all active SQLite connections.
+    pub fn shrink_memory_detached(&self) {
+        self.inner
+            .dispatch_shrink(DIRTY_WRITER | DIRTY_READERS | DIRTY_SEARCH);
     }
 
     /// Executes an interruptible global FTS search. Starting a new query automatically interrupts
@@ -476,6 +698,8 @@ impl Database {
             if !accepted {
                 return Err(StorageError::Closed);
             }
+
+            self.mark_activity(DIRTY_SEARCH);
 
             return match rx.await {
                 Ok(result) => result,
@@ -582,6 +806,7 @@ impl Database {
     /// Drains all queued and coalesced writes, executes `PRAGMA wal_checkpoint(TRUNCATE)` on
     /// file-backed databases, and releases all SQLite connections cleanly.
     pub async fn shutdown(&self) {
+        self.inner.cancel_idle_shrink();
         let (tx, rx) = oneshot::channel();
 
         let writer_fut = self.inner.writer.shutdown_async(true, |queue| {
@@ -632,10 +857,13 @@ impl Database {
             let mut reader_conns = Vec::with_capacity(WAL_READER_THREADS);
 
             for _ in 0..WAL_READER_THREADS {
-                reader_conns.push(SqliteConn::open_readonly(path)?);
+                reader_conns.push(ReaderSlot {
+                    conn: SqliteConn::open_readonly(path, READER_CACHE_SIZE_KIB)?,
+                    shrink_epoch: 0,
+                });
             }
 
-            let search_conn = SqliteConn::open_readonly(path)?;
+            let search_conn = SqliteConn::open_readonly(path, SEARCH_CACHE_SIZE_KIB)?;
             let interrupt_handle = search_conn.raw().get_interrupt_handle();
 
             let readers = WorkerPool::new(
@@ -688,6 +916,10 @@ impl Database {
                 writer,
                 readers,
                 search,
+                dirty_connections: AtomicU8::new(0),
+                last_activity_ms: AtomicU64::new(0),
+                shrink_armed: AtomicBool::new(false),
+                shrink_task: Mutex::new(None),
             }),
         })
     }
@@ -695,6 +927,8 @@ impl Database {
 
 impl Drop for DatabaseInner {
     fn drop(&mut self) {
+        self.cancel_idle_shrink();
+
         if let Some(readers) = &self.readers {
             readers.shutdown_blocking(false, None, |queue| {
                 queue.shutdown_requested = true;
@@ -949,5 +1183,33 @@ mod tests {
             .expect("read persisted key");
         assert_eq!(persisted, Some(serde_json::json!("persisted")));
         reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wal_reader_cache_size_is_bounded_and_shrink_memory_completes_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("cache_shrink.sqlite");
+        let db = Database::open(&db_path).expect("open db");
+
+        let reader_cache: i32 = db
+            .read(|rx| {
+                Ok(rx
+                    .raw()
+                    .pragma_query_value(None, "cache_size", |r| r.get(0))?)
+            })
+            .await
+            .expect("reader cache_size");
+        assert_eq!(reader_cache, super::READER_CACHE_SIZE_KIB);
+
+        db.shrink_memory_detached();
+        db.flush().await.expect("flush after shrink");
+
+        let ok: i32 = db
+            .read(|rx| Ok(rx.raw().query_row("SELECT 1", [], |r| r.get(0))?))
+            .await
+            .expect("read after shrink");
+        assert_eq!(ok, 1);
+
+        db.shutdown().await;
     }
 }

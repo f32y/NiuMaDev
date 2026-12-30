@@ -22,7 +22,6 @@ use gpui::{
     SharedString, Task, WeakEntity,
 };
 use nmd_ui::Theme;
-use parking_lot::Mutex;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -30,8 +29,8 @@ use two_face::syntax;
 use two_face::theme::{self, EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::cache_util::{
-    AssetPeek, ContentDigest, FNV_OFFSET_BASIS, InFlightBatchGuard, LruAssetCacheState, fnv_mix,
-    push_unique_pending,
+    AssetPeek, ContentDigest, FNV_OFFSET_BASIS, IdleEngineStore, InFlightBatchGuard,
+    LruAssetCacheState, fnv_mix, push_unique_pending,
 };
 use crate::diff_stats::{DiffLineType, DiffPreviewLine, FileDiffSummary};
 
@@ -382,114 +381,7 @@ fn highlight_single_diff_line(
 
 type HighlightCache = LruAssetCacheState<HighlightCacheKey, CachedHighlightValue>;
 
-struct HighlightEngineSlot {
-    engine: Option<Arc<HighlightEngine>>,
-    active_jobs: usize,
-    idle_gen: u64,
-}
-
-struct HighlightEngineStore {
-    slot: Mutex<HighlightEngineSlot>,
-}
-
-struct HighlightEngineLease<'a> {
-    store: &'a HighlightEngineStore,
-    engine: Option<Arc<HighlightEngine>>,
-    released: bool,
-}
-
-impl HighlightEngineLease<'_> {
-    fn engine(&self) -> &HighlightEngine {
-        self.engine
-            .as_deref()
-            .expect("highlight engine lease remains active until released")
-    }
-
-    fn release(mut self) -> u64 {
-        // Drop the local Arc clone before updating active_jobs so the slot holds the sole
-        // strong reference once this lease finishes.
-        let _ = self.engine.take();
-        self.finish()
-    }
-
-    fn finish(&mut self) -> u64 {
-        if self.released {
-            return 0;
-        }
-
-        self.released = true;
-        let mut slot = self.store.slot.lock();
-        slot.active_jobs = slot.active_jobs.saturating_sub(1);
-        slot.idle_gen = slot.idle_gen.wrapping_add(1);
-
-        slot.idle_gen
-    }
-}
-
-impl Drop for HighlightEngineLease<'_> {
-    fn drop(&mut self) {
-        let _ = self.engine.take();
-        let _ = self.finish();
-    }
-}
-
-impl HighlightEngineStore {
-    const fn new() -> Self {
-        Self {
-            slot: Mutex::new(HighlightEngineSlot {
-                engine: None,
-                active_jobs: 0,
-                idle_gen: 0,
-            }),
-        }
-    }
-
-    fn is_loaded(&self) -> bool {
-        self.slot.lock().engine.is_some()
-    }
-
-    fn acquire(&self) -> HighlightEngineLease<'_> {
-        {
-            let mut slot = self.slot.lock();
-
-            if let Some(engine) = slot.engine.as_ref().map(Arc::clone) {
-                slot.active_jobs += 1;
-                slot.idle_gen = slot.idle_gen.wrapping_add(1);
-
-                return HighlightEngineLease {
-                    store: self,
-                    engine: Some(engine),
-                    released: false,
-                };
-            }
-        }
-
-        // Load outside the lock so concurrent callers do not block on packdump deserialization.
-        let loaded = Arc::new(HighlightEngine::load());
-        let mut slot = self.slot.lock();
-        let engine = Arc::clone(slot.engine.get_or_insert(loaded));
-        slot.active_jobs += 1;
-        slot.idle_gen = slot.idle_gen.wrapping_add(1);
-
-        HighlightEngineLease {
-            store: self,
-            engine: Some(engine),
-            released: false,
-        }
-    }
-
-    /// Evicts the cached engine when no jobs are active and no newer work ran since `expected_gen`.
-    /// Returns the `Arc` so the caller drops it outside the lock on a background pool thread.
-    fn unload_if_idle(&self, expected_gen: u64) -> Option<Arc<HighlightEngine>> {
-        let mut slot = self.slot.lock();
-
-        if slot.active_jobs == 0 && slot.idle_gen == expected_gen {
-            slot.engine.take()
-        } else {
-            None
-        }
-    }
-}
+type HighlightEngineStore = IdleEngineStore<HighlightEngine>;
 
 static HIGHLIGHT_ENGINE_STORE: HighlightEngineStore = HighlightEngineStore::new();
 
@@ -513,7 +405,7 @@ fn schedule_idle_engine_unload(expected_gen: u64, cx: &mut AsyncApp) {
     let task = bg.spawn(async move {
         timer_bg.timer(HIGHLIGHT_ENGINE_IDLE_TIMEOUT).await;
 
-        if let Some(evicted) = HIGHLIGHT_ENGINE_STORE.unload_if_idle(expected_gen) {
+        if let Some(evicted) = HIGHLIGHT_ENGINE_STORE.unload_if_gen_matches(expected_gen) {
             drop(evicted);
         }
     });
@@ -809,7 +701,7 @@ pub fn highlight_code_blocking(
         return runs;
     }
 
-    let lease = HIGHLIGHT_ENGINE_STORE.acquire();
+    let lease = HIGHLIGHT_ENGINE_STORE.acquire(HighlightEngine::load);
     let runs: HighlightedCode = Rc::from(lease.engine().highlight_code(code, language, theme_name));
     let _ = lease.release();
 
@@ -847,7 +739,7 @@ fn dispatch_highlight_requests_with_notify(
     cancel_idle_engine_unload();
 
     let bg_task = cx.background_spawn(async move {
-        let lease = HIGHLIGHT_ENGINE_STORE.acquire();
+        let lease = HIGHLIGHT_ENGINE_STORE.acquire(HighlightEngine::load);
 
         let finished = queued
             .into_iter()
@@ -1203,33 +1095,33 @@ mod tests {
         let theme_name = EmbeddedThemeName::OneHalfDark;
         let sample = "pub fn add(a: usize, b: usize) -> usize { a + b }";
 
-        let lease_a = store.acquire();
-        let lease_b = store.acquire();
+        let lease_a = store.acquire(HighlightEngine::load);
+        let lease_b = store.acquire(HighlightEngine::load);
         assert!(store.is_loaded());
 
         let first_runs = lease_a.engine().highlight_code(sample, "rust", theme_name);
         assert!(!first_runs.is_empty());
 
         let gen_after_a = lease_a.release();
-        assert!(store.unload_if_idle(gen_after_a).is_none());
+        assert!(store.unload_if_gen_matches(gen_after_a).is_none());
         assert!(store.is_loaded());
 
         let gen_after_b = lease_b.release();
-        assert!(store.unload_if_idle(gen_after_a).is_none());
+        assert!(store.unload_if_gen_matches(gen_after_a).is_none());
         assert!(store.is_loaded());
 
-        let evicted = store.unload_if_idle(gen_after_b);
+        let evicted = store.unload_if_gen_matches(gen_after_b);
         assert!(evicted.is_some());
         assert!(!store.is_loaded());
         drop(evicted);
 
-        let lease_c = store.acquire();
+        let lease_c = store.acquire(HighlightEngine::load);
         assert!(store.is_loaded());
         let second_runs = lease_c.engine().highlight_code(sample, "rust", theme_name);
         assert_eq!(second_runs.len(), first_runs.len());
 
         let gen_after_c = lease_c.release();
-        assert!(store.unload_if_idle(gen_after_c).is_some());
+        assert!(store.unload_if_gen_matches(gen_after_c).is_some());
         assert!(!store.is_loaded());
     }
 
@@ -1238,15 +1130,15 @@ mod tests {
         let store = HighlightEngineStore::new();
 
         {
-            let lease = store.acquire();
+            let lease = store.acquire(HighlightEngine::load);
             assert!(store.is_loaded());
             let _ = lease
                 .engine()
                 .highlight_code("const x = 1;", "ts", EmbeddedThemeName::Github);
         }
 
-        let current_gen = store.slot.lock().idle_gen;
-        assert!(store.unload_if_idle(current_gen).is_some());
+        let current_gen = store.idle_gen();
+        assert!(store.unload_if_gen_matches(current_gen).is_some());
         assert!(!store.is_loaded());
     }
 }

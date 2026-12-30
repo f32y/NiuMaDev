@@ -159,7 +159,10 @@ impl ChatView {
         self.find.center_state = None;
         self.find.loading_earlier_match = false;
         self.find.pending_jump_earlier_after_prepend = false;
-        self.find.cancel_search();
+        self.find.clear_matches(u64::MAX);
+        self.find.matches.shrink_to_fit();
+        self.find.row_highlights.shrink_to_fit();
+        self.find.row_input_cache.clear_and_release();
         self.find.active_rect.set(None);
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();

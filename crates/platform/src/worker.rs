@@ -63,6 +63,16 @@ pub trait WorkerHandler: Send + Sync + 'static {
     /// Inspects `queue` under lock and returns the next work item, `Idle`, or `Shutdown`.
     fn poll_work(&self, queue: &mut Self::Queue) -> PollWork<Self::Work>;
 
+    /// Inspects `queue` under lock with read-only access to the worker slot's persistent `state`.
+    /// Defaults to [`Self::poll_work`].
+    fn poll_work_for_slot(
+        &self,
+        _state: &Self::State,
+        queue: &mut Self::Queue,
+    ) -> PollWork<Self::Work> {
+        self.poll_work(queue)
+    }
+
     /// Executes `work` outside the queue lock with exclusive access to `state`.
     fn execute(&self, state: &mut Self::State, work: Self::Work);
 
@@ -289,6 +299,54 @@ impl<H: WorkerHandler> WorkerPool<H> {
     /// Wakes one idle worker without mutating the queue.
     pub fn wake_one(&self) {
         self.update_queue(|_| ((), true));
+    }
+
+    /// Mutates the shared queue under lock and optionally wakes every idle worker slot when
+    /// `wake_all` is `true`.
+    pub fn update_queue_wake_all<R>(&self, f: impl FnOnce(&mut H::Queue) -> (R, bool)) -> R {
+        #[cfg(target_os = "windows")]
+        {
+            let (result, states_to_run) = {
+                let mut queue = self.inner.queue.lock();
+                let (result, wake_all) = f(&mut queue);
+
+                let states_to_run = if wake_all {
+                    let mut slots = self.inner.slots.lock();
+
+                    if !slots.shutting_down && !slots.idle.is_empty() {
+                        let states = mem::take(&mut slots.idle);
+                        slots.active += states.len();
+                        states
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+
+                (result, states_to_run)
+            };
+
+            for state in states_to_run {
+                schedule_windows_drain(state, &self.inner);
+            }
+
+            result
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let (result, wake_all) = {
+                let mut queue = self.inner.queue.lock();
+                f(&mut queue)
+            };
+
+            if wake_all {
+                self.inner.condvar.notify_all();
+            }
+
+            result
+        }
     }
 
     /// Marks the pool for shutdown, runs `mark_shutdown` on the queue under lock, wakes or
@@ -532,7 +590,12 @@ fn run_windows_drain<H: WorkerHandler>(state: H::State, inner: &WorkerPoolInner<
         let next_work = {
             let mut queue = inner.queue.lock();
 
-            match inner.handler.poll_work(&mut queue) {
+            let poll = match guard.state.as_ref() {
+                Some(state) => inner.handler.poll_work_for_slot(state, &mut queue),
+                None => PollWork::Shutdown,
+            };
+
+            match poll {
                 PollWork::Item(work) => Some(work),
                 PollWork::Idle => {
                     let mut slots = inner.slots.lock();
@@ -592,7 +655,7 @@ fn drain_until_shutdown_inline<H: WorkerHandler>(state: &mut H::State, inner: &W
     loop {
         let next = {
             let mut queue = inner.queue.lock();
-            inner.handler.poll_work(&mut queue)
+            inner.handler.poll_work_for_slot(state, &mut queue)
         };
 
         match next {
@@ -611,7 +674,7 @@ fn run_dedicated_thread<H: WorkerHandler>(mut state: H::State, inner: &WorkerPoo
             let mut queue = inner.queue.lock();
 
             loop {
-                match inner.handler.poll_work(&mut queue) {
+                match inner.handler.poll_work_for_slot(&state, &mut queue) {
                     PollWork::Item(work) => break Some(work),
                     PollWork::Shutdown => break None,
                     PollWork::Idle => inner.condvar.wait(&mut queue),

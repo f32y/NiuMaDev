@@ -326,6 +326,11 @@ impl FindRowInputCache {
         self.entries.clear();
     }
 
+    pub(crate) fn clear_and_release(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+    }
+
     /// Captures a `Send` snapshot for off-thread find, reusing cached `Arc` segment slices for
     /// unchanged `PreparedRow` pointers without re-traversing Markdown trees or formatting keys.
     pub(crate) fn snapshot(&mut self, rows: &[Rc<PreparedRow>]) -> FindIndexSnapshot {

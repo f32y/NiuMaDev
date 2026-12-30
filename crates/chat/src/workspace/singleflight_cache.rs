@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use tokio::sync::watch;
@@ -80,6 +81,24 @@ where
 
     pub(crate) fn len(&self) -> usize {
         self.state.lock().cache.len()
+    }
+
+    /// Evicts expired entries outside the mutex and returns the earliest remaining deadline.
+    pub(crate) fn prune_and_next_deadline(
+        &self,
+        is_expired: impl Fn(&V) -> bool,
+        deadline_of: impl Fn(&V) -> Instant,
+    ) -> Option<Instant> {
+        let (evicted, next_deadline) = {
+            let mut guard = self.state.lock();
+            let evicted = prune_entries(&mut guard, &is_expired, self.max_entries);
+            let next_deadline = guard.cache.values().map(deadline_of).min();
+            (evicted, next_deadline)
+        };
+
+        drop(evicted);
+
+        next_deadline
     }
 
     pub(crate) fn invalidate(&self, key: Option<&K>) {

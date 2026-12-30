@@ -34,10 +34,12 @@ use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::HostEvent;
 use crate::mcp::{BotMcpContext, BuiltinMcpGrant, HTML_RENDER_MCP_SERVER_NAME};
 use crate::runtime::{
-    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, MAX_LOADED_TRANSCRIPT_ITEMS,
-    ResumeChatRequest, WriteCommit, new_local_chat_record,
+    ChatRuntime, ChatTabOp, CommitMode, CreateChatRequest, DORMANT_CHAT_EVICT_MIN_IDLE_MS,
+    INITIAL_ACTIVE_WINDOW_ITEMS, MAX_CACHED_DORMANT_CHATS, ResumeChatRequest, WriteCommit,
+    new_local_chat_record,
 };
 use crate::time::now_ms;
+use crate::view_publisher::DEFAULT_PAGE_SIZE;
 
 pub(super) struct SpawnedChatClient {
     pub(super) client: SharedAgentClient,
@@ -326,7 +328,9 @@ impl ChatRuntime {
         let (registered, was_inserted) = {
             let mut chats = self.active_chats.lock();
 
-            if let Some(existing) = chats.get(chat_id) {
+            if let Some(existing) = chats.get(chat_id)
+                && !existing.is_closed()
+            {
                 (Arc::clone(existing), false)
             } else {
                 chats.insert(chat_id.clone(), Arc::clone(&dormant));
@@ -526,7 +530,7 @@ impl ChatRuntime {
                 let mut page = db.load_transcript_page(
                     TranscriptStorageTarget::Main(&req_chat_id),
                     None,
-                    MAX_LOADED_TRANSCRIPT_ITEMS,
+                    INITIAL_ACTIVE_WINDOW_ITEMS,
                 )?;
                 ensure_items_diffs_precomputed(&mut page.items);
 
@@ -837,12 +841,25 @@ impl ChatRuntime {
         chat_id: &ChatId,
         page_size: Option<usize>,
     ) -> Result<(ChatSnapshot, broadcast::Receiver<ChatPatch>), ChatError> {
-        if let Some(active) = self.get_active_chat(chat_id) {
-            return Ok(active.attach(page_size).await);
+        if let Some(active) = self.get_active_chat(chat_id)
+            && let Some(attached) = active.try_attach(page_size).await
+        {
+            if self.dormant_chat_count() > MAX_CACHED_DORMANT_CHATS {
+                let _ = self
+                    .evict_idle_dormant_chats(
+                        MAX_CACHED_DORMANT_CHATS,
+                        DORMANT_CHAT_EVICT_MIN_IDLE_MS,
+                        Some(chat_id),
+                    )
+                    .await;
+            }
+
+            return Ok(attached);
         }
 
         let chat_id_read = chat_id.clone();
         let harnesses_read = Arc::clone(&self.harnesses);
+        let initial_limit = INITIAL_ACTIVE_WINDOW_ITEMS.max(page_size.unwrap_or(DEFAULT_PAGE_SIZE));
 
         let (record, persisted_window, auto_allow_mcp_in_auto_mode) = self
             .db
@@ -854,7 +871,7 @@ impl ChatRuntime {
                 let mut page = db.load_transcript_page(
                     TranscriptStorageTarget::Main(&chat_id_read),
                     None,
-                    MAX_LOADED_TRANSCRIPT_ITEMS,
+                    initial_limit,
                 )?;
                 ensure_items_diffs_precomputed(&mut page.items);
                 let resolved_provider_id = record
@@ -893,7 +910,19 @@ impl ChatRuntime {
         .await;
 
         let registered = self.register_dormant_if_absent(chat_id, dormant, true);
-        Ok(registered.attach(page_size).await)
+        let attached = registered.attach(page_size).await;
+
+        if self.dormant_chat_count() > MAX_CACHED_DORMANT_CHATS {
+            let _ = self
+                .evict_idle_dormant_chats(
+                    MAX_CACHED_DORMANT_CHATS,
+                    DORMANT_CHAT_EVICT_MIN_IDLE_MS,
+                    Some(chat_id),
+                )
+                .await;
+        }
+
+        Ok(attached)
     }
 
     pub(super) fn chat_lifecycle_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {
@@ -921,6 +950,28 @@ impl ChatRuntime {
             lock,
             _guard: Some(guard),
         }
+    }
+
+    pub(super) fn try_lock_chat_lifecycle(
+        &self,
+        chat_id: &ChatId,
+    ) -> Option<ChatLifecycleGuard<'_>> {
+        let lock = self.chat_lifecycle_lock(chat_id);
+
+        let guard = match Arc::clone(&lock).try_lock_owned() {
+            Ok(guard) => guard,
+            Err(_) => {
+                self.prune_unused_lifecycle_state(chat_id, &lock);
+                return None;
+            }
+        };
+
+        Some(ChatLifecycleGuard {
+            runtime: self,
+            chat_id: chat_id.clone(),
+            lock,
+            _guard: Some(guard),
+        })
     }
 
     pub(super) fn bump_chat_lifecycle_epoch(

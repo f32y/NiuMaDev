@@ -83,6 +83,7 @@ use crate::view_publisher::ViewPublisherConfig;
 const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
 const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
+pub(crate) const INITIAL_ACTIVE_WINDOW_ITEMS: usize = 512;
 pub(crate) const MAX_LOADED_TRANSCRIPT_ITEMS: usize = 50_000;
 
 /// Alias preserving existing call sites while exposing the lock-free `ChatHandle` name.
@@ -215,6 +216,7 @@ pub struct ChatHandle {
     status_rx: watch::Receiver<SessionStatusSnapshot>,
     subagent_events_tx: broadcast::Sender<SubagentStreamEvent>,
     last_local_activity_ms: Arc<AtomicU64>,
+    last_attached_ms: Arc<AtomicU64>,
 }
 
 impl ChatHandle {
@@ -478,6 +480,7 @@ impl ChatHandle {
             coalesce_ms: initial_coalesce_ms,
         };
         let (status_tx, status_rx) = watch::channel(placeholder_snapshot);
+        let last_attached_ms = Arc::new(AtomicU64::new(now_ms()));
 
         let supervisor = SessionSupervisor {
             chat_id: record.chat_id.clone(),
@@ -489,6 +492,7 @@ impl ChatHandle {
             host_events,
             status_tx,
             last_local_activity_ms: Arc::clone(&last_local_activity_ms),
+            last_attached_ms: Arc::clone(&last_attached_ms),
             coalesce_ms: initial_coalesce_ms,
             conn,
             publisher,
@@ -524,6 +528,7 @@ impl ChatHandle {
             status_rx,
             subagent_events_tx,
             last_local_activity_ms,
+            last_attached_ms,
         });
 
         SupervisorBoot::attach_or_spawn(&handle.boot, supervisor, cmd_rx);
@@ -619,6 +624,14 @@ impl ChatHandle {
 
     pub fn is_live(&self) -> bool {
         self.status_rx.borrow().is_live
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.status_rx.borrow().closed
+    }
+
+    pub(crate) fn last_attached_ms(&self) -> u64 {
+        self.last_attached_ms.load(Ordering::Acquire)
     }
 
     pub fn is_queue_paused_by_error(&self) -> bool {
@@ -843,6 +856,33 @@ impl ChatHandle {
                 let (_, rx) = broadcast::channel(1);
                 (self.fallback_closed_snapshot(), rx)
             })
+    }
+
+    /// Attaches to the active chat only while it remains open, returning `None` if it was closed
+    /// or evicted concurrently so callers can reload cleanly from SQLite.
+    pub(crate) async fn try_attach(
+        &self,
+        page_size: Option<usize>,
+    ) -> Option<(ChatSnapshot, broadcast::Receiver<ChatPatch>)> {
+        self.request_cmd(|reply| SessionCmd::TryAttach { page_size, reply })
+            .await
+            .flatten()
+    }
+
+    /// Atomically closes this session if it is an idle dormant handle with zero subscribers,
+    /// zero pending persistence, and no recent activity.
+    pub(crate) async fn try_close_if_idle_dormant(
+        &self,
+        min_idle_ms: u64,
+        check_now_ms: u64,
+    ) -> bool {
+        self.request_cmd(|reply| SessionCmd::TryCloseIfIdleDormant {
+            min_idle_ms,
+            check_now_ms,
+            reply,
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Atomically returns catchup patches since `from_revision`, the current revision, and a

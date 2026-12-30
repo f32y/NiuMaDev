@@ -1,85 +1,115 @@
 //! Pure-Rust LaTeX math rendering powered by `katex-native` (`katex-rs`) and workspace `resvg`.
 //!
 //! All TeX parsing, KaTeX layout, and 2x Retina SVG rasterization execute on GPUI's background
-//! executor. Render passes perform strictly read-only cache peeks (`BoundedGpuCache::peek`) with
-//! zero LRU mutation and zero `Mutex`/`RwLock` contention. Completed batches coalesce into at most
-//! one `cx.notify()` per batch, and retired `Arc<RenderImage>` handles are released via
-//! `cx.drop_image(...)` to keep GPU sprite atlas memory bounded.
+//! executor. Render passes perform lock-free thread-local cache lookups (`BoundedGpuCache::get_lru`)
+//! with zero `Mutex`/`RwLock` contention. Completed batches coalesce into at most one `cx.notify()`
+//! per batch, off-screen bitmaps are evicted via `ViewportPinTable`, and retired `Arc<RenderImage>`
+//! handles are released via `cx.drop_image(...)` to keep GPU sprite atlas memory bounded.
 
 use std::cell::RefCell;
 use std::fmt;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use gpui::{App, Hsla, RenderImage, Rgba, SharedString, WeakEntity};
+use gpui::{
+    App, BackgroundExecutor, EntityId, Hsla, RenderImage, Rgba, SharedString, Task, WeakEntity,
+};
 use image::RgbaImage;
 use katex_native::katex::KatexContext;
 use katex_native::{FONTS as KATEX_FONTS, svg as katex_svg};
-use nmd_ui::Theme;
+use nmd_ui::{BoundedLru, Theme};
 use resvg::tiny_skia;
 use resvg::usvg::{self, fontdb};
 
 use crate::cache_util::{
-    AssetPeek, ContentDigest, GpuAssetCacheState, GpuCacheEntry, bgra_frame_to_render_image,
-    clear_gpu_cache, composite_rgba, dispatch_gpu_asset_batch, flush_gpu_drops, opaque_base,
-    push_unique_pending, rgba_bytes,
+    AssetPeek, ContentDigest, GpuAssetCacheState, GpuCacheEntry, IdleEngineStore, IdleEngineUnload,
+    ViewportPinTable, bgra_frame_to_render_image, clear_gpu_cache, composite_rgba,
+    dispatch_gpu_asset_batch_with_hook, drop_retired_gpu_images, flush_gpu_drops, opaque_base,
+    push_unique_pending, record_rendered_math_pin, rgba_bytes,
 };
 
 pub const MAX_MATH_SOURCE_BYTES: usize = 16 * 1024;
 pub const MAX_MATH_CACHE_ENTRIES: usize = 512;
 pub const MAX_MATH_CACHE_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_MATH_METRICS_CACHE_ENTRIES: usize = 256;
 pub const MAX_QUEUED_MATH_JOBS: usize = 128;
 pub const MAX_CONCURRENT_MATH_JOBS: usize = 4;
+pub const MATH_ENGINE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 const MATH_RASTER_SCALE: f32 = 2.0;
 const MAX_MATH_RASTER_EDGE_PX: u32 = 4096;
 const MAX_MATH_RASTER_PIXELS: u64 = 8_000_000;
+const MATH_ENGINE_RETRY_FLOOR: Duration = Duration::from_millis(50);
 
-static KATEX_CTX: OnceLock<KatexContext> = OnceLock::new();
-static MATH_SVG_OPTIONS: OnceLock<usvg::Options<'static>> = OnceLock::new();
-
-fn katex_context() -> &'static KatexContext {
-    KATEX_CTX.get_or_init(KatexContext::default)
+struct MathEngine {
+    katex: KatexContext,
+    base_svg_options: usvg::Options<'static>,
+    system_svg_options: OnceLock<usvg::Options<'static>>,
 }
 
-fn math_svg_options() -> &'static usvg::Options<'static> {
-    MATH_SVG_OPTIONS.get_or_init(|| {
-        let mut db = fontdb::Database::new();
-
-        for file in KATEX_FONTS {
-            db.push_face_info(fontdb::FaceInfo {
-                id: fontdb::ID::dummy(),
-                source: fontdb::Source::Binary(Arc::new(file.data)),
-                index: 0,
-                families: vec![(
-                    file.font.family.name().to_owned(),
-                    fontdb::Language::English_UnitedStates,
-                )],
-                post_script_name: file.postscript_name(),
-                style: if file.font.italic {
-                    fontdb::Style::Italic
-                } else {
-                    fontdb::Style::Normal
-                },
-                weight: if file.font.bold {
-                    fontdb::Weight::BOLD
-                } else {
-                    fontdb::Weight::NORMAL
-                },
-                stretch: fontdb::Stretch::Normal,
-                monospaced: false,
-            });
+impl MathEngine {
+    fn load() -> Self {
+        Self {
+            katex: KatexContext::default(),
+            base_svg_options: build_math_svg_options(false),
+            system_svg_options: OnceLock::new(),
         }
+    }
 
-        // Load system fonts so `\text{...}` with CJK or non-Latin glyphs falls back cleanly.
+    fn svg_options(&self, needs_system_fonts: bool) -> &usvg::Options<'static> {
+        if needs_system_fonts {
+            self.system_svg_options
+                .get_or_init(|| build_math_svg_options(true))
+        } else {
+            &self.base_svg_options
+        }
+    }
+}
+
+fn build_math_svg_options(load_system_fonts: bool) -> usvg::Options<'static> {
+    let mut db = fontdb::Database::new();
+
+    for file in KATEX_FONTS {
+        db.push_face_info(fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::Binary(Arc::new(file.data)),
+            index: 0,
+            families: vec![(
+                file.font.family.name().to_owned(),
+                fontdb::Language::English_UnitedStates,
+            )],
+            post_script_name: file.postscript_name(),
+            style: if file.font.italic {
+                fontdb::Style::Italic
+            } else {
+                fontdb::Style::Normal
+            },
+            weight: if file.font.bold {
+                fontdb::Weight::BOLD
+            } else {
+                fontdb::Weight::NORMAL
+            },
+            stretch: fontdb::Stretch::Normal,
+            monospaced: false,
+        });
+    }
+
+    if load_system_fonts {
+        // Load system fonts only when a formula contains non-ASCII glyphs such as CJK `\text{...}`.
         db.load_system_fonts();
+    }
 
-        usvg::Options {
-            fontdb: Arc::new(db),
-            ..usvg::Options::default()
-        }
-    })
+    usvg::Options {
+        fontdb: Arc::new(db),
+        ..usvg::Options::default()
+    }
 }
+
+type MathEngineStore = IdleEngineStore<MathEngine>;
+
+static MATH_ENGINE_STORE: MathEngineStore = MathEngineStore::new();
 
 /// Logical CSS-pixel geometry of a rendered formula, including baseline metrics for inline flow.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +185,103 @@ thread_local! {
     static MATH_CACHE: RefCell<MathCacheState> = RefCell::new(
         GpuAssetCacheState::new(MAX_MATH_CACHE_ENTRIES, MAX_MATH_CACHE_BYTES)
     );
+    static MATH_PINS: RefCell<ViewportPinTable<MathCacheKey>> = RefCell::new(ViewportPinTable::new());
+    static MATH_METRICS_CACHE: RefCell<BoundedLru<MathCacheKey, MathMetrics>> =
+        RefCell::new(BoundedLru::new(MAX_MATH_METRICS_CACHE_ENTRIES));
+    static MATH_IDLE_UNLOAD_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+}
+
+async fn run_idle_math_engine_unload_loop(timer_bg: BackgroundExecutor) {
+    let mut wait = MATH_ENGINE_IDLE_TIMEOUT;
+
+    loop {
+        timer_bg.timer(wait).await;
+
+        match MATH_ENGINE_STORE.unload_if_idle(Instant::now(), MATH_ENGINE_IDLE_TIMEOUT) {
+            IdleEngineUnload::Empty => break,
+            IdleEngineUnload::Unloaded(evicted) => {
+                drop(evicted);
+                break;
+            }
+            IdleEngineUnload::Active(remaining) => {
+                wait = remaining.max(MATH_ENGINE_RETRY_FLOOR);
+            }
+        }
+    }
+}
+
+fn schedule_math_engine_idle_unload(cx: &App) {
+    let bg = cx.background_executor().clone();
+    let timer_bg = bg.clone();
+    let task = bg.spawn(run_idle_math_engine_unload_loop(timer_bg));
+
+    MATH_IDLE_UNLOAD_TASK.with(|slot| {
+        *slot.borrow_mut() = Some(task);
+    });
+}
+
+pub(crate) fn update_math_row_pins(owner: EntityId, row_ix: usize, keys: &[MathCacheKey]) -> bool {
+    MATH_PINS.with(|pins| {
+        pins.borrow_mut().update_row(owner, row_ix, keys, |key| {
+            MATH_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn prune_math_pins_outside_range(owner: EntityId, keep_range: Range<usize>) -> bool {
+    MATH_PINS.with(|pins| {
+        pins.borrow_mut()
+            .prune_owner_outside_range(owner, keep_range, |key| {
+                MATH_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+            })
+    })
+}
+
+pub(crate) fn release_math_owner_pins(owner: EntityId) -> bool {
+    MATH_PINS.with(|pins| {
+        pins.borrow_mut().release_owner(owner, |key| {
+            MATH_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn has_cached_math() -> bool {
+    MATH_CACHE.with(|cache| !cache.borrow().cache.is_empty())
+}
+
+pub(crate) fn evict_offscreen_math(
+    now: Instant,
+    max_age: Duration,
+    cx: &mut App,
+) -> Option<Duration> {
+    let (retired, next_retry) = MATH_PINS.with(|pins| {
+        let pins = pins.borrow();
+
+        MATH_CACHE.with(|cache| {
+            let mut state = cache.borrow_mut();
+            let (_, next_retry) = state
+                .cache
+                .evict_unpinned_older_than(now, max_age, |key| pins.is_pinned(key));
+            (state.cache.take_pending_gpu_drops(), next_retry)
+        })
+    });
+
+    drop_retired_gpu_images(retired, cx);
+
+    next_retry
+}
+
+/// Returns previously measured layout metrics for an evicted block formula so placeholders keep
+/// a steady height while the formula re-rasterizes off the UI thread.
+pub(crate) fn peek_math_metrics(
+    latex: &str,
+    digest: ContentDigest,
+    display_mode: bool,
+    font_size_px: f32,
+    fg_rgba: u32,
+) -> Option<MathMetrics> {
+    let key = compute_math_cache_key(latex, digest, display_mode, font_size_px, fg_rgba);
+    MATH_METRICS_CACHE.with(|metrics| metrics.borrow().peek(&key).copied())
 }
 
 /// Resolves an opaque packed RGBA (`0xRRGGBBAA`) foreground color for math rendering against the
@@ -189,6 +316,10 @@ pub(crate) fn flush_pending_math_gpu_drops(cx: &mut App) {
 
 /// Clears cached math renders and releases all GPU atlas textures.
 pub fn clear_math_cache(cx: &mut App) {
+    MATH_PINS.with(|pins| pins.borrow_mut().clear());
+    MATH_METRICS_CACHE.with(|metrics| {
+        let _ = metrics.borrow_mut().clear();
+    });
     clear_gpu_cache(&MATH_CACHE, cx);
 }
 
@@ -210,8 +341,9 @@ pub(crate) fn peek_or_queue_math(
     }
 
     let key = compute_math_cache_key(latex, digest, display_mode, font_size_px, fg_rgba);
+    record_rendered_math_pin(key);
 
-    match MATH_CACHE.with(|cache| cache.borrow().peek_status(&key)) {
+    match MATH_CACHE.with(|cache| cache.borrow_mut().peek_status_lru(&key)) {
         AssetPeek::Hit(entry) => return Some(entry),
         AssetPeek::InFlight => return None,
         AssetPeek::Miss => {}
@@ -241,7 +373,7 @@ pub fn dispatch_math_requests<T: 'static>(
     entity: WeakEntity<T>,
     cx: &mut App,
 ) {
-    let _ = dispatch_gpu_asset_batch(
+    let dispatched = dispatch_gpu_asset_batch_with_hook(
         &MATH_CACHE,
         requests,
         MAX_QUEUED_MATH_JOBS,
@@ -263,7 +395,20 @@ pub fn dispatch_math_requests<T: 'static>(
 
             (req.key, entry)
         },
+        |key, entry| {
+            if let MathCacheEntry::Ready(rendered) = entry {
+                MATH_METRICS_CACHE.with(|metrics| {
+                    let _ = metrics.borrow_mut().insert(*key, rendered.metrics, 0);
+                });
+            }
+
+            MATH_PINS.with(|pins| !pins.borrow().is_pinned(key))
+        },
     );
+
+    if dispatched {
+        schedule_math_engine_idle_unload(cx);
+    }
 }
 
 /// Synchronously lays out and rasterizes a LaTeX formula into a 2x Retina `Arc<RenderImage>`.
@@ -286,12 +431,15 @@ pub fn render_math_blocking(
     }
 
     let font_size = font_size_px.clamp(8.0, 72.0);
-    let layout = katex_native::layout(katex_context(), trimmed, display_mode)
+    let lease = MATH_ENGINE_STORE.acquire(MathEngine::load);
+    let engine = lease.engine();
+    let layout = katex_native::layout(&engine.katex, trimmed, display_mode)
         .map_err(|err| err.to_string())?;
     let px_per_em = f64::from(font_size) * f64::from(MATH_RASTER_SCALE);
     let [r, g, b, _] = fg_rgba.to_be_bytes();
     let svg_str = katex_svg::to_svg(&layout, px_per_em, &format!("#{r:02x}{g:02x}{b:02x}"));
-    let tree = usvg::Tree::from_str(&svg_str, math_svg_options())
+    let needs_system_fonts = !trimmed.is_ascii();
+    let tree = usvg::Tree::from_str(&svg_str, engine.svg_options(needs_system_fonts))
         .map_err(|err| format!("Math SVG parse failed: {err}"))?;
     let size = tree.size().to_int_size();
     let (dev_w, dev_h) = (size.width(), size.height());
@@ -390,5 +538,43 @@ mod tests {
             render_math_blocking(r"\frac{1}{", true, 16.0, TEST_DARK_FG).is_err(),
             "unclosed brace should return parse error"
         );
+    }
+
+    #[test]
+    fn ascii_formulas_skip_system_fonts_and_idle_engine_unloads() {
+        let store = MathEngineStore::new();
+        assert!(!store.is_loaded());
+
+        {
+            let lease = store.acquire(MathEngine::load);
+            let _ = lease.engine().svg_options(false);
+            assert!(store.is_loaded());
+            assert!(
+                !store
+                    .inspect_loaded(|engine| engine.system_svg_options.get().is_some())
+                    .unwrap_or(false)
+            );
+            assert!(matches!(
+                store.unload_if_idle(Instant::now(), Duration::ZERO),
+                IdleEngineUnload::Active(_)
+            ));
+        }
+
+        assert!(matches!(
+            store.unload_if_idle(Instant::now(), Duration::from_secs(60)),
+            IdleEngineUnload::Active(_)
+        ));
+        assert!(store.is_loaded());
+
+        let evicted = store.unload_if_idle(
+            Instant::now() + Duration::from_secs(120),
+            Duration::from_secs(90),
+        );
+        assert!(matches!(evicted, IdleEngineUnload::Unloaded(_)));
+        assert!(!store.is_loaded());
+        assert!(matches!(
+            store.unload_if_idle(Instant::now(), Duration::ZERO),
+            IdleEngineUnload::Empty
+        ));
     }
 }

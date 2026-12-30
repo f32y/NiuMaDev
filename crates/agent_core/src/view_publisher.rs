@@ -235,6 +235,12 @@ impl ViewPublisher {
         self.patch_log_bytes
     }
 
+    pub fn receiver_count(&self) -> usize {
+        self.sender
+            .as_ref()
+            .map_or(0, broadcast::Sender::receiver_count)
+    }
+
     pub fn subscribe(&mut self) -> broadcast::Receiver<ChatPatch> {
         if self.config.broadcast_capacity == 0 {
             return broadcast::channel(1).1;

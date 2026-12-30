@@ -19,7 +19,7 @@ use crate::active_chat::external_sync::{
     read_external_disk_watermark, stamp_external_import_watermark,
 };
 use crate::active_chat::supervisor::{InternalEvent, PendingRewindCmd, SessionSupervisor};
-use crate::active_chat::{MAX_LOADED_TRANSCRIPT_ITEMS, RewindChatOutcome};
+use crate::active_chat::{INITIAL_ACTIVE_WINDOW_ITEMS, RewindChatOutcome};
 use crate::agent_client::{RewindChatOutcome as ClientRewindOutcome, RewindChatRequest};
 use crate::diff_builder::ensure_items_diffs_precomputed;
 use crate::error::ChatError;
@@ -363,7 +363,7 @@ impl SessionSupervisor {
                                 Some(seq) if seq > 0 => Some(db.load_transcript_page(
                                     TranscriptStorageTarget::Main(&chat_id_lookup),
                                     Some(seq as i64),
-                                    MAX_LOADED_TRANSCRIPT_ITEMS,
+                                    INITIAL_ACTIVE_WINDOW_ITEMS,
                                 )?),
                                 _ => None,
                             };

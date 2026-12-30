@@ -271,6 +271,15 @@ pub(super) enum SessionCmd {
         page_size: Option<usize>,
         reply: oneshot::Sender<(ChatSnapshot, broadcast::Receiver<ChatPatch>)>,
     },
+    TryAttach {
+        page_size: Option<usize>,
+        reply: oneshot::Sender<Option<(ChatSnapshot, broadcast::Receiver<ChatPatch>)>>,
+    },
+    TryCloseIfIdleDormant {
+        min_idle_ms: u64,
+        check_now_ms: u64,
+        reply: oneshot::Sender<bool>,
+    },
     AttachSince {
         from_revision: u64,
         reply: oneshot::Sender<Option<AttachSinceResult>>,
@@ -655,6 +664,7 @@ pub(super) struct SessionSupervisor {
     pub(super) host_events: Option<HostEventBus>,
     pub(super) status_tx: watch::Sender<SessionStatusSnapshot>,
     pub(super) last_local_activity_ms: Arc<AtomicU64>,
+    pub(super) last_attached_ms: Arc<AtomicU64>,
     pub(super) coalesce_ms: u64,
     pub(super) conn: ConnectionState,
     pub(super) publisher: TranscriptReducer,
@@ -758,20 +768,70 @@ impl SessionSupervisor {
     async fn handle_cmd(&mut self, cmd: SessionCmd) {
         match cmd {
             SessionCmd::Attach { page_size, reply } => {
+                self.last_attached_ms.store(now_ms(), Ordering::Release);
                 let _ = reply.send((
                     self.publisher.snapshot(page_size),
                     self.publisher.subscribe(),
                 ));
             }
+            SessionCmd::TryAttach { page_size, reply } => {
+                if self.conn.closed || self.conn.tearing_down {
+                    let _ = reply.send(None);
+                } else {
+                    self.last_attached_ms.store(now_ms(), Ordering::Release);
+                    let _ = reply.send(Some((
+                        self.publisher.snapshot(page_size),
+                        self.publisher.subscribe(),
+                    )));
+                }
+            }
+            SessionCmd::TryCloseIfIdleDormant {
+                min_idle_ms,
+                check_now_ms,
+                reply,
+            } => {
+                let last_attached = self.last_attached_ms.load(Ordering::Acquire);
+                let last_local = self.last_local_activity_ms.load(Ordering::Acquire);
+
+                let can_evict = self.conn.client.is_none()
+                    && !self.conn.closed
+                    && !self.conn.tearing_down
+                    && !self.is_turn_active()
+                    && self.queue.is_empty()
+                    && self.interaction.interactions.is_empty()
+                    && self.publisher.receiver_count() == 0
+                    && !self.publisher.has_pending_persistence()
+                    && self.checkpoint.in_flight_checkpoints.is_empty()
+                    && self.checkpoint.pending_bg_checkpoint.is_none()
+                    && self.watermark_followup.is_none()
+                    && !self.subagent.subagents.has_live_or_dirty()
+                    && check_now_ms.saturating_sub(last_attached) >= min_idle_ms
+                    && (last_local == 0 || check_now_ms.saturating_sub(last_local) >= min_idle_ms);
+
+                if can_evict {
+                    self.conn.closed = true;
+                    self.stop_all_activities();
+                    self.publisher.release_idle_broadcast();
+                    self.sync_status(false);
+                }
+
+                let _ = reply.send(can_evict);
+            }
             SessionCmd::AttachSince {
                 from_revision,
                 reply,
             } => {
-                let result = self.publisher.patches_since(from_revision).map(|patches| {
-                    let current_revision = self.publisher.revision();
-                    let rx = self.publisher.subscribe();
-                    (patches, current_revision, rx)
-                });
+                let result = if self.conn.closed || self.conn.tearing_down {
+                    None
+                } else {
+                    self.publisher.patches_since(from_revision).map(|patches| {
+                        self.last_attached_ms.store(now_ms(), Ordering::Release);
+                        let current_revision = self.publisher.revision();
+                        let rx = self.publisher.subscribe();
+                        (patches, current_revision, rx)
+                    })
+                };
+
                 let _ = reply.send(result);
             }
             SessionCmd::Snapshot { page_size, reply } => {

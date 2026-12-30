@@ -17,9 +17,11 @@ use gpui::{
     SvgRenderer, Task, WeakEntity,
 };
 use image::{Frame, RgbaImage};
+use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::diff_stats::{DIFF_CACHE_IDLE_TTL, evict_stale_diffs, has_cached_diffs};
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::image_cache::{
     ImageByteLoader, ImageCacheKey, ImageDecodeRequest, dispatch_image_requests,
@@ -27,7 +29,10 @@ use crate::image_cache::{
     release_image_owner_pins, update_image_row_pins,
 };
 use crate::markdown::MarkdownPendingRequests;
-use crate::math::{MathRenderRequest, dispatch_math_requests};
+use crate::math::{
+    MathCacheKey, MathRenderRequest, dispatch_math_requests, evict_offscreen_math, has_cached_math,
+    prune_math_pins_outside_range, release_math_owner_pins, update_math_row_pins,
+};
 use crate::mermaid::{
     MermaidCacheKey, MermaidRenderRequest, dispatch_mermaid_requests, evict_offscreen_mermaid,
     has_cached_mermaid, prune_mermaid_pins_outside_range, release_mermaid_owner_pins,
@@ -48,6 +53,7 @@ struct RowPinCollector {
     active: bool,
     images: SmallVec<[ImageCacheKey; 4]>,
     mermaid: SmallVec<[MermaidCacheKey; 2]>,
+    math: SmallVec<[MathCacheKey; 4]>,
 }
 
 impl RowPinCollector {
@@ -56,6 +62,7 @@ impl RowPinCollector {
             active: false,
             images: SmallVec::new_const(),
             mermaid: SmallVec::new_const(),
+            math: SmallVec::new_const(),
         }
     }
 }
@@ -219,10 +226,21 @@ pub(crate) fn record_rendered_mermaid_pin(key: MermaidCacheKey) {
     });
 }
 
+pub(crate) fn record_rendered_math_pin(key: MathCacheKey) {
+    ROW_PIN_COLLECTOR.with(|cell| {
+        let mut collector = cell.borrow_mut();
+
+        if collector.active && !collector.math.contains(&key) {
+            collector.math.push(key);
+        }
+    });
+}
+
 struct RowPinScopeGuard {
     prev_active: bool,
     prev_images: SmallVec<[ImageCacheKey; 4]>,
     prev_mermaid: SmallVec<[MermaidCacheKey; 2]>,
+    prev_math: SmallVec<[MathCacheKey; 4]>,
     committed: bool,
 }
 
@@ -234,13 +252,14 @@ impl Drop for RowPinScopeGuard {
                 collector.active = self.prev_active;
                 collector.images = mem::take(&mut self.prev_images);
                 collector.mermaid = mem::take(&mut self.prev_mermaid);
+                collector.math = mem::take(&mut self.prev_math);
             });
         }
     }
 }
 
-/// Runs `render_row` while collecting any image and Mermaid keys touched by `(owner, row_ix)`,
-/// updating viewport pins once the row finishes rendering.
+/// Runs `render_row` while collecting any image, Mermaid, and math keys touched by
+/// `(owner, row_ix)`, updating viewport pins once the row finishes rendering.
 pub(crate) fn with_media_pin_row<R>(
     owner: EntityId,
     row_ix: usize,
@@ -252,51 +271,57 @@ pub(crate) fn with_media_pin_row<R>(
         let prev_active = collector.active;
         let prev_images = mem::take(&mut collector.images);
         let prev_mermaid = mem::take(&mut collector.mermaid);
+        let prev_math = mem::take(&mut collector.math);
         collector.active = true;
 
         RowPinScopeGuard {
             prev_active,
             prev_images,
             prev_mermaid,
+            prev_math,
             committed: false,
         }
     });
 
     let result = render_row(cx);
 
-    let (images, mermaid) = ROW_PIN_COLLECTOR.with(|cell| {
+    let (images, mermaid, math) = ROW_PIN_COLLECTOR.with(|cell| {
         let mut collector = cell.borrow_mut();
         let images = mem::take(&mut collector.images);
         let mermaid = mem::take(&mut collector.mermaid);
+        let math = mem::take(&mut collector.math);
         collector.active = guard.prev_active;
         collector.images = mem::take(&mut guard.prev_images);
         collector.mermaid = mem::take(&mut guard.prev_mermaid);
+        collector.math = mem::take(&mut guard.prev_math);
         guard.committed = true;
 
-        (images, mermaid)
+        (images, mermaid, math)
     });
 
     let unpinned_img = update_image_row_pins(owner, row_ix, &images);
     let unpinned_mmd = update_mermaid_row_pins(owner, row_ix, &mermaid);
+    let unpinned_math = update_math_row_pins(owner, row_ix, &math);
 
-    if unpinned_img || unpinned_mmd {
+    if unpinned_img || unpinned_mmd || unpinned_math {
         schedule_offscreen_media_eviction(cx);
     }
 
     result
 }
 
-/// Releases image and Mermaid row pins outside `keep_range` for `owner` and arms off-screen
-/// eviction when any key becomes unpinned.
+/// Releases image, Mermaid, and math row pins outside `keep_range` for `owner` and arms
+/// off-screen eviction when any key becomes unpinned.
 pub(crate) fn prune_owner_media_pins_outside_range(
     owner: EntityId,
     keep_range: Range<usize>,
     cx: &mut App,
 ) {
     let unpinned_img = prune_image_pins_outside_range(owner, keep_range.clone());
-    let unpinned_mmd = prune_mermaid_pins_outside_range(owner, keep_range);
+    let unpinned_mmd = prune_mermaid_pins_outside_range(owner, keep_range.clone());
+    let unpinned_math = prune_math_pins_outside_range(owner, keep_range);
 
-    if unpinned_img || unpinned_mmd {
+    if unpinned_img || unpinned_mmd || unpinned_math {
         schedule_offscreen_media_eviction(cx);
     }
 }
@@ -306,16 +331,17 @@ pub(crate) fn prune_owner_media_pins_outside_range(
 pub fn release_owner_media_pins(owner: EntityId, cx: &mut App) {
     let unpinned_img = release_image_owner_pins(owner);
     let unpinned_mmd = release_mermaid_owner_pins(owner);
+    let unpinned_math = release_math_owner_pins(owner);
 
-    if unpinned_img || unpinned_mmd {
+    if unpinned_img || unpinned_mmd || unpinned_math || has_cached_diffs() {
         schedule_offscreen_media_eviction(cx);
     }
 }
 
-/// Returns `true` when either the transcript image cache or Mermaid bitmap cache currently
+/// Returns `true` when the transcript image, Mermaid, or math bitmap cache currently
 /// retains at least one GPU texture entry.
 pub(crate) fn has_cached_media_bitmaps() -> bool {
-    has_cached_images() || has_cached_mermaid()
+    has_cached_images() || has_cached_mermaid() || has_cached_math()
 }
 
 /// Arms a single self-rearming off-screen GPU eviction timer when not already scheduled.
@@ -338,12 +364,13 @@ pub(crate) fn schedule_offscreen_media_eviction(cx: &mut App) {
                 let now = Instant::now();
                 let img_retry = evict_offscreen_images(now, OFF_SCREEN_MEDIA_EVICT_GRACE, cx);
                 let mmd_retry = evict_offscreen_mermaid(now, OFF_SCREEN_MEDIA_EVICT_GRACE, cx);
+                let math_retry = evict_offscreen_math(now, OFF_SCREEN_MEDIA_EVICT_GRACE, cx);
+                let diff_retry = evict_stale_diffs(now, DIFF_CACHE_IDLE_TTL);
 
-                let next = match (img_retry, mmd_retry) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                };
+                let next = [img_retry, mmd_retry, math_retry, diff_retry]
+                    .into_iter()
+                    .flatten()
+                    .min();
 
                 if next.is_none() {
                     OFFSCREEN_MEDIA_EVICT_TASK.with(|slot| {
@@ -412,6 +439,164 @@ pub(crate) fn trim_svg_font_cache_background(cx: &App) {
     });
 }
 
+/// Outcome of a timeout-based idle engine eviction attempt.
+pub(crate) enum IdleEngineUnload<T> {
+    Empty,
+    Unloaded(Arc<T>),
+    Active(Duration),
+}
+
+struct IdleEngineSlot<T> {
+    engine: Option<Arc<T>>,
+    active_jobs: usize,
+    idle_gen: u64,
+    last_finished_at: Option<Instant>,
+}
+
+/// Shared lazy background engine store supporting concurrent refcounted leases and safe
+/// off-thread eviction once idle.
+pub(crate) struct IdleEngineStore<T> {
+    slot: Mutex<IdleEngineSlot<T>>,
+}
+
+/// Active lease keeping an [`IdleEngineStore`] instance alive for the duration of a job.
+pub(crate) struct IdleEngineLease<'a, T> {
+    store: &'a IdleEngineStore<T>,
+    engine: Option<Arc<T>>,
+    released: bool,
+}
+
+impl<T> IdleEngineLease<'_, T> {
+    pub(crate) fn engine(&self) -> &T {
+        self.engine
+            .as_deref()
+            .expect("idle engine lease stays active until released")
+    }
+
+    pub(crate) fn release(mut self) -> u64 {
+        // Drop the local Arc clone before updating active_jobs so the slot holds the sole
+        // strong reference once this lease finishes.
+        let _ = self.engine.take();
+        self.finish()
+    }
+
+    fn finish(&mut self) -> u64 {
+        if self.released {
+            return 0;
+        }
+
+        self.released = true;
+        let mut slot = self.store.slot.lock();
+        slot.active_jobs = slot.active_jobs.saturating_sub(1);
+        slot.idle_gen = slot.idle_gen.wrapping_add(1);
+        slot.last_finished_at = Some(Instant::now());
+
+        slot.idle_gen
+    }
+}
+
+impl<T> Drop for IdleEngineLease<'_, T> {
+    fn drop(&mut self) {
+        let _ = self.engine.take();
+        let _ = self.finish();
+    }
+}
+
+impl<T> IdleEngineStore<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slot: Mutex::new(IdleEngineSlot {
+                engine: None,
+                active_jobs: 0,
+                idle_gen: 0,
+                last_finished_at: None,
+            }),
+        }
+    }
+
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.slot.lock().engine.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_gen(&self) -> u64 {
+        self.slot.lock().idle_gen
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inspect_loaded<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        self.slot.lock().engine.as_deref().map(f)
+    }
+
+    pub(crate) fn acquire(&self, load: impl FnOnce() -> T) -> IdleEngineLease<'_, T> {
+        {
+            let mut slot = self.slot.lock();
+
+            if let Some(engine) = slot.engine.as_ref().map(Arc::clone) {
+                slot.active_jobs += 1;
+                slot.idle_gen = slot.idle_gen.wrapping_add(1);
+
+                return IdleEngineLease {
+                    store: self,
+                    engine: Some(engine),
+                    released: false,
+                };
+            }
+        }
+
+        // Load outside the lock so concurrent callers do not block on engine initialization.
+        let loaded = Arc::new(load());
+        let mut slot = self.slot.lock();
+        let engine = Arc::clone(slot.engine.get_or_insert(loaded));
+        slot.active_jobs += 1;
+        slot.idle_gen = slot.idle_gen.wrapping_add(1);
+
+        IdleEngineLease {
+            store: self,
+            engine: Some(engine),
+            released: false,
+        }
+    }
+
+    /// Evicts the cached engine when no jobs are active and no newer work ran since `expected_gen`.
+    /// Returns the `Arc` so the caller drops it outside the lock on a background pool thread.
+    pub(crate) fn unload_if_gen_matches(&self, expected_gen: u64) -> Option<Arc<T>> {
+        let mut slot = self.slot.lock();
+
+        if slot.active_jobs == 0 && slot.idle_gen == expected_gen {
+            slot.engine.take()
+        } else {
+            None
+        }
+    }
+
+    /// Evicts the cached engine when no jobs are active and at least `timeout` elapsed since the
+    /// last lease finished. Returns the `Arc` so the caller drops it outside the lock.
+    pub(crate) fn unload_if_idle(&self, now: Instant, timeout: Duration) -> IdleEngineUnload<T> {
+        let mut slot = self.slot.lock();
+
+        if slot.engine.is_none() {
+            return IdleEngineUnload::Empty;
+        }
+        if slot.active_jobs > 0 {
+            return IdleEngineUnload::Active(timeout);
+        }
+
+        let elapsed = slot
+            .last_finished_at
+            .map_or(timeout, |finished| now.saturating_duration_since(finished));
+
+        if elapsed < timeout {
+            return IdleEngineUnload::Active(timeout.saturating_sub(elapsed));
+        }
+
+        match slot.engine.take() {
+            Some(evicted) => IdleEngineUnload::Unloaded(evicted),
+            None => IdleEngineUnload::Empty,
+        }
+    }
+}
+
 /// Precomputed dual 64-bit content fingerprint (SipHash + FNV-1a) stored on immutable blocks so
 /// per-frame cache lookups in `render()` avoid re-hashing up to 128 KiB of code or Mermaid text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -476,23 +661,14 @@ where
         }
     }
 
-    fn resolve_peek(&self, key: &K, hit: Option<V>) -> AssetPeek<V> {
-        if let Some(entry) = hit {
+    pub(crate) fn peek_status_lru(&mut self, key: &K) -> AssetPeek<V> {
+        if let Some(entry) = self.cache.get_lru(key) {
             AssetPeek::Hit(entry)
         } else if self.in_flight.contains_key(key) {
             AssetPeek::InFlight
         } else {
             AssetPeek::Miss
         }
-    }
-
-    pub(crate) fn peek_status(&self, key: &K) -> AssetPeek<V> {
-        self.resolve_peek(key, self.cache.peek(key))
-    }
-
-    pub(crate) fn peek_status_lru(&mut self, key: &K) -> AssetPeek<V> {
-        let hit = self.cache.get_lru(key);
-        self.resolve_peek(key, hit)
     }
 
     pub(crate) fn claim_requests<R, C>(
@@ -795,43 +971,8 @@ pub(crate) fn spawn_bounded_batches<Req, Res, F, C>(
 }
 
 /// Claims deduplicated GPU asset jobs from a thread-local [`GpuAssetCacheState`], runs them in
-/// bounded parallel batches on the background executor, drops retired GPU textures, and notifies
-/// `entity` at most once per batch when new entries are committed.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dispatch_gpu_asset_batch<K, V, G, C, R, T, F>(
-    cache: &'static LocalKey<RefCell<GpuAssetCacheState<K, V, G>>>,
-    requests: Vec<R>,
-    max_in_flight: usize,
-    max_concurrent: usize,
-    entity: WeakEntity<T>,
-    cx: &mut App,
-    key_of: fn(&R) -> K,
-    make_ctx: impl FnMut() -> (G, C),
-    render_one: F,
-) -> bool
-where
-    K: Eq + Hash + Copy + Send + 'static,
-    V: Clone + GpuCacheEntry + Send + 'static,
-    G: 'static,
-    C: Send + 'static,
-    R: Send + 'static,
-    T: 'static,
-    F: Fn(R, C) -> (K, V) + Send + Sync + 'static,
-{
-    dispatch_gpu_asset_batch_with_hook(
-        cache,
-        requests,
-        max_in_flight,
-        max_concurrent,
-        entity,
-        cx,
-        key_of,
-        make_ctx,
-        render_one,
-        |_, _| false,
-    )
-}
-
+/// bounded parallel batches on the background executor, drops retired GPU textures, invokes
+/// `on_committed` per inserted entry, and notifies `entity` at most once per batch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch_gpu_asset_batch_with_hook<K, V, G, C, R, T, F, H>(
     cache: &'static LocalKey<RefCell<GpuAssetCacheState<K, V, G>>>,

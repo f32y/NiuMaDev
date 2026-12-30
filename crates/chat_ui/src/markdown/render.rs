@@ -44,7 +44,9 @@ use crate::markdown::{
     code_block_key, footnote_child_block_idx, list_item_child_block_idx,
     resolve_visible_code_slice, table_block_key, walk_markdown_block_tree,
 };
-use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
+use crate::math::{
+    MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_math_metrics, peek_or_queue_math,
+};
 use crate::mermaid::{
     MermaidCacheEntry, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
     is_mermaid_language, peek_mermaid_dimensions, peek_or_queue_mermaid,
@@ -1381,13 +1383,38 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
                 tr!(self.cx, "math.fallback_notice"),
                 reason,
             ),
-            None => self.render_muted_math_source(
-                latex,
-                segment_key,
-                self.theme.bg_panel,
-                px(12.0),
-                None,
-            ),
+            None => {
+                if let Some(metrics) =
+                    peek_math_metrics(latex, content_digest, true, math_font_size, fg_rgba)
+                {
+                    let non_text = self
+                        .ctx
+                        .selection
+                        .map(|sel| sel.reserve_non_text_segment(segment_key, latex.as_ref()));
+                    let border_color = non_text_find_border_color(non_text.as_ref(), self.theme);
+                    let card_bg = non_text_surface_bg(non_text.as_ref(), self.theme);
+
+                    let mut card = div()
+                        .w_full()
+                        .h(px(metrics.height_px + 24.0))
+                        .surface(10.0, border_color, card_bg)
+                        .overflow_hidden();
+
+                    if let Some(rect_out) = non_text.and_then(|s| s.active_rect_out) {
+                        card = card.child(active_find_rect_probe(rect_out));
+                    }
+
+                    card.into_any_element()
+                } else {
+                    self.render_muted_math_source(
+                        latex,
+                        segment_key,
+                        self.theme.bg_panel,
+                        px(12.0),
+                        None,
+                    )
+                }
+            }
         }
     }
 

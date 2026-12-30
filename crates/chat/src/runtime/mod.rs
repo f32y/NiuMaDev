@@ -9,6 +9,7 @@ mod fork;
 mod providers;
 mod sessions;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::path::PathBuf;
@@ -54,7 +55,8 @@ use uuid::Uuid;
 use self::fork::rename_chat_in_db;
 use self::sessions::ChatLifecycleState;
 use crate::active_chat::{
-    ActiveChat, MAX_LOADED_TRANSCRIPT_ITEMS, PromptInjector, RewindChatOutcome,
+    ActiveChat, INITIAL_ACTIVE_WINDOW_ITEMS, MAX_LOADED_TRANSCRIPT_ITEMS, PromptInjector,
+    RewindChatOutcome,
 };
 use crate::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient, UrlDecision,
@@ -93,6 +95,12 @@ use crate::workspace::{
     GitBranchReader, McpImportConflictStrategy, McpImportReport, ParsedMcpImport,
     WorkspaceFileIndex, import_mcp_servers_into_db, resolve_effective_mcp_servers,
 };
+
+/// Maximum idle dormant chats retained in memory for quick tab re-attachment.
+pub const MAX_CACHED_DORMANT_CHATS: usize = 4;
+
+/// Grace period after last attach or local activity before an idle dormant chat may be evicted.
+pub const DORMANT_CHAT_EVICT_MIN_IDLE_MS: u64 = 5_000;
 
 /// Selects whether a persistence write waits for SQLite commit or enqueues fire-and-forget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1170,12 +1178,79 @@ impl ChatRuntime {
     }
 
     pub fn get_active_chat(&self, chat_id: &ChatId) -> Option<Arc<ActiveChat>> {
-        self.active_chats.lock().get(chat_id).cloned()
+        let chat = self.active_chats.lock().get(chat_id).cloned()?;
+        (!chat.is_closed()).then_some(chat)
     }
 
     pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {
         self.get_active_chat(chat_id)
             .is_some_and(|active| active.is_live())
+    }
+
+    pub fn dormant_chat_count(&self) -> usize {
+        let snapshot: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+        snapshot
+            .into_iter()
+            .filter(|chat| !chat.is_live() && !chat.is_closed())
+            .count()
+    }
+
+    /// Evicts excess idle dormant chat handles (no live agent process, zero active subscribers,
+    /// zero pending persistence, and older than `min_idle_ms`) beyond `keep_count`.
+    pub async fn evict_idle_dormant_chats(
+        &self,
+        keep_count: usize,
+        min_idle_ms: u64,
+        protect: Option<&ChatId>,
+    ) -> usize {
+        let entries: Vec<(ChatId, Arc<ActiveChat>)> = {
+            let chats = self.active_chats.lock();
+            chats
+                .iter()
+                .filter(|(id, _)| protect != Some(*id))
+                .map(|(id, chat)| (id.clone(), Arc::clone(chat)))
+                .collect()
+        };
+
+        let mut candidates: Vec<(ChatId, Arc<ActiveChat>, u64)> = entries
+            .into_iter()
+            .filter(|(_, chat)| !chat.is_live() && !chat.is_closed())
+            .map(|(id, chat)| {
+                let last_attached = chat.last_attached_ms();
+                (id, chat, last_attached)
+            })
+            .collect();
+
+        if candidates.len() <= keep_count {
+            return 0;
+        }
+
+        candidates.sort_by_key(|candidate| Reverse(candidate.2));
+        let check_now = now_ms();
+        let mut evicted = 0;
+
+        for (chat_id, active, _) in candidates.into_iter().skip(keep_count) {
+            let Some(_lifecycle) = self.try_lock_chat_lifecycle(&chat_id) else {
+                continue;
+            };
+
+            if active
+                .try_close_if_idle_dormant(min_idle_ms, check_now)
+                .await
+            {
+                let mut chats = self.active_chats.lock();
+
+                if chats
+                    .get(&chat_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &active))
+                {
+                    chats.remove(&chat_id);
+                    evicted += 1;
+                }
+            }
+        }
+
+        evicted
     }
 
     /// Drops the patch broadcast buffer for `chat_id` if it is active and has no live subscribers.
@@ -2605,6 +2680,102 @@ mod tests {
             cached.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(),
             vec!["new-model"]
         );
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn evict_idle_dormant_chats_reclaims_unsubscribed_entries_and_reloads_cleanly() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open_in_memory().expect("in-memory sqlite");
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db,
+            blobs,
+            html_renders,
+            Arc::new(HarnessRegistry::from_harnesses(Vec::new())),
+        ))
+        .await
+        .expect("start runtime");
+
+        let ws = WorkspaceConfig {
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            ..WorkspaceConfig::test("ws-dormant", "Dormant", "/tmp/dormant")
+        };
+        let ws_id = ws.id.clone();
+
+        runtime
+            .db()
+            .write(move |db| db.upsert_workspace(&ws, Some(0)))
+            .await
+            .expect("seed workspace");
+
+        let provider = ProviderConfig {
+            id: ProviderId::from("claude"),
+            name: "Claude".to_string(),
+            icon: "claude".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: HarnessOptions::default_for(ProviderType::Claude),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+        let provider_seed = provider.clone();
+
+        runtime
+            .db()
+            .write(move |db| db.upsert_provider(&provider_seed, 1))
+            .await
+            .expect("seed provider");
+
+        let mut chat_ids = Vec::new();
+
+        for idx in 0..6 {
+            let title = format!("Chat {idx}");
+            let mut record =
+                new_local_chat_record(&ws_id, &provider, "/tmp/dormant".to_string(), Some(&title));
+            record.created_at_ms = idx as u64 + 1;
+            record.updated_at_ms = idx as u64 + 1;
+            let chat_id = record.chat_id.clone();
+            let rec_save = record.clone();
+
+            runtime
+                .db()
+                .write(move |db| db.upsert_chat(&rec_save))
+                .await
+                .expect("seed chat");
+
+            chat_ids.push(chat_id);
+        }
+
+        // Keep one receiver alive on chat 0 to verify subscribed dormant chats are never evicted.
+        let (_snap0, _rx0) = runtime
+            .attach_chat(&chat_ids[0], Some(20))
+            .await
+            .expect("attach 0");
+
+        for id in &chat_ids[1..] {
+            let (_snap, rx) = runtime.attach_chat(id, Some(20)).await.expect("attach");
+            drop(rx);
+        }
+
+        let evicted = runtime.evict_idle_dormant_chats(2, 0, None).await;
+        assert!(evicted >= 3);
+        assert!(runtime.get_active_chat(&chat_ids[0]).is_some());
+
+        // Re-attaching an evicted chat reloads transparently from SQLite.
+        let (reloaded_snap, _reloaded_rx) = runtime
+            .attach_chat(&chat_ids[1], Some(20))
+            .await
+            .expect("re-attach evicted chat");
+        assert_eq!(reloaded_snap.slots.title, "Chat 1");
 
         runtime.shutdown().await;
     }

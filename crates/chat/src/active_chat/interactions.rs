@@ -122,6 +122,10 @@ fn rebind_prompt_subagent(
 }
 
 impl PendingInteractionStore {
+    pub(super) fn is_empty(&self) -> bool {
+        self.permissions.is_empty() && self.urls.is_empty() && self.questions.is_empty()
+    }
+
     pub(super) fn has_blocking(&self) -> bool {
         !self.permissions.is_empty()
             || !self.urls.is_empty()

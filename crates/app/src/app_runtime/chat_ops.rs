@@ -14,7 +14,8 @@ use nmd_chat::background_task_output_preview_snapshot;
 use nmd_chat::error::ChatError;
 use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{
-    ChatRuntime, ChatTabOp, CommitMode, RewindChatRequest, new_local_chat_record,
+    ChatRuntime, ChatTabOp, CommitMode, DORMANT_CHAT_EVICT_MIN_IDLE_MS, MAX_CACHED_DORMANT_CHATS,
+    RewindChatRequest, new_local_chat_record,
 };
 use nmd_chat_ui::PreparsedChatSnapshot;
 #[cfg(test)]
@@ -693,6 +694,24 @@ impl AppRuntime {
 
     pub fn release_idle_chat_broadcast(&self, chat_id: &ChatId) {
         self.inner.chat_runtime.release_idle_chat_broadcast(chat_id);
+    }
+
+    pub fn evict_excess_dormant_chats(&self, cx: &App) {
+        let runtime = Arc::clone(&self.inner.chat_runtime);
+
+        Tokio::handle(cx).spawn(async move {
+            if runtime.dormant_chat_count() <= MAX_CACHED_DORMANT_CHATS {
+                return;
+            }
+
+            let _ = runtime
+                .evict_idle_dormant_chats(
+                    MAX_CACHED_DORMANT_CHATS,
+                    DORMANT_CHAT_EVICT_MIN_IDLE_MS,
+                    None,
+                )
+                .await;
+        });
     }
 
     /// Ensures the chat has a live agent process attached, then submits the prompt (or steers).

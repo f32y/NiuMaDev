@@ -6,7 +6,9 @@ pub use nmd_chat_core::diff::MaterializedDiffLineType as DiffLineType;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::mem::size_of;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::SharedString;
 use nmd_base::path::{
@@ -21,6 +23,8 @@ use crate::cache_util::{BoundedLru, FNV_OFFSET_BASIS, fnv_mix};
 
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
 pub const DIFF_CACHE_CAPACITY: usize = 128;
+pub const MAX_DIFF_CACHE_BYTES: usize = 4 * 1024 * 1024;
+pub const DIFF_CACHE_IDLE_TTL: Duration = Duration::from_secs(120);
 
 const MAX_STORED_DIFF_LINES: usize = 2_000;
 
@@ -47,6 +51,19 @@ pub struct FileDiffSummary {
 }
 
 impl FileDiffSummary {
+    /// Estimates heap bytes retained by this cached diff preview.
+    pub fn estimated_bytes(&self) -> usize {
+        self.total_text_bytes
+            .saturating_add(
+                self.lines
+                    .len()
+                    .saturating_mul(size_of::<DiffPreviewLine>()),
+            )
+            .saturating_add(self.path.len())
+            .saturating_add(self.display_name.len())
+            .saturating_add(size_of::<Self>())
+    }
+
     /// Formats the cached hunk preview into a standard unified diff patch for clipboard copy.
     pub fn to_unified_patch(&self) -> String {
         format_unified_patch_lines(
@@ -62,6 +79,7 @@ impl FileDiffSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiffCacheStats {
     pub len: usize,
+    pub total_bytes: usize,
     pub hits: u64,
     pub misses: u64,
 }
@@ -141,7 +159,7 @@ struct SharedDiffCache {
 impl Default for SharedDiffCache {
     fn default() -> Self {
         Self {
-            lru: BoundedLru::new(DIFF_CACHE_CAPACITY),
+            lru: BoundedLru::with_byte_limit(DIFF_CACHE_CAPACITY, MAX_DIFF_CACHE_BYTES),
             hits: 0,
             misses: 0,
         }
@@ -170,15 +188,29 @@ thread_local! {
         RefCell::new(SharedDiffCache::default());
 }
 
-/// Returns current entry count, hits, and misses for the shared `128`-entry diff cache.
+/// Returns current entry count, retained bytes, hits, and misses for the shared diff cache.
 pub fn diff_cache_stats() -> DiffCacheStats {
     SHARED_DIFF_CACHE.with(|cache| {
         let cache = cache.borrow();
+
         DiffCacheStats {
             len: cache.lru.len(),
+            total_bytes: cache.lru.total_bytes(),
             hits: cache.hits,
             misses: cache.misses,
         }
+    })
+}
+
+pub(crate) fn has_cached_diffs() -> bool {
+    SHARED_DIFF_CACHE.with(|cache| !cache.borrow().lru.is_empty())
+}
+
+pub(crate) fn evict_stale_diffs(now: Instant, max_age: Duration) -> Option<Duration> {
+    SHARED_DIFF_CACHE.with(|cache| {
+        let mut state = cache.borrow_mut();
+        let (_, next_retry) = state.lru.evict_unpinned_older_than(now, max_age, |_| false);
+        next_retry
     })
 }
 
@@ -211,8 +243,13 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     }
 
     let summary = compute_tool_diff_uncached(diff, key.fnv_hash);
+    let estimated_bytes = summary.estimated_bytes();
+
     SHARED_DIFF_CACHE.with(|cache| {
-        let _ = cache.borrow_mut().lru.insert(key, summary.clone(), 0);
+        let _ = cache
+            .borrow_mut()
+            .lru
+            .insert(key, summary.clone(), estimated_bytes);
     });
 
     summary
@@ -347,5 +384,34 @@ mod tests {
         }
 
         assert_eq!(diff_cache_stats().len, DIFF_CACHE_CAPACITY);
+    }
+
+    #[test]
+    fn diff_cache_enforces_byte_budget_and_evicts_stale_entries() {
+        clear_diff_cache();
+        let large_chunk = "x".repeat(400);
+        let large_new: String = (0..1_500)
+            .map(|idx| format!("{idx:04} {large_chunk}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        for idx in 0..16 {
+            let _ = compute_tool_diff_summary(&ToolDiff {
+                path: format!("src/big_{idx}.rs"),
+                old_text: Some(format!("old {idx}")),
+                new_text: format!("// file {idx}\n{large_new}"),
+                change_type: Some(ToolDiffChangeType::Edited),
+                truncated: None,
+                precomputed: None,
+            });
+        }
+
+        let stats = diff_cache_stats();
+        assert!(stats.len < 16);
+        assert!(stats.total_bytes <= MAX_DIFF_CACHE_BYTES);
+
+        let future = Instant::now() + DIFF_CACHE_IDLE_TTL + Duration::from_secs(1);
+        assert!(evict_stale_diffs(future, DIFF_CACHE_IDLE_TTL).is_none());
+        assert_eq!(diff_cache_stats().len, 0);
     }
 }
