@@ -5,7 +5,7 @@
 bindings without linking final binaries. On non-macOS hosts this script sets
 `DOCS_RS=1` and `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` and injects Cargo
 build-script overrides discovered dynamically from `cargo metadata` so native
-Metal, Objective-C, Zig, SQLite, mimalloc, AWS-LC, and Sparkle build scripts do
+Metal, Objective-C, Zig, SQLite, AWS-LC, and Sparkle build scripts do
 not block type-checking.
 """
 

@@ -23,7 +23,7 @@ use nmd_ui::{
 
 use crate::app_runtime::StorageDiagnosticsSnapshot;
 use crate::app_state::AppState;
-use crate::memory::{format_mib, reclaim_unused_memory};
+use crate::memory::format_mib;
 use crate::memory_diagnostics::{
     SharedProcessPoolMemory, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus, TabMemoryType,
     capture_main_thread_inputs,
@@ -144,11 +144,6 @@ impl MemoryDiagnosticsPanel {
             });
         })
         .detach();
-    }
-
-    fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
-        reclaim_unused_memory();
-        self.refresh_diagnostics(cx);
     }
 
     fn spawn_maintenance<T: 'static, E: Display + 'static>(
@@ -1074,30 +1069,15 @@ impl MemoryDiagnosticsPanel {
             .child(runtime_group)
             .child(storage_group)
             .child(
-                h_stack(8.0)
-                    .justify_end()
-                    .child(
-                        Button::new("settings-refresh-rss", tr!(cx, "settings.refresh_rss"))
-                            .size(UiSize::Md)
-                            .secondary()
-                            .icon(IconName::RefreshCw)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.refresh_diagnostics(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(
-                            "settings-reclaim-memory",
-                            tr!(cx, "settings.reclaim_memory"),
-                        )
+                h_stack(8.0).justify_end().child(
+                    Button::new("settings-refresh-rss", tr!(cx, "settings.refresh_rss"))
                         .size(UiSize::Md)
-                        .primary()
-                        .on_click(cx.listener(
-                            |this, _event, _window, cx| {
-                                this.reclaim_and_refresh(cx);
-                            },
-                        )),
-                    ),
+                        .secondary()
+                        .icon(IconName::RefreshCw)
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.refresh_diagnostics(cx);
+                        })),
+                ),
             )
             .into_any_element()
     }

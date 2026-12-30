@@ -6,7 +6,7 @@ bindings without linking final binaries. On non-Windows hosts this script sets
 `DOCS_RS=1` and `LIBSQLITE3_SYS_USE_PKG_CONFIG=1`, injects Cargo build-script
 overrides discovered from `cargo metadata`, and supplies a no-op windres stub
 for `embed-resource` (used by `gpui/build.rs`) so native MSVC, llvm-rc, Zig,
-SQLite, mimalloc, and AWS-LC toolchains are not required for type-checking.
+SQLite, and AWS-LC toolchains are not required for type-checking.
 """
 
 from __future__ import annotations

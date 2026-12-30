@@ -695,7 +695,6 @@
     "data_dir": "Data directory",
     "in_memory": "In-memory",
     "refresh_rss": "Refresh RSS",
-    "reclaim_memory": "Reclaim Memory",
     "appearance_theme_group": "Theme & Colors",
     "light_theme": "Light theme",
     "dark_theme": "Dark theme",

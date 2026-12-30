@@ -695,7 +695,6 @@
     "data_dir": "数据目录",
     "in_memory": "内存模式",
     "refresh_rss": "刷新内存",
-    "reclaim_memory": "回收内存",
     "appearance_theme_group": "主题与配色",
     "light_theme": "浅色主题",
     "dark_theme": "深色主题",

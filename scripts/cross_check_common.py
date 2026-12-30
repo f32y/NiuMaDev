@@ -219,16 +219,6 @@ def discover_build_script_overrides(
         if not links or links in seen_links:
             continue
 
-        if name == "libmimalloc-sys":
-            seen_links.add(links)
-            overrides.extend(
-                (
-                    "--config",
-                    f"target.{target}.{links}.rustc-link-lib=[]",
-                )
-            )
-            continue
-
         if name in ("aws-lc-sys", "aws-lc-fips-sys"):
             seen_links.add(links)
             manifest_dir = Path(pkg["manifest_path"]).parent

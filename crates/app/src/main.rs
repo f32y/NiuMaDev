@@ -22,6 +22,7 @@ mod update;
 mod views;
 mod window;
 
+use std::alloc::System;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
@@ -31,7 +32,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
-use mimalloc::MiMalloc;
 use nmd_chat::mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
 use nmd_platform::ipc::SingleInstanceSpec;
 use nmd_platform_desktop::runtime::{configure_process_runtime, prepare_desktop_application};
@@ -50,7 +50,7 @@ use crate::logging::init_logging;
 use crate::window::open_main_window;
 
 #[global_allocator]
-static GLOBAL_ALLOCATOR: ProfilingAllocator<MiMalloc> = ProfilingAllocator::new(MiMalloc);
+static GLOBAL_ALLOCATOR: ProfilingAllocator<System> = ProfilingAllocator::new(System);
 
 /// Embedded brand application icon rendered in the About & Onboarding panels.
 pub(crate) const APP_ICON_ASSET_PATH: &str = "brand/app-icon.png";
