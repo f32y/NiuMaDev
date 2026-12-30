@@ -13,17 +13,18 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{env, fs, mem};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, FontWeight, Hsla, Image as GpuiImage,
+    AnyElement, App, ClipboardItem, Context, Div, EntityId, FontWeight, Hsla, Image as GpuiImage,
     ImageFormat as GpuiImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ObjectFit, ParentElement, Pixels, Point, RenderImage, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, WeakEntity, Window, div, img, px,
@@ -50,8 +51,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
     BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, InFlightBatchGuard,
-    TwoGenCache, bgra_frame_to_render_image, drop_retired_gpu_images, fnv_mix, push_unique_pending,
-    render_image_pixel_size, schedule_svg_font_cache_trim, spawn_bounded_batches,
+    TwoGenCache, ViewportPinTable, bgra_frame_to_render_image, drop_retired_gpu_images, fnv_mix,
+    push_unique_pending, record_rendered_image_pin, render_image_pixel_size,
+    schedule_offscreen_media_eviction, schedule_svg_font_cache_trim, spawn_bounded_batches,
     trim_svg_font_cache_background,
 };
 use crate::utils::on_stop_click;
@@ -606,6 +608,64 @@ impl ImageCacheState {
 
 thread_local! {
     static IMAGE_CACHE: RefCell<ImageCacheState> = RefCell::new(ImageCacheState::new());
+    static IMAGE_PINS: RefCell<ViewportPinTable<ImageCacheKey>> =
+        RefCell::new(ViewportPinTable::new());
+}
+
+pub(crate) fn update_image_row_pins(
+    owner: EntityId,
+    row_ix: usize,
+    keys: &[ImageCacheKey],
+) -> bool {
+    IMAGE_PINS.with(|pins| {
+        pins.borrow_mut().update_row(owner, row_ix, keys, |key| {
+            IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn prune_image_pins_outside_range(owner: EntityId, keep_range: Range<usize>) -> bool {
+    IMAGE_PINS.with(|pins| {
+        pins.borrow_mut()
+            .prune_owner_outside_range(owner, keep_range, |key| {
+                IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+            })
+    })
+}
+
+pub(crate) fn release_image_owner_pins(owner: EntityId) -> bool {
+    IMAGE_PINS.with(|pins| {
+        pins.borrow_mut().release_owner(owner, |key| {
+            IMAGE_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn has_cached_images() -> bool {
+    IMAGE_CACHE.with(|cache| !cache.borrow().cache.is_empty())
+}
+
+pub(crate) fn evict_offscreen_images(
+    now: Instant,
+    max_age: Duration,
+    cx: &mut App,
+) -> Option<Duration> {
+    let (retired, next_retry) = IMAGE_PINS.with(|pins| {
+        let pins = pins.borrow();
+
+        IMAGE_CACHE.with(|cache| {
+            let mut state = cache.borrow_mut();
+            let (_, next_retry) = state
+                .cache
+                .evict_unpinned_older_than(now, max_age, |key| pins.is_pinned(key));
+            state.prune_stale_local_meta();
+            (state.cache.take_pending_gpu_drops(), next_retry)
+        })
+    });
+
+    drop_retired_gpu_images(retired, cx);
+
+    next_retry
 }
 
 /// Returns total decoded RGBA pixel bytes currently retained in the thread-local image cache.
@@ -686,6 +746,7 @@ pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
 
 /// Clears the transcript image cache and drops all cached GPU atlas textures.
 pub fn clear_image_cache(cx: &mut App) {
+    IMAGE_PINS.with(|pins| pins.borrow_mut().clear());
     let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().clear());
     drop_retired_gpu_images(retired, cx);
     trim_svg_font_cache_background(cx);
@@ -694,6 +755,7 @@ pub fn clear_image_cache(cx: &mut App) {
 /// Test-only cache reset when no GPUI `App` context is available.
 #[cfg(test)]
 pub fn clear_image_cache_without_app() {
+    IMAGE_PINS.with(|pins| pins.borrow_mut().clear());
     IMAGE_CACHE.with(|cache| {
         let _ = cache.borrow_mut().clear();
     });
@@ -711,6 +773,7 @@ pub fn peek_or_queue_image(
     pending: &mut Vec<ImageDecodeRequest>,
 ) -> Option<ImageCacheEntry> {
     let key = compute_image_cache_key(source, tier);
+    record_rendered_image_pin(key);
     let is_local = matches!(source, ImageSourceRef::LocalFile { .. });
 
     let (result, queue_info) = match IMAGE_CACHE
@@ -860,15 +923,33 @@ pub fn dispatch_image_requests<T: 'static>(
         move |req| run_decode_request(req, loader.as_ref(), &svg_renderer),
         move |decoded_batch, cx| {
             let used_svg = decoded_batch.iter().any(|outcome| outcome.used_svg);
+
+            let has_unpinned_ready = IMAGE_PINS.with(|pins| {
+                let pins = pins.borrow();
+
+                decoded_batch.iter().any(|outcome| {
+                    matches!(
+                        outcome.payload,
+                        DecodedPayload::Replaced {
+                            entry: ImageCacheEntry::Ready(_),
+                            ..
+                        }
+                    ) && !pins.is_pinned(&outcome.key)
+                })
+            });
+
             let (any_visual_change, retired) = IMAGE_CACHE
                 .with(|cache| cache.borrow_mut().commit_batch(decoded_batch, &mut guard));
 
-            if !retired.is_empty() || any_visual_change || used_svg {
+            if !retired.is_empty() || any_visual_change || used_svg || has_unpinned_ready {
                 cx.update(|cx| {
                     drop_retired_gpu_images(retired, cx);
 
                     if used_svg {
                         schedule_svg_font_cache_trim(cx);
+                    }
+                    if has_unpinned_ready {
+                        schedule_offscreen_media_eviction(cx);
                     }
                     if any_visual_change {
                         let _ = entity.update(cx, |_view, cx| cx.notify());

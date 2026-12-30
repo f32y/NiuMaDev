@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::mem;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::RenderImage;
 use rustc_hash::FxHashMap;
@@ -306,7 +307,7 @@ where
 
 /// Entry- and optional-byte-bounded LRU cache backed by `FxHashMap` and `VecDeque`.
 pub struct BoundedLru<K, V> {
-    entries: FxHashMap<K, (V, usize)>,
+    entries: FxHashMap<K, (V, usize, Instant)>,
     order: VecDeque<K>,
     total_bytes: usize,
     max_entries: usize,
@@ -351,10 +352,14 @@ where
     }
 
     pub fn peek(&self, key: &K) -> Option<&V> {
-        self.entries.get(key).map(|(value, _)| value)
+        self.entries.get(key).map(|(value, _, _)| value)
     }
 
-    fn touch_existing(&mut self, key: &K) {
+    fn touch_existing(&mut self, key: &K, now: Instant) {
+        if let Some((_, _, last_touched)) = self.entries.get_mut(key) {
+            *last_touched = now;
+        }
+
         if self.order.back() != Some(key)
             && let Some(pos) = self.order.iter().position(|existing| existing == key)
         {
@@ -363,20 +368,38 @@ where
         }
     }
 
+    /// Refreshes the last-access timestamp of `key` if present without altering its value.
+    pub fn touch(&mut self, key: &K) {
+        self.touch_at(key, Instant::now());
+    }
+
+    pub fn touch_at(&mut self, key: &K, now: Instant) {
+        if self.entries.contains_key(key) {
+            self.touch_existing(key, now);
+        }
+    }
+
     /// Looks up `key` and promotes it to the most-recently-used position.
     pub fn get_lru(&mut self, key: &K) -> Option<&V> {
         if !self.entries.contains_key(key) {
             return None;
         }
-        self.touch_existing(key);
-        self.entries.get(key).map(|(value, _)| value)
+
+        self.touch_existing(key, Instant::now());
+        self.entries.get(key).map(|(value, _, _)| value)
     }
 
     /// Inserts `value` with estimated byte cost `bytes` and returns any replaced or evicted values.
     pub fn insert(&mut self, key: K, value: V, bytes: usize) -> Vec<V> {
+        self.insert_at(key, value, bytes, Instant::now())
+    }
+
+    pub fn insert_at(&mut self, key: K, value: V, bytes: usize, now: Instant) -> Vec<V> {
         let mut evicted = Vec::new();
 
-        if let Some((previous, prev_bytes)) = self.entries.insert(key.clone(), (value, bytes)) {
+        if let Some((previous, prev_bytes, _)) =
+            self.entries.insert(key.clone(), (value, bytes, now))
+        {
             self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
             if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
                 self.order.remove(pos);
@@ -394,7 +417,7 @@ where
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some((removed, removed_bytes)) = self.entries.remove(&oldest) {
+            if let Some((removed, removed_bytes, _)) = self.entries.remove(&oldest) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
                 evicted.push(removed);
             }
@@ -403,10 +426,63 @@ where
         evicted
     }
 
+    /// Evicts every entry that is not pinned by `is_pinned` and whose last access is at least
+    /// `max_age` before `now`.
+    ///
+    /// Returns `(evicted_values, next_retry)` where `next_retry` is the shortest remaining grace
+    /// time among unpinned entries still younger than `max_age`.
+    pub fn evict_unpinned_older_than(
+        &mut self,
+        now: Instant,
+        max_age: Duration,
+        is_pinned: impl Fn(&K) -> bool,
+    ) -> (Vec<V>, Option<Duration>) {
+        let mut evicted = Vec::new();
+        let mut next_retry: Option<Duration> = None;
+        let mut idx = 0usize;
+
+        while idx < self.order.len() {
+            let key = &self.order[idx];
+
+            if is_pinned(key) {
+                idx += 1;
+                continue;
+            }
+
+            let Some(&(_, _, last_touched)) = self.entries.get(key) else {
+                self.order.remove(idx);
+                continue;
+            };
+
+            let elapsed = now.saturating_duration_since(last_touched);
+
+            if elapsed >= max_age {
+                let expired_key = self.order.remove(idx).expect("checked index in bounds");
+
+                if let Some((removed, removed_bytes, _)) = self.entries.remove(&expired_key) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+                    evicted.push(removed);
+                }
+            } else {
+                let remaining = max_age.saturating_sub(elapsed);
+                next_retry = Some(next_retry.map_or(remaining, |prev| prev.min(remaining)));
+                idx += 1;
+            }
+        }
+
+        (evicted, next_retry)
+    }
+
     pub fn clear(&mut self) -> Vec<V> {
-        let removed: Vec<V> = self.entries.drain().map(|(_, (value, _))| value).collect();
+        let removed: Vec<V> = self
+            .entries
+            .drain()
+            .map(|(_, (value, _, _))| value)
+            .collect();
+
         self.order.clear();
         self.total_bytes = 0;
+
         removed
     }
 }
@@ -467,6 +543,15 @@ where
         self.lru.get_lru(key).cloned()
     }
 
+    /// Refreshes the last-access timestamp of `key` without cloning its cached value.
+    pub fn touch(&mut self, key: &K) {
+        self.lru.touch(key);
+    }
+
+    pub fn touch_at(&mut self, key: &K, now: Instant) {
+        self.lru.touch_at(key, now);
+    }
+
     pub fn queue_gpu_drop(&mut self, image: Arc<RenderImage>) {
         self.pending_gpu_drops.push(image);
     }
@@ -483,6 +568,26 @@ where
         let entry_bytes = entry.estimated_gpu_bytes();
         let evicted = self.lru.insert(key, entry, entry_bytes);
         self.retire_entries(evicted);
+    }
+
+    pub fn insert_at(&mut self, key: K, entry: V, now: Instant) {
+        let entry_bytes = entry.estimated_gpu_bytes();
+        let evicted = self.lru.insert_at(key, entry, entry_bytes, now);
+        self.retire_entries(evicted);
+    }
+
+    /// Evicts unpinned entries untouched for at least `max_age`, queueing their `RenderImage`
+    /// handles for foreground GPU cleanup.
+    pub fn evict_unpinned_older_than(
+        &mut self,
+        now: Instant,
+        max_age: Duration,
+        is_pinned: impl Fn(&K) -> bool,
+    ) -> (usize, Option<Duration>) {
+        let (evicted, next_retry) = self.lru.evict_unpinned_older_than(now, max_age, is_pinned);
+        let evicted_count = evicted.len();
+        self.retire_entries(evicted);
+        (evicted_count, next_retry)
     }
 
     pub fn clear(&mut self) {
@@ -589,5 +694,39 @@ mod tests {
         assert_eq!(cache.peek(&2), None);
         assert_eq!(cache.peek(&1), Some(TestGpuEntry(10)));
         assert_eq!(cache.peek(&3), Some(TestGpuEntry(10)));
+    }
+
+    #[test]
+    fn bounded_gpu_cache_evicts_only_unpinned_entries_past_max_age() {
+        let base = Instant::now();
+        let mut cache = BoundedGpuCache::new(4, 1024);
+        cache.insert_at(1u64, TestGpuEntry(100), base);
+        cache.insert_at(2u64, TestGpuEntry(200), base);
+        cache.insert_at(3u64, TestGpuEntry(300), base + Duration::from_secs(20));
+
+        // At base + 30s: key 1 is pinned, key 2 is stale and evicted, key 3 has 20s left.
+        let (evicted, next_retry) = cache.evict_unpinned_older_than(
+            base + Duration::from_secs(30),
+            Duration::from_secs(30),
+            |&k| k == 1,
+        );
+        assert_eq!(evicted, 1);
+        assert_eq!(next_retry, Some(Duration::from_secs(20)));
+        assert_eq!(cache.peek(&1), Some(TestGpuEntry(100)));
+        assert_eq!(cache.peek(&2), None);
+        assert_eq!(cache.peek(&3), Some(TestGpuEntry(300)));
+
+        // Touching key 3 resets its grace window, while unpinning key 1 lets key 1 expire.
+        cache.touch_at(&3, base + Duration::from_secs(45));
+
+        let (evicted, next_retry) = cache.evict_unpinned_older_than(
+            base + Duration::from_secs(50),
+            Duration::from_secs(30),
+            |_| false,
+        );
+        assert_eq!(evicted, 1);
+        assert_eq!(next_retry, Some(Duration::from_secs(25)));
+        assert_eq!(cache.peek(&1), None);
+        assert_eq!(cache.peek(&3), Some(TestGpuEntry(300)));
     }
 }

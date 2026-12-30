@@ -16,7 +16,7 @@ pub const DEFAULT_COALESCE_MS: u64 = 16;
 pub const DEFAULT_MAX_PATCH_LOG: usize = 64;
 pub const DEFAULT_MAX_PATCH_LOG_BYTES: usize = 256 * 1024;
 pub const DEFAULT_PAGE_SIZE: usize = 80;
-pub const PATCH_BROADCAST_CAPACITY: usize = 256;
+pub const PATCH_BROADCAST_CAPACITY: usize = 64;
 
 pub type TranscriptPersistencePlan = PersistencePlan;
 
@@ -91,8 +91,6 @@ impl ViewPublisher {
         initial: InitialTranscriptWindow,
         config: ViewPublisherConfig,
     ) -> Self {
-        let sender = (config.broadcast_capacity > 0)
-            .then(|| broadcast::channel(config.broadcast_capacity).0);
         let persistence = PersistenceTracker::from_initial(&initial);
         let window = TranscriptWindow::from_initial(stream, initial_slots, initial, false);
 
@@ -103,7 +101,7 @@ impl ViewPublisher {
             pending_ops: Vec::new(),
             patch_log: VecDeque::new(),
             patch_log_bytes: 0,
-            sender,
+            sender: None,
         }
     }
 
@@ -237,11 +235,29 @@ impl ViewPublisher {
         self.patch_log_bytes
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<ChatPatch> {
-        match &self.sender {
-            Some(sender) => sender.subscribe(),
-            None => broadcast::channel(1).1,
+    pub fn subscribe(&mut self) -> broadcast::Receiver<ChatPatch> {
+        if self.config.broadcast_capacity == 0 {
+            return broadcast::channel(1).1;
         }
+
+        self.sender
+            .get_or_insert_with(|| broadcast::channel(self.config.broadcast_capacity).0)
+            .subscribe()
+    }
+
+    /// Drops the broadcast ring buffer once all subscribers have disconnected so historical
+    /// patches do not remain retained inside idle slots.
+    pub fn release_idle_broadcast(&mut self) -> bool {
+        if self
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.receiver_count() == 0)
+        {
+            self.sender = None;
+            return true;
+        }
+
+        false
     }
 
     pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
@@ -446,10 +462,12 @@ impl ViewPublisher {
             self.record_patch(patch.clone(), estimated_bytes);
         }
 
-        if let Some(sender) = &self.sender
-            && sender.receiver_count() > 0
-        {
-            let _ = sender.send(patch.clone());
+        if let Some(sender) = &self.sender {
+            if sender.receiver_count() > 0 {
+                let _ = sender.send(patch.clone());
+            } else {
+                self.sender = None;
+            }
         }
 
         Some(patch)
@@ -957,5 +975,44 @@ mod tests {
         Arc::make_mut(&mut updated).status = ToolCallStatus::Failed;
         buffered.replace_item(0, TranscriptItem::ToolCall(updated));
         assert_eq!(snap_tool.status, ToolCallStatus::Completed);
+    }
+
+    #[test]
+    fn broadcast_sender_allocates_lazily_and_releases_when_idle() {
+        let mut publisher = ViewPublisher::new_for_chat(
+            ChatId::from("chat-bcast"),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+        assert!(publisher.sender.is_none());
+
+        publisher.push_item(user_item("u1", 1, "first"));
+        assert!(publisher.flush().is_some());
+        assert!(publisher.sender.is_none());
+
+        let mut rx = publisher.subscribe();
+        assert!(publisher.sender.is_some());
+        assert!(!publisher.release_idle_broadcast());
+
+        publisher.push_item(user_item("u2", 2, "second"));
+        assert!(publisher.flush().is_some());
+        assert!(rx.try_recv().is_ok());
+
+        drop(rx);
+        assert!(publisher.release_idle_broadcast());
+        assert!(publisher.sender.is_none());
+        assert!(!publisher.release_idle_broadcast());
+
+        // Subsequent subscribers recreate a fresh channel cleanly.
+        let mut rx2 = publisher.subscribe();
+        publisher.push_item(user_item("u3", 3, "third"));
+        assert!(publisher.flush().is_some());
+        assert!(rx2.try_recv().is_ok());
+
+        // Flushing with zero receivers also releases the idle ring buffer.
+        drop(rx2);
+        publisher.push_item(user_item("u4", 4, "fourth"));
+        assert!(publisher.flush().is_some());
+        assert!(publisher.sender.is_none());
     }
 }

@@ -47,7 +47,7 @@ use crate::markdown::{
 use crate::math::{MathCacheEntry, MathRenderRequest, pack_math_fg_rgba, peek_or_queue_math};
 use crate::mermaid::{
     MermaidCacheEntry, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
-    is_mermaid_language, peek_or_queue_mermaid,
+    is_mermaid_language, peek_mermaid_dimensions, peek_or_queue_mermaid,
 };
 use crate::selection::{FindSegmentLookup, NonTextSegmentState, SelectionRenderContext};
 
@@ -1176,18 +1176,26 @@ impl<'ctx> MarkdownRenderer<'_, 'ctx, '_, '_> {
 
                 canvas_box.into_any_element()
             }
-            None => h_stack(8.0)
-                .w_full()
-                .h(px(180.0))
-                .justify_center()
-                .bg(stage_bg)
-                .child(Spinner::new().size(px(15.0)).color(self.theme.fg_muted))
-                .child(text_el(
-                    12.0,
-                    self.theme.fg_muted,
-                    tr!(self.cx, "mermaid.rendering"),
-                ))
-                .into_any_element(),
+            None => {
+                let placeholder_height =
+                    peek_mermaid_dimensions(input.code, Some(input.content_digest), self.theme)
+                        .map_or(180.0, |(w, h)| {
+                            compute_inline_display_size(w, h, 680.0, 420.0).1
+                        });
+
+                h_stack(8.0)
+                    .w_full()
+                    .h(px(placeholder_height))
+                    .justify_center()
+                    .bg(stage_bg)
+                    .child(Spinner::new().size(px(15.0)).color(self.theme.fg_muted))
+                    .child(text_el(
+                        12.0,
+                        self.theme.fg_muted,
+                        tr!(self.cx, "mermaid.rendering"),
+                    ))
+                    .into_any_element()
+            }
             Some(MermaidCacheEntry::Failed(_)) => unreachable!("handled above"),
         };
 

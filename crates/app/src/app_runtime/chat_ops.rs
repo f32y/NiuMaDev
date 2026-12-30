@@ -691,6 +691,10 @@ impl AppRuntime {
         self.inner.chat_runtime.is_chat_live(chat_id)
     }
 
+    pub fn release_idle_chat_broadcast(&self, chat_id: &ChatId) {
+        self.inner.chat_runtime.release_idle_chat_broadcast(chat_id);
+    }
+
     /// Ensures the chat has a live agent process attached, then submits the prompt (or steers).
     #[allow(clippy::too_many_arguments)]
     pub fn submit_prompt(

@@ -333,6 +333,7 @@ pub(super) enum SessionCmd {
     SetPendingHandoff(Option<String>),
     SetPromptInjector(Option<Arc<dyn PromptInjector>>),
     SetCoalesceMs(u64),
+    ReleaseIdleBroadcast,
     BeginTeardown {
         final_phase: ChatPhase,
         mark_closed: bool,
@@ -852,6 +853,9 @@ impl SessionSupervisor {
             SessionCmd::SetCoalesceMs(coalesce_ms) => {
                 self.coalesce_ms = coalesce_ms;
                 self.sync_status(false);
+            }
+            SessionCmd::ReleaseIdleBroadcast => {
+                self.publisher.release_idle_broadcast();
             }
             SessionCmd::BeginTeardown {
                 final_phase,

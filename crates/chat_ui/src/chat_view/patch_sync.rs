@@ -22,6 +22,7 @@ use nmd_ui::StreamFadeItemState;
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
+use crate::cache_util::release_owner_media_pins;
 use crate::chat_view::{
     ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
     PendingAssistantParse, PreparsedHistoryPage, defer_weak_update, now_ms,
@@ -991,6 +992,7 @@ impl ChatView {
         let prev_metrics = self.transcript.window.slots().turn_metrics.clone();
 
         self.transcript.window.apply_snapshot(snapshot);
+        release_owner_media_pins(cx.entity_id(), cx);
         self.rebuild_item_tracking();
         self.viewport.minimap_preview_cache.clear();
         self.find.row_input_cache.clear();

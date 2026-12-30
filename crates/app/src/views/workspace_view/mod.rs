@@ -30,7 +30,8 @@ use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, MinimapView,
-    RunningItemsTrayEvent, RunningItemsTrayView, render_external_sync_banner,
+    RunningItemsTrayEvent, RunningItemsTrayView, release_owner_media_pins,
+    render_external_sync_banner,
 };
 use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPhase, SlashCommand, ViewSlots};
@@ -895,6 +896,10 @@ impl WorkspaceView {
     }
 
     fn clear_active_chat_surface(&mut self, clear_workspace_status: bool, cx: &mut Context<Self>) {
+        if let Some(prev_pane) = self.active_chat_pane() {
+            release_owner_media_pins(prev_pane.entity_id(), cx);
+        }
+
         self.active_chat_id = None;
 
         if clear_workspace_status {
@@ -949,6 +954,10 @@ impl WorkspaceView {
         let chat_id = chat.chat_id.clone();
         let (workspace_name, workspace_root) = self.workspace_name_and_root_for_chat(&chat);
         let switched = self.active_chat_id.as_ref() != Some(&chat_id);
+
+        if switched && let Some(prev_pane) = self.active_chat_pane() {
+            release_owner_media_pins(prev_pane.entity_id(), cx);
+        }
 
         if switched
             && self

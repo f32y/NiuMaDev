@@ -9,13 +9,15 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::io::Cursor;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage, Rgba,
-    SharedString, SvgRenderer, SvgTextFont, WeakEntity, Window,
+    App, EntityId, Image as GpuiImage, ImageFormat as GpuiImageFormat, ParsedSvg, RenderImage,
+    Rgba, SharedString, SvgRenderer, SvgTextFont, WeakEntity, Window,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use merman::svg::{
@@ -37,15 +39,18 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
-    AssetPeek, ContentDigest, FNV_OFFSET_BASIS, GpuAssetCacheState, GpuCacheEntry, blend_rgba,
-    clear_gpu_cache, composite_rgba, dispatch_gpu_asset_batch, flush_gpu_drops, fnv_mix, mix_hsla,
-    opaque_base, push_unique_pending, render_image_pixel_size, rgba_bytes, rgba_hex,
-    schedule_svg_font_cache_trim, trim_svg_font_cache_background,
+    AssetPeek, BoundedLru, ContentDigest, FNV_OFFSET_BASIS, GpuAssetCacheState, GpuCacheEntry,
+    ViewportPinTable, blend_rgba, clear_gpu_cache, composite_rgba,
+    dispatch_gpu_asset_batch_with_hook, drop_retired_gpu_images, flush_gpu_drops, fnv_mix,
+    mix_hsla, opaque_base, push_unique_pending, record_rendered_mermaid_pin,
+    render_image_pixel_size, rgba_bytes, rgba_hex, schedule_svg_font_cache_trim,
+    trim_svg_font_cache_background,
 };
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_MERMAID_CACHE_ENTRIES: usize = 64;
 pub const MAX_MERMAID_CACHE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_MERMAID_PARSED_CACHE_ENTRIES: usize = 24;
 pub const MAX_QUEUED_MERMAID_JOBS: usize = 32;
 pub const MAX_CONCURRENT_MERMAID_JOBS: usize = 2;
 
@@ -212,6 +217,16 @@ fn mermaid_font_stack_for_ui_font(ui_font: &str) -> String {
     format!(r#""{escaped}", {MERMAID_FONT_STACK}"#)
 }
 
+/// Lightweight parsed vector tree retained after off-screen GPU bitmap eviction so scrolling
+/// back re-rasterizes in milliseconds without re-running Mermaid layout or font lookup.
+#[derive(Clone)]
+pub struct ParsedMermaidDiagram {
+    pub parsed_svg: Arc<ParsedSvg>,
+    pub natural_width: u32,
+    pub natural_height: u32,
+    pub background_rgba: [u8; 4],
+}
+
 /// Cached vector + initial raster output for one Mermaid diagram under one theme.
 #[derive(Clone)]
 pub struct RenderedMermaidDiagram {
@@ -221,6 +236,17 @@ pub struct RenderedMermaidDiagram {
     pub natural_height: u32,
     pub gpu_bytes: usize,
     pub background_rgba: [u8; 4],
+}
+
+impl RenderedMermaidDiagram {
+    fn to_parsed(&self) -> ParsedMermaidDiagram {
+        ParsedMermaidDiagram {
+            parsed_svg: Arc::clone(&self.parsed_svg),
+            natural_width: self.natural_width,
+            natural_height: self.natural_height,
+            background_rgba: self.background_rgba,
+        }
+    }
 }
 
 impl fmt::Debug for RenderedMermaidDiagram {
@@ -283,6 +309,7 @@ pub struct MermaidRenderRequest {
     pub key: MermaidCacheKey,
     pub source: SharedString,
     pub theme: MermaidThemeSnapshot,
+    pub cached_parsed: Option<ParsedMermaidDiagram>,
 }
 
 struct CancelOnDrop(OperationControl);
@@ -299,6 +326,65 @@ thread_local! {
     static MERMAID_CACHE: RefCell<MermaidCacheState> = RefCell::new(
         GpuAssetCacheState::new(MAX_MERMAID_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES)
     );
+    static MERMAID_PARSED_CACHE: RefCell<BoundedLru<MermaidCacheKey, ParsedMermaidDiagram>> =
+        RefCell::new(BoundedLru::new(MAX_MERMAID_PARSED_CACHE_ENTRIES));
+    static MERMAID_PINS: RefCell<ViewportPinTable<MermaidCacheKey>> =
+        RefCell::new(ViewportPinTable::new());
+}
+
+pub(crate) fn update_mermaid_row_pins(
+    owner: EntityId,
+    row_ix: usize,
+    keys: &[MermaidCacheKey],
+) -> bool {
+    MERMAID_PINS.with(|pins| {
+        pins.borrow_mut().update_row(owner, row_ix, keys, |key| {
+            MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn prune_mermaid_pins_outside_range(owner: EntityId, keep_range: Range<usize>) -> bool {
+    MERMAID_PINS.with(|pins| {
+        pins.borrow_mut()
+            .prune_owner_outside_range(owner, keep_range, |key| {
+                MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+            })
+    })
+}
+
+pub(crate) fn release_mermaid_owner_pins(owner: EntityId) -> bool {
+    MERMAID_PINS.with(|pins| {
+        pins.borrow_mut().release_owner(owner, |key| {
+            MERMAID_CACHE.with(|cache| cache.borrow_mut().cache.touch(key));
+        })
+    })
+}
+
+pub(crate) fn has_cached_mermaid() -> bool {
+    MERMAID_CACHE.with(|cache| !cache.borrow().cache.is_empty())
+}
+
+pub(crate) fn evict_offscreen_mermaid(
+    now: Instant,
+    max_age: Duration,
+    cx: &mut App,
+) -> Option<Duration> {
+    let (retired, next_retry) = MERMAID_PINS.with(|pins| {
+        let pins = pins.borrow();
+
+        MERMAID_CACHE.with(|cache| {
+            let mut state = cache.borrow_mut();
+            let (_, next_retry) = state
+                .cache
+                .evict_unpinned_older_than(now, max_age, |key| pins.is_pinned(key));
+            (state.cache.take_pending_gpu_drops(), next_retry)
+        })
+    });
+
+    drop_retired_gpu_images(retired, cx);
+
+    next_retry
 }
 
 /// Returns total rendered diagram texture bytes currently retained in the thread-local Mermaid cache.
@@ -336,15 +422,42 @@ pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
 
 /// Cancels in-flight Mermaid renders, clears the cache, and releases all GPU atlas textures.
 pub fn clear_mermaid_cache(cx: &mut App) {
+    MERMAID_PINS.with(|pins| pins.borrow_mut().clear());
+    MERMAID_PARSED_CACHE.with(|parsed| {
+        let _ = parsed.borrow_mut().clear();
+    });
     clear_gpu_cache(&MERMAID_CACHE, cx);
     trim_svg_font_cache_background(cx);
 }
 
 #[cfg(test)]
 pub fn clear_mermaid_cache_without_app() {
+    MERMAID_PINS.with(|pins| pins.borrow_mut().clear());
+    MERMAID_PARSED_CACHE.with(|parsed| {
+        let _ = parsed.borrow_mut().clear();
+    });
     MERMAID_CACHE.with(|cache| {
         let _ = cache.borrow_mut().clear();
     });
+}
+
+/// Returns previously parsed logical dimensions `(width, height)` for a Mermaid diagram even after
+/// its GPU bitmap has been evicted off-screen so loading placeholders avoid layout shift.
+pub(crate) fn peek_mermaid_dimensions(
+    source: &SharedString,
+    digest: Option<ContentDigest>,
+    theme: &Theme,
+) -> Option<(u32, u32)> {
+    let fingerprint = compute_mermaid_theme_fingerprint(theme);
+    let digest = digest.unwrap_or_else(|| ContentDigest::of_str(source));
+    let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
+
+    MERMAID_PARSED_CACHE.with(|parsed| {
+        parsed
+            .borrow()
+            .peek(&key)
+            .map(|entry| (entry.natural_width, entry.natural_height))
+    })
 }
 
 /// Read-only cache lookup used during `render()`. On cache miss, pushes a `MermaidRenderRequest`
@@ -365,12 +478,16 @@ pub(crate) fn peek_or_queue_mermaid(
     let fingerprint = compute_mermaid_theme_fingerprint(theme);
     let digest = digest.unwrap_or_else(|| ContentDigest::of_str(source));
     let key = compute_mermaid_cache_key_with_digest(source, digest, fingerprint);
+    record_rendered_mermaid_pin(key);
 
     match MERMAID_CACHE.with(|cache| cache.borrow_mut().peek_status_lru(&key)) {
         AssetPeek::Hit(entry) => return Some(entry),
         AssetPeek::InFlight => return None,
         AssetPeek::Miss => {}
     }
+
+    let cached_parsed =
+        MERMAID_PARSED_CACHE.with(|parsed| parsed.borrow_mut().get_lru(&key).cloned());
 
     push_unique_pending(
         pending,
@@ -381,6 +498,7 @@ pub(crate) fn peek_or_queue_mermaid(
             key,
             source: source.clone(),
             theme: MermaidThemeSnapshot::from_theme(theme),
+            cached_parsed,
         },
     );
 
@@ -394,9 +512,10 @@ pub fn dispatch_mermaid_requests<T: 'static>(
     entity: WeakEntity<T>,
     cx: &mut App,
 ) {
+    let needs_font_trim = requests.iter().any(|req| req.cached_parsed.is_none());
     let svg_renderer = cx.svg_renderer();
 
-    let dispatched = dispatch_gpu_asset_batch(
+    let dispatched = dispatch_gpu_asset_batch_with_hook(
         &MERMAID_CACHE,
         requests,
         MAX_QUEUED_MERMAID_JOBS,
@@ -409,8 +528,9 @@ pub fn dispatch_mermaid_requests<T: 'static>(
             (CancelOnDrop(control.clone()), control)
         },
         move |req, control| {
-            let entry = match catch_unwind(AssertUnwindSafe(|| {
-                render_mermaid_blocking(&req.source, &req.theme, &svg_renderer, control)
+            let entry = match catch_unwind(AssertUnwindSafe(|| match req.cached_parsed {
+                Some(parsed) => rasterize_parsed_mermaid_blocking(parsed, &svg_renderer),
+                None => render_mermaid_blocking(&req.source, &req.theme, &svg_renderer, control),
             })) {
                 Ok(Ok(diagram)) => MermaidCacheEntry::Ready(diagram),
                 Ok(Err(err)) => MermaidCacheEntry::Failed(SharedString::from(err)),
@@ -421,11 +541,46 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 
             (req.key, entry)
         },
+        |key, entry| {
+            let MermaidCacheEntry::Ready(diagram) = entry else {
+                return false;
+            };
+
+            MERMAID_PARSED_CACHE.with(|parsed| {
+                let _ = parsed.borrow_mut().insert(*key, diagram.to_parsed(), 1);
+            });
+
+            MERMAID_PINS.with(|pins| !pins.borrow().is_pinned(key))
+        },
     );
 
-    if dispatched {
+    if dispatched && needs_font_trim {
         schedule_svg_font_cache_trim(cx);
     }
+}
+
+/// Fast-path re-rasterization from a cached `ParsedMermaidDiagram` without re-running Mermaid
+/// layout or font lookup.
+pub fn rasterize_parsed_mermaid_blocking(
+    parsed: ParsedMermaidDiagram,
+    svg_renderer: &SvgRenderer,
+) -> Result<RenderedMermaidDiagram, String> {
+    let render_image = svg_renderer
+        .render_parsed(&parsed.parsed_svg, 1.0)
+        .map_err(|err| format!("SVG rasterization failed: {err}"))?;
+    let (dev_w, dev_h) = render_image_pixel_size(&render_image);
+    let gpu_bytes = (dev_w as usize)
+        .saturating_mul(dev_h as usize)
+        .saturating_mul(4);
+
+    Ok(RenderedMermaidDiagram {
+        parsed_svg: parsed.parsed_svg,
+        render_image,
+        natural_width: parsed.natural_width,
+        natural_height: parsed.natural_height,
+        gpu_bytes,
+        background_rgba: parsed.background_rgba,
+    })
 }
 
 /// Renders a Mermaid diagram synchronously to a parsed SVG and Retina `Arc<RenderImage>`.
@@ -700,6 +855,14 @@ mod tests {
                 .expect("mermaid flowchart should render again after trimming font cache");
         assert_eq!(rerendered.natural_width, rendered.natural_width);
         assert_eq!(rerendered.natural_height, rendered.natural_height);
+
+        // Fast-path re-rasterization from the retained ParsedSvg matches dimensions without fonts.
+        let _ = svg_renderer.trim_font_cache();
+        let fast = rasterize_parsed_mermaid_blocking(rendered.to_parsed(), &svg_renderer)
+            .expect("fast re-rasterization from cached ParsedSvg should succeed");
+        assert_eq!(fast.natural_width, rendered.natural_width);
+        assert_eq!(fast.natural_height, rendered.natural_height);
+        assert!(!svg_renderer.trim_font_cache());
 
         let invalid = "not_a_valid_diagram_kind_xyz\n  ??? -> !!!";
 

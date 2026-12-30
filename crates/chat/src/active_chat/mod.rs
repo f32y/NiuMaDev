@@ -704,6 +704,12 @@ impl ChatHandle {
         self.send_cmd(SessionCmd::SetCoalesceMs(coalesce_ms));
     }
 
+    /// Asks the running supervisor to drop its patch broadcast ring buffer when no subscriber is
+    /// attached, without waking an unstarted supervisor.
+    pub fn release_idle_broadcast(&self) {
+        let _ = self.cmd_tx.send(SessionCmd::ReleaseIdleBroadcast);
+    }
+
     pub fn set_prompt_injector(&self, injector: Option<Arc<dyn PromptInjector>>) {
         self.send_cmd(SessionCmd::SetPromptInjector(injector));
     }

@@ -44,7 +44,10 @@ use self::callbacks::ChatRowCallbacks;
 use self::find_controller::ChatFindState;
 use self::row_renderer::render_fork_banner;
 use crate::background_task_card::BackgroundTaskOutputState;
-use crate::cache_util::PendingAssetQueues;
+use crate::cache_util::{
+    PendingAssetQueues, has_cached_media_bitmaps, prune_owner_media_pins_outside_range,
+    release_owner_media_pins, with_media_pin_row,
+};
 use crate::diff_theme::DiffThemeColors;
 use crate::grouper::{
     ForkBannerInfo, PendingStatusInput, PreparedRow, PreparsedHistoryItems, TranscriptGrouper,
@@ -1033,6 +1036,10 @@ impl ChatView {
             // `ListState` holds a mutable `RefCell` borrow while invoking `scroll_handler`, so
             // querying pixel offsets or tail state must be deferred until the handler returns.
             cx.defer(move |cx| {
+                let keep_range =
+                    visible_range.start.saturating_sub(2)..visible_range.end.saturating_add(2);
+                prune_owner_media_pins_outside_range(entity.entity_id(), keep_range, cx);
+
                 let is_following_tail = list_handle.is_following_tail();
                 let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
                 let scrollbar_dragging = list_handle.is_scrollbar_dragging();
@@ -1134,6 +1141,7 @@ impl ChatView {
 
         let release_sub = cx.on_release(move |_this, cx| {
             release_owner_html_previews(owner_id, cx);
+            release_owner_media_pins(owner_id, cx);
             flush_pending_image_gpu_drops(cx);
             flush_pending_mermaid_gpu_drops(cx);
             flush_pending_math_gpu_drops(cx);
@@ -1301,6 +1309,7 @@ impl ChatView {
             self.stream.clear_deferred_flush(false);
             self.stream.elapsed_ticker = None;
             self.stream.clear_fades();
+            release_owner_media_pins(cx.entity_id(), cx);
             return;
         }
 
@@ -1309,6 +1318,8 @@ impl ChatView {
 
         if self.stream.has_deferred_updates() {
             self.flush_deferred_stream_updates(cx);
+        } else if has_cached_media_bitmaps() {
+            cx.notify();
         }
     }
 
@@ -2151,15 +2162,18 @@ impl Render for ChatView {
         let frame_now_ms = now_ms();
 
         let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
+            let owner = list_entity.entity_id();
             let mut pending = PendingAssetQueues::default();
 
-            let element = list_entity.read(cx).render_row(
-                ix,
-                frame_now_ms,
-                list_entity.clone(),
-                &mut pending,
-                cx,
-            );
+            let element = with_media_pin_row(owner, ix, cx, |cx| {
+                list_entity.read(cx).render_row(
+                    ix,
+                    frame_now_ms,
+                    list_entity.clone(),
+                    &mut pending,
+                    cx,
+                )
+            });
 
             if !pending.is_empty() {
                 let loader = (!pending.images.is_empty())

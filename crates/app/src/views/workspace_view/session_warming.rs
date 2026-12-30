@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use gpui::{App, Context, SharedString};
 use nmd_base::id::{ChatId, WorkspaceId};
-use nmd_chat_ui::{ForkBannerInfo, release_owner_html_previews};
+use nmd_chat_ui::{ForkBannerInfo, release_owner_html_previews, release_owner_media_pins};
 use nmd_protocol::chat::{ChatPhase, ViewSlots};
 use nmd_protocol::trust::WorkspaceTrustPrepareResult;
 use nmd_storage::provider::ProviderConfig;
@@ -245,6 +245,7 @@ impl WorkspaceView {
 
     pub(super) fn prune_cached_views(&mut self, cx: &mut Context<Self>) {
         let mut evicted_owners = Vec::new();
+        let mut evicted_chats = Vec::new();
 
         {
             let store = self.store.read(cx);
@@ -257,6 +258,7 @@ impl WorkspaceView {
                 let keep = is_awake(id) && bg_lru.contains(id);
                 if !keep {
                     evicted_owners.push(entry.pane.entity_id());
+                    evicted_chats.push(id.clone());
                 }
                 keep
             });
@@ -274,6 +276,15 @@ impl WorkspaceView {
 
         for owner_id in evicted_owners {
             release_owner_html_previews(owner_id, cx);
+            release_owner_media_pins(owner_id, cx);
+        }
+
+        if !evicted_chats.is_empty() {
+            let runtime = self.store.read(cx).runtime().clone();
+
+            for chat_id in &evicted_chats {
+                runtime.release_idle_chat_broadcast(chat_id);
+            }
         }
     }
 

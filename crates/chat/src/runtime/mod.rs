@@ -1178,6 +1178,13 @@ impl ChatRuntime {
             .is_some_and(|active| active.is_live())
     }
 
+    /// Drops the patch broadcast buffer for `chat_id` if it is active and has no live subscribers.
+    pub fn release_idle_chat_broadcast(&self, chat_id: &ChatId) {
+        if let Some(active) = self.get_active_chat(chat_id) {
+            active.release_idle_broadcast();
+        }
+    }
+
     pub fn chat_slots(&self, chat_id: &ChatId) -> Option<ViewSlots> {
         self.get_active_chat(chat_id).map(|active| active.slots())
     }

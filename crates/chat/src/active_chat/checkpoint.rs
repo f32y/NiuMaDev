@@ -267,6 +267,7 @@ impl SessionSupervisor {
             self.schedule_external_watermark();
         }
 
+        self.publisher.release_idle_broadcast();
         self.sync_status(true);
 
         for waiter in waiters {

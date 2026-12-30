@@ -17,7 +17,9 @@ pub use crate::background_task_card::{
 pub use crate::background_task_sheet::{
     BackgroundTaskOutputLoader, BackgroundTaskSheet, BackgroundTaskSheetEvent,
 };
-pub use crate::cache_util::SVG_FONT_CACHE_IDLE_TIMEOUT;
+pub use crate::cache_util::{
+    OFF_SCREEN_MEDIA_EVICT_GRACE, SVG_FONT_CACHE_IDLE_TIMEOUT, release_owner_media_pins,
+};
 pub use crate::chat_find::{ChatFindMatch, FindSegmentKey, find_substring_ranges};
 pub use crate::chat_lifecycle::{
     chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
