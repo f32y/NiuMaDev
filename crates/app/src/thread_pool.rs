@@ -1,5 +1,6 @@
-//! Unified desktop thread pool adapters bridging `nmd_platform::thread_pool::WindowsThreadPool`
-//! to Tokio (`BlockingExecutor`), GPUI (`BackgroundDispatcher`), and `gpui_tokio::BlockingPool`.
+//! Desktop thread pool adapters bridging the Windows process default thread pool
+//! (`nmd_platform::thread_pool::WindowsThreadPool`) to Tokio (`BlockingExecutor`), GPUI
+//! (`BackgroundDispatcher`), and `gpui_tokio::BlockingPool`.
 
 #![cfg(target_os = "windows")]
 
@@ -12,57 +13,62 @@ use std::{io, mem, thread};
 
 use gpui::{BackgroundDispatcher, Priority, RunnableVariant, execute_background_runnable};
 use gpui_tokio::{BlockingPool, BlockingRunnable};
-use nmd_platform::thread_pool::{
-    RawPoolTask, ThreadPoolConfig, ThreadPoolPriority, WindowsThreadPool,
-};
+use nmd_platform::ntapi::NtApi;
+use nmd_platform::thread_pool::{RawPoolTask, ThreadPoolPriority, WindowsThreadPool};
 use tokio::runtime::{BlockingExecutor, BlockingTaskType, BlockingWork, Builder, Runtime};
 use tracing::warn;
 
 const TOKIO_WORKER_THREADS: usize = 2;
 
-/// Creates the process-wide self-managed Windows Thread Pool shared by Tokio and GPUI.
-pub(crate) fn create_unified_windows_thread_pool() -> io::Result<Arc<WindowsThreadPool>> {
-    WindowsThreadPool::new(ThreadPoolConfig::default())
+const DEFAULT_TP_STACK_RESERVE: usize = 2 * 1024 * 1024;
+const DEFAULT_TP_STACK_COMMIT: usize = 64 * 1024;
+
+/// Configures the Windows process default thread pool stack size (2 MiB reserve, 64 KiB commit)
+/// via `TpSetDefaultPoolStackInformation` before subsystems spawn default-pool workers.
+pub(crate) fn configure_default_thread_pool_stack() -> io::Result<()> {
+    NtApi::get().set_default_pool_stack_size(DEFAULT_TP_STACK_RESERVE, DEFAULT_TP_STACK_COMMIT)
 }
 
-/// Builds the desktop Tokio runtime backed by `pool`.
+/// Builds the desktop Tokio runtime backed by the Windows process default thread pool.
 ///
 /// - `BlockingTaskType::SchedulerWorker` runs on 2 dedicated named OS threads (`tokio-rt-worker-N`)
 ///   so permanent IOCP/Condvar event loops stay observable in profilers and never occupy TP slots.
-/// - `BlockingTaskType::BlockInPlaceWorker` dispatches to `pool` at `Normal` + `runs_long = true`.
-/// - `BlockingTaskType::Blocking` and `BlockingTaskType::BlockingIo` dispatch to `pool` at
+/// - `BlockingTaskType::BlockInPlaceWorker` dispatches at `Normal` + `runs_long = true`.
+/// - `BlockingTaskType::Blocking` and `BlockingTaskType::BlockingIo` dispatch at
 ///   `Low` + `runs_long = true`.
-pub(crate) fn build_desktop_tokio_runtime(pool: Arc<WindowsThreadPool>) -> io::Result<Runtime> {
+pub(crate) fn build_desktop_tokio_runtime() -> io::Result<Runtime> {
     Builder::new_multi_thread()
         .worker_threads(TOKIO_WORKER_THREADS)
-        .blocking_executor(TokioThreadPoolExecutor::new(pool))
+        .blocking_executor(TokioThreadPoolExecutor::new())
         .enable_all()
         .build()
 }
 
-/// Builds the GPUI `BackgroundDispatcher` adapter backed by `pool`.
-pub(crate) fn create_gpui_background_dispatcher(
-    pool: Arc<WindowsThreadPool>,
-) -> Arc<dyn BackgroundDispatcher> {
-    Arc::new(GpuiThreadPoolDispatcher { pool })
+/// Builds the GPUI `BackgroundDispatcher` adapter backed by the Windows process default pool.
+pub(crate) fn create_gpui_background_dispatcher() -> Arc<dyn BackgroundDispatcher> {
+    Arc::new(GpuiThreadPoolDispatcher {
+        pool: WindowsThreadPool::process_default(),
+    })
 }
 
-/// Builds the `gpui_tokio::BlockingPool` adapter backed by `pool` (`Low` + `runs_long = true`)
-/// so `gpui_tokio::spawn_blocking` can also be invoked safely from non-Tokio threads (e.g. the
-/// GPUI main thread) with zero extra boxing.
-pub(crate) fn create_blocking_pool_adapter(pool: Arc<WindowsThreadPool>) -> Arc<dyn BlockingPool> {
-    Arc::new(DirectWindowsBlockingPool { pool })
+/// Builds the `gpui_tokio::BlockingPool` adapter backed by the Windows process default pool
+/// (`Low` + `runs_long = true`) so `gpui_tokio::spawn_blocking` can also be invoked safely from
+/// non-Tokio threads (e.g. the GPUI main thread) with zero extra boxing.
+pub(crate) fn create_blocking_pool_adapter() -> Arc<dyn BlockingPool> {
+    Arc::new(DirectWindowsBlockingPool {
+        pool: WindowsThreadPool::process_default(),
+    })
 }
 
 struct TokioThreadPoolExecutor {
-    pool: Arc<WindowsThreadPool>,
+    pool: WindowsThreadPool,
     next_worker_id: AtomicUsize,
 }
 
 impl TokioThreadPoolExecutor {
-    fn new(pool: Arc<WindowsThreadPool>) -> Self {
+    fn new() -> Self {
         Self {
-            pool,
+            pool: WindowsThreadPool::process_default(),
             next_worker_id: AtomicUsize::new(0),
         }
     }
@@ -73,6 +79,7 @@ impl BlockingExecutor for TokioThreadPoolExecutor {
         match work.task_type() {
             BlockingTaskType::SchedulerWorker => {
                 let id = self.next_worker_id.fetch_add(1, Ordering::Relaxed);
+
                 thread::Builder::new()
                     .name(format!("tokio-rt-worker-{id}"))
                     .spawn(move || work.run())
@@ -111,7 +118,7 @@ impl RawPoolTask for GpuiRunnableTask {
 }
 
 struct GpuiThreadPoolDispatcher {
-    pool: Arc<WindowsThreadPool>,
+    pool: WindowsThreadPool,
 }
 
 impl BackgroundDispatcher for GpuiThreadPoolDispatcher {
@@ -129,7 +136,7 @@ impl BackgroundDispatcher for GpuiThreadPoolDispatcher {
             self.pool
                 .submit_raw(tp_priority, false, GpuiRunnableTask(runnable))
         {
-            warn!(%error, "failed to submit GPUI background task to unified Windows thread pool");
+            warn!(%error, "failed to submit GPUI background task to Windows default thread pool");
             // Match GPUI's `WindowsDispatcher` behavior: dropping an unrun scheduled runnable
             // cancels its `async_task::Task` and can panic awaiters during shutdown.
             mem::forget(task);
@@ -148,7 +155,7 @@ impl BackgroundDispatcher for GpuiThreadPoolDispatcher {
                 GpuiRunnableTask(runnable),
             )
             .map_err(|(error, task)| {
-                warn!(%error, "failed to schedule GPUI timer on unified Windows thread pool");
+                warn!(%error, "failed to schedule GPUI timer on Windows default thread pool");
                 task.0
             })
     }
@@ -172,7 +179,7 @@ impl RawPoolTask for BlockingRunnableTask {
 }
 
 struct DirectWindowsBlockingPool {
-    pool: Arc<WindowsThreadPool>,
+    pool: WindowsThreadPool,
 }
 
 impl BlockingPool for DirectWindowsBlockingPool {
@@ -182,7 +189,7 @@ impl BlockingPool for DirectWindowsBlockingPool {
             true,
             BlockingRunnableTask(runnable),
         ) {
-            warn!(%error, "failed to submit blocking runnable to unified Windows thread pool");
+            warn!(%error, "failed to submit blocking runnable to Windows default thread pool");
             // Dropping `task` marks the `FallibleTask` as cancelled (`BlockingJoinError`).
             drop(task);
         }
@@ -199,9 +206,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_tokio_runtime_uses_named_workers_and_unified_pool() {
-        let pool = create_unified_windows_thread_pool().expect("create pool");
-        let rt = build_desktop_tokio_runtime(Arc::clone(&pool)).expect("build runtime");
+    fn desktop_tokio_runtime_uses_named_workers_and_default_pool() {
+        configure_default_thread_pool_stack().expect("configure default TP stack");
+        let rt = build_desktop_tokio_runtime().expect("build runtime");
 
         let (worker_name, blocking_value, bip_value) = rt.block_on(async {
             let worker_name =
@@ -230,22 +237,22 @@ mod tests {
         assert_eq!(blocking_value, 42);
         assert_eq!(bip_value, 99);
 
-        // Also verify GPUI Platform -> WindowsDispatcher -> BackgroundDispatcher -> unified pool
-        // end-to-end, including both background spawn and pool-bound timers.
-        let dispatcher = create_gpui_background_dispatcher(Arc::clone(&pool));
+        // Also verify GPUI Platform -> WindowsDispatcher -> BackgroundDispatcher -> default pool
+        // end-to-end, including both background spawn and V3 timers.
+        let dispatcher = create_gpui_background_dispatcher();
         let platform = gpui_platform::current_platform_with_background_dispatcher(true, dispatcher);
         let bg = platform.background_executor();
 
         let (tx, rx) = mpsc::channel();
         bg.spawn_with_priority(Priority::High, async move {
-            let _ = tx.send("from-unified-gpui-dispatcher");
+            let _ = tx.send("from-default-gpui-dispatcher");
         })
         .detach();
 
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2))
                 .expect("GPUI runnable should execute"),
-            "from-unified-gpui-dispatcher"
+            "from-default-gpui-dispatcher"
         );
 
         let (timer_tx, timer_rx) = mpsc::channel();
@@ -260,7 +267,7 @@ mod tests {
         assert!(
             timer_rx
                 .recv_timeout(Duration::from_secs(2))
-                .expect("GPUI timer should fire on unified pool")
+                .expect("GPUI timer should fire on default pool")
         );
 
         drop(rt);

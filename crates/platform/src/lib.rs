@@ -6,6 +6,8 @@ pub use self::process::{ProcessTracker, configure_no_window};
 #[cfg(windows)]
 pub use self::windows::async_pipe;
 #[cfg(windows)]
+pub use self::windows::ntapi;
+#[cfg(windows)]
 pub use self::windows::thread_pool;
 
 pub mod dirs;

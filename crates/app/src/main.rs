@@ -30,8 +30,6 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
-#[cfg(target_os = "windows")]
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
@@ -46,6 +44,8 @@ use nmd_profiling::allocation::ProfilingAllocator;
 use nmd_ui::{ProviderAssets, UiAssets};
 use nmd_updater::{cleanup_startup_update, wait_for_startup_predecessor};
 use tokio::runtime::Builder;
+#[cfg(target_os = "windows")]
+use tracing::debug;
 use tracing::{error, warn};
 
 use crate::app_identity::{AWAIT_EXIT_FLAG, single_instance_spec};
@@ -89,6 +89,9 @@ impl AssetSource for AppAssets {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "windows")]
+    let default_tp_stack_result = thread_pool::configure_default_thread_pool_stack();
+
     if let Some(endpoint_url) = parse_mcp_bridge_url_arg(env::args().skip(1))
         && let Ok(bearer_token) = env::var(MCP_BRIDGE_TOKEN_ENV)
         && !bearer_token.trim().is_empty()
@@ -126,6 +129,14 @@ fn main() -> ExitCode {
 
     let data_dir = resolve_data_dir(startup_args.testing);
     let _log_guard = init_logging(&data_dir);
+
+    #[cfg(target_os = "windows")]
+    if let Err(error) = default_tp_stack_result {
+        debug!(
+            ?error,
+            "failed to configure Windows default thread pool stack size"
+        );
+    }
 
     if let Some(error) = argv_error {
         warn!(error, "ignoring invalid startup CLI action");
@@ -182,15 +193,11 @@ fn run_application(
 
     #[cfg(target_os = "windows")]
     let (app, mut desktop_tokio_runtime) = {
-        let unified_pool = thread_pool::create_unified_windows_thread_pool()
-            .expect("Failed to initialize unified Windows thread pool");
-        gpui_tokio::install_blocking_pool(thread_pool::create_blocking_pool_adapter(Arc::clone(
-            &unified_pool,
-        )));
-        let runtime = thread_pool::build_desktop_tokio_runtime(Arc::clone(&unified_pool))
-            .expect("Failed to initialize Tokio runtime");
+        gpui_tokio::install_blocking_pool(thread_pool::create_blocking_pool_adapter());
+        let runtime =
+            thread_pool::build_desktop_tokio_runtime().expect("Failed to initialize Tokio runtime");
         let app = application_with_background_dispatcher(
-            thread_pool::create_gpui_background_dispatcher(unified_pool),
+            thread_pool::create_gpui_background_dispatcher(),
         )
         .with_assets(AppAssets);
 
