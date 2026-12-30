@@ -15,7 +15,7 @@ use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{ActiveSurface, AppState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
+use super::{ActiveSurface, AppState, PlatformFontDefaults, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::app_runtime::AppRuntime;
 use crate::notifications::{DesktopNotification, DesktopNotificationType};
 use crate::views::test_support::init_test_app;
@@ -658,6 +658,60 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
         assert!(store.bots_enabled());
         assert!(store.bot_summary(&created_bot.bot.id).is_some());
         assert!(store.has_open_chat(&bot_chat.chat_id));
+    });
+
+    runtime.shutdown().await;
+}
+
+#[gpui::test]
+async fn resolved_platform_font_defaults_ignore_system_font_catalog_updates(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, runtime, store) = open_store(cx, false);
+
+    cx.update(|cx| {
+        cx.set_global(PlatformFontDefaults {
+            default_ui_font_family: "Segoe UI Variable Text".into(),
+            default_mono_font_family: "Cascadia Mono".into(),
+            windows_caption_font: Some("Segoe Fluent Icons"),
+            resolved: true,
+            ..PlatformFontDefaults::default()
+        });
+    });
+
+    cx.run_until_parked();
+
+    let rev_before = store.read_with(cx, |s, _| {
+        assert_eq!(
+            s.default_ui_font_family().as_ref(),
+            "Segoe UI Variable Text"
+        );
+        assert_eq!(s.default_mono_font_family().as_ref(), "Cascadia Mono");
+        s.settings_revision()
+    });
+
+    // Simulate SystemFontCatalogStore finishing with WWS/subset names missing the probed defaults.
+    cx.update(|cx| {
+        nmd_ui::set_system_font_catalog(vec!["Segoe UI".into(), "Consolas".into()], cx);
+    });
+    cx.run_until_parked();
+
+    store.read_with(cx, |s, _| {
+        assert_eq!(
+            s.default_ui_font_family().as_ref(),
+            "Segoe UI Variable Text",
+            "resolved PlatformFontDefaults must not be downgraded by SystemFontCatalogStore"
+        );
+        assert_eq!(
+            s.default_mono_font_family().as_ref(),
+            "Cascadia Mono",
+            "resolved PlatformFontDefaults must not be downgraded by SystemFontCatalogStore"
+        );
+        assert_eq!(
+            s.settings_revision(),
+            rev_before,
+            "ignoring SystemFontCatalogStore when PlatformFontDefaults is resolved must not bump settings_revision"
+        );
     });
 
     runtime.shutdown().await;

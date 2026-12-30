@@ -14,7 +14,7 @@ use nmd_i18n::{tr, translate_in_app};
 use nmd_ui::{
     ActiveTheme, Icon, IconButton, IconName, Kbd, ModalDialog, ModalResizeConfig,
     OVERLAY_PRIORITY_DIALOG, RailItem, ScrollArea, StyledExt, UiSize, dismiss_active_select,
-    ensure_system_fonts_loaded, h_between, h_between_gap, h_stack, text_el, v_flex, v_stack,
+    h_between, h_between_gap, h_stack, text_el, v_flex, v_stack,
 };
 
 use crate::app_state::AppState;
@@ -492,7 +492,6 @@ impl SettingsDialog {
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_from_overlays(cx);
-        ensure_system_fonts_loaded(cx, false);
         window.focus(&self.focus_handle, cx);
     }
 

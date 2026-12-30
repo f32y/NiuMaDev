@@ -1,6 +1,7 @@
 use gpui::TestAppContext;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
+use nmd_ui::system_font_catalog_snapshot;
 
 use super::super::settings_dialog::SettingsSection;
 use super::super::test_support::{AppTestHarness, pump_until};
@@ -307,5 +308,47 @@ async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
     assert_eq!(
         persisted_no_proxy.value, "localhost,127.0.0.1",
         "closing window must flush pending Global Env text edit"
+    );
+}
+
+#[gpui::test]
+async fn settings_dialog_defers_system_font_scan_until_appearance_panel_activates(
+    cx: &mut TestAppContext,
+) {
+    let mut h = AppTestHarness::new(cx);
+
+    // Opening Settings on the default General section must not trigger a full system font scan.
+    let settings_dialog = h.open_settings_section(SettingsSection::General);
+    let (catalog_general, loading_general) = h.visual_cx.read(system_font_catalog_snapshot);
+    assert!(
+        catalog_general.is_none() && !loading_general,
+        "opening General settings must not trigger full system font enumeration"
+    );
+
+    // Switching to another section without FontSelect (e.g. Providers) must also keep it unloaded.
+    settings_dialog.update(h.visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+    });
+    h.visual_cx.run_until_parked();
+    let (catalog_providers, loading_providers) = h.visual_cx.read(system_font_catalog_snapshot);
+    assert!(
+        catalog_providers.is_none() && !loading_providers,
+        "opening Providers settings must not trigger full system font enumeration"
+    );
+
+    // Activating Appearance (the only settings section hosting FontSelect controls) triggers load.
+    settings_dialog.update(h.visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Appearance, cx);
+    });
+
+    assert!(
+        pump_until(h.visual_cx, |vcx| {
+            vcx.read(|cx| {
+                let (catalog, loading) = system_font_catalog_snapshot(cx);
+                catalog.is_some() && !loading
+            })
+        })
+        .await,
+        "activating Appearance settings must load the system font catalog"
     );
 }

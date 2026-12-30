@@ -164,6 +164,13 @@ fn pick_installed_font(
 }
 
 fn resolve_catalog_default_fonts(cx: &App) -> Option<(SharedString, SharedString)> {
+    if cx
+        .try_global::<PlatformFontDefaults>()
+        .is_some_and(|d| d.resolved)
+    {
+        return None;
+    }
+
     let (Some(catalog), _) = system_font_catalog_snapshot(cx) else {
         return None;
     };
