@@ -232,6 +232,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+fancy-regex = { path = "third_party/fancy-regex" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 tokio = { git = "https://github.com/f32y/tokio", branch = "nmd" }
 

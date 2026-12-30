@@ -1,8 +1,11 @@
 //! Lazy pure-Rust syntax highlighting powered by `syntect` (`fancy-regex`) and `two-face`.
 //!
-//! Syntax packdump decompression happens lazily on a background thread on the first closed code
-//! block or diff card so application startup pays zero syntax-loading overhead. Render passes use
-//! strictly read-only cache peeks and never mutate LRU state or block the UI thread.
+//! Syntax packdump decompression happens lazily on the GPUI background thread pool on the first
+//! closed code block or diff card so application startup pays zero syntax-loading overhead. After
+//! an idle period with no new highlight work, a background timer drops the syntax engine off the
+//! UI thread so the operating system can reclaim the compiled regex memory while cached results
+//! stay live. Render passes use read-only cache peeks and never mutate LRU state or block the UI
+//! thread.
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -11,13 +14,15 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, AsyncApp, EntityId, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba,
-    SharedString, WeakEntity,
+    SharedString, Task, WeakEntity,
 };
 use nmd_ui::Theme;
+use parking_lot::Mutex;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -35,6 +40,7 @@ pub const MAX_HIGHLIGHT_BLOCK_BYTES: usize = 128 * 1024;
 pub const DIFF_HIGHLIGHT_CHUNK_LINES: usize = 128;
 pub const MAX_HIGHLIGHT_CACHE_ENTRIES: usize = 200;
 pub const MAX_HIGHLIGHT_CACHE_BYTES: usize = 4 * 1024 * 1024;
+pub const HIGHLIGHT_ENGINE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// A single highlighted byte span inside a code block or diff line.
 pub type HighlightRun = (Range<usize>, HighlightStyle);
@@ -269,6 +275,52 @@ impl HighlightEngine {
 
         out
     }
+
+    fn execute_request(
+        &self,
+        req: HighlightRequest,
+    ) -> (HighlightCacheKey, ComputedHighlightValue) {
+        match req {
+            HighlightRequest::Code {
+                key,
+                language,
+                code,
+                theme,
+            } => (
+                key,
+                ComputedHighlightValue::Code(self.highlight_code(&code, &language, theme)),
+            ),
+            HighlightRequest::Diff {
+                key,
+                language,
+                lines,
+                line_limit,
+                theme,
+            } => (
+                key,
+                ComputedHighlightValue::Diff(self.highlight_diff_slice(
+                    &lines[..lines.len().min(line_limit)],
+                    &language,
+                    theme,
+                )),
+            ),
+            HighlightRequest::DiffChunk {
+                key,
+                language,
+                lines,
+                start_line,
+                end_line,
+                theme,
+            } => (
+                key,
+                ComputedHighlightValue::Diff(self.highlight_diff_slice(
+                    &lines[start_line.min(lines.len())..end_line.min(lines.len())],
+                    &language,
+                    theme,
+                )),
+            ),
+        }
+    }
 }
 
 fn append_highlighted_line_runs(
@@ -330,20 +382,153 @@ fn highlight_single_diff_line(
 
 type HighlightCache = LruAssetCacheState<HighlightCacheKey, CachedHighlightValue>;
 
-static HIGHLIGHT_ENGINE: OnceLock<HighlightEngine> = OnceLock::new();
+struct HighlightEngineSlot {
+    engine: Option<Arc<HighlightEngine>>,
+    active_jobs: usize,
+    idle_gen: u64,
+}
+
+struct HighlightEngineStore {
+    slot: Mutex<HighlightEngineSlot>,
+}
+
+struct HighlightEngineLease<'a> {
+    store: &'a HighlightEngineStore,
+    engine: Option<Arc<HighlightEngine>>,
+    released: bool,
+}
+
+impl HighlightEngineLease<'_> {
+    fn engine(&self) -> &HighlightEngine {
+        self.engine
+            .as_deref()
+            .expect("highlight engine lease remains active until released")
+    }
+
+    fn release(mut self) -> u64 {
+        // Drop the local Arc clone before updating active_jobs so the slot holds the sole
+        // strong reference once this lease finishes.
+        let _ = self.engine.take();
+        self.finish()
+    }
+
+    fn finish(&mut self) -> u64 {
+        if self.released {
+            return 0;
+        }
+
+        self.released = true;
+        let mut slot = self.store.slot.lock();
+        slot.active_jobs = slot.active_jobs.saturating_sub(1);
+        slot.idle_gen = slot.idle_gen.wrapping_add(1);
+
+        slot.idle_gen
+    }
+}
+
+impl Drop for HighlightEngineLease<'_> {
+    fn drop(&mut self) {
+        let _ = self.engine.take();
+        let _ = self.finish();
+    }
+}
+
+impl HighlightEngineStore {
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(HighlightEngineSlot {
+                engine: None,
+                active_jobs: 0,
+                idle_gen: 0,
+            }),
+        }
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.slot.lock().engine.is_some()
+    }
+
+    fn acquire(&self) -> HighlightEngineLease<'_> {
+        {
+            let mut slot = self.slot.lock();
+
+            if let Some(engine) = slot.engine.as_ref().map(Arc::clone) {
+                slot.active_jobs += 1;
+                slot.idle_gen = slot.idle_gen.wrapping_add(1);
+
+                return HighlightEngineLease {
+                    store: self,
+                    engine: Some(engine),
+                    released: false,
+                };
+            }
+        }
+
+        // Load outside the lock so concurrent callers do not block on packdump deserialization.
+        let loaded = Arc::new(HighlightEngine::load());
+        let mut slot = self.slot.lock();
+        let engine = Arc::clone(slot.engine.get_or_insert(loaded));
+        slot.active_jobs += 1;
+        slot.idle_gen = slot.idle_gen.wrapping_add(1);
+
+        HighlightEngineLease {
+            store: self,
+            engine: Some(engine),
+            released: false,
+        }
+    }
+
+    /// Evicts the cached engine when no jobs are active and no newer work ran since `expected_gen`.
+    /// Returns the `Arc` so the caller drops it outside the lock on a background pool thread.
+    fn unload_if_idle(&self, expected_gen: u64) -> Option<Arc<HighlightEngine>> {
+        let mut slot = self.slot.lock();
+
+        if slot.active_jobs == 0 && slot.idle_gen == expected_gen {
+            slot.engine.take()
+        } else {
+            None
+        }
+    }
+}
+
+static HIGHLIGHT_ENGINE_STORE: HighlightEngineStore = HighlightEngineStore::new();
 
 thread_local! {
     static HIGHLIGHT_CACHE: RefCell<HighlightCache> = RefCell::new(
         LruAssetCacheState::new(MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_CACHE_BYTES)
     );
+    static HIGHLIGHT_IDLE_UNLOAD_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
 }
 
-/// Returns whether the background syntax packdump has been decompressed yet.
+fn cancel_idle_engine_unload() {
+    HIGHLIGHT_IDLE_UNLOAD_TASK.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+fn schedule_idle_engine_unload(expected_gen: u64, cx: &mut AsyncApp) {
+    let bg = cx.background_executor().clone();
+    let timer_bg = bg.clone();
+
+    let task = bg.spawn(async move {
+        timer_bg.timer(HIGHLIGHT_ENGINE_IDLE_TIMEOUT).await;
+
+        if let Some(evicted) = HIGHLIGHT_ENGINE_STORE.unload_if_idle(expected_gen) {
+            drop(evicted);
+        }
+    });
+
+    HIGHLIGHT_IDLE_UNLOAD_TASK.with(|slot| {
+        *slot.borrow_mut() = Some(task);
+    });
+}
+
+/// Returns whether the background syntax engine is currently loaded.
 pub fn is_highlight_engine_loaded() -> bool {
-    HIGHLIGHT_ENGINE.get().is_some()
+    HIGHLIGHT_ENGINE_STORE.is_loaded()
 }
 
-/// Returns current bounded entry count, estimated byte usage, and engine load status.
+/// Returns current bounded entry count and estimated byte usage of the highlight result cache.
 pub fn highlight_cache_stats() -> HighlightCacheStats {
     HIGHLIGHT_CACHE.with(|cache| {
         let cache = cache.borrow();
@@ -354,7 +539,7 @@ pub fn highlight_cache_stats() -> HighlightCacheStats {
     })
 }
 
-/// Clears cached highlight runs (without unloading the process-wide syntax packdump).
+/// Clears cached highlight runs (without forcing an immediate unload of the syntax engine).
 pub fn clear_highlight_cache() {
     HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().clear());
 }
@@ -624,8 +809,10 @@ pub fn highlight_code_blocking(
         return runs;
     }
 
-    let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
-    let runs: HighlightedCode = Rc::from(engine.highlight_code(code, language, theme_name));
+    let lease = HIGHLIGHT_ENGINE_STORE.acquire();
+    let runs: HighlightedCode = Rc::from(lease.engine().highlight_code(code, language, theme_name));
+    let _ = lease.release();
+
     let val = CachedHighlightValue::Code(Rc::clone(&runs));
     let bytes = val.estimated_bytes();
 
@@ -657,56 +844,22 @@ fn dispatch_highlight_requests_with_notify(
         HIGHLIGHT_CACHE.with(|cache| cache.borrow_mut().rollback_in_flight(batch_gen, keys));
     });
 
-    let bg_task = cx.background_spawn(async move {
-        let engine = HIGHLIGHT_ENGINE.get_or_init(HighlightEngine::load);
+    cancel_idle_engine_unload();
 
-        queued
+    let bg_task = cx.background_spawn(async move {
+        let lease = HIGHLIGHT_ENGINE_STORE.acquire();
+
+        let finished = queued
             .into_iter()
-            .map(|req| match req {
-                HighlightRequest::Code {
-                    key,
-                    language,
-                    code,
-                    theme,
-                } => (
-                    key,
-                    ComputedHighlightValue::Code(engine.highlight_code(&code, &language, theme)),
-                ),
-                HighlightRequest::Diff {
-                    key,
-                    language,
-                    lines,
-                    line_limit,
-                    theme,
-                } => (
-                    key,
-                    ComputedHighlightValue::Diff(engine.highlight_diff_slice(
-                        &lines[..lines.len().min(line_limit)],
-                        &language,
-                        theme,
-                    )),
-                ),
-                HighlightRequest::DiffChunk {
-                    key,
-                    language,
-                    lines,
-                    start_line,
-                    end_line,
-                    theme,
-                } => (
-                    key,
-                    ComputedHighlightValue::Diff(engine.highlight_diff_slice(
-                        &lines[start_line.min(lines.len())..end_line.min(lines.len())],
-                        &language,
-                        theme,
-                    )),
-                ),
-            })
-            .collect::<Vec<_>>()
+            .map(|req| lease.engine().execute_request(req))
+            .collect::<Vec<_>>();
+
+        let idle_gen = lease.release();
+        (finished, idle_gen)
     });
 
     cx.spawn(async move |cx| {
-        let finished = bg_task.await;
+        let (finished, idle_gen) = bg_task.await;
 
         HIGHLIGHT_CACHE.with(|cache| {
             cache.borrow_mut().commit_batch(
@@ -719,6 +872,7 @@ fn dispatch_highlight_requests_with_notify(
             );
         });
 
+        schedule_idle_engine_unload(idle_gen, cx);
         guard.disarm();
         notify(cx);
     })
@@ -1039,5 +1193,60 @@ mod tests {
         let stats = highlight_cache_stats();
         assert_eq!(stats.entries, MAX_HIGHLIGHT_CACHE_ENTRIES);
         assert!(stats.total_bytes <= MAX_HIGHLIGHT_CACHE_BYTES);
+    }
+
+    #[test]
+    fn highlight_engine_store_unloads_only_when_idle_and_reloads_on_demand() {
+        let store = HighlightEngineStore::new();
+        assert!(!store.is_loaded());
+
+        let theme_name = EmbeddedThemeName::OneHalfDark;
+        let sample = "pub fn add(a: usize, b: usize) -> usize { a + b }";
+
+        let lease_a = store.acquire();
+        let lease_b = store.acquire();
+        assert!(store.is_loaded());
+
+        let first_runs = lease_a.engine().highlight_code(sample, "rust", theme_name);
+        assert!(!first_runs.is_empty());
+
+        let gen_after_a = lease_a.release();
+        assert!(store.unload_if_idle(gen_after_a).is_none());
+        assert!(store.is_loaded());
+
+        let gen_after_b = lease_b.release();
+        assert!(store.unload_if_idle(gen_after_a).is_none());
+        assert!(store.is_loaded());
+
+        let evicted = store.unload_if_idle(gen_after_b);
+        assert!(evicted.is_some());
+        assert!(!store.is_loaded());
+        drop(evicted);
+
+        let lease_c = store.acquire();
+        assert!(store.is_loaded());
+        let second_runs = lease_c.engine().highlight_code(sample, "rust", theme_name);
+        assert_eq!(second_runs.len(), first_runs.len());
+
+        let gen_after_c = lease_c.release();
+        assert!(store.unload_if_idle(gen_after_c).is_some());
+        assert!(!store.is_loaded());
+    }
+
+    #[test]
+    fn highlight_engine_lease_drop_releases_active_count() {
+        let store = HighlightEngineStore::new();
+
+        {
+            let lease = store.acquire();
+            assert!(store.is_loaded());
+            let _ = lease
+                .engine()
+                .highlight_code("const x = 1;", "ts", EmbeddedThemeName::Github);
+        }
+
+        let current_gen = store.slot.lock().idle_gen;
+        assert!(store.unload_if_idle(current_gen).is_some());
+        assert!(!store.is_loaded());
     }
 }

@@ -38,7 +38,7 @@ repos:
         entry: python3 tools/hooks/pre_commit.py comment-rationale
         language: system
         files: (^|/)(Cargo\.(toml|lock)|build\.rs)$|\.(rs|zig|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|swift|py|sh|bash|zsh|ps1|js|jsx|ts|tsx|css|scss|html|wgsl|hlsl|metal)$
-        exclude: ^(\.agents|\.claude|\.codex|openspec|spec|docs/adr|docs/agents|docs/superpowers)(/|$)|^third_party/[^/]+/(prebuilt/|src/bindings\.rs$)
+        exclude: ^(\.agents|\.claude|\.codex|openspec|spec|docs/adr|docs/agents|docs/superpowers)(/|$)|^third_party/(fancy-regex/|[^/]+/(prebuilt/|src/bindings\.rs$))
         pass_filenames: false
         stages: [pre-commit]
 
@@ -79,6 +79,7 @@ repos:
         entry: rustfmt --edition 2024 --check --config skip_children=true
         language: system
         types: [rust]
+        exclude: ^third_party/fancy-regex/
         stages: [pre-commit]
 
       - id: clippy

@@ -59,10 +59,10 @@ pub use crate::grouper::{
     WorkGroupViewedImageSource, WorkStep, preparse_transcript_markdown,
 };
 pub use crate::highlight::{
-    CURATED_CODE_THEMES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
-    MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, clear_highlight_cache,
-    highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
-    peek_or_queue_code_highlight, resolve_syntax_theme,
+    CURATED_CODE_THEMES, HIGHLIGHT_ENGINE_IDLE_TIMEOUT, MAX_HIGHLIGHT_BLOCK_BYTES,
+    MAX_HIGHLIGHT_CACHE_BYTES, MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES,
+    clear_highlight_cache, highlight_cache_stats, highlight_code_blocking,
+    is_highlight_engine_loaded, peek_or_queue_code_highlight, resolve_syntax_theme,
 };
 #[doc(hidden)]
 pub use crate::html_frame::configure_html_webview_mock_backend;

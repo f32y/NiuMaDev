@@ -13,11 +13,11 @@ from collections.abc import Sequence
 PROTECTED_PATHS_RE = re.compile(
     r"^(?:\.agents|\.claude|\.codex|openspec|spec|docs/adr|docs/agents|docs/superpowers)(?:/|$)"
 )
-# Vendored upstream headers and bindgen output keep upstream prose intact, so
-# marker and comment-rationale checks skip these generated paths while still
-# checking repository-authored patches under third_party.
+# Vendored upstream crates, headers, and bindgen output keep upstream prose
+# intact, so marker and comment-rationale checks skip these paths while still
+# checking repository-authored crates under third_party.
 GENERATED_PATHS_RE = re.compile(
-    r"^third_party/[^/]+/(?:prebuilt/|src/bindings\.rs$)"
+    r"^third_party/(?:fancy-regex/|[^/]+/(?:prebuilt/|src/bindings\.rs$))"
 )
 CODE_FILE_RE = re.compile(
     r"(?:^|/)(?:Cargo\.(?:toml|lock)|build\.rs)$"
