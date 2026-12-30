@@ -1,5 +1,7 @@
 //! Shared bounded JSONL session archive scanning, previewing, image importing, and transcript replay.
 
+pub(crate) use nmd_platform::path::file_uri_to_local_path;
+
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -19,7 +21,6 @@ use nmd_agent_core::jsonl::{
 use nmd_agent_core::transcript_reducer::TranscriptReducer;
 use nmd_agent_core::view_publisher::ViewPublisherConfig;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
-use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_platform::path::{normalize_path_for_compare, resolve_home_dir};
 use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, NoticeType, ToolCallStatus, TranscriptItem, ViewSlots,
@@ -83,17 +84,6 @@ pub(crate) trait ExternalSessionSource {
         state: &mut Self::State,
         out: &mut Vec<LogRecord>,
     );
-}
-
-/// Converts a `file://` URI into a local filesystem path, handling Windows drive letters.
-pub(crate) fn file_uri_to_local_path(uri: &str) -> Option<String> {
-    let decoded = parse_file_uri_to_local_path(uri)?;
-
-    if cfg!(windows) && is_windows_drive_path(&decoded) {
-        return Some(decoded.replace('/', "\\"));
-    }
-
-    Some(decoded)
 }
 
 /// Returns the filename stem of `path` as a fallback identifier.

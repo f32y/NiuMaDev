@@ -1,12 +1,13 @@
 //! Host token binding persistence and in-memory active room / pending-connection registry.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{fs, process};
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -145,55 +146,20 @@ impl BindingStore {
 }
 
 fn atomic_write_json(path: &Path, data: &HashMap<String, HostBinding>) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("create_dir_all `{}`: {err}", parent.display()))?;
-    }
-
     let bytes = serde_json::to_vec_pretty(data).map_err(|err| format!("serialize: {err}"))?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("bindings.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", process::id()));
-    fs::write(&tmp_path, &bytes).map_err(|err| format!("write `{}`: {err}", tmp_path.display()))?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(path);
-
-            if let Err(retry_err) = fs::rename(&tmp_path, path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!("rename `{}`: {retry_err}", path.display()));
-            }
-
-            let _ = err;
-
-            return Ok(());
-        }
-
-        #[cfg(not(windows))]
-        {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("rename `{}`: {err}", path.display()));
-        }
-    }
-
-    Ok(())
+    write_file_atomically(
+        path,
+        &bytes,
+        AtomicWriteOptions {
+            create_parents: true,
+            mode_0600: true,
+            sync_all: false,
+            retry_remove_on_rename_err: true,
+        },
+    )
+    .map_err(|err| format!("write `{}`: {err}", path.display()))
 }
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 pub enum ControlSignal {

@@ -3,20 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext, Global, SharedString, Task};
+use nmd_platform::capabilities::capabilities;
 
 const CURATED_PROSE: &str = "SF Pro Text,SF Pro Display,PingFang SC,Hiragino Sans GB,Inter,Helvetica Neue,Segoe UI Variable Text,Segoe UI,Microsoft YaHei,Noto Sans SC,Georgia,Cascadia Mono,Consolas,SF Mono,Menlo,JetBrains Mono";
 const CURATED_UI: &str = "Segoe UI Variable Text,Segoe UI,SF Pro Text,SF Pro Display,Inter,PingFang SC,Hiragino Sans GB,Microsoft YaHei,Noto Sans SC,Helvetica Neue,Arial";
 const CURATED_MONO: &str = "Cascadia Mono,Cascadia Code,Consolas,SF Mono,Menlo,JetBrains Mono,Fira Code,IBM Plex Mono,Source Code Pro,Courier New";
 
-#[cfg(target_os = "macos")]
-const FALLBACK_PROSE: &str = "SF Pro Text,PingFang SC,Helvetica Neue,Georgia,Menlo";
-
-#[cfg(windows)]
-const FALLBACK_PROSE: &str =
-    "Segoe UI Variable Text,Segoe UI,Microsoft YaHei UI,Georgia,Cascadia Mono";
-
-#[cfg(not(any(target_os = "macos", windows)))]
-const FALLBACK_PROSE: &str = "Inter,Noto Sans,DejaVu Sans,Georgia,JetBrains Mono";
+const FALLBACK_PROSE: &str = capabilities().fonts.fallback_prose_csv;
 
 const FALLBACK_UI: &str = "Segoe UI Variable Text,Segoe UI,SF Pro Text,PingFang SC,Inter";
 const FALLBACK_MONO: &str = "Cascadia Mono,Consolas,SF Mono,Menlo,JetBrains Mono";

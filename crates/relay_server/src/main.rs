@@ -3,9 +3,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use nmd_platform::signal::wait_for_shutdown_or_reload;
 use nmd_relay_server::{AccessKeysSource, DEFAULT_ACCEPT_TIMEOUT, RelayServer, RelayServerConfig};
-use tokio::signal;
-use tracing::info;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -74,36 +74,15 @@ async fn main() -> Result<()> {
     };
     let server = RelayServer::bind(config).await?;
     info!(addr = %server.local_addr(), "relay server ready");
-    wait_for_signals(&server).await;
+
+    wait_for_shutdown_or_reload(|| match server.reload_access_keys() {
+        Ok(count) => info!(users = count, "reloaded access keys on SIGHUP"),
+        Err(err) => error!(error = %err, "failed to reload access keys on SIGHUP"),
+    })
+    .await;
 
     info!("shutting down relay server gracefully");
     server.shutdown().await;
 
     Ok(())
-}
-
-#[cfg(unix)]
-async fn wait_for_signals(server: &RelayServer) {
-    use tokio::signal::unix::{SignalKind, signal as unix_signal};
-
-    let mut sigterm = unix_signal(SignalKind::terminate()).expect("register SIGTERM");
-    let mut sighup = unix_signal(SignalKind::hangup()).expect("register SIGHUP");
-
-    loop {
-        tokio::select! {
-            _ = signal::ctrl_c() => break,
-            _ = sigterm.recv() => break,
-            _ = sighup.recv() => {
-                match server.reload_access_keys() {
-                    Ok(count) => info!(users = count, "reloaded access keys on SIGHUP"),
-                    Err(err) => tracing::error!(error = %err, "failed to reload access keys on SIGHUP"),
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn wait_for_signals(_server: &RelayServer) {
-    let _ = signal::ctrl_c().await;
 }

@@ -10,21 +10,18 @@ pub use nmd_platform::notifications::subscribe_notification_activations;
 #[cfg(test)]
 use std::rc::Rc;
 
-use gpui::App;
-#[cfg(windows)]
-use gpui::AppContext;
-#[cfg(all(not(windows), not(test)))]
+use gpui::{App, AppContext};
+#[cfg(not(test))]
 use gpui::{SharedString, SystemNotification};
 use nmd_app_core::{DesktopAttentionInput, evaluate_desktop_attention};
 #[cfg(not(test))]
 use nmd_base::format::truncate_chars_bounded as truncate_chars;
 use nmd_base::id::ChatId;
 use nmd_chat::host_events::HostAttentionType;
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::notifications;
 
-#[cfg(not(windows))]
-use crate::app_identity::APP_NAME;
-use crate::app_identity::APP_NOTIFICATION_IDENTITY;
+use crate::app_identity::{APP_NAME, APP_NOTIFICATION_IDENTITY};
 
 /// Registers NiuMaDev's process notification identity before any GUI window is created.
 pub fn init_os_notifications() {
@@ -37,7 +34,6 @@ const MAX_TITLE_CHARS: usize = 120;
 #[cfg(not(test))]
 const MAX_BODY_CHARS: usize = 300;
 
-#[cfg(not(windows))]
 const FALLBACK_NOTIFICATION_TAG: &str = "niumadev-notification";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +86,7 @@ pub fn format_notification_payload(notification: &DesktopNotification) -> Option
     Some((title, body))
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(not(test))]
 fn notification_tag(chat_id: Option<&ChatId>) -> SharedString {
     chat_id
         .map(|id| id.as_str().trim())
@@ -99,7 +95,6 @@ fn notification_tag(chat_id: Option<&ChatId>) -> SharedString {
         .unwrap_or_else(|| SharedString::from(FALLBACK_NOTIFICATION_TAG))
 }
 
-#[cfg(not(windows))]
 fn activation_id_from_tag(tag: &str) -> Option<String> {
     let trimmed = tag.trim();
 
@@ -110,7 +105,6 @@ fn activation_id_from_tag(tag: &str) -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
 fn register_gpui_notifications(cx: &App) {
     cx.set_app_identity(APP_NOTIFICATION_IDENTITY.app_id, APP_NAME);
     cx.on_system_notification_response(|response, _cx| {
@@ -119,7 +113,7 @@ fn register_gpui_notifications(cx: &App) {
     });
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(not(test))]
 fn show_gpui_notification(notification: &DesktopNotification, cx: &App) {
     let Some((title, body)) = format_notification_payload(notification) else {
         return;
@@ -133,32 +127,29 @@ fn show_gpui_notification(notification: &DesktopNotification, cx: &App) {
     });
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(not(test))]
 fn dismiss_gpui_notification(chat_id: &ChatId, cx: &App) {
     cx.dismiss_system_notification(chat_id.as_str()).detach();
 }
 
 /// Initializes OS notification metadata and click-response routing after GPUI starts.
 pub fn warm_os_notification_identity(cx: &App) {
-    #[cfg(windows)]
-    {
+    if capabilities().uses_native_os_notifications {
         cx.background_spawn(async {
             notifications::ensure_os_notification_identity();
         })
         .detach();
+    } else {
+        // macOS uses UNUserNotificationCenter and Linux uses XDG notifications inside GPUI,
+        // avoiding mac-notification-sys AppleScript lookups and NSBundle swizzling.
+        register_gpui_notifications(cx);
     }
-
-    // macOS uses UNUserNotificationCenter and Linux uses XDG notifications inside GPUI,
-    // avoiding mac-notification-sys AppleScript lookups and NSBundle swizzling.
-    #[cfg(not(windows))]
-    register_gpui_notifications(cx);
 }
 
 /// Enqueues a native OS notification for delivery.
 #[cfg(not(test))]
 pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
-    #[cfg(windows)]
-    {
+    if capabilities().uses_native_os_notifications {
         let Some((title, body)) = format_notification_payload(&notification) else {
             return;
         };
@@ -173,23 +164,18 @@ pub fn submit_os_notification(notification: DesktopNotification, cx: &App) {
             activation_id: notification.chat_id.map(|id| id.as_str().to_string()),
         };
 
-        let _ = cx;
         notifications::deliver_os_notification(os_notification);
+    } else {
+        show_gpui_notification(&notification, cx);
     }
-
-    #[cfg(not(windows))]
-    show_gpui_notification(&notification, cx);
 }
 
 /// Dismisses any active OS notification previously posted for `chat_id`.
 #[cfg(not(test))]
 pub fn dismiss_os_notification(chat_id: &ChatId, cx: &App) {
-    #[cfg(windows)]
-    {
-        let _ = cx;
+    if capabilities().uses_native_os_notifications {
         notifications::dismiss_os_notification(chat_id.as_str().to_string());
+    } else {
+        dismiss_gpui_notification(chat_id, cx);
     }
-
-    #[cfg(not(windows))]
-    dismiss_gpui_notification(chat_id, cx);
 }

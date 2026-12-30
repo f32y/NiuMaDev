@@ -631,6 +631,7 @@ impl AppState {
             let saved = save_fut.await?;
 
             this.update(cx, |this, cx| {
+                this.pending.providers_sync_seq.advance();
                 this.upsert_provider_in_memory(&saved);
                 this.sort_providers();
                 let clear_quota =
@@ -692,6 +693,8 @@ impl AppState {
             let saved_batch = save_fut.await?;
 
             this.update(cx, |this, cx| {
+                this.pending.providers_sync_seq.advance();
+
                 for saved in &saved_batch {
                     this.upsert_provider_in_memory(saved);
 
@@ -727,6 +730,7 @@ impl AppState {
         ChatRuntime::validate_provider_delete(&self.cfg.providers, provider_id)?;
 
         self.runtime.delete_provider(provider_id, cx);
+        self.pending.providers_sync_seq.advance();
         self.cfg.providers.retain(|e| &e.id != provider_id);
         self.cfg.model_caches.remove(provider_id);
         self.stores
@@ -748,6 +752,7 @@ impl AppState {
             .runtime
             .reset_builtin_provider(provider_id, sort_order, cx)?;
 
+        self.pending.providers_sync_seq.advance();
         self.upsert_provider_in_memory(&restored);
         self.stores
             .health
@@ -769,7 +774,9 @@ impl AppState {
 
         cx.spawn(async move |this, cx| {
             let saved = save_fut.await?;
+
             this.update(cx, |this, cx| {
+                this.pending.providers_sync_seq.advance();
                 this.cfg.global_env = saved.clone();
                 this.notify_changed(StateChange::SETTINGS, cx);
                 Ok(saved)

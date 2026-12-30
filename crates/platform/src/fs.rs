@@ -31,6 +31,7 @@ pub fn write_file_atomically(
 ) -> io::Result<()> {
     if options.create_parents
         && let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
@@ -104,4 +105,69 @@ pub fn is_executable_file(path: &Path) -> bool {
     {
         meta.is_file()
     }
+}
+
+/// Opens a regular, non-empty file at `canonical_path` without following symlinks, verifying
+/// single-link (`nlink == 1`) and post-open inode identity on Unix to defeat symlink swaps.
+pub fn open_regular_file_no_follow(canonical_path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let mut open_opts = OpenOptions::new();
+    open_opts.read(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        open_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let file = open_opts.open(canonical_path)?;
+    let opened_meta = file.metadata()?;
+
+    if !opened_meta.is_file() || opened_meta.len() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a non-empty regular file",
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        // Reject hard links (`nlink != 1`) and verify post-open identity to defeat symlink swaps.
+        if opened_meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "hard-linked file rejected",
+            ));
+        }
+
+        let current_meta = fs::symlink_metadata(canonical_path)?;
+
+        if current_meta.file_type().is_symlink()
+            || current_meta.dev() != opened_meta.dev()
+            || current_meta.ino() != opened_meta.ino()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "file identity changed during open",
+            ));
+        }
+    }
+
+    Ok((file, opened_meta))
+}
+
+/// Marks `path` executable (`0o755`) on Unix; no-op on non-Unix targets.
+pub fn set_executable_permissions(_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut perms = fs::metadata(_path)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(_path, perms)?;
+    }
+
+    Ok(())
 }

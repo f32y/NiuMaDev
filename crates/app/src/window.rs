@@ -11,6 +11,7 @@ use gpui::{
     App, AppContext, BorrowAppContext, Bounds, Pixels, Task, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
+use nmd_platform::capabilities::capabilities;
 use nmd_ui::Theme;
 use tracing::error;
 
@@ -25,8 +26,6 @@ pub const TITLEBAR_HEIGHT: f32 = 44.0;
 pub const MACOS_TRAFFIC_LIGHT_X: f32 = 14.0;
 pub const MACOS_TRAFFIC_LIGHT_Y: f32 = 15.0;
 pub const MACOS_TITLEBAR_LEFT_INSET: f32 = 78.0;
-
-#[cfg(target_os = "windows")]
 pub const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
 const MIN_VISIBLE_OVERLAP_WIDTH: f32 = 120.0;
@@ -128,8 +127,8 @@ pub fn main_window_options_with_saved_bounds(
         window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("NiuMaDev".into()),
-            appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
-            traffic_light_position: if cfg!(target_os = "macos") {
+            appears_transparent: capabilities().uses_custom_titlebar_chrome,
+            traffic_light_position: if capabilities().has_macos_traffic_lights {
                 Some(point(px(MACOS_TRAFFIC_LIGHT_X), px(MACOS_TRAFFIC_LIGHT_Y)))
             } else {
                 None

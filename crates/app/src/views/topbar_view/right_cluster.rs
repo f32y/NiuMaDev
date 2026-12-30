@@ -6,16 +6,17 @@ use gpui::{
 };
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
-#[cfg(target_os = "windows")]
-use nmd_ui::SystemFontCatalogStore;
-use nmd_ui::{ActiveTheme, ContextMenuItem, IconButton, IconName, PopoverMenu, UiSize, h_stack};
+use nmd_platform::capabilities::capabilities;
+use nmd_ui::{
+    ActiveTheme, ContextMenuItem, IconButton, IconName, PopoverMenu, SystemFontCatalogStore,
+    UiSize, h_stack,
+};
 
-#[cfg(target_os = "windows")]
-use crate::app_state::PlatformFontDefaults;
-use crate::app_state::{ActiveSurface, AppState, TopbarSlice, display_chat_title};
+use crate::app_state::{
+    ActiveSurface, AppState, PlatformFontDefaults, TopbarSlice, display_chat_title,
+};
 use crate::shortcuts::{ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, tooltip_for_action};
 use crate::views::app_actions::{AppActions, copy_chat_markdown, export_chat_markdown};
-#[cfg(target_os = "windows")]
 use crate::views::topbar_view::windows_controls::resolve_windows_caption_font;
 use crate::views::topbar_view::{InlineRenameTarget, TopbarView};
 use crate::views::view_helpers::observe_theme_locale;
@@ -54,13 +55,9 @@ pub(crate) struct TopbarRightCluster {
     last_slice: RightClusterSlice,
     last_data_revision: u64,
     last_right_panel_revision: u64,
-    #[cfg(target_os = "windows")]
     is_maximized: bool,
-    #[cfg(target_os = "windows")]
     is_fullscreen: bool,
-    #[cfg(target_os = "windows")]
     pub(super) is_window_active: bool,
-    #[cfg(target_os = "windows")]
     pub(super) windows_caption_font: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -120,18 +117,20 @@ impl TopbarRightCluster {
         });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
-        #[cfg(not(target_os = "windows"))]
-        let _ = window;
 
-        #[cfg(target_os = "windows")]
-        let (is_maximized, is_fullscreen, is_window_active, windows_caption_font) = {
-            let is_maximized = window.is_maximized();
-            let is_fullscreen = window.is_fullscreen();
-            let is_window_active = window.is_window_active();
-            let windows_caption_font = resolve_windows_caption_font(cx);
+        let has_windows_controls = capabilities().has_windows_caption_controls;
+        let is_maximized = has_windows_controls && window.is_maximized();
+        let is_fullscreen = has_windows_controls && window.is_fullscreen();
+        let is_window_active = !has_windows_controls || window.is_window_active();
 
+        let windows_caption_font = if has_windows_controls {
+            resolve_windows_caption_font(cx)
+        } else {
+            None
+        };
+
+        if has_windows_controls {
             let platform_font_sub = cx.observe_global::<PlatformFontDefaults>(|this, cx| {
                 let next_font = resolve_windows_caption_font(cx);
                 if this.windows_caption_font != next_font {
@@ -171,14 +170,7 @@ impl TopbarRightCluster {
             subscriptions.push(font_sub);
             subscriptions.push(bounds_sub);
             subscriptions.push(activation_sub);
-
-            (
-                is_maximized,
-                is_fullscreen,
-                is_window_active,
-                windows_caption_font,
-            )
-        };
+        }
 
         Self {
             store,
@@ -188,13 +180,9 @@ impl TopbarRightCluster {
             last_slice,
             last_data_revision,
             last_right_panel_revision,
-            #[cfg(target_os = "windows")]
             is_maximized,
-            #[cfg(target_os = "windows")]
             is_fullscreen,
-            #[cfg(target_os = "windows")]
             is_window_active,
-            #[cfg(target_os = "windows")]
             windows_caption_font,
             _subscriptions: subscriptions,
         }
@@ -205,14 +193,8 @@ impl Render for TopbarRightCluster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let slice = self.last_slice.clone();
-        #[cfg(target_os = "windows")]
-        let show_windows_controls = !window.is_fullscreen();
-
-        #[cfg(not(target_os = "windows"))]
-        let show_windows_controls = {
-            let _ = window;
-            false
-        };
+        let show_windows_controls =
+            capabilities().has_windows_caption_controls && !window.is_fullscreen();
 
         let right_padding = if show_windows_controls {
             px(8.0)
@@ -375,13 +357,10 @@ impl Render for TopbarRightCluster {
             .bg(theme.bg_frame)
             .child(controls);
 
-        #[cfg(target_os = "windows")]
-        let root = if show_windows_controls {
+        if show_windows_controls {
             root.child(self.render_windows_controls(window, cx))
         } else {
             root
-        };
-
-        root
+        }
     }
 }

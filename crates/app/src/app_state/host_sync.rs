@@ -408,8 +408,13 @@ impl AppState {
     }
 
     fn reload_providers_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let seq = self.pending.providers_sync_seq.advance();
         let fut = self.runtime.load_providers_snapshot(cx);
-        Self::spawn_reconcile(fut, cx, |s, snap, cx| {
+
+        Self::spawn_reconcile(fut, cx, move |s, snap, cx| {
+            if !s.pending.providers_sync_seq.is_current(seq) {
+                return;
+            }
             s.reconcile_providers_snapshot(snap.providers, snap.global_env, snap.model_caches, cx);
         });
     }

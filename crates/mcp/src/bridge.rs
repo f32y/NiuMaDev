@@ -5,6 +5,7 @@ use std::env;
 use std::path::Path;
 
 use nmd_agent_core::error::ChatError;
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::login_env::LoginShellEnv;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -82,11 +83,7 @@ pub fn resolve_mcp_bridge_binary(
         return Some(override_path.to_string());
     }
 
-    let binary_filename = if cfg!(windows) {
-        format!("{MCP_BRIDGE_BINARY_NAME}.exe")
-    } else {
-        MCP_BRIDGE_BINARY_NAME.to_string()
-    };
+    let binary_filename = format!("{MCP_BRIDGE_BINARY_NAME}{}", capabilities().exe_suffix);
 
     if let Some(exe) = current_exe
         && let Some(dir) = exe.parent()

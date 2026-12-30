@@ -56,6 +56,7 @@ use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::sort_mcp_servers;
 use nmd_i18n::{ResolvedLocale, UiLocale};
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::fonts::probe_installed_font_families;
 use nmd_platform::path::normalize_path_for_compare;
 use nmd_protocol::bot::BotCatalogSnapshot;
@@ -73,11 +74,12 @@ use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
 use nmd_storage::theme::{CustomThemeFile, builtin_themes};
 use nmd_terminal::{merge_profiles, resolve_effective_default_profile};
 use nmd_ui::{
-    DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES, MotionConfig, SystemFontCatalogStore,
-    ThemeContrast, TypographyScale, default_mono_font_family, default_ui_font_family,
-    ensure_system_fonts_loaded, is_dark_window, resolve_default_mono_font_family,
-    resolve_default_mono_font_family_with, resolve_default_ui_font_family,
-    resolve_default_ui_font_family_with, system_font_catalog_snapshot,
+    DEFAULT_MONO_FONT_CANDIDATES, DEFAULT_UI_FONT_CANDIDATES, MotionConfig, SeqGuard,
+    SystemFontCatalogStore, ThemeContrast, TypographyScale, default_mono_font_family,
+    default_ui_font_family, ensure_system_fonts_loaded, is_dark_window,
+    resolve_default_mono_font_family, resolve_default_mono_font_family_with,
+    resolve_default_ui_font_family, resolve_default_ui_font_family_with,
+    system_font_catalog_snapshot,
 };
 use uuid::Uuid;
 
@@ -97,10 +99,6 @@ use crate::notifications::DesktopNotificationSink;
 use crate::notifications::dismiss_os_notification;
 use crate::shortcuts::apply_keybindings;
 use crate::window::PersistedWindowBounds;
-
-#[cfg(target_os = "windows")]
-pub(crate) const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] =
-    &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
 
 #[inline]
 pub(super) fn bump(rev: &mut u64) {
@@ -130,7 +128,6 @@ pub(super) fn extend_unique<T, K: Eq + Hash>(
 pub struct PlatformFontDefaults {
     pub default_ui_font_family: SharedString,
     pub default_mono_font_family: SharedString,
-    #[cfg(target_os = "windows")]
     pub windows_caption_font: Option<&'static str>,
     pub resolved: bool,
     probe_started: bool,
@@ -142,7 +139,6 @@ impl Default for PlatformFontDefaults {
         Self {
             default_ui_font_family: SharedString::new_static(default_ui_font_family()),
             default_mono_font_family: SharedString::new_static(default_mono_font_family()),
-            #[cfg(target_os = "windows")]
             windows_caption_font: None,
             resolved: false,
             probe_started: false,
@@ -194,13 +190,16 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
     state.probe_started = true;
 
     let bg_task = cx.background_spawn(async move {
+        let caption_candidates = capabilities().fonts.caption_candidates;
+
         let mut candidates: Vec<&'static str> = Vec::with_capacity(
-            DEFAULT_UI_FONT_CANDIDATES.len() + DEFAULT_MONO_FONT_CANDIDATES.len() + 2,
+            DEFAULT_UI_FONT_CANDIDATES.len()
+                + DEFAULT_MONO_FONT_CANDIDATES.len()
+                + caption_candidates.len(),
         );
         candidates.extend_from_slice(DEFAULT_UI_FONT_CANDIDATES);
         candidates.extend_from_slice(DEFAULT_MONO_FONT_CANDIDATES);
-        #[cfg(target_os = "windows")]
-        candidates.extend_from_slice(WINDOWS_CAPTION_FONT_CANDIDATES);
+        candidates.extend_from_slice(caption_candidates);
         let flags = probe_installed_font_families(&candidates)?;
 
         let ui_len = DEFAULT_UI_FONT_CANDIDATES.len();
@@ -218,42 +217,23 @@ pub fn probe_platform_default_fonts_async(cx: &mut App) {
             default_mono_font_family,
         );
 
-        #[cfg(target_os = "windows")]
-        let next_caption = WINDOWS_CAPTION_FONT_CANDIDATES
+        let next_caption = caption_candidates
             .iter()
             .zip(flags[ui_len + mono_len..].iter().copied())
             .find_map(|(&name, installed)| installed.then_some(name));
 
-        #[cfg(target_os = "windows")]
-        {
-            Some((next_ui, next_mono, next_caption))
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            Some((next_ui, next_mono))
-        }
+        Some((next_ui, next_mono, next_caption))
     });
 
     let task = cx.spawn(async move |cx| {
         let probed = bg_task.await;
 
         cx.update(|cx| {
-            if let Some(resolved) = probed {
-                #[cfg(target_os = "windows")]
-                let (next_ui, next_mono, next_caption) = resolved;
-                #[cfg(not(target_os = "windows"))]
-                let (next_ui, next_mono) = resolved;
-
+            if let Some((next_ui, next_mono, next_caption)) = probed {
                 cx.update_global::<PlatformFontDefaults, _>(|state, _cx| {
                     state.default_ui_font_family = next_ui;
                     state.default_mono_font_family = next_mono;
-
-                    #[cfg(target_os = "windows")]
-                    {
-                        state.windows_caption_font = next_caption;
-                    }
-
+                    state.windows_caption_font = next_caption;
                     state.resolved = true;
                     state._probe_task = None;
                 });
@@ -470,6 +450,7 @@ struct PendingState {
     term_meta_task: Option<Task<()>>,
     bot_task: Option<Task<()>>,
     host_task: Option<Task<()>>,
+    providers_sync_seq: SeqGuard,
     recent_turn_attention: HashMap<ChatId, (TurnOutcome, Instant)>,
     approval_subagent_labels: HashMap<ChatId, String>,
     unread_chats: HashSet<ChatId>,

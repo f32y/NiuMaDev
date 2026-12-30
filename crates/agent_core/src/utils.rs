@@ -2,23 +2,20 @@
 
 use std::collections::BTreeMap;
 use std::io::{Error as IoError, ErrorKind as IoErrorKind};
-#[cfg(windows)]
-use std::os::windows::io::RawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use nmd_base::url::is_loopback_host as is_loopback_host_str;
-#[cfg(windows)]
-use nmd_platform::KillOnCloseJob;
 use nmd_platform::configure_no_window;
 use nmd_platform::login_env::LoginShellEnv;
-#[cfg(unix)]
-use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process::{
+    ChildTreeDropPolicy, ManagedChildTree, configure_isolated_process_group,
+};
 use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::time::timeout;
 use url::Url;
 
@@ -60,63 +57,6 @@ impl BoundedCommandError {
     }
 }
 
-/// Drop guard that terminates an entire subprocess tree when a probe times out or is aborted.
-struct ChildTreeGuard {
-    #[cfg(windows)]
-    _job: Option<KillOnCloseJob>,
-    #[cfg(unix)]
-    pgid: Option<u32>,
-    #[cfg(unix)]
-    disarmed: bool,
-}
-
-impl ChildTreeGuard {
-    #[cfg(windows)]
-    fn attach(child: &Child) -> Self {
-        let job = KillOnCloseJob::new().ok();
-
-        if let (Some(job_ref), Some(raw_handle)) = (job.as_ref(), child.raw_handle()) {
-            let handle: RawHandle = raw_handle;
-
-            // SAFETY: `child` owns a live Win32 process handle during `attach`.
-            let _ = unsafe { job_ref.assign_handle(handle.cast()) };
-        }
-
-        Self { _job: job }
-    }
-
-    #[cfg(unix)]
-    fn attach(child: &Child) -> Self {
-        Self {
-            pgid: child.id(),
-            disarmed: false,
-        }
-    }
-
-    #[cfg(not(any(windows, unix)))]
-    fn attach(_child: &Child) -> Self {
-        Self {}
-    }
-
-    fn disarm(&mut self) {
-        #[cfg(unix)]
-        {
-            self.disarmed = true;
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for ChildTreeGuard {
-    fn drop(&mut self) {
-        if !self.disarmed
-            && let Some(pgid) = self.pgid
-        {
-            send_process_group_signal(pgid, libc::SIGTERM);
-        }
-    }
-}
-
 /// Runs a headless CLI probe with Windows shim resolution, no-window creation flags, process-tree
 /// cleanup on timeout/cancel, and bounded stdout/stderr pipes.
 pub async fn run_bounded_command(
@@ -139,8 +79,7 @@ pub async fn run_bounded_command(
         .envs(spec.env);
 
     configure_no_window(command.as_std_mut());
-    #[cfg(unix)]
-    command.process_group(0);
+    configure_isolated_process_group(command.as_std_mut());
 
     let SpawnedProcessStdio {
         mut child,
@@ -159,7 +98,8 @@ pub async fn run_bounded_command(
         }
     };
 
-    let mut tree_guard = ChildTreeGuard::attach(&child);
+    let mut tree_guard =
+        ManagedChildTree::attach_best_effort(&child, ChildTreeDropPolicy::Terminate);
 
     let run_fut = async {
         let stdout_task = async {

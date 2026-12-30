@@ -26,6 +26,7 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
+use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, Divider, DragPreviewPill, Icon,
@@ -686,7 +687,7 @@ impl Render for SidebarView {
 
         let mut titlebar_spacer = div().w_full().h(px(TITLEBAR_HEIGHT)).flex_shrink_0();
 
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if capabilities().uses_custom_titlebar_chrome {
             titlebar_spacer = titlebar_spacer.window_control_area(WindowControlArea::Drag);
         }
 

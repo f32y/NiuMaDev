@@ -5,7 +5,9 @@ pub use nmd_base::path::strip_windows_verbatim_prefix;
 use std::env;
 use std::path::PathBuf;
 
-use nmd_base::path::normalize_path_for_compare_with;
+use nmd_base::path::{
+    is_windows_drive_path, normalize_path_for_compare_with, parse_file_uri_to_local_path,
+};
 
 /// Returns `true` on platforms whose default filesystems compare paths case-insensitively
 /// (Windows and macOS).
@@ -71,6 +73,18 @@ where
             .or_else(|| non_empty("USERPROFILE"))
             .map(PathBuf::from)
     }
+}
+
+/// Converts a `file://` URI into a host-native local filesystem path, normalizing `/` to `\`
+/// for Windows drive paths on Windows.
+pub fn file_uri_to_local_path(uri: &str) -> Option<String> {
+    let decoded = parse_file_uri_to_local_path(uri)?;
+
+    if cfg!(windows) && is_windows_drive_path(&decoded) {
+        return Some(decoded.replace('/', "\\"));
+    }
+
+    Some(decoded)
 }
 
 /// Converts a normalized local path string to a `PathBuf` with host-native path separators

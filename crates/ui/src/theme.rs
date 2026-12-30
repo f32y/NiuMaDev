@@ -5,46 +5,16 @@ use gpui::{
     App, BoxShadow, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, WindowAppearance, font,
     hsla, px,
 };
+use nmd_platform::capabilities::capabilities;
 
 const DEFAULT_BODY_FONT_SIZE: f32 = 14.0;
 const MIN_BODY_FONT_SIZE: f32 = 10.0;
 const MAX_BODY_FONT_SIZE: f32 = 24.0;
 const DEFAULT_COMPACT_FONT_SIZE: f32 = 14.0;
 
-#[cfg(target_os = "windows")]
-mod platform_fonts {
-    pub const UI: &[&str] = &["Segoe UI Variable Text", "Segoe UI"];
-    pub const MONO: &[&str] = &["Cascadia Mono", "Consolas"];
-    pub const FALLBACKS: &[&str] = &["Microsoft YaHei", "Microsoft YaHei UI"];
-    pub const UI_DISPLAY: &str = "Segoe UI Variable Text";
-}
-
-#[cfg(target_os = "macos")]
-mod platform_fonts {
-    pub const UI: &[&str] = &[".SystemUIFont"];
-    pub const MONO: &[&str] = &["SF Mono", "Menlo"];
-    pub const FALLBACKS: &[&str] = &["PingFang SC", "Hiragino Sans GB"];
-    pub const UI_DISPLAY: &str = "SF Pro";
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-mod platform_fonts {
-    pub const UI: &[&str] = &[
-        "Inter",
-        "Noto Sans",
-        "DejaVu Sans",
-        "Liberation Sans",
-        "sans-serif",
-    ];
-
-    pub const MONO: &[&str] = &["JetBrains Mono", "DejaVu Sans Mono", "Monospace"];
-    pub const FALLBACKS: &[&str] = &["Noto Sans CJK SC", "Noto Sans SC"];
-    pub const UI_DISPLAY: &str = "System UI";
-}
-
-pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = platform_fonts::UI;
-pub const DEFAULT_MONO_FONT_CANDIDATES: &[&str] = platform_fonts::MONO;
-pub const DEFAULT_FONT_FALLBACKS: &[&str] = platform_fonts::FALLBACKS;
+pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = capabilities().fonts.ui_candidates;
+pub const DEFAULT_MONO_FONT_CANDIDATES: &[&str] = capabilities().fonts.mono_candidates;
+pub const DEFAULT_FONT_FALLBACKS: &[&str] = capabilities().fonts.fallbacks;
 
 pub fn default_font_fallbacks() -> FontFallbacks {
     FontFallbacks::from_fonts(
@@ -60,7 +30,7 @@ pub const fn default_ui_font_family() -> &'static str {
 }
 
 pub const fn default_ui_font_display_name() -> &'static str {
-    platform_fonts::UI_DISPLAY
+    capabilities().fonts.ui_display
 }
 
 pub const fn default_mono_font_family() -> &'static str {

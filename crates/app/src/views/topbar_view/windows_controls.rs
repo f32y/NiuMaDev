@@ -4,9 +4,10 @@ use gpui::{
     App, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, svg,
 };
+use nmd_platform::capabilities::capabilities;
 use nmd_ui::{ActiveTheme, IconName, system_font_catalog_snapshot};
 
-use crate::app_state::{PlatformFontDefaults, WINDOWS_CAPTION_FONT_CANDIDATES};
+use crate::app_state::PlatformFontDefaults;
 use crate::views::topbar_view::TopbarRightCluster;
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
 
@@ -75,7 +76,9 @@ pub(super) fn resolve_windows_caption_font(cx: &App) -> Option<&'static str> {
         return None;
     };
 
-    WINDOWS_CAPTION_FONT_CANDIDATES
+    capabilities()
+        .fonts
+        .caption_candidates
         .iter()
         .copied()
         .find(|candidate| catalog.contains_case_insensitive(candidate))

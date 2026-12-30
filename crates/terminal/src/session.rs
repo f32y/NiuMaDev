@@ -24,7 +24,7 @@ use crate::ghostty::{
     TerminalInitConfig, TerminalModes, TerminalPalette,
 };
 #[cfg(windows)]
-use crate::profiles::{command_basename, is_powershell_command};
+use crate::profiles::{ShellKind, command_basename};
 use crate::pty::{
     AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd_with_fallback,
     resolve_default_shell, spawn_pty,
@@ -175,7 +175,7 @@ impl TerminalSession {
         let _guard = runtime.enter();
         let pty = spawn_pty(&spawn_opts)?;
         #[cfg(windows)]
-        let powershell_compat = USES_CONPTY && is_powershell_command(&shell);
+        let powershell_compat = USES_CONPTY && ShellKind::from_command(&shell).is_powershell();
 
         Self::from_pty_inner(
             runtime,

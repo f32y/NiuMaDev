@@ -5,7 +5,6 @@
 use nmd_platform::ipc::SingleInstanceSpec;
 use nmd_platform::notifications::NotificationIdentity;
 use nmd_platform::secret_protect::KeyringIdentity;
-#[cfg(windows)]
 use nmd_platform::shell_integration::ShellIntegrationSpec;
 use nmd_updater::UpdatePolicy;
 #[cfg(windows)]
@@ -33,7 +32,6 @@ pub fn format_display_version(version: &str, with_v_prefix: bool) -> String {
 #[cfg(windows)]
 pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
 
-#[cfg(windows)]
 pub const WINDOWS_SHELL_EXTENSION_DLL: &str = "NmdShellExt.dll";
 
 pub const AWAIT_EXIT_FLAG: &str = "--await-exit";
@@ -72,7 +70,6 @@ pub const fn single_instance_spec(testing: bool) -> SingleInstanceSpec {
     }
 }
 
-#[cfg(windows)]
 pub const APP_SHELL_INTEGRATION_SPEC: ShellIntegrationSpec = ShellIntegrationSpec {
     dll_name: WINDOWS_SHELL_EXTENSION_DLL,
     clsid: "{f1d94feb-1aa5-4b27-9440-c3bc16247c61}",

@@ -11,6 +11,7 @@ use nmd_agent_core::harness::{
 };
 use nmd_agent_core::normalize_common::options_from_presets;
 use nmd_agent_core::provider_env::provider_has_custom_endpoint_with_ops;
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::fs::is_executable_file;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{ChatConfigOption, ConfigSelectOption};
@@ -108,9 +109,9 @@ fn resolve_dsh_runtime_launch(
                 .ok_or_else(|| DshResolveError::ExecutableNotFound(parsed.executable.clone()))?
         };
 
-    #[cfg(windows)]
-    if let Some((node_bin, script_path)) =
-        LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_target, env)
+    if capabilities().is_windows
+        && let Some((node_bin, script_path)) =
+            LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_target, env)
     {
         if node_bin == Path::new("node") {
             return Err(DshResolveError::NodeNotFoundForScript(resolved_target));
@@ -161,7 +162,12 @@ fn resolve_node_for_dsh_script(
     env: &BTreeMap<String, String>,
 ) -> Option<PathBuf> {
     if let Some(parent) = script_path.parent() {
-        let sibling_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let sibling_name = if capabilities().is_windows {
+            "node.exe"
+        } else {
+            "node"
+        };
+
         let sibling = parent.join(sibling_name);
 
         if is_executable_file(&sibling) {

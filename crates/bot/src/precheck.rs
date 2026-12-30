@@ -11,11 +11,10 @@ use nmd_agent_core::utils::parse_embedded_json_object;
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_platform::path::expand_leading_tilde;
-#[cfg(windows)]
-use nmd_platform::process::KillOnCloseJob;
-use nmd_platform::process::configure_no_window;
-#[cfg(unix)]
-use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process::{
+    ChildTreeDropPolicy, ManagedChildTree, build_shell_command, configure_isolated_process_group,
+    configure_no_window,
+};
 use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use nmd_protocol::bot::{
     BOT_SCRIPT_SCHEMA_VERSION, BotAutomationPrecheck, BotAutomationPrecheckResult, BotScriptAction,
@@ -326,7 +325,7 @@ pub async fn run_precheck(
     let timeout_secs = precheck
         .timeout_secs
         .clamp(MIN_PRECHECK_TIMEOUT_SECS, MAX_PRECHECK_TIMEOUT_SECS);
-    let mut cmd = build_shell_command(&command_text);
+    let mut cmd = Command::from(build_shell_command(&command_text));
 
     cmd.current_dir(&effective_cwd)
         .stdin(Stdio::null())
@@ -335,8 +334,7 @@ pub async fn run_precheck(
         .envs(&env);
 
     configure_no_window(cmd.as_std_mut());
-    #[cfg(unix)]
-    cmd.process_group(0);
+    configure_isolated_process_group(cmd.as_std_mut());
 
     let SpawnedProcessStdio {
         mut child,
@@ -359,10 +357,7 @@ pub async fn run_precheck(
         }
     };
 
-    #[cfg(windows)]
-    let _job_guard = attach_windows_kill_job(&child);
-    #[cfg(unix)]
-    let child_pid = child.id();
+    let mut tree_guard = ManagedChildTree::attach_best_effort(&child, ChildTreeDropPolicy::Kill);
     let script_mode = precheck.mode;
 
     let stdout_task = tokio::spawn(async move {
@@ -387,22 +382,20 @@ pub async fn run_precheck(
     let wait_res = timeout(Duration::from_secs(u64::from(timeout_secs)), child.wait()).await;
 
     let (exit_code, timed_out, mut run_error) = match wait_res {
-        Ok(Ok(status)) => (status.code(), false, None),
-        Ok(Err(error)) => (
-            None,
-            false,
-            Some(format!("Failed waiting for precheck command: {error}")),
-        ),
-        Err(_) => {
-            terminate_process_tree(
-                &mut child,
-                #[cfg(unix)]
-                child_pid,
+        Ok(Ok(status)) => {
+            tree_guard.close_after_exit();
+            (status.code(), false, None)
+        }
+        Ok(Err(error)) => {
+            tree_guard.close_after_exit();
+            (
+                None,
+                false,
+                Some(format!("Failed waiting for precheck command: {error}")),
             )
-            .await;
-
-            #[cfg(windows)]
-            drop(_job_guard);
+        }
+        Err(_) => {
+            terminate_process_tree(&mut child, &mut tree_guard).await;
 
             (
                 None,
@@ -464,40 +457,8 @@ fn compact_error_snippet(raw: &str) -> Option<String> {
     ))
 }
 
-fn build_shell_command(command: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.arg("/D").arg("/S").arg("/C").arg(command);
-        cmd
-    }
-
-    #[cfg(not(windows))]
-    {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(command);
-        cmd
-    }
-}
-
-#[cfg(windows)]
-fn attach_windows_kill_job(child: &Child) -> Option<KillOnCloseJob> {
-    let job = KillOnCloseJob::new().ok()?;
-    let raw_handle = child.raw_handle()?;
-
-    // SAFETY: `raw_handle` is a live process handle owned by `child`.
-    if unsafe { job.assign_handle(raw_handle as _) }.is_ok() {
-        Some(job)
-    } else {
-        None
-    }
-}
-
-async fn terminate_process_tree(child: &mut Child, #[cfg(unix)] child_pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pid) = child_pid {
-        send_process_group_signal(pid, libc::SIGKILL);
-    }
+async fn terminate_process_tree(child: &mut Child, tree_guard: &mut ManagedChildTree) {
+    tree_guard.terminate_now();
     let _ = child.kill().await;
     let _ = timeout(Duration::from_secs(1), child.wait()).await;
 }

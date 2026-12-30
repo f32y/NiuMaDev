@@ -1,12 +1,11 @@
 //! Generic workspace path matching and scan-root override helpers for external session discovery.
 
 pub use nmd_agent_core::harness::ParsedExternalSummary;
-pub use nmd_platform::path::normalize_path_for_compare;
+pub use nmd_platform::path::{file_uri_to_local_path, normalize_path_for_compare};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use nmd_base::path::{is_windows_drive_path, parse_file_uri_to_local_path};
 use nmd_protocol::provider::HarnessType;
 use nmd_storage::records::WorkspaceConfig;
 
@@ -83,14 +82,4 @@ pub fn is_path_in_workspace(candidate_cwd: Option<&str>, workspace: &WorkspaceCo
     }
 
     false
-}
-
-/// Converts a `file://` URI into a local filesystem path, handling Windows drive letters
-/// and percent-encoded UTF-8 sequences.
-pub fn file_uri_to_local_path(uri: &str) -> Option<String> {
-    let decoded = parse_file_uri_to_local_path(uri)?;
-    if cfg!(windows) && is_windows_drive_path(&decoded) {
-        return Some(decoded.replace('/', "\\"));
-    }
-    Some(decoded)
 }

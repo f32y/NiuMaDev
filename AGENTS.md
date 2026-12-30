@@ -96,3 +96,18 @@ Starting with Xcode 26/27, Apple decoupled the Metal Toolchain into a MobileAsse
     - If mounted for the current `xcodebuild -version` build, clearing `xcrun_db` fixes it immediately.
     - If unmounted after reboot/sleep, open Xcode or run `xcodebuild -downloadComponent MetalToolchain` to trigger remounting.
     - If Xcode updated to a new build number not present under `/System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain/`, download the matching component with `xcodebuild -downloadComponent MetalToolchain`.
+
+---
+
+## 7. Keep Platform-Specific Code Inside `nmd_platform`
+
+Do not add new `#[cfg(target_os = ...)]`, `#[cfg(windows)]`, `#[cfg(unix)]`, `std::os::*`, or OS-SDK Cargo dependencies (`windows*`, `libc`, `objc2*`, `mach2`, `security-framework`, `webview2-com`, `embed-resource`, etc.) outside `crates/platform`.
+
+- **Route OS primitives and feature toggles through `nmd_platform`**
+  - Background worker pools: use `nmd_platform::worker::{WorkerPool, WorkerHandler, PollWork, WorkerPoolConfig}` (runs on the Windows default thread pool with zero idle OS threads on Windows, and named `Condvar`-parked OS threads elsewhere).
+  - Process groups, job objects, and shell commands: use `nmd_platform::process::{ManagedChildTree, PendingChildTree, ChildTreeDropPolicy, configure_isolated_process_group, remove_env_var_case_aware, build_shell_command}`.
+  - Filesystem security & permissions: use `nmd_platform::fs::{open_regular_file_no_follow, set_executable_permissions}`.
+  - UI layout, shell features, and platform default fonts: branch on `nmd_platform::capabilities::capabilities()` (or `CAPABILITIES`) with normal `if` / `const` expressions instead of `#[cfg(target_os = ...)]`.
+- **Pre-commit ratchet enforcement (`platform-boundary`)**
+  - `tools/hooks/platform_boundary.py` (wired into `.pre-commit-config.yaml`) rejects any new platform conditional or OS-SDK dependency outside `crates/platform`.
+  - Remaining legacy files are tracked in `tools/hooks/platform_boundary_allowlist.json` as a monotonic ratchet: counts may shrink (regenerate with `python tools/hooks/platform_boundary.py --update-baseline` after migrating a file), but never grow.

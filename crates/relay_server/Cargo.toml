@@ -21,6 +21,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 nmd_base.workspace = true
+nmd_platform.workspace = true
 nmd_remote_core.workspace = true
 parking_lot.workspace = true
 serde.workspace = true

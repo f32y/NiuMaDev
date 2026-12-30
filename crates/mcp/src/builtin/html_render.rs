@@ -10,6 +10,7 @@ use nmd_base::path::{is_network_or_device_path, strip_ascii_prefix};
 use nmd_html_render::{
     HTML_RENDER_TOOL_DESCRIPTION, find_viewport_height_unit, inject_html_render_bootstrap,
 };
+use nmd_platform::fs::open_regular_file_no_follow;
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
     HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
@@ -224,44 +225,8 @@ pub(super) fn open_contained_regular_file(
         return Err(not_allowed_msg.to_string());
     }
 
-    let mut open_opts = fs::OpenOptions::new();
-    open_opts.read(true);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-
-        open_opts.custom_flags(libc::O_NOFOLLOW);
-    }
-
-    let file = open_opts
-        .open(&canonical)
-        .map_err(|_| not_allowed_msg.to_string())?;
-    let opened_meta = file.metadata().map_err(|_| not_allowed_msg.to_string())?;
-
-    if !opened_meta.is_file() || opened_meta.len() == 0 {
-        return Err(not_allowed_msg.to_string());
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-
-        // Reject hard links (`nlink != 1`) and verify post-open identity to defeat symlink swaps.
-        if opened_meta.nlink() != 1 {
-            return Err(not_allowed_msg.to_string());
-        }
-
-        let current_meta =
-            fs::symlink_metadata(&canonical).map_err(|_| not_allowed_msg.to_string())?;
-
-        if current_meta.file_type().is_symlink()
-            || current_meta.dev() != opened_meta.dev()
-            || current_meta.ino() != opened_meta.ino()
-        {
-            return Err(not_allowed_msg.to_string());
-        }
-    }
+    let (file, opened_meta) =
+        open_regular_file_no_follow(&canonical).map_err(|_| not_allowed_msg.to_string())?;
 
     if opened_meta.len() as usize > max_bytes {
         return Err(format!(

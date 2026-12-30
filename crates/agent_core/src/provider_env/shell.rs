@@ -3,6 +3,7 @@ pub use nmd_base::shell::{format_shell_args, parse_shell_args, parse_shell_args_
 use std::collections::BTreeMap;
 
 use nmd_base::shell::quote_shell_token;
+use nmd_platform::capabilities::capabilities;
 use nmd_storage::provider::{
     HarnessOptions, ProviderConfig, ProviderEnvVar, is_valid_provider_env_name,
 };
@@ -16,7 +17,12 @@ pub fn build_command_preview_with_harness(
     provider: &ProviderConfig,
     global_env: &[ProviderEnvVar],
 ) -> String {
-    build_command_preview_for_platform_with_harness(harness, provider, global_env, cfg!(windows))
+    build_command_preview_for_platform_with_harness(
+        harness,
+        provider,
+        global_env,
+        capabilities().is_windows,
+    )
 }
 
 /// Builds a shell launch preview directly from `options` and `provider_env` using `harness`.
@@ -31,7 +37,7 @@ pub fn build_command_preview_from_parts_with_harness(
         options,
         provider_env,
         global_env,
-        cfg!(windows),
+        capabilities().is_windows,
     )
 }
 

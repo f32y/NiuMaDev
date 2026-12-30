@@ -10,6 +10,7 @@ pub use self::windows::ntapi;
 #[cfg(windows)]
 pub use self::windows::thread_pool;
 
+pub mod capabilities;
 pub mod dirs;
 pub mod fonts;
 pub mod fs;
@@ -23,7 +24,9 @@ pub mod process;
 pub mod process_stdio;
 pub mod secret_protect;
 pub mod shell_integration;
+pub mod signal;
 pub mod timezone;
+pub mod worker;
 
 #[cfg(target_os = "macos")]
 mod macos;

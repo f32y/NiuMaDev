@@ -1,9 +1,6 @@
 //! OS-native secret key sealing and keystore backends (Windows DPAPI, macOS/iOS Keychain,
 //! and Linux Secret Service).
 
-#[cfg(target_os = "ios")]
-pub use crate::unix::secret_protect::{load_ios_keychain_key, store_ios_keychain_key};
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::str;
 
@@ -14,6 +11,8 @@ use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
 use crate::macos::secret_protect as macos_secret_protect;
+#[cfg(target_os = "ios")]
+use crate::unix::secret_protect as ios_secret_protect;
 #[cfg(target_os = "linux")]
 use crate::unix::secret_protect as unix_secret_protect;
 #[cfg(windows)]
@@ -21,6 +20,34 @@ use crate::windows::secret_protect as windows_secret_protect;
 
 /// Length of sealed symmetric master keys (AES-256).
 pub const SECRET_KEY_BYTES: usize = 32;
+
+/// Loads a 32-byte generic password from the iOS Keychain (`None` on non-iOS targets).
+pub fn load_ios_keychain_key(service: &str, account: &str) -> Option<[u8; SECRET_KEY_BYTES]> {
+    #[cfg(target_os = "ios")]
+    {
+        ios_secret_protect::load_ios_keychain_key(service, account)
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (service, account);
+        None
+    }
+}
+
+/// Stores a 32-byte generic password in the iOS Keychain (`false` on non-iOS targets).
+pub fn store_ios_keychain_key(service: &str, account: &str, key: &[u8; SECRET_KEY_BYTES]) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios_secret_protect::store_ios_keychain_key(service, account, key)
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (service, account, key);
+        false
+    }
+}
 
 /// Semantic OS keystore backend used to seal a master key.
 ///

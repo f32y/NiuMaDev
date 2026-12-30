@@ -5,6 +5,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use nmd_i18n::tr;
+use nmd_platform::capabilities::capabilities;
 use nmd_ui::{Disableable, IconButton, IconName, UiSize};
 
 use crate::app_state::AppState;
@@ -24,7 +25,6 @@ pub(crate) struct TopbarLeftCluster {
     can_go_back: bool,
     can_go_forward: bool,
     last_data_revision: u64,
-    #[cfg(target_os = "macos")]
     is_fullscreen: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -62,15 +62,10 @@ impl TopbarLeftCluster {
         });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
-        #[cfg(not(target_os = "macos"))]
-        let _ = window;
+        let is_fullscreen = window.is_fullscreen();
 
-        #[cfg(target_os = "macos")]
-        let is_fullscreen = {
-            let is_fullscreen = window.is_fullscreen();
-
+        if capabilities().has_macos_traffic_lights {
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
                 let next_fullscreen = window.is_fullscreen();
                 if this.is_fullscreen != next_fullscreen {
@@ -79,9 +74,7 @@ impl TopbarLeftCluster {
                 }
             });
             subscriptions.push(bounds_sub);
-
-            is_fullscreen
-        };
+        }
 
         Self {
             store,
@@ -89,7 +82,6 @@ impl TopbarLeftCluster {
             can_go_back,
             can_go_forward,
             last_data_revision,
-            #[cfg(target_os = "macos")]
             is_fullscreen,
             _subscriptions: subscriptions,
         }
@@ -98,7 +90,8 @@ impl TopbarLeftCluster {
 
 impl Render for TopbarLeftCluster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let show_macos_traffic_lights =
+            capabilities().has_macos_traffic_lights && !window.is_fullscreen();
 
         let left_inset = if show_macos_traffic_lights {
             px(MACOS_TITLEBAR_LEFT_INSET + 6.0)

@@ -19,6 +19,7 @@ workspace = true
 gpui.workspace = true
 nmd_base.workspace = true
 nmd_file_icons.workspace = true
+nmd_platform.workspace = true
 nmd_protocol.workspace = true
 rustc-hash.workspace = true
 unicode-segmentation.workspace = true

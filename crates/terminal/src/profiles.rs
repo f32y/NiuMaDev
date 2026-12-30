@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use nmd_base::id::TerminalProfileId;
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::fs::is_executable_file;
 use nmd_platform::login_env::{LoginShellEnv, get_env_value};
 use nmd_platform::process_stdio::output_with_async_stdio;
@@ -30,9 +31,11 @@ pub enum TargetPlatform {
 
 impl TargetPlatform {
     pub fn current() -> Self {
-        if cfg!(windows) {
+        let caps = capabilities();
+
+        if caps.is_windows {
             Self::Windows
-        } else if cfg!(target_os = "macos") {
+        } else if caps.is_macos {
             Self::MacOs
         } else {
             Self::Linux
@@ -109,12 +112,6 @@ impl ShellKind {
     pub const fn is_powershell(self) -> bool {
         matches!(self, Self::PowerShell)
     }
-}
-
-/// Returns true when the command invokes Windows PowerShell or PowerShell 7.
-#[cfg(windows)]
-pub fn is_powershell_command(command: &str) -> bool {
-    ShellKind::from_command(command).is_powershell()
 }
 
 /// Escapes a filesystem path for drag-and-drop insertion into the target shell.

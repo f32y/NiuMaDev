@@ -1,0 +1,88 @@
+{
+  "cargo_allowlist": {
+    "crates/agent_core/Cargo.toml": {
+      "allowed_os_crates": [
+        "windows-sys"
+      ],
+      "max_target_sections": 1
+    },
+    "crates/app/Cargo.toml": {
+      "allowed_os_crates": [
+        "embed-resource"
+      ],
+      "max_target_sections": 2
+    },
+    "crates/chat_ui/Cargo.toml": {
+      "allowed_os_crates": [
+        "libc",
+        "objc2",
+        "webview2-com",
+        "windows-core-062"
+      ],
+      "max_target_sections": 2
+    },
+    "crates/mobile/Cargo.toml": {
+      "allowed_os_crates": [],
+      "max_target_sections": 1
+    },
+    "crates/shell_extension/Cargo.toml": {
+      "allowed_os_crates": [
+        "embed-resource",
+        "windows",
+        "windows-core"
+      ],
+      "max_target_sections": 2
+    },
+    "crates/terminal/Cargo.toml": {
+      "allowed_os_crates": [
+        "libc",
+        "windows-sys"
+      ],
+      "max_target_sections": 2
+    },
+    "crates/updater/Cargo.toml": {
+      "allowed_os_crates": [
+        "objc2",
+        "objc2-foundation",
+        "windows-sys"
+      ],
+      "max_target_sections": 2
+    }
+  },
+  "source_allowlist": {
+    "crates/agent_backends/tests/suite/probe_and_normalizers.rs": 6,
+    "crates/agent_core/src/managed_process.rs": 5,
+    "crates/app/build.rs": 6,
+    "crates/app/src/app_identity.rs": 3,
+    "crates/app/src/main.rs": 13,
+    "crates/app/src/thread_pool.rs": 1,
+    "crates/app/src/update.rs": 4,
+    "crates/base/src/shell.rs": 1,
+    "crates/bot/src/tests.rs": 2,
+    "crates/chat/src/provider_ops/tests.rs": 3,
+    "crates/chat_ui/src/html_frame/backend.rs": 2,
+    "crates/chat_ui/src/html_frame/manager.rs": 6,
+    "crates/chat_ui/src/html_frame/mod.rs": 3,
+    "crates/mcp/src/builtin/html_render.rs": 1,
+    "crates/mobile/examples/ios_sim_host.rs": 1,
+    "crates/mobile/tests/loopback_e2e.rs": 1,
+    "crates/shell_extension/build.rs": 11,
+    "crates/shell_extension/src/lib.rs": 1,
+    "crates/shell_extension/src/server.rs": 1,
+    "crates/storage/src/secret_cipher.rs": 2,
+    "crates/terminal/src/pty/mod.rs": 13,
+    "crates/terminal/src/pty/unix.rs": 5,
+    "crates/terminal/src/pty/windows.rs": 2,
+    "crates/terminal/src/pty/windows_child.rs": 1,
+    "crates/terminal/src/pty/windows_pipes.rs": 1,
+    "crates/terminal/src/session.rs": 11,
+    "crates/terminal/src/termio.rs": 10,
+    "crates/terminal/tests/headless_core.rs": 3,
+    "crates/updater/src/client.rs": 9,
+    "crates/updater/src/lib.rs": 10,
+    "crates/updater/src/linux.rs": 1,
+    "crates/updater/src/self_update.rs": 2,
+    "crates/updater/src/windows/file_version.rs": 1,
+    "crates/updater/src/zip_install.rs": 4
+  }
+}

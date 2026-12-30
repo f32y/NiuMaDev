@@ -8,7 +8,9 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use gpui_tokio::run_blocking;
 use nmd_base::id::DeviceId;
+use nmd_platform::capabilities::capabilities;
 use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
+use nmd_platform::secret_protect::{load_ios_keychain_key, store_ios_keychain_key};
 use nmd_remote_core::protocol::{RemoteDevicePlatform, RemoteHostHello, RemoteRelayHint};
 use nmd_remote_core::transport_policy::{
     PairedHostEndpoints, allocate_monotonic_hello_ms, merge_host_hello_endpoints,
@@ -391,28 +393,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RemoteTransportError> {
     Ok(())
 }
 
-#[cfg(target_os = "ios")]
 fn load_or_create_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteTransportError> {
-    const SERVICE: &str = "io.f32.NiuMaDev.remote";
-    const ACCOUNT: &str = "client-sealing-key-v3";
+    if capabilities().is_ios {
+        const SERVICE: &str = "io.f32.NiuMaDev.remote";
+        const ACCOUNT: &str = "client-sealing-key-v3";
 
-    if let Some(key) = nmd_platform::secret_protect::load_ios_keychain_key(SERVICE, ACCOUNT) {
-        return Ok(key);
+        if let Some(key) = load_ios_keychain_key(SERVICE, ACCOUNT) {
+            return Ok(key);
+        }
+
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key)
+            .map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
+
+        if store_ios_keychain_key(SERVICE, ACCOUNT, &key) {
+            return Ok(key);
+        }
     }
 
-    let mut key = [0u8; 32];
-    getrandom::fill(&mut key).map_err(|_| RemoteTransportError::Storage("random failed".into()))?;
-
-    if nmd_platform::secret_protect::store_ios_keychain_key(SERVICE, ACCOUNT, &key) {
-        return Ok(key);
-    }
-
-    // Fallback to a local 0600 file if Keychain is unavailable (e.g. unsigned simulator test run).
-    load_or_create_file_sealing_key(state_dir)
-}
-
-#[cfg(not(target_os = "ios"))]
-fn load_or_create_sealing_key(state_dir: &Path) -> Result<[u8; 32], RemoteTransportError> {
+    // Fallback to a local 0600 file on non-iOS platforms or if Keychain is unavailable.
     load_or_create_file_sealing_key(state_dir)
 }
 

@@ -25,6 +25,7 @@ nmd_base.workspace = true
 nmd_chat_core.workspace = true
 nmd_html_render.workspace = true
 nmd_i18n = { workspace = true, features = ["gpui"] }
+nmd_platform.workspace = true
 nmd_protocol.workspace = true
 nmd_ui.workspace = true
 parking_lot.workspace = true

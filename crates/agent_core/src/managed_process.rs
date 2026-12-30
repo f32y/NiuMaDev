@@ -1,8 +1,6 @@
 pub use nmd_platform::process_stdio::{ProcessStderr, ProcessStdin, ProcessStdout};
 
 use std::collections::{BTreeMap, VecDeque};
-#[cfg(windows)]
-use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,12 +10,12 @@ use std::sync::mpsc::sync_channel;
 use std::thread;
 use std::time::Duration;
 
-#[cfg(windows)]
-use nmd_platform::KillOnCloseJob;
 use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::{LoginShellEnv, apply_env_overrides_and_unsets};
-#[cfg(unix)]
-use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process::{
+    ChildTreeDropPolicy, ManagedChildTree, PendingChildTree, configure_isolated_process_group,
+    configure_no_window, remove_env_var_case_aware,
+};
 use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -142,8 +140,7 @@ impl ProcessLaunchSpec {
 pub struct ManagedProcess {
     pid: Option<u32>,
     child: Mutex<Option<Child>>,
-    #[cfg(windows)]
-    windows_job: Mutex<Option<KillOnCloseJob>>,
+    process_tree: Mutex<ManagedChildTree>,
     stderr_buffer: Arc<Mutex<StderrRingBuffer>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -198,39 +195,23 @@ impl ManagedProcess {
         }
 
         for key in &spec.unset_env {
-            command.env_remove(key);
-
-            #[cfg(windows)]
-            {
-                for (existing_key, _) in env::vars_os() {
-                    if let Some(existing_str) = existing_key.to_str()
-                        && existing_str.eq_ignore_ascii_case(key)
-                    {
-                        command.env_remove(&existing_key);
-                    }
-                }
-            }
+            remove_env_var_case_aware(command.as_std_mut(), key);
         }
 
         for (key, value) in &spec.env {
             command.env(key, value);
         }
 
-        #[cfg(unix)]
-        {
-            command.process_group(0);
-        }
+        configure_isolated_process_group(command.as_std_mut());
+        configure_no_window(command.as_std_mut());
 
-        nmd_platform::configure_no_window(command.as_std_mut());
-
-        #[cfg(windows)]
-        let pending_windows_job = match KillOnCloseJob::new() {
-            Ok(job) => Some(job),
+        let pending_tree = match PendingChildTree::prepare() {
+            Ok(tree) => Some(tree),
             Err(error) => {
                 warn!(
                     program = %spec.program.display(),
                     %error,
-                    "failed to create Windows Job Object for managed process; falling back to direct child kill"
+                    "failed to prepare process-tree container for managed process; falling back to direct child kill"
                 );
                 None
             }
@@ -253,24 +234,22 @@ impl ManagedProcess {
         })?;
         let pid = child.id();
 
-        #[cfg(windows)]
-        let windows_job = pending_windows_job.and_then(|job| {
-            let raw_handle = child.raw_handle()?;
+        let process_tree = match pending_tree
+            .map(|pending| pending.attach(&child, ChildTreeDropPolicy::Kill))
+        {
+            Some(Ok(tree)) => tree,
+            Some(Err(error)) => {
+                warn!(
+                    program = %spec.program.display(),
+                    ?pid,
+                    %error,
+                    "failed to attach managed process to process-tree container; falling back to direct child kill"
+                );
 
-            match unsafe { job.assign_handle(raw_handle) } {
-                Ok(()) => Some(job),
-                Err(error) => {
-                    warn!(
-                        program = %spec.program.display(),
-                        ?pid,
-                        %error,
-                        "failed to assign managed process to Windows Job Object; falling back to direct child kill"
-                    );
-
-                    None
-                }
+                ManagedChildTree::empty(ChildTreeDropPolicy::Kill)
             }
-        });
+            None => ManagedChildTree::empty(ChildTreeDropPolicy::Kill),
+        };
 
         let stdin = stdin.ok_or_else(|| ChatError::internal("child process stdin unavailable"))?;
         let stdout =
@@ -285,8 +264,7 @@ impl ManagedProcess {
             Self {
                 pid,
                 child: Mutex::new(Some(child)),
-                #[cfg(windows)]
-                windows_job: Mutex::new(windows_job),
+                process_tree: Mutex::new(process_tree),
                 stderr_buffer,
                 stderr_task: Mutex::new(stderr_task),
             },
@@ -301,26 +279,7 @@ impl ManagedProcess {
 
     /// Returns a cross-platform tracker for enumerating live OS PIDs in this child's process tree.
     pub fn process_tracker(&self) -> Option<ProcessTracker> {
-        #[cfg(windows)]
-        {
-            if let Some(job) = self.windows_job.lock().as_ref() {
-                return Some(ProcessTracker::from_windows_job(job.process_tree()));
-            }
-            self.pid
-                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), None))
-        }
-
-        #[cfg(unix)]
-        {
-            self.pid
-                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), Some(pid)))
-        }
-
-        #[cfg(not(any(windows, unix)))]
-        {
-            self.pid
-                .map(|pid| ProcessTracker::from_pid_and_group(Some(pid), None))
-        }
+        self.process_tree.lock().tracker(self.pid)
     }
 
     pub fn recent_stderr(&self) -> Vec<String> {
@@ -342,56 +301,36 @@ impl ManagedProcess {
         };
 
         if let Ok(Some(_)) = child.try_wait() {
-            self.close_windows_job();
+            self.process_tree.lock().close_after_exit();
             self.finish_stderr_task().await;
             return;
         }
 
         if TokioHandle::try_current().is_err() {
-            #[cfg(unix)]
-            if let Some(pid) = self.pid {
-                send_process_group_signal(pid, libc::SIGKILL);
-            }
-
-            self.close_windows_job();
+            self.process_tree.lock().terminate_now();
             let _ = child.start_kill();
             self.finish_stderr_task().await;
 
             return;
         }
 
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            send_process_group_signal(pid, libc::SIGTERM);
-        }
+        self.process_tree.lock().signal_graceful();
 
         let exited_gracefully = timeout(grace, child.wait()).await.is_ok();
 
         if !exited_gracefully {
-            #[cfg(unix)]
-            if let Some(pid) = self.pid {
-                send_process_group_signal(pid, libc::SIGKILL);
-            }
-
-            // Closing the Windows Job Object first terminates the child and every descendant
-            // process immediately via `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-            self.close_windows_job();
+            // Force-terminate the process group/job before awaiting child exit so descendants
+            // cannot hold inherited handles open.
+            self.process_tree.lock().terminate_now();
             let _ = child.kill().await;
             let _ = child.wait().await;
         } else {
-            // Even after the root process exits cleanly, close the job so any lingering
+            // Even after the root process exits cleanly, close the container so any lingering
             // descendant processes (such as MCP servers or background tools) are cleaned up.
-            self.close_windows_job();
+            self.process_tree.lock().close_after_exit();
         }
 
         self.finish_stderr_task().await;
-    }
-
-    fn close_windows_job(&self) {
-        #[cfg(windows)]
-        {
-            drop(self.windows_job.lock().take());
-        }
     }
 
     async fn finish_stderr_task(&self) {
@@ -411,16 +350,10 @@ impl ManagedProcess {
 
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid
-            && self.child.get_mut().is_some()
-        {
-            send_process_group_signal(pid, libc::SIGKILL);
-        }
-
-        #[cfg(windows)]
-        {
-            drop(self.windows_job.get_mut().take());
+        if self.child.get_mut().is_some() {
+            self.process_tree.get_mut().terminate_now();
+        } else {
+            self.process_tree.get_mut().close_after_exit();
         }
 
         if let Some(handle) = self.stderr_task.get_mut().take() {
@@ -765,9 +698,9 @@ mod tests {
         );
 
         let in_job = {
-            let job_guard = process.windows_job.lock();
-            let job = job_guard
-                .as_ref()
+            let tree_guard = process.process_tree.lock();
+            let job = tree_guard
+                .windows_job()
                 .expect("ManagedProcess should own a Windows Job Object");
             unsafe { job.contains_process(grandchild_handle) }
                 .expect("IsProcessInJob call should succeed")

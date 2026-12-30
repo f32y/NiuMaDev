@@ -7,7 +7,6 @@ pub(crate) use self::right_cluster::TopbarRightCluster;
 mod breadcrumb;
 mod left_cluster;
 mod right_cluster;
-#[cfg(target_os = "windows")]
 mod windows_controls;
 
 use gpui::{
@@ -17,6 +16,7 @@ use gpui::{
 };
 use nmd_base::id::{ChatId, TerminalId};
 use nmd_i18n::tr;
+use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
     ActiveTheme, CollapsiblePaneMotion, IconButton, IconName, RenderCounter, ResizableSplit,
     StyledExt, UiSize, h_between_gap, h_stack,
@@ -27,16 +27,15 @@ use crate::shortcuts::{ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action};
 use crate::views::app_actions::{AppActions, InlineRenameController};
 use crate::views::view_helpers::observe_theme_locale;
 use crate::views::{INSET_MARGIN, ShellOverlayState, WorkspaceView};
-use crate::window::MACOS_TITLEBAR_LEFT_INSET;
-#[cfg(target_os = "windows")]
-use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
+use crate::window::{MACOS_TITLEBAR_LEFT_INSET, WINDOWS_CAPTION_BUTTON_WIDTH};
 
 /// Width of the 4 left-cluster icon buttons (`4 * 28 + 3 * 2 = 118`) plus `8px` right padding.
 const LEFT_CLUSTER_BUTTONS_PX: f32 = 126.0;
 
 /// Returns the total width occupied by the floating top-left navigation cluster.
 fn topbar_left_cluster_width_px(window: &Window) -> f32 {
-    let show_macos_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+    let show_macos_traffic_lights =
+        capabilities().has_macos_traffic_lights && !window.is_fullscreen();
 
     let left_inset = if show_macos_traffic_lights {
         MACOS_TITLEBAR_LEFT_INSET + 6.0
@@ -73,22 +72,13 @@ pub(crate) fn topbar_right_cluster_reserve_px(
     has_right_panel_toggle: bool,
     window: &Window,
 ) -> f32 {
-    #[cfg(target_os = "windows")]
-    let show_windows_controls = !window.is_fullscreen();
-
-    #[cfg(not(target_os = "windows"))]
-    let show_windows_controls = {
-        let _ = window;
-        false
-    };
+    let show_windows_controls =
+        capabilities().has_windows_caption_controls && !window.is_fullscreen();
 
     let buttons_px = if has_right_panel_toggle { 60.0 } else { 28.0 };
 
     if show_windows_controls {
-        #[cfg(target_os = "windows")]
         let caption_px = 3.0 * WINDOWS_CAPTION_BUTTON_WIDTH;
-        #[cfg(not(target_os = "windows"))]
-        let caption_px = 0.0;
         8.0 + buttons_px + 8.0 + caption_px
     } else {
         8.0 + buttons_px + 12.0
@@ -121,7 +111,6 @@ pub(crate) struct TopbarView {
     pub(super) inline_rename: InlineRenameController<InlineRenameTarget>,
     animate_left_inset: bool,
     animate_right_inset: bool,
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
     render_count: RenderCounter,
     _subscriptions: Vec<Subscription>,
@@ -225,10 +214,6 @@ impl TopbarView {
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
-        #[cfg_attr(
-            not(any(target_os = "windows", target_os = "macos")),
-            allow(unused_mut)
-        )]
         let mut subscriptions = vec![
             store_sub,
             theme_sub,
@@ -237,10 +222,9 @@ impl TopbarView {
             rename_blur_sub,
         ];
 
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        let is_fullscreen = {
-            let is_fullscreen = window.is_fullscreen();
+        let is_fullscreen = window.is_fullscreen();
 
+        if capabilities().uses_custom_titlebar_chrome {
             // Notify only when fullscreen flips so left/right cluster reserves update
             // without redrawing during window resize or streaming.
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
@@ -254,9 +238,7 @@ impl TopbarView {
                 }
             });
             subscriptions.push(bounds_sub);
-
-            is_fullscreen
-        };
+        }
 
         Self {
             store,
@@ -269,7 +251,6 @@ impl TopbarView {
             inline_rename,
             animate_left_inset: false,
             animate_right_inset: false,
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
             render_count: RenderCounter::new(),
             _subscriptions: subscriptions,
@@ -461,7 +442,7 @@ impl Render for TopbarView {
             .size_full()
             .bg(theme.bg_frame);
 
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if capabilities().uses_custom_titlebar_chrome {
             root = root.window_control_area(WindowControlArea::Drag);
         }
 

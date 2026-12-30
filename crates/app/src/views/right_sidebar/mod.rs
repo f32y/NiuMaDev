@@ -18,6 +18,7 @@ use nmd_app_core::{LifecycleRequest, ToastMessage};
 use nmd_base::id::{BotId, ChatId, TranscriptItemId};
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::tr;
+use nmd_platform::capabilities::capabilities;
 use nmd_protocol::chat::RewoundPromptDraft;
 use nmd_storage::provider::ProviderConfig;
 use nmd_ui::{
@@ -86,7 +87,6 @@ pub(crate) struct RightSidebarPane {
     pending_quotes: HashMap<ChatId, Vec<String>>,
     window_handle: AnyWindowHandle,
     window_visible: bool,
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     is_fullscreen: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -140,23 +140,18 @@ impl RightSidebarPane {
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
-        #[cfg_attr(
-            not(any(target_os = "windows", target_os = "macos")),
-            allow(unused_mut)
-        )]
         let mut subscriptions = vec![store_sub, window_runtime_sub, theme_sub, locale_sub];
 
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        let is_fullscreen = {
-            let is_fullscreen = window.is_fullscreen();
+        let is_fullscreen = window.is_fullscreen();
 
+        if capabilities().uses_custom_titlebar_chrome {
             let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
                 let next_fullscreen = window.is_fullscreen();
 
                 if this.is_fullscreen != next_fullscreen {
                     this.is_fullscreen = next_fullscreen;
 
-                    let affects_layout = if cfg!(target_os = "windows") {
+                    let affects_layout = if capabilities().has_windows_caption_controls {
                         this.panel_state.open
                     } else {
                         this.panel_state.open && this.panel_state.maximized
@@ -168,9 +163,7 @@ impl RightSidebarPane {
                 }
             });
             subscriptions.push(bounds_sub);
-
-            is_fullscreen
-        };
+        }
 
         Self {
             store,
@@ -192,7 +185,6 @@ impl RightSidebarPane {
             pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
             window_visible,
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
             is_fullscreen,
             _subscriptions: subscriptions,
         }
@@ -1083,7 +1075,7 @@ impl RightSidebarPane {
                     .child(right_actions),
             );
 
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if capabilities().uses_custom_titlebar_chrome {
             strip = strip.window_control_area(WindowControlArea::Drag);
         }
 

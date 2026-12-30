@@ -12,6 +12,7 @@ use nmd_agent_core::provider_env::{
     resolve_provider_api_protocol_with_ops, validate_custom_endpoint_url,
 };
 use nmd_base::format::sanitize_ascii_ident;
+use nmd_platform::fs::{AtomicWriteOptions, write_file_atomically};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderApiProtocol, ProviderType};
 use nmd_storage::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
@@ -814,22 +815,22 @@ pub fn write_dsh_patch_file(yaml: &str, base_dir: Option<&Path>) -> io::Result<P
         None => env::temp_dir().join("niumadev-dsh-patches"),
     };
 
-    fs::create_dir_all(&dir)?;
-
     let file_name = format!(
         "dsh-patch-{}-{}.yml",
         process::id(),
         &Uuid::new_v4().to_string()[..8]
     );
     let path = dir.join(file_name);
-    fs::write(&path, yaml)?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
+    write_file_atomically(
+        &path,
+        yaml.as_bytes(),
+        AtomicWriteOptions {
+            create_parents: true,
+            mode_0600: true,
+            ..AtomicWriteOptions::default()
+        },
+    )?;
 
     Ok(path)
 }
