@@ -66,6 +66,14 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+      - id: cargo-lock-drift
+        name: Block Cargo.lock legacy dependency downgrade drift
+        entry: python3 tools/hooks/cargo_lock_drift.py --staged
+        language: system
+        files: ^Cargo\.lock$
+        pass_filenames: false
+        stages: [pre-commit]
+
       - id: readability
         name: Check Rust, Swift, and Cargo.toml readability
         entry: python3 tools/hooks/pre_commit.py readability
