@@ -1,11 +1,11 @@
 //! LAN IPv4 interface ranking and `/v3` WebSocket listener.
 
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use if_addrs::get_if_addrs;
+use if_addrs::{IfAddr, get_if_addrs};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -38,22 +38,40 @@ const IGNORED_IFACE_PREFIXES: &[&str] = &[
     "bridge",
 ];
 
-/// Lists reachable LAN IPv4 `ip:port` endpoints sorted with private physical NICs first.
-pub fn enumerate_lan_addresses(port: u16) -> Vec<String> {
+/// Reachable physical LAN IPv4 interface discovered from OS network adapters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LanIpv4Interface {
+    pub(crate) ip: Ipv4Addr,
+    pub(crate) netmask: Ipv4Addr,
+    pub(crate) index: Option<u32>,
+}
+
+impl LanIpv4Interface {
+    /// Returns true when `peer` belongs to the same IPv4 subnet as this interface.
+    pub(crate) fn contains(self, peer: Ipv4Addr) -> bool {
+        let mask = u32::from(self.netmask);
+        mask != 0 && (u32::from(peer) & mask) == (u32::from(self.ip) & mask)
+    }
+}
+
+/// Lists reachable physical LAN IPv4 interfaces sorted with private physical NICs first.
+pub(crate) fn enumerate_lan_ipv4_interfaces() -> Vec<LanIpv4Interface> {
     let Ok(ifaces) = get_if_addrs() else {
         return Vec::new();
     };
 
-    let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
+    let mut ranked: Vec<(u8, LanIpv4Interface)> = Vec::new();
 
     for iface in ifaces {
         if iface.is_loopback() || is_ignored_interface(&iface.name) {
             continue;
         }
 
-        let IpAddr::V4(ip) = iface.ip() else {
+        let IfAddr::V4(v4) = iface.addr else {
             continue;
         };
+
+        let ip = v4.ip;
 
         if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || is_fake_ip_tun(ip) {
             continue;
@@ -61,16 +79,28 @@ pub fn enumerate_lan_addresses(port: u16) -> Vec<String> {
 
         let priority = address_priority(ip);
 
-        if !ranked.iter().any(|(_, existing)| *existing == ip) {
-            ranked.push((priority, ip));
+        if !ranked.iter().any(|(_, existing)| existing.ip == ip) {
+            ranked.push((
+                priority,
+                LanIpv4Interface {
+                    ip,
+                    netmask: v4.netmask,
+                    index: iface.index,
+                },
+            ));
         }
     }
 
-    ranked.sort_by_key(|(priority, ip)| (*priority, ip.octets()));
+    ranked.sort_by_key(|(priority, entry)| (*priority, entry.ip.octets()));
 
-    ranked
+    ranked.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Lists reachable LAN IPv4 `ip:port` endpoints sorted with private physical NICs first.
+pub fn enumerate_lan_addresses(port: u16) -> Vec<String> {
+    enumerate_lan_ipv4_interfaces()
         .into_iter()
-        .map(|(_, ip)| format!("{ip}:{port}"))
+        .map(|iface| format!("{}:{port}", iface.ip))
         .collect()
 }
 

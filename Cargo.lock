@@ -3417,16 +3417,6 @@ dependencies = [
 
 [[package]]
 name = "if-addrs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "if-addrs"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
@@ -4069,21 +4059,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mdns-sd"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62552fe208f2f580a1912a735a1db6e8ae1b92e1336e66b414985024f9688e66"
-dependencies = [
- "fastrand",
- "flume",
- "if-addrs 0.15.0",
- "log",
- "mio",
- "socket-pktinfo",
- "socket2",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4532,7 +4507,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
- "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -4954,6 +4928,7 @@ dependencies = [
  "nmd_base",
  "parking_lot 0.13.0",
  "security-framework",
+ "socket2",
  "tempfile",
  "tokio",
  "tracing",
@@ -5041,8 +5016,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gpui_tokio",
  "hex",
- "if-addrs 0.16.0",
- "mdns-sd",
+ "if-addrs",
  "nmd_base",
  "nmd_bot",
  "nmd_chat",
@@ -7600,17 +7574,6 @@ dependencies = [
  "getrandom 0.4.4",
  "rustc_version",
  "subtle",
-]
-
-[[package]]
-name = "socket-pktinfo"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebed71a43801aa9e62b6d9a28c5b22802537920532af04b57138973e82961d26"
-dependencies = [
- "libc",
- "socket2",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

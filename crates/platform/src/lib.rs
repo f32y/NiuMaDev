@@ -18,6 +18,7 @@ pub mod ipc;
 pub mod locale;
 pub mod login_env;
 pub mod memory;
+pub mod net;
 pub mod notifications;
 pub mod path;
 pub mod process;

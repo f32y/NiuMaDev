@@ -15,7 +15,6 @@ host = [
     "dep:gethostname",
     "dep:hex",
     "dep:if-addrs",
-    "dep:mdns-sd",
     "dep:nmd_chat",
     "dep:nmd_html_render",
     "dep:nmd_storage",
@@ -34,7 +33,6 @@ getrandom.workspace = true
 gpui_tokio.workspace = true
 hex = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
-mdns-sd = { workspace = true, optional = true }
 nmd_base.workspace = true
 nmd_chat = { workspace = true, optional = true }
 nmd_chat_core.workspace = true

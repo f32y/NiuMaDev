@@ -119,7 +119,6 @@ js-sys = "0.3.107"
 katex-native = "0.1"
 libc = "0.2"
 mach2 = "0.8"
-mdns-sd = "0.23.0"
 memchr = "2"
 merman = { version = "=0.12.5", default-features = false, features = [
     "diagram-class",
@@ -168,6 +167,7 @@ snow = { version = "0.10.0", default-features = false, features = [
     "use-blake2",
     "use-getrandom",
 ] }
+socket2 = "0.6"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
 tempfile = "3.27"
 thiserror = "2.0"
@@ -280,7 +280,6 @@ nmd_updater = { opt-level = "s" }
 
 agent-client-protocol = { opt-level = "s" }
 agent-client-protocol-schema = { opt-level = "s" }
-mdns-sd = { opt-level = "s" }
 
 # Math & Mermaid rendering run off-thread with cached outputs; optimize for size without impacting hot UI/terminal paths.
 dugong = { opt-level = "s" }

@@ -3,7 +3,6 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use gpui_tokio::run_blocking;
 use nmd_remote_core::protocol::RemoteRelayStatus;
 use nmd_storage::records::StoredRemoteHostConfig;
 use tokio::sync::watch;
@@ -207,7 +206,7 @@ impl RemoteHostService {
         };
 
         if let Some(announcer) = old_announcer {
-            let _ = run_blocking(move || drop(announcer)).await;
+            announcer.shutdown().await;
         }
 
         // Always await clean socket teardown before rebinding the same TCP/UDP port.
@@ -395,20 +394,20 @@ impl RemoteHostService {
         };
 
         if announcer_needs_update {
-            let host_id = self.host_id();
-            let next_key = desired_announcer_key.clone();
+            if let Some(announcer) = replaced_announcer {
+                announcer.shutdown().await;
+            }
 
-            let next_announcer = run_blocking(move || {
-                drop(replaced_announcer);
-                next_key.and_then(|(name, port)| LanAnnouncer::start(&host_id, &name, port))
-            })
-            .await
-            .ok()
-            .flatten();
+            let host_id = self.host_id();
+
+            let next_announcer = match desired_announcer_key.as_ref() {
+                Some((name, port)) => LanAnnouncer::start(&host_id, name, *port).await,
+                None => None,
+            };
 
             if *self.inner.shutdown_tx.borrow() {
                 if let Some(announcer) = next_announcer {
-                    let _ = run_blocking(move || drop(announcer)).await;
+                    announcer.shutdown().await;
                 }
                 return Ok(());
             }
