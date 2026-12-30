@@ -2234,6 +2234,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archiving_active_chat_emits_only_the_committed_summary() {
+        use std::iter;
+
+        use nmd_protocol::chat::ChatPhase;
+
+        let (dir, runtime) = started_test_runtime().await;
+
+        let ws = test_workspace(
+            "ws-archive",
+            "Archive",
+            dir.path().to_string_lossy().into_owned(),
+            None,
+        );
+        runtime.upsert_workspace(&ws, None).await.unwrap();
+
+        let provider = runtime.ensure_default_providers().await.unwrap().remove(0);
+        let record = runtime
+            .create_local_chat(&ws.id, &provider, ws.root_path, None)
+            .await
+            .unwrap();
+        let id = record.chat_id.clone();
+        let active = runtime.register_new_local_chat(record, &provider);
+        let mut events = runtime.subscribe_host_events();
+
+        runtime.archive_chat(&id).await;
+
+        assert_eq!(active.phase(), ChatPhase::Closed);
+        assert_eq!(
+            runtime.get_chat(&id).await.unwrap().unwrap().lifecycle,
+            ChatLifecycle::Archived
+        );
+        let summaries = iter::from_fn(|| events.try_recv().ok())
+            .filter(|ev| matches!(ev, HostEvent::ChatSummaryChanged { chat_id } if chat_id == &id))
+            .count();
+        assert_eq!(summaries, 1);
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn partial_window_outline_merges_sqlite_turns_and_page_before_falls_back() {
         use nmd_base::id::TranscriptItemId;
         use nmd_chat_core::InitialTranscriptWindow;

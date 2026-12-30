@@ -1276,7 +1276,9 @@ impl SessionSupervisor {
     pub(super) fn commit_state_change(&mut self, refresh_derived: bool) {
         self.sync_status(refresh_derived);
 
-        let summary_dirty = mem::take(&mut self.summary_dirty);
+        // Permanent teardown precedes the tab commit. Broadcasting here would let the shell
+        // read the still-open row and append the removed tab again.
+        let summary_dirty = mem::take(&mut self.summary_dirty) && !self.conn.closed;
 
         let events = if self.pending_domain_events.is_empty() {
             Vec::new()
