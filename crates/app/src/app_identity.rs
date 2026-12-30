@@ -6,9 +6,7 @@ use nmd_platform::ipc::SingleInstanceSpec;
 use nmd_platform::notifications::NotificationIdentity;
 use nmd_platform::secret_protect::KeyringIdentity;
 use nmd_platform::shell_integration::ShellIntegrationSpec;
-use nmd_updater::UpdatePolicy;
-#[cfg(windows)]
-use nmd_updater::WindowsPackageLayout;
+use nmd_updater::{UpdatePolicy, WindowsPackageLayout};
 
 pub const APP_NAME: &str = "NiuMaDev";
 pub const APP_VERSION: &str = env!("NMD_APP_VERSION");
@@ -29,10 +27,9 @@ pub fn format_display_version(version: &str, with_v_prefix: bool) -> String {
     }
 }
 
-#[cfg(windows)]
-pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
+const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
 
-pub const WINDOWS_SHELL_EXTENSION_DLL: &str = "NmdShellExt.dll";
+const WINDOWS_SHELL_EXTENSION_DLL: &str = "NmdShellExt.dll";
 
 pub const AWAIT_EXIT_FLAG: &str = "--await-exit";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
@@ -93,10 +90,8 @@ pub const APP_UPDATE_POLICY: UpdatePolicy = UpdatePolicy {
     allowed_release_page_path_prefix: "/f32y/niumadev/releases",
     feed_url_override_env: "NMD_UPDATE_FEED_URL",
     await_exit_flag: AWAIT_EXIT_FLAG,
-};
-
-#[cfg(windows)]
-pub const APP_WINDOWS_PACKAGE_LAYOUT: WindowsPackageLayout = WindowsPackageLayout {
-    executable_name: WINDOWS_EXECUTABLE_NAME,
-    version_checked_companions: &[WINDOWS_SHELL_EXTENSION_DLL],
+    windows_package: WindowsPackageLayout {
+        executable_name: WINDOWS_EXECUTABLE_NAME,
+        version_checked_companions: &[WINDOWS_SHELL_EXTENSION_DLL],
+    },
 };

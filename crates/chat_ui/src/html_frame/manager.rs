@@ -29,6 +29,11 @@ use nmd_html_render::{
     html_render_theme_update_script, html_render_url, inject_html_render_bootstrap,
     parse_html_bridge_message,
 };
+use nmd_platform_desktop::webview::{
+    ActiveWebViewBackend, HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance,
+    PlatformWebViewBackend, PlatformWebViewInstance, PlatformWebViewRuntime,
+    WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError, WebViewCreateParams,
+};
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HtmlRenderRef, clamp_html_render_height,
 };
@@ -41,17 +46,6 @@ use crate::cache_util::{
     BoundedLru, FNV_OFFSET_BASIS, composite_rgba, fnv_mix, opaque_base, rgba_hex,
 };
 use crate::chat_view::{ChatView, ChatViewEvent};
-use crate::html_frame::backend::{
-    HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
-    PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
-    WebViewCreateParams,
-};
-#[cfg(target_os = "macos")]
-use crate::html_frame::macos::MacWebViewBackend;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use crate::html_frame::unsupported::UnsupportedWebViewBackend;
-#[cfg(target_os = "windows")]
-use crate::html_frame::windows::WindowsWebViewBackend;
 use crate::image_cache::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef};
 
 /// Default idle grace window after the last active HTML preview closes before tearing down the
@@ -72,15 +66,6 @@ const DEFAULT_SANS_FALLBACK: &str = r#"-apple-system, BlinkMacSystemFont, "Segoe
 
 const DEFAULT_MONO_FALLBACK: &str =
     r#""SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace"#;
-
-#[cfg(target_os = "macos")]
-pub(crate) type ActiveWebViewBackend = MacWebViewBackend;
-
-#[cfg(target_os = "windows")]
-pub(crate) type ActiveWebViewBackend = WindowsWebViewBackend;
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) type ActiveWebViewBackend = UnsupportedWebViewBackend;
 
 type GlobalWebViewBackend = SwitchableWebViewBackend;
 

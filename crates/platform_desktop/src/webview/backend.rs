@@ -25,16 +25,16 @@ use rustc_hash::FxHashMap;
 /// unnecessary cross-thread locking while `Arc<str>` payloads allow zero-copy handoff from
 /// background preparation threads.
 #[derive(Default)]
-pub(crate) struct HtmlDocumentRegistry {
+pub struct HtmlDocumentRegistry {
     entries: RefCell<FxHashMap<HtmlRenderId, (usize, Arc<str>)>>,
 }
 
 impl HtmlDocumentRegistry {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn acquire(&self, render_id: HtmlRenderId, html: Arc<str>) {
+    pub fn acquire(&self, render_id: HtmlRenderId, html: Arc<str>) {
         let mut entries = self.entries.borrow_mut();
 
         entries
@@ -46,7 +46,7 @@ impl HtmlDocumentRegistry {
             .or_insert((1, html));
     }
 
-    pub(crate) fn release(&self, render_id: &HtmlRenderId) {
+    pub fn release(&self, render_id: &HtmlRenderId) {
         let mut entries = self.entries.borrow_mut();
 
         if let Some((count, _)) = entries.get_mut(render_id) {
@@ -58,16 +58,19 @@ impl HtmlDocumentRegistry {
         }
     }
 
-    pub(crate) fn get(&self, render_id: &HtmlRenderId) -> Option<Arc<str>> {
+    pub fn get(&self, render_id: &HtmlRenderId) -> Option<Arc<str>> {
         self.entries
             .borrow()
             .get(render_id)
             .map(|(_, html)| Arc::clone(html))
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.entries.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
     }
 }
 
@@ -144,7 +147,7 @@ pub(crate) fn resolve_html_scheme_response(
 
 /// Errors returned while preparing or creating a platform WebView instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum WebViewCreateError {
+pub enum WebViewCreateError {
     /// Platform does not support inline WebView compositing yet or the system runtime is absent.
     Unavailable(SharedString),
     /// Unexpected initialization or attachment failure.
@@ -156,14 +159,14 @@ pub(crate) enum WebViewCreateError {
 /// Synchronous backends (`WKWebView`, unit-test mocks) return `Ready` with zero channel overhead,
 /// while asynchronous COM backends (WebView2) return `Pending` and resolve on the UI STA thread
 /// without blocking GPUI's `App` borrow.
-pub(crate) enum PendingCreate<T> {
+pub enum PendingCreate<T> {
     Ready(Result<T, WebViewCreateError>),
     Pending(oneshot::Receiver<Result<T, WebViewCreateError>>),
     Mapped(Pin<Box<dyn Future<Output = Result<T, WebViewCreateError>>>>),
 }
 
 impl<T> PendingCreate<T> {
-    pub(crate) async fn resolve(self) -> Result<T, WebViewCreateError> {
+    pub async fn resolve(self) -> Result<T, WebViewCreateError> {
         match self {
             Self::Ready(res) => res,
             Self::Pending(rx) => rx.await.unwrap_or_else(|_| {
@@ -175,7 +178,7 @@ impl<T> PendingCreate<T> {
         }
     }
 
-    pub(crate) fn map<U: 'static>(self, f: impl FnOnce(T) -> U + 'static) -> PendingCreate<U>
+    pub fn map<U: 'static>(self, f: impl FnOnce(T) -> U + 'static) -> PendingCreate<U>
     where
         T: 'static,
     {
@@ -186,18 +189,17 @@ impl<T> PendingCreate<T> {
     }
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub(crate) struct WebViewCreateParams {
-    pub(crate) render_id: HtmlRenderId,
-    pub(crate) initial_url: String,
-    pub(crate) background: Hsla,
-    pub(crate) allow_internal_scroll: bool,
-    pub(crate) bridge_tx: mpsc::UnboundedSender<String>,
-    pub(crate) documents: Rc<HtmlDocumentRegistry>,
+pub struct WebViewCreateParams {
+    pub render_id: HtmlRenderId,
+    pub initial_url: String,
+    pub background: Hsla,
+    pub allow_internal_scroll: bool,
+    pub bridge_tx: mpsc::UnboundedSender<String>,
+    pub documents: Rc<HtmlDocumentRegistry>,
 }
 
 /// One live embedded WebView bound to a single GPUI `Window`.
-pub(crate) trait PlatformWebViewInstance {
+pub trait PlatformWebViewInstance {
     fn native_view(&self) -> Option<NativeView>;
 
     fn set_background(&self, color: Hsla, cx: &mut App);
@@ -213,7 +215,7 @@ pub(crate) trait PlatformWebViewInstance {
 }
 
 /// A newly created platform WebView awaiting attachment to its GPUI `Window`.
-pub(crate) trait PlatformPendingWebViewInstance: Sized {
+pub trait PlatformPendingWebViewInstance: Sized {
     type Instance: PlatformWebViewInstance;
 
     /// Attaches the created platform view to `window` on the UI thread.
@@ -229,7 +231,7 @@ pub(crate) trait PlatformPendingWebViewInstance: Sized {
 
 /// Shared lazily-initialized platform WebView runtime (e.g. `WKProcessPool` on macOS,
 /// `ICoreWebView2Environment` on Windows).
-pub(crate) trait PlatformWebViewRuntime {
+pub trait PlatformWebViewRuntime {
     type Instance: PlatformWebViewInstance;
 
     type Pending: PlatformPendingWebViewInstance<Instance = Self::Instance>;
@@ -247,10 +249,10 @@ pub(crate) trait PlatformWebViewRuntime {
 }
 
 /// Subdirectory prefix used under the app `Temp` directory for isolated WebView2 runtime profiles.
-pub(crate) const WEBVIEW2_TEMP_DIR_PREFIX: &str = "webview2-";
+pub const WEBVIEW2_TEMP_DIR_PREFIX: &str = "webview2-";
 
 /// Platform WebView factory implemented per OS (or mocked in unit tests).
-pub(crate) trait PlatformWebViewBackend: 'static {
+pub trait PlatformWebViewBackend: 'static {
     type Runtime: PlatformWebViewRuntime;
 
     /// Off-thread lazy preparation executed before the very first preview (e.g. `dlopen` of

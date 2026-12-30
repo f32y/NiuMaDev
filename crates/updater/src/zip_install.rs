@@ -1,5 +1,6 @@
 //! Safe zip archive extraction and in-place Windows package installation.
 
+pub use crate::manifest::WindowsPackageLayout;
 pub use crate::self_update::{InstallError, cleanup_updates_dir};
 
 use std::collections::HashSet;
@@ -12,17 +13,6 @@ use zip::ZipArchive;
 use crate::self_update::{is_install_dir_writable, is_permission_denied, replace_files};
 #[cfg(windows)]
 use crate::windows::file_version::version_string;
-
-/// Product-supplied Windows release archive layout describing the required executable and any
-/// version-checked companion binaries (such as in-process shell extension DLLs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowsPackageLayout {
-    /// Required main desktop executable name inside every Windows zip archive.
-    pub executable_name: &'static str,
-    /// Companion binary filenames skipped during replacement when their `InternalVersion` resource
-    /// string matches the already-installed copy.
-    pub version_checked_companions: &'static [&'static str],
-}
 
 /// Upper bound on total unpacked bytes to block zip bombs.
 pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;

@@ -28,6 +28,7 @@ nmd_chat_core.workspace = true
 nmd_chat_ui.workspace = true
 nmd_i18n = { workspace = true, features = ["gpui"] }
 nmd_platform.workspace = true
+nmd_platform_desktop.workspace = true
 nmd_profiling.workspace = true
 nmd_protocol.workspace = true
 nmd_remote = { workspace = true, features = ["host"] }
@@ -55,11 +56,9 @@ hex.workspace = true
 nmd_chat = { workspace = true, features = ["test-support"] }
 nmd_protocol = { workspace = true, features = ["test-support"] }
 nmd_ui = { workspace = true, features = ["test-support"] }
+nmd_updater = { workspace = true, features = ["test-support"] }
 sha2.workspace = true
 tempfile.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-zip.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true

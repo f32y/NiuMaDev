@@ -16,12 +16,5 @@ pub use self::manager::{
     sync_html_webview_theme,
 };
 
-mod backend;
 mod card;
-#[cfg(target_os = "macos")]
-mod macos;
 mod manager;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod unsupported;
-#[cfg(target_os = "windows")]
-mod windows;

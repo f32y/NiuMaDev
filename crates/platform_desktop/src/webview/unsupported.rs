@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, BackgroundExecutor, Hsla, NativeView, SharedString, Window};
 
-use crate::html_frame::backend::{
+use crate::webview::backend::{
     PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend, PlatformWebViewInstance,
     PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
 };
 
-pub(crate) struct UnsupportedWebViewBackend;
+pub struct UnsupportedWebViewBackend;
 
-pub(crate) struct UnsupportedWebViewRuntime;
+pub struct UnsupportedWebViewRuntime;
 
-pub(crate) struct UnsupportedPendingInstance;
+pub struct UnsupportedPendingInstance;
 
-pub(crate) struct UnsupportedWebViewInstance;
+pub struct UnsupportedWebViewInstance;
 
 impl PlatformWebViewBackend for UnsupportedWebViewBackend {
     type Runtime = UnsupportedWebViewRuntime;

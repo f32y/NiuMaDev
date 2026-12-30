@@ -30,6 +30,19 @@ pub struct UpdatePolicy {
     pub feed_url_override_env: &'static str,
     /// CLI flag passed to a relaunched Windows executable to await predecessor exit.
     pub await_exit_flag: &'static str,
+    /// Windows zip archive package layout (required executable and version-checked companions).
+    pub windows_package: WindowsPackageLayout,
+}
+
+/// Product-supplied Windows release archive layout describing the required executable and any
+/// version-checked companion binaries (such as in-process shell extension DLLs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowsPackageLayout {
+    /// Required main desktop executable name inside every Windows zip archive.
+    pub executable_name: &'static str,
+    /// Companion binary filenames skipped during replacement when their `InternalVersion` resource
+    /// string matches the already-installed copy.
+    pub version_checked_companions: &'static [&'static str],
 }
 
 /// Single target binary entry in a v3 update manifest.
@@ -291,8 +304,9 @@ mod tests {
     use url::Url;
 
     use super::{
-        UpdateManifest, UpdatePolicy, UpdateTargetAsset, feed_url_for_channel, is_valid_sha256,
-        resolve_available_update, validate_download_url, validate_release_page_url,
+        UpdateManifest, UpdatePolicy, UpdateTargetAsset, WindowsPackageLayout,
+        feed_url_for_channel, is_valid_sha256, resolve_available_update, validate_download_url,
+        validate_release_page_url,
     };
 
     const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -306,6 +320,10 @@ mod tests {
         allowed_release_page_path_prefix: "/example/demoapp/releases",
         feed_url_override_env: "DEMO_UPDATE_FEED_URL",
         await_exit_flag: "--await-exit",
+        windows_package: WindowsPackageLayout {
+            executable_name: "DemoApp.exe",
+            version_checked_companions: &["DemoShellExt.dll"],
+        },
     };
 
     #[test]

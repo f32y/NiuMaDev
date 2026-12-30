@@ -67,8 +67,7 @@ use windows_062::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core_062::{HSTRING, IUnknown, Interface, PCWSTR, PWSTR, w};
 
-use crate::cache_util::rgba_bytes;
-use crate::html_frame::backend::{
+use crate::webview::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
     PlatformWebViewInstance, PlatformWebViewRuntime, WEBVIEW2_TEMP_DIR_PREFIX, WebViewCreateError,
     WebViewCreateParams, resolve_html_scheme_response,
@@ -108,7 +107,7 @@ const MK_XBUTTON2_MASK: usize = 0x0040;
 static WEBVIEW2_RUNTIME_DETECTED: AtomicBool = AtomicBool::new(false);
 static NEXT_USER_DATA_GEN: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) struct WindowsWebViewBackend;
+pub struct WindowsWebViewBackend;
 
 impl PlatformWebViewBackend for WindowsWebViewBackend {
     type Runtime = WindowsWebViewRuntime;
@@ -202,7 +201,7 @@ impl PlatformWebViewBackend for WindowsWebViewBackend {
     }
 }
 
-pub(crate) struct WindowsWebViewRuntime {
+pub struct WindowsWebViewRuntime {
     environment: Option<ICoreWebView2Environment>,
     user_data_dir: Option<PathBuf>,
     background_executor: BackgroundExecutor,
@@ -492,7 +491,7 @@ impl WindowsNativeViewHost for WebView2Host {
     }
 }
 
-pub(crate) struct WindowsPendingWebViewInstance {
+pub struct WindowsPendingWebViewInstance {
     webview: ICoreWebView2,
     host_state: Rc<WebView2HostState>,
     initial_load_pending: Rc<Cell<bool>>,
@@ -546,7 +545,7 @@ impl PlatformPendingWebViewInstance for WindowsPendingWebViewInstance {
     }
 }
 
-pub(crate) struct WindowsWebViewInstance {
+pub struct WindowsWebViewInstance {
     native_view: Option<NativeView>,
     webview: Option<ICoreWebView2>,
     host_state: Rc<WebView2HostState>,
@@ -567,7 +566,7 @@ impl PlatformWebViewInstance for WindowsWebViewInstance {
             return;
         }
 
-        let next_rgba = rgba_bytes(Rgba::from(color));
+        let next_rgba = opaque_rgba_bytes(Rgba::from(color));
 
         if self.host_state.last_bg_color.get() == Some(next_rgba) {
             return;
@@ -726,7 +725,7 @@ fn configure_composition_controller(
         )))
     })?;
 
-    let initial_bg_rgba = rgba_bytes(Rgba::from(params.background));
+    let initial_bg_rgba = opaque_rgba_bytes(Rgba::from(params.background));
 
     // SAFETY: Configure sandbox settings, raw-pixel layout mode, and opaque theme backing color.
     unsafe {
@@ -1157,8 +1156,15 @@ fn extract_window_hwnd(window: &Window) -> Result<HWND, WebViewCreateError> {
     }
 }
 
+fn opaque_rgba_bytes(rgba: Rgba) -> [u8; 4] {
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [r, g, b, 255]
+}
+
 fn rgba_bytes_to_webview2_color([r, g, b, a]: [u8; 4]) -> COREWEBVIEW2_COLOR {
-    // `rgba_bytes` produces opaque alpha (255), matching WebView2's requirement that
+    // `opaque_rgba_bytes` produces opaque alpha (255), matching WebView2's requirement that
     // `DefaultBackgroundColor` use only 0 or 255.
     COREWEBVIEW2_COLOR {
         A: a,

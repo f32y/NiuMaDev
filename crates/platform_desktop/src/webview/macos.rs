@@ -22,7 +22,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 
-use crate::html_frame::backend::{
+use crate::webview::backend::{
     HtmlDocumentRegistry, PendingCreate, PlatformPendingWebViewInstance, PlatformWebViewBackend,
     PlatformWebViewInstance, PlatformWebViewRuntime, WebViewCreateError, WebViewCreateParams,
     resolve_html_scheme_response,
@@ -37,7 +37,7 @@ const WK_NAVIGATION_ACTION_POLICY_ALLOW: isize = 1;
 
 static WEBKIT_LOADED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) struct MacWebViewBackend;
+pub struct MacWebViewBackend;
 
 impl PlatformWebViewBackend for MacWebViewBackend {
     type Runtime = MacWebKitRuntime;
@@ -115,12 +115,12 @@ impl PlatformWebViewBackend for MacWebViewBackend {
     }
 }
 
-pub(crate) struct MacWebKitRuntime {
+pub struct MacWebKitRuntime {
     process_pool: Option<Retained<AnyObject>>,
     data_store: Option<Retained<AnyObject>>,
 }
 
-pub(crate) struct ReadyMacWebViewInstance(MacWebViewInstance);
+pub struct ReadyMacWebViewInstance(MacWebViewInstance);
 
 impl PlatformPendingWebViewInstance for ReadyMacWebViewInstance {
     type Instance = MacWebViewInstance;
@@ -243,7 +243,7 @@ impl MacWebKitRuntime {
     }
 }
 
-pub(crate) struct MacWebViewInstance {
+pub struct MacWebViewInstance {
     native_view: Option<NativeView>,
     web_view: Option<Retained<AnyObject>>,
     scheme_handler: Option<Retained<AnyObject>>,

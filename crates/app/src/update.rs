@@ -12,26 +12,16 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext, Context, Entity, Subscription, Task};
 use gpui_tokio::Tokio;
 use nmd_protocol::state::UpdateChannel;
-#[cfg(target_os = "linux")]
-use nmd_updater::linux::{
-    current_appimage_path, install_and_relaunch as linux_install_and_relaunch,
-};
-#[cfg(target_os = "macos")]
-use nmd_updater::macos::Updater as SparkleUpdater;
-#[cfg(windows)]
-use nmd_updater::windows::install_and_relaunch as windows_install_and_relaunch;
 use nmd_updater::{
-    AvailableUpdate, CheckOutcome, InstallError, UpdateDownloadProgress, UpdateReleaseInfo,
-    UpdaterError, check_for_update, current_install_dir, current_target_key, download_and_verify,
-    is_install_dir_writable, resolve_feed_base_url,
+    AvailableUpdate, CheckOutcome, InstallError, NativeAutoUpdater, UpdateDownloadProgress,
+    UpdateReleaseInfo, UpdaterError, check_for_update, current_install_dir, current_target_key,
+    download_and_verify, install_and_relaunch, is_active_install_writable, resolve_feed_base_url,
 };
 use tokio::fs as tokio_fs;
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
 use tracing::{info, warn};
 
-#[cfg(windows)]
-use crate::app_identity::APP_WINDOWS_PACKAGE_LAYOUT;
 use crate::app_identity::{
     APP_UPDATE_POLICY, APP_VERSION, GITHUB_RELEASES_URL, is_dev_build_version,
 };
@@ -131,7 +121,7 @@ impl UpdaterRuntimeConfig {
             target_key: current_target_key().to_string(),
             updates_dir,
             install_dir: current_install_dir(),
-            use_sparkle: cfg!(target_os = "macos") && !cfg!(test) && !is_dev_build,
+            use_sparkle: NativeAutoUpdater::is_supported() && !cfg!(test) && !is_dev_build,
             auto_schedule: !cfg!(test) && !is_dev_build,
             quit_on_install: !cfg!(test),
             install_hook: None,
@@ -155,8 +145,7 @@ pub struct UpdaterController {
     in_flight_op: Option<InFlightOp>,
     last_synced_auto_check: bool,
     last_synced_channel: UpdateChannel,
-    #[cfg(target_os = "macos")]
-    sparkle: Option<SparkleUpdater>,
+    sparkle: Option<NativeAutoUpdater>,
     _scheduler_task: Option<Task<()>>,
     _op_task: Option<Task<()>>,
     _progress_task: Option<Task<()>>,
@@ -176,23 +165,19 @@ impl UpdaterController {
 
         let is_dev_build = is_dev_build_version(&config.current_version);
 
-        #[cfg(target_os = "macos")]
         let (sparkle, enabled, disabled_reason) = if is_dev_build {
             (None, false, None)
-        } else if config.use_sparkle {
-            match SparkleUpdater::start(auto_check, channel, cfg!(test)) {
+        } else if config.use_sparkle && NativeAutoUpdater::is_supported() {
+            match NativeAutoUpdater::start(auto_check, channel, cfg!(test)) {
                 Ok(handle) => (handle, true, None),
                 Err(err) => {
-                    warn!(?err, "Sparkle updater disabled for this build");
-                    (None, false, Some(err.to_string()))
+                    warn!(error = %err, "Sparkle updater disabled for this build");
+                    (None, false, Some(err))
                 }
             }
         } else {
             (None, true, None)
         };
-
-        #[cfg(not(target_os = "macos"))]
-        let (enabled, disabled_reason) = (!is_dev_build, None);
 
         let status = if enabled {
             AppUpdateStatus::Idle
@@ -268,7 +253,6 @@ impl UpdaterController {
             in_flight_op: None,
             last_synced_auto_check: auto_check,
             last_synced_channel: channel,
-            #[cfg(target_os = "macos")]
             sparkle,
             _scheduler_task: scheduler_task,
             _op_task: None,
@@ -328,15 +312,10 @@ impl UpdaterController {
         }
 
         if self.config.use_sparkle {
-            #[cfg(target_os = "macos")]
-            {
-                return self.sparkle.as_ref().is_some_and(SparkleUpdater::can_check);
-            }
-
-            #[cfg(not(target_os = "macos"))]
-            {
-                return false;
-            }
+            return self
+                .sparkle
+                .as_ref()
+                .is_some_and(NativeAutoUpdater::can_check);
         }
 
         !matches!(
@@ -481,7 +460,6 @@ impl UpdaterController {
             return;
         }
         if self.config.use_sparkle {
-            #[cfg(target_os = "macos")]
             if let Some(sparkle) = &self.sparkle {
                 sparkle.check();
                 self.state.checked_at_ms = Some(now_ms());
@@ -1118,7 +1096,6 @@ impl UpdaterController {
             self.state.auto_check = auto_check;
             self.state.channel = channel;
 
-            #[cfg(target_os = "macos")]
             if let Some(sparkle) = &self.sparkle {
                 sparkle.set_settings(auto_check, channel);
             }
@@ -1252,21 +1229,7 @@ fn remove_stale_archive(path: PathBuf, cx: &mut Context<UpdaterController>) {
 }
 
 fn check_install_dir_writable(install_dir: Option<PathBuf>, has_install_hook: bool) -> bool {
-    if has_install_hook {
-        return install_dir.as_deref().is_some_and(is_install_dir_writable);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        return current_appimage_path()
-            .and_then(|path| path.parent().map(is_install_dir_writable))
-            .unwrap_or(false);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        install_dir.as_deref().is_some_and(is_install_dir_writable)
-    }
+    is_active_install_writable(install_dir.as_deref(), has_install_hook)
 }
 
 fn run_platform_install(
@@ -1274,40 +1237,13 @@ fn run_platform_install(
     staging_dir: &Path,
     install_dir: &Path,
 ) -> Result<(), InstallError> {
-    #[cfg(windows)]
-    {
-        windows_install_and_relaunch(
-            archive_path,
-            staging_dir,
-            install_dir,
-            &APP_WINDOWS_PACKAGE_LAYOUT,
-            APP_UPDATE_POLICY.await_exit_flag,
-        )
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (staging_dir, install_dir);
-        linux_install_and_relaunch(archive_path)
-    }
-
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (archive_path, staging_dir);
-        Err(InstallError::NotWritable {
-            install_dir: install_dir.to_path_buf(),
-        })
-    }
+    install_and_relaunch(archive_path, staging_dir, install_dir, &APP_UPDATE_POLICY)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    #[cfg(windows)]
-    use std::fs::File;
-    #[cfg(windows)]
-    use std::io::Write;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc as std_mpsc};
@@ -1316,22 +1252,18 @@ pub(crate) mod tests {
     use gpui::{App, AppContext, Entity, TestAppContext, WindowAppearance};
     use gpui_tokio::Tokio;
     use nmd_protocol::chat::ChatPhase;
+    use nmd_updater::build_mock_update_archive;
     use parking_lot::Mutex;
     use sha2::{Digest, Sha256};
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::sleep;
-    #[cfg(windows)]
-    use zip::ZipWriter;
-    #[cfg(windows)]
-    use zip::write::SimpleFileOptions;
 
     use super::{
         AppUpdateStatus, PRE_DOWNLOAD_REFRESH_MAX_AGE, UpdaterController, UpdaterRuntimeConfig,
     };
-    #[cfg(windows)]
-    use crate::app_identity::WINDOWS_EXECUTABLE_NAME;
+    use crate::app_identity::APP_UPDATE_POLICY;
     use crate::app_runtime::{AppRuntime, now_ms};
     use crate::app_state::AppState;
     use crate::views::test_support::init_test_app;
@@ -1355,25 +1287,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn build_mock_update_zip(exe_bytes: &[u8]) -> Vec<u8> {
-        #[cfg(windows)]
-        {
-            let dir = TempDir::new().expect("temp zip dir");
-            let zip_path = dir.path().join("mock-release.zip");
-            let file = File::create(&zip_path).expect("create zip");
-            let mut writer = ZipWriter::new(file);
-            writer
-                .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
-                .expect("start zip entry");
-            writer.write_all(exe_bytes).expect("write exe bytes");
-            writer.finish().expect("finish zip");
-
-            fs::read(&zip_path).expect("read zip bytes")
-        }
-
-        #[cfg(not(windows))]
-        {
-            exe_bytes.to_vec()
-        }
+        build_mock_update_archive(&APP_UPDATE_POLICY, exe_bytes)
     }
 
     pub(crate) struct DynamicMockUpdateFeedState {

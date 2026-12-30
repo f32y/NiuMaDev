@@ -99,15 +99,17 @@ Starting with Xcode 26/27, Apple decoupled the Metal Toolchain into a MobileAsse
 
 ---
 
-## 7. Keep Platform-Specific Code Inside `nmd_platform`
+## 7. Keep Platform-Specific Code Inside `nmd_platform` / `nmd_platform_desktop`
 
-Do not add new `#[cfg(target_os = ...)]`, `#[cfg(windows)]`, `#[cfg(unix)]`, `std::os::*`, or OS-SDK Cargo dependencies (`windows*`, `libc`, `objc2*`, `mach2`, `security-framework`, `webview2-com`, `embed-resource`, etc.) outside `crates/platform`.
+Do not add new `#[cfg(target_os = ...)]`, `#[cfg(windows)]`, `#[cfg(unix)]`, `std::os::*`, or OS-SDK Cargo dependencies (`windows*`, `libc`, `objc2*`, `mach2`, `security-framework`, `webview2-com`, `embed-resource`, etc.) outside `crates/platform` (headless OS primitives) and `crates/platform_desktop` (GPUI + OS-SDK bridges).
 
-- **Route OS primitives and feature toggles through `nmd_platform`**
+- **Route OS primitives and feature toggles through `nmd_platform` / `nmd_platform_desktop`**
   - Background worker pools: use `nmd_platform::worker::{WorkerPool, WorkerHandler, PollWork, WorkerPoolConfig}` (runs on the Windows default thread pool with zero idle OS threads on Windows, and named `Condvar`-parked OS threads elsewhere).
   - Process groups, job objects, and shell commands: use `nmd_platform::process::{ManagedChildTree, PendingChildTree, ChildTreeDropPolicy, configure_isolated_process_group, remove_env_var_case_aware, build_shell_command}`.
-  - Filesystem security & permissions: use `nmd_platform::fs::{open_regular_file_no_follow, set_executable_permissions}`.
+  - Filesystem security & permissions: use `nmd_platform::fs::{write_file_atomically, open_regular_file_no_follow, set_executable_permissions}`.
+  - Process signals & URI paths: use `nmd_platform::signal::wait_for_shutdown_or_reload` and `nmd_platform::path::file_uri_to_local_path`.
   - UI layout, shell features, and platform default fonts: branch on `nmd_platform::capabilities::capabilities()` (or `CAPABILITIES`) with normal `if` / `const` expressions instead of `#[cfg(target_os = ...)]`.
+  - Desktop GPUI + OS-SDK bridges (embedded WebView backends and Tokio/GPUI runtime startup): live in `nmd_platform_desktop::{webview, runtime}` so `nmd_platform` stays headless and GPUI-free.
 - **Pre-commit ratchet enforcement (`platform-boundary`)**
-  - `tools/hooks/platform_boundary.py` (wired into `.pre-commit-config.yaml`) rejects any new platform conditional or OS-SDK dependency outside `crates/platform`.
+  - `tools/hooks/platform_boundary.py` (wired into `.pre-commit-config.yaml`) rejects any new platform conditional or OS-SDK dependency outside `crates/platform` and `crates/platform_desktop`.
   - Remaining legacy files are tracked in `tools/hooks/platform_boundary_allowlist.json` as a monotonic ratchet: counts may shrink (regenerate with `python tools/hooks/platform_boundary.py --update-baseline` after migrating a file), but never grow.

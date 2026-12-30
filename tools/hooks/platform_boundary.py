@@ -61,59 +61,69 @@ def normalize_rel_path(path: Path) -> str:
 
 
 def is_excluded_path(rel_path: str) -> bool:
-    return rel_path.startswith("crates/platform/") or not rel_path.startswith("crates/")
+    return (
+        rel_path.startswith("crates/platform/")
+        or rel_path.startswith("crates/platform_desktop/")
+        or not rel_path.startswith("crates/")
+    )
 
 
-def strip_rust_line_comment(line: str) -> str:
-    """Remove `//` comments outside simple string literals for cfg scanning."""
+def strip_rust_comments_for_line(line: str, block_depth: int) -> tuple[str, int]:
+    """Strip Rust `//` and nested `/* ... */` comments while preserving string scanning."""
+    out: list[str] = []
     in_string = False
     escaped = False
     idx = 0
     length = len(line)
+
     while idx < length:
         ch = line[idx]
+        nxt = line[idx + 1] if idx + 1 < length else ""
+
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                idx += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                idx += 2
+            else:
+                idx += 1
+            continue
+
         if in_string:
+            out.append(ch)
             if escaped:
                 escaped = False
             elif ch == "\\":
                 escaped = True
             elif ch == '"':
                 in_string = False
-        else:
-            if ch == '"':
-                in_string = True
-            elif ch == "/" and idx + 1 < length and line[idx + 1] == "/":
-                return line[:idx]
+            idx += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            break
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            idx += 2
+            continue
+        if ch == '"':
+            in_string = True
+        out.append(ch)
         idx += 1
-    return line
+
+    return "".join(out), block_depth
 
 
 def scan_rust_file(path: Path) -> list[tuple[int, str]]:
     """Return `(line_number, line_text)` hits for platform-gated Rust code."""
     hits: list[tuple[int, str]] = []
     text = path.read_text(encoding="utf-8", errors="replace")
-    in_block_comment = False
+    block_depth = 0
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        line = raw_line
-        if in_block_comment:
-            end_idx = line.find("*/")
-            if end_idx == -1:
-                continue
-            line = line[end_idx + 2 :]
-            in_block_comment = False
-
-        # Strip single-line `/* ... */` spans and track unclosed block comments.
-        while "/*" in line:
-            start_idx = line.find("/*")
-            end_idx = line.find("*/", start_idx + 2)
-            if end_idx == -1:
-                line = line[:start_idx]
-                in_block_comment = True
-                break
-            line = line[:start_idx] + line[end_idx + 2 :]
-
-        code = strip_rust_line_comment(line)
+        code, block_depth = strip_rust_comments_for_line(raw_line, block_depth)
         if PLATFORM_CFG_RE.search(code):
             hits.append((line_no, raw_line.strip()))
 

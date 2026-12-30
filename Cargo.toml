@@ -24,6 +24,7 @@ members = [
     "crates/mcp",
     "crates/mobile",
     "crates/platform",
+    "crates/platform_desktop",
     "crates/profiling",
     "crates/protocol",
     "crates/relay_server",
@@ -63,6 +64,7 @@ nmd_html_render = { path = "crates/html_render" }
 nmd_i18n = { path = "crates/i18n", default-features = false }
 nmd_mcp = { path = "crates/mcp" }
 nmd_platform = { path = "crates/platform" }
+nmd_platform_desktop = { path = "crates/platform_desktop" }
 nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }
 nmd_remote = { path = "crates/remote", default-features = false }
@@ -268,6 +270,7 @@ nmd_chat = { opt-level = "s" }
 nmd_chat_ui = { opt-level = "s" }
 nmd_mcp = { opt-level = "s" }
 nmd_platform = { opt-level = "s" }
+nmd_platform_desktop = { opt-level = "s" }
 nmd_protocol = { opt-level = "s" }
 nmd_remote = { opt-level = "s" }
 nmd_remote_core = { opt-level = "s" }

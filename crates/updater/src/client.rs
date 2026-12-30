@@ -469,9 +469,9 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::{CheckOutcome, UpdaterError, check_for_update, download_and_verify};
-    use crate::manifest::UpdatePolicy;
+    use crate::manifest::{UpdatePolicy, WindowsPackageLayout};
     #[cfg(windows)]
-    use crate::zip_install::{WindowsPackageLayout, install_zip_package};
+    use crate::zip_install::install_zip_package;
 
     const TEST_POLICY: UpdatePolicy = UpdatePolicy {
         product_name: "DemoApp",
@@ -482,12 +482,10 @@ mod tests {
         allowed_release_page_path_prefix: "/example/demoapp/releases",
         feed_url_override_env: "DEMO_UPDATE_FEED_URL",
         await_exit_flag: "--await-exit",
-    };
-
-    #[cfg(windows)]
-    const TEST_LAYOUT: WindowsPackageLayout = WindowsPackageLayout {
-        executable_name: "DemoApp.exe",
-        version_checked_companions: &["DemoShellExt.dll"],
+        windows_package: WindowsPackageLayout {
+            executable_name: "DemoApp.exe",
+            version_checked_companions: &["DemoShellExt.dll"],
+        },
     };
 
     async fn spawn_mock_update_server(
@@ -559,9 +557,14 @@ mod tests {
             let path = dir.path().join("pkg.zip");
             let file = File::create(&path).unwrap();
             let mut writer = ZipWriter::new(file);
+
             writer
-                .start_file(TEST_LAYOUT.executable_name, SimpleFileOptions::default())
+                .start_file(
+                    TEST_POLICY.windows_package.executable_name,
+                    SimpleFileOptions::default(),
+                )
                 .unwrap();
+
             writer.write_all(exe_content).unwrap();
             writer.finish().unwrap();
 
@@ -640,18 +643,23 @@ mod tests {
             let staging_dir = temp.path().join("staging");
             let install_dir = temp.path().join("install");
             fs::create_dir_all(&install_dir).unwrap();
-            fs::write(install_dir.join(TEST_LAYOUT.executable_name), b"old-exe").unwrap();
+
+            fs::write(
+                install_dir.join(TEST_POLICY.windows_package.executable_name),
+                b"old-exe",
+            )
+            .unwrap();
 
             install_zip_package(
                 &downloaded.archive_path,
                 &staging_dir,
                 &install_dir,
-                &TEST_LAYOUT,
+                &TEST_POLICY.windows_package,
             )
             .expect("install should swap executable");
 
             assert_eq!(
-                fs::read(install_dir.join(TEST_LAYOUT.executable_name)).unwrap(),
+                fs::read(install_dir.join(TEST_POLICY.windows_package.executable_name)).unwrap(),
                 b"new-niumadev-exe"
             );
         }

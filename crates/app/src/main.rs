@@ -18,8 +18,6 @@ mod memory_diagnostics;
 mod menus;
 mod notifications;
 mod shortcuts;
-#[cfg(target_os = "windows")]
-mod thread_pool;
 mod update;
 mod views;
 mod window;
@@ -33,20 +31,15 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
-#[cfg(not(target_os = "windows"))]
-use gpui_platform::application;
-#[cfg(target_os = "windows")]
-use gpui_platform::application_with_background_dispatcher;
 use mimalloc::MiMalloc;
 use nmd_chat::mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
 use nmd_platform::ipc::SingleInstanceSpec;
+use nmd_platform_desktop::runtime::{configure_process_runtime, prepare_desktop_application};
 use nmd_profiling::allocation::ProfilingAllocator;
 use nmd_ui::{ProviderAssets, UiAssets};
 use nmd_updater::{cleanup_startup_update, wait_for_startup_predecessor};
 use tokio::runtime::Builder;
-#[cfg(target_os = "windows")]
-use tracing::debug;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use crate::app_identity::{AWAIT_EXIT_FLAG, single_instance_spec};
 use crate::app_runtime::resolve_data_dir;
@@ -89,8 +82,7 @@ impl AssetSource for AppAssets {
 }
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "windows")]
-    let default_tp_stack_result = thread_pool::configure_default_thread_pool_stack();
+    let default_tp_stack_result = configure_process_runtime();
 
     if let Some(endpoint_url) = parse_mcp_bridge_url_arg(env::args().skip(1))
         && let Ok(bearer_token) = env::var(MCP_BRIDGE_TOKEN_ENV)
@@ -130,12 +122,8 @@ fn main() -> ExitCode {
     let data_dir = resolve_data_dir(startup_args.testing);
     let _log_guard = init_logging(&data_dir);
 
-    #[cfg(target_os = "windows")]
     if let Err(error) = default_tp_stack_result {
-        debug!(
-            ?error,
-            "failed to configure Windows default thread pool stack size"
-        );
+        debug!(?error, "failed to configure process thread pool stack size");
     }
 
     if let Some(error) = argv_error {
@@ -191,21 +179,8 @@ fn run_application(
         nmd_profiling::set_enabled(true);
     }
 
-    #[cfg(target_os = "windows")]
-    let (app, mut desktop_tokio_runtime) = {
-        gpui_tokio::install_blocking_pool(thread_pool::create_blocking_pool_adapter());
-        let runtime =
-            thread_pool::build_desktop_tokio_runtime().expect("Failed to initialize Tokio runtime");
-        let app = application_with_background_dispatcher(
-            thread_pool::create_gpui_background_dispatcher(),
-        )
-        .with_assets(AppAssets);
-
-        (app, Some(runtime))
-    };
-
-    #[cfg(not(target_os = "windows"))]
-    let app = application().with_assets(AppAssets);
+    let (app, mut runtime_init) = prepare_desktop_application();
+    let app = app.with_assets(AppAssets);
 
     let reopen_data_dir = data_dir.clone();
 
@@ -233,19 +208,7 @@ fn run_application(
     });
 
     app.run(move |cx: &mut App| {
-        #[cfg(target_os = "windows")]
-        {
-            let runtime = desktop_tokio_runtime
-                .take()
-                .expect("desktop Tokio runtime already initialized");
-            gpui_tokio::init_with_runtime(cx, runtime);
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            gpui_tokio::init(cx);
-            install_desktop_blocking_pool(cx);
-        }
+        runtime_init.init_gpui_tokio(cx);
 
         notifications::warm_os_notification_identity(cx);
         ipc::spawn_ipc_server(single_instance_spec, cx);
@@ -287,23 +250,4 @@ fn run_application(
         })
         .detach();
     });
-}
-
-#[cfg(target_os = "macos")]
-fn install_desktop_blocking_pool(cx: &App) {
-    use gpui::Priority;
-    use gpui_tokio::install_background_executor_blocking_pool;
-
-    // Schedule backend blocking tasks at low priority so UI syntax highlighting and
-    // image decoding retain scheduling preference on OS-managed thread pools.
-    install_background_executor_blocking_pool(
-        cx.background_executor().scheduler_executor(),
-        Priority::Low,
-    );
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn install_desktop_blocking_pool(_cx: &App) {
-    // On Linux GPUI uses a fixed-size background worker pool; leave core blocking tasks on
-    // Tokio's bounded blocking pool so heavy filesystem scans cannot starve UI background work.
 }
