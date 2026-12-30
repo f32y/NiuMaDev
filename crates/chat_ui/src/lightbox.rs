@@ -24,6 +24,7 @@ use nmd_ui::{
     shrink0_text, text_el, tooltip_text, trunc_text, v_flex, v_stack,
 };
 
+use crate::cache_util::schedule_svg_font_cache_trim;
 use crate::image_cache::{
     DecodedImageAsset, ImageByteLoader, ImageGalleryItem, ImageLightboxRequest,
     decode_image_for_lightbox, default_image_save_dir, load_gpui_image_for_clipboard,
@@ -412,11 +413,15 @@ impl ImageLightboxView {
         self.loaded = LightboxLoadState::Loading;
 
         self.load_task = Some(cx.spawn(async move |this, cx| {
-            let result = bg
+            let (result, used_svg) = bg
                 .spawn(async move {
                     decode_image_for_lightbox(&item.source, loader.as_ref(), &svg_renderer)
                 })
                 .await;
+
+            if used_svg {
+                cx.update(|cx| schedule_svg_font_cache_trim(cx));
+            }
 
             let _ = this.update(cx, |view, cx| {
                 if view.load_epoch != epoch || !view.open {

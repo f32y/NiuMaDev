@@ -51,7 +51,8 @@ use crate::cache_util::GpuCacheStats;
 use crate::cache_util::{
     BoundedGpuCache, ContentDigest, FNV_OFFSET_BASIS, GpuCacheEntry, InFlightBatchGuard,
     TwoGenCache, bgra_frame_to_render_image, drop_retired_gpu_images, fnv_mix, push_unique_pending,
-    render_image_pixel_size, spawn_bounded_batches,
+    render_image_pixel_size, schedule_svg_font_cache_trim, spawn_bounded_batches,
+    trim_svg_font_cache_background,
 };
 use crate::utils::on_stop_click;
 
@@ -436,6 +437,7 @@ struct DecodedBatchOutcome {
     key: ImageCacheKey,
     verified_epoch: u64,
     is_revalidation: bool,
+    used_svg: bool,
     payload: DecodedPayload,
 }
 
@@ -527,6 +529,7 @@ impl ImageCacheState {
                 key,
                 verified_epoch,
                 is_revalidation,
+                used_svg: _,
                 payload,
             } = outcome;
             guard.mark_completed(&(key, is_revalidation));
@@ -685,6 +688,7 @@ pub(crate) fn flush_pending_image_gpu_drops(cx: &mut App) {
 pub fn clear_image_cache(cx: &mut App) {
     let retired = IMAGE_CACHE.with(|cache| cache.borrow_mut().clear());
     drop_retired_gpu_images(retired, cx);
+    trim_svg_font_cache_background(cx);
 }
 
 /// Test-only cache reset when no GPUI `App` context is available.
@@ -760,12 +764,12 @@ fn run_decode_request(
     let dim_key = compute_image_dimension_key(&source);
     let is_local = matches!(source, ImageSourceRef::LocalFile { .. });
 
-    let payload = if is_revalidation
+    let (used_svg, payload) = if is_revalidation
         && let Some(prev_stamp) = known_stamp
         && let ImageSourceRef::LocalFile { path } = &source
         && probe_local_file_stamp_str(path.as_ref()) == Some(prev_stamp)
     {
-        DecodedPayload::Unchanged
+        (false, DecodedPayload::Unchanged)
     } else {
         match catch_unwind(AssertUnwindSafe(|| {
             load_and_decode_image_with_stamp(
@@ -776,19 +780,31 @@ fn run_decode_request(
                 svg_renderer,
             )
         })) {
-            Ok(LoadDecodeResult::Unchanged) => DecodedPayload::Unchanged,
-            Ok(LoadDecodeResult::Decoded { entry, file_stamp }) => DecodedPayload::Replaced {
-                dim_key,
+            Ok(LoadDecodeResult::Unchanged) => (false, DecodedPayload::Unchanged),
+            Ok(LoadDecodeResult::Decoded {
                 entry,
                 file_stamp,
-                is_local,
-            },
-            Err(_) => DecodedPayload::Replaced {
-                dim_key,
-                entry: ImageCacheEntry::Failed(SharedString::new_static("image decode panicked")),
-                file_stamp: None,
-                is_local,
-            },
+                used_svg,
+            }) => (
+                used_svg,
+                DecodedPayload::Replaced {
+                    dim_key,
+                    entry,
+                    file_stamp,
+                    is_local,
+                },
+            ),
+            Err(_) => (
+                true,
+                DecodedPayload::Replaced {
+                    dim_key,
+                    entry: ImageCacheEntry::Failed(SharedString::new_static(
+                        "image decode panicked",
+                    )),
+                    file_stamp: None,
+                    is_local,
+                },
+            ),
         }
     };
 
@@ -796,6 +812,7 @@ fn run_decode_request(
         key,
         verified_epoch: media_epoch,
         is_revalidation,
+        used_svg,
         payload,
     }
 }
@@ -842,13 +859,17 @@ pub fn dispatch_image_requests<T: 'static>(
         cx,
         move |req| run_decode_request(req, loader.as_ref(), &svg_renderer),
         move |decoded_batch, cx| {
+            let used_svg = decoded_batch.iter().any(|outcome| outcome.used_svg);
             let (any_visual_change, retired) = IMAGE_CACHE
                 .with(|cache| cache.borrow_mut().commit_batch(decoded_batch, &mut guard));
 
-            if !retired.is_empty() || any_visual_change {
+            if !retired.is_empty() || any_visual_change || used_svg {
                 cx.update(|cx| {
                     drop_retired_gpu_images(retired, cx);
 
+                    if used_svg {
+                        schedule_svg_font_cache_trim(cx);
+                    }
                     if any_visual_change {
                         let _ = entity.update(cx, |_view, cx| cx.notify());
                     }
@@ -859,22 +880,24 @@ pub fn dispatch_image_requests<T: 'static>(
 }
 
 /// Decodes a single image at full lightbox resolution off-cache so the lightbox controls its own
-/// GPU texture lifecycle via `cx.drop_image(...)`.
-pub fn decode_image_for_lightbox(
+/// GPU texture lifecycle via `cx.drop_image(...)`. Returns `(result, used_svg)`.
+pub(crate) fn decode_image_for_lightbox(
     source: &ImageSourceRef,
     loader: Option<&ImageByteLoader>,
     svg_renderer: &SvgRenderer,
-) -> Result<DecodedImageAsset, String> {
+) -> (Result<DecodedImageAsset, String>, bool) {
     match load_and_decode_image_with_stamp(source, ImageLoadTier::Full, None, loader, svg_renderer)
     {
         LoadDecodeResult::Decoded {
             entry: ImageCacheEntry::Ready(asset),
+            used_svg,
             ..
-        } => Ok(asset),
+        } => (Ok(asset), used_svg),
         LoadDecodeResult::Decoded {
             entry: ImageCacheEntry::Failed(message),
+            used_svg,
             ..
-        } => Err(message.to_string()),
+        } => (Err(message.to_string()), used_svg),
         LoadDecodeResult::Unchanged => unreachable!("skip_if_stamp_matches is None"),
     }
 }
@@ -1212,6 +1235,7 @@ enum LoadDecodeResult {
     Decoded {
         entry: ImageCacheEntry,
         file_stamp: Option<LocalFileStamp>,
+        used_svg: bool,
     },
 }
 
@@ -1228,6 +1252,7 @@ fn load_and_decode_image_with_stamp(
             return LoadDecodeResult::Decoded {
                 entry: ImageCacheEntry::Failed(SharedString::from(message)),
                 file_stamp: None,
+                used_svg: false,
             };
         }
     };
@@ -1240,18 +1265,24 @@ fn load_and_decode_image_with_stamp(
 
     let file_stamp = loaded.file_stamp;
 
-    let entry = match decode_image_bytes_for_tier(
+    let (decoded, used_svg) = decode_image_bytes_with_max_edge(
         &loaded.bytes,
         loaded.media_type.as_deref(),
         loaded.reveal_path,
-        tier,
+        tier.max_edge_px(),
         svg_renderer,
-    ) {
+    );
+
+    let entry = match decoded {
         Ok(asset) => ImageCacheEntry::Ready(asset),
         Err(message) => ImageCacheEntry::Failed(SharedString::from(message)),
     };
 
-    LoadDecodeResult::Decoded { entry, file_stamp }
+    LoadDecodeResult::Decoded {
+        entry,
+        file_stamp,
+        used_svg,
+    }
 }
 
 /// Loads raw image bytes off the UI thread.
@@ -1288,9 +1319,11 @@ pub fn decode_image_preview_bytes(
     svg_renderer: &SvgRenderer,
 ) -> Result<Arc<RenderImage>, String> {
     decode_image_bytes_with_max_edge(bytes, media_type_hint, None, max_edge_px, svg_renderer)
+        .0
         .map(|asset| asset.render_image)
 }
 
+#[cfg(test)]
 pub fn decode_image_bytes_for_tier(
     bytes: &[u8],
     media_type_hint: Option<&str>,
@@ -1305,6 +1338,7 @@ pub fn decode_image_bytes_for_tier(
         tier.max_edge_px(),
         svg_renderer,
     )
+    .0
 }
 
 fn decode_image_bytes_with_max_edge(
@@ -1313,31 +1347,53 @@ fn decode_image_bytes_with_max_edge(
     reveal_path: Option<PathBuf>,
     max_edge_px: u32,
     svg_renderer: &SvgRenderer,
-) -> Result<DecodedImageAsset, String> {
+) -> (Result<DecodedImageAsset, String>, bool) {
     if bytes.is_empty() {
-        return Err("Empty image payload".to_string());
+        return (Err("Empty image payload".to_string()), false);
     }
 
+    let is_svg = is_svg_payload(bytes, media_type_hint);
+
+    if is_svg {
+        return (decode_svg_bytes(bytes, reveal_path, svg_renderer), true);
+    }
+
+    (
+        decode_raster_bytes_with_max_edge(bytes, reveal_path, max_edge_px),
+        false,
+    )
+}
+
+fn decode_svg_bytes(
+    bytes: &[u8],
+    reveal_path: Option<PathBuf>,
+    svg_renderer: &SvgRenderer,
+) -> Result<DecodedImageAsset, String> {
     let byte_length = bytes.len() as u64;
+    let render_image = svg_renderer
+        .render_single_frame(bytes, 1.0)
+        .map_err(|err| format!("Failed to render SVG: {err}"))?;
+    let (width, height) = render_image_pixel_size(&render_image);
+    validate_image_dimensions(width, height)?;
 
-    if is_svg_payload(bytes, media_type_hint) {
-        let render_image = svg_renderer
-            .render_single_frame(bytes, 1.0)
-            .map_err(|err| format!("Failed to render SVG: {err}"))?;
-        let (width, height) = render_image_pixel_size(&render_image);
-        validate_image_dimensions(width, height)?;
+    Ok(DecodedImageAsset {
+        render_image,
+        natural_width: width,
+        natural_height: height,
+        byte_length,
+        gpu_bytes: (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4),
+        reveal_path,
+    })
+}
 
-        return Ok(DecodedImageAsset {
-            render_image,
-            natural_width: width,
-            natural_height: height,
-            byte_length,
-            gpu_bytes: (width as usize)
-                .saturating_mul(height as usize)
-                .saturating_mul(4),
-            reveal_path,
-        });
-    }
+fn decode_raster_bytes_with_max_edge(
+    bytes: &[u8],
+    reveal_path: Option<PathBuf>,
+    max_edge_px: u32,
+) -> Result<DecodedImageAsset, String> {
+    let byte_length = bytes.len() as u64;
 
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()

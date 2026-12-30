@@ -241,7 +241,7 @@ pub fn dispatch_math_requests<T: 'static>(
     entity: WeakEntity<T>,
     cx: &mut App,
 ) {
-    dispatch_gpu_asset_batch(
+    let _ = dispatch_gpu_asset_batch(
         &MATH_CACHE,
         requests,
         MAX_QUEUED_MATH_JOBS,

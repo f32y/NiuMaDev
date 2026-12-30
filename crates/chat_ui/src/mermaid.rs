@@ -40,6 +40,7 @@ use crate::cache_util::{
     AssetPeek, ContentDigest, FNV_OFFSET_BASIS, GpuAssetCacheState, GpuCacheEntry, blend_rgba,
     clear_gpu_cache, composite_rgba, dispatch_gpu_asset_batch, flush_gpu_drops, fnv_mix, mix_hsla,
     opaque_base, push_unique_pending, render_image_pixel_size, rgba_bytes, rgba_hex,
+    schedule_svg_font_cache_trim, trim_svg_font_cache_background,
 };
 
 pub const MAX_MERMAID_SOURCE_BYTES: usize = 64 * 1024;
@@ -336,6 +337,7 @@ pub(crate) fn flush_pending_mermaid_gpu_drops(cx: &mut App) {
 /// Cancels in-flight Mermaid renders, clears the cache, and releases all GPU atlas textures.
 pub fn clear_mermaid_cache(cx: &mut App) {
     clear_gpu_cache(&MERMAID_CACHE, cx);
+    trim_svg_font_cache_background(cx);
 }
 
 #[cfg(test)]
@@ -394,7 +396,7 @@ pub fn dispatch_mermaid_requests<T: 'static>(
 ) {
     let svg_renderer = cx.svg_renderer();
 
-    dispatch_gpu_asset_batch(
+    let dispatched = dispatch_gpu_asset_batch(
         &MERMAID_CACHE,
         requests,
         MAX_QUEUED_MERMAID_JOBS,
@@ -420,6 +422,10 @@ pub fn dispatch_mermaid_requests<T: 'static>(
             (req.key, entry)
         },
     );
+
+    if dispatched {
+        schedule_svg_font_cache_trim(cx);
+    }
 }
 
 /// Renders a Mermaid diagram synchronously to a parsed SVG and Retina `Arc<RenderImage>`.
@@ -686,6 +692,14 @@ mod tests {
         let zoomed = rasterize_mermaid_at_scale(&rendered.parsed_svg, 2.0, &svg_renderer)
             .expect("2x re-rasterization should succeed");
         assert!(i32::from(zoomed.size(0).width) > i32::from(rendered.render_image.size(0).width));
+
+        let _ = svg_renderer.trim_font_cache();
+        assert!(!svg_renderer.trim_font_cache());
+        let rerendered =
+            render_mermaid_blocking(valid, &theme, &svg_renderer, OperationControl::new())
+                .expect("mermaid flowchart should render again after trimming font cache");
+        assert_eq!(rerendered.natural_width, rendered.natural_width);
+        assert_eq!(rerendered.natural_height, rendered.natural_height);
 
         let invalid = "not_a_valid_diagram_kind_xyz\n  ??? -> !!!";
 

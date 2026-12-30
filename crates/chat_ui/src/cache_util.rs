@@ -8,8 +8,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::thread::LocalKey;
+use std::time::Duration;
 
-use gpui::{App, AsyncApp, Hsla, RenderImage, Rgba, WeakEntity};
+use gpui::{
+    App, AsyncApp, BackgroundExecutor, Hsla, RenderImage, Rgba, SvgFontCacheTrim, SvgRenderer,
+    Task, WeakEntity,
+};
 use image::{Frame, RgbaImage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -19,6 +23,61 @@ use crate::image_cache::{ImageByteLoader, ImageDecodeRequest, dispatch_image_req
 use crate::markdown::MarkdownPendingRequests;
 use crate::math::{MathRenderRequest, dispatch_math_requests};
 use crate::mermaid::{MermaidRenderRequest, dispatch_mermaid_requests};
+
+/// Idle window after the last SVG text font lookup before GPUI unmaps retained font files.
+pub const SVG_FONT_CACHE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+const SVG_FONT_TRIM_RETRY_FLOOR: Duration = Duration::from_millis(50);
+
+thread_local! {
+    static SVG_FONT_TRIM_TASK: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+}
+
+async fn run_idle_svg_font_trim_loop(svg_renderer: SvgRenderer, timer_bg: BackgroundExecutor) {
+    let mut wait = SVG_FONT_CACHE_IDLE_TIMEOUT;
+
+    loop {
+        timer_bg.timer(wait).await;
+
+        match svg_renderer.trim_font_cache_if_idle(SVG_FONT_CACHE_IDLE_TIMEOUT) {
+            SvgFontCacheTrim::Empty | SvgFontCacheTrim::Trimmed => break,
+            SvgFontCacheTrim::Active(remaining) => {
+                wait = remaining.max(SVG_FONT_TRIM_RETRY_FLOOR);
+            }
+        }
+    }
+}
+
+/// Schedules a debounced background trim of GPUI's memory-mapped SVG font files once no SVG text
+/// lookup has occurred for [`SVG_FONT_CACHE_IDLE_TIMEOUT`].
+pub(crate) fn schedule_svg_font_cache_trim(cx: &App) {
+    let svg_renderer = cx.svg_renderer();
+    let bg = cx.background_executor().clone();
+    let timer_bg = bg.clone();
+
+    let task = bg.spawn(run_idle_svg_font_trim_loop(svg_renderer, timer_bg));
+
+    SVG_FONT_TRIM_TASK.with(|slot| {
+        *slot.borrow_mut() = Some(task);
+    });
+}
+
+/// Releases retained SVG font mappings off the UI thread and arms an idle follow-up trim in case
+/// an in-flight background SVG parse maps a font before cancelling.
+pub(crate) fn trim_svg_font_cache_background(cx: &App) {
+    let svg_renderer = cx.svg_renderer();
+    let bg = cx.background_executor().clone();
+    let timer_bg = bg.clone();
+
+    let task = bg.spawn(async move {
+        let _ = svg_renderer.trim_font_cache();
+        run_idle_svg_font_trim_loop(svg_renderer, timer_bg).await;
+    });
+
+    SVG_FONT_TRIM_TASK.with(|slot| {
+        *slot.borrow_mut() = Some(task);
+    });
+}
 
 /// Precomputed dual 64-bit content fingerprint (SipHash + FNV-1a) stored on immutable blocks so
 /// per-frame cache lookups in `render()` avoid re-hashing up to 128 KiB of code or Mermaid text.
@@ -414,7 +473,8 @@ pub(crate) fn dispatch_gpu_asset_batch<K, V, G, C, R, T, F>(
     key_of: fn(&R) -> K,
     make_ctx: impl FnMut() -> (G, C),
     render_one: F,
-) where
+) -> bool
+where
     K: Eq + Hash + Copy + Send + 'static,
     V: Clone + GpuCacheEntry + Send + 'static,
     G: 'static,
@@ -426,7 +486,7 @@ pub(crate) fn dispatch_gpu_asset_batch<K, V, G, C, R, T, F>(
     flush_gpu_drops(cache, cx);
 
     if requests.is_empty() {
-        return;
+        return false;
     }
 
     let (generation, to_run) = cache.with(|c| {
@@ -435,7 +495,7 @@ pub(crate) fn dispatch_gpu_asset_batch<K, V, G, C, R, T, F>(
     });
 
     if to_run.is_empty() {
-        return;
+        return false;
     }
 
     let mut guard = InFlightBatchGuard::new(
@@ -468,6 +528,8 @@ pub(crate) fn dispatch_gpu_asset_batch<K, V, G, C, R, T, F>(
             }
         },
     );
+
+    true
 }
 
 /// Owned queues of background asset jobs collected during a single GPUI render pass.
