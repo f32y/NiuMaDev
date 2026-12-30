@@ -1,5 +1,7 @@
 //! Shared test fixture builders for protocol transcripts, snapshots, and config options.
 
+use std::sync::Arc;
+
 use nmd_base::id::{ChatId, ToolCallId, TranscriptItemId};
 
 use crate::chat::{
@@ -104,7 +106,7 @@ pub fn tool_call(
     let id = id.into();
     let name = name.into();
 
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         tool_call_id: ToolCallId::from(id.as_str()),
         id,
         turn,
@@ -137,7 +139,7 @@ pub fn tool_call_at(
     diffs: Option<Vec<ToolDiff>>,
     created_at_ms: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from(id),
         turn,
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
@@ -153,7 +155,7 @@ pub fn tool_call_at(
         images: None,
         html_render: None,
         input_text: None,
-        output_text: Some("ok\n".to_string()),
+        output_text: Some(Arc::from("ok\n")),
         exit_code: Some(0),
         input_summary: None,
         local_image_paths: None,
@@ -173,7 +175,7 @@ pub fn html_tool_call_at(
     output_text: Option<String>,
     created_at_ms: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from(id),
         turn,
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
@@ -186,7 +188,7 @@ pub fn html_tool_call_at(
         images: None,
         html_render,
         input_text: None,
-        output_text,
+        output_text: output_text.map(Arc::from),
         exit_code: Some(0),
         input_summary: None,
         local_image_paths: None,
@@ -303,7 +305,7 @@ pub fn set_item_timestamp(item: &mut TranscriptItem, created_at_ms: u64) {
         TranscriptItem::UserMessage(i) => i.created_at_ms = created_at_ms,
         TranscriptItem::AssistantMessage(i) => i.created_at_ms = created_at_ms,
         TranscriptItem::Thought(i) => i.created_at_ms = created_at_ms,
-        TranscriptItem::ToolCall(i) => i.created_at_ms = created_at_ms,
+        TranscriptItem::ToolCall(i) => Arc::make_mut(i).created_at_ms = created_at_ms,
         TranscriptItem::QuestionAnswer(i) => i.created_at_ms = created_at_ms,
         TranscriptItem::Notice(i) => i.created_at_ms = created_at_ms,
         TranscriptItem::TurnStatus(i) => i.created_at_ms = created_at_ms,

@@ -3,6 +3,7 @@ pub(crate) use nmd_protocol::fixtures::{
 };
 
 use std::slice::from_ref;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_base::id::{ChatId, TranscriptItemId};
@@ -236,7 +237,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
 
     // Stage 2: WorkGroup_1 finishes and Assistant_1 streams -> PlanCard moves between them.
     if let TranscriptItem::ToolCall(tc) = &mut items[1] {
-        tc.status = ToolCallStatus::Completed;
+        Arc::make_mut(tc).status = ToolCallStatus::Completed;
     }
 
     items.push(assistant_item(
@@ -261,7 +262,7 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
 
     // Stage 4: WorkGroup_2 finishes and final Assistant_2 streams with all steps Completed.
     if let TranscriptItem::ToolCall(tc) = &mut items[3] {
-        tc.status = ToolCallStatus::Completed;
+        Arc::make_mut(tc).status = ToolCallStatus::Completed;
     }
 
     items.push(assistant_item(
@@ -476,7 +477,7 @@ fn subagent_groups_bridge_invisible_gaps_and_legacy_spawn_tools_without_empty_wo
     };
 
     let make_spawn_tool = |id: &str, turn: u32, name: &str, status: ToolCallStatus, ts: u64| {
-        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        TranscriptItem::ToolCall(Arc::new(ToolCallItem {
             id: TranscriptItemId::from(id),
             turn,
             tool_call_id: ToolCallId::from(id),
@@ -610,7 +611,7 @@ fn failed_read_tool_with_output_uses_expandable_generic_step() {
     use crate::grouper::WorkStep;
 
     let make_read = |id: &str, status: ToolCallStatus, output: Option<&str>| {
-        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        TranscriptItem::ToolCall(Arc::new(ToolCallItem {
             id: TranscriptItemId::from(id),
             turn: 1,
             tool_call_id: ToolCallId::from(id),
@@ -626,7 +627,7 @@ fn failed_read_tool_with_output_uses_expandable_generic_step() {
             images: None,
             html_render: None,
             input_text: None,
-            output_text: output.map(str::to_string),
+            output_text: output.map(Arc::from),
             exit_code: None,
             input_summary: None,
             local_image_paths: None,
@@ -637,11 +638,18 @@ fn failed_read_tool_with_output_uses_expandable_generic_step() {
         }))
     };
 
+    let fail_output = "permission denied reading /protected/secret/file.rs";
+
     let items = vec![
         user_item("u1", 1, "Read files", 900),
         make_read("t-ok", ToolCallStatus::Completed, Some("fn main() {}")),
-        make_read("t-fail", ToolCallStatus::Failed, Some("permission denied")),
+        make_read("t-fail", ToolCallStatus::Failed, Some(fail_output)),
     ];
+
+    let fail_output_ptr = match &items[2] {
+        TranscriptItem::ToolCall(tc) => tc.output_text.as_deref().expect("fail output").as_ptr(),
+        other => panic!("expected tool call, got {other:?}"),
+    };
 
     let mut grouper = TranscriptGrouper::new();
     grouper.reconcile(&items, &[], false);
@@ -667,6 +675,6 @@ fn failed_read_tool_with_output_uses_expandable_generic_step() {
             status: ToolCallStatus::Failed,
             output: Some(out),
             ..
-        } if out.as_ref() == "permission denied"
+        } if out.as_ref() == fail_output && out.as_ptr() == fail_output_ptr
     ));
 }

@@ -3,6 +3,7 @@
 pub use nmd_chat_core::diff::DIFF_CONTEXT_LINES;
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use nmd_base::format::{FNV_OFFSET_BASIS, fnv_mix};
 use nmd_base::path::normalize_local_path;
@@ -32,6 +33,7 @@ const FALLBACK_HASH_PREFIX_BYTES: usize = 4 * 1024;
 pub fn ensure_items_diffs_precomputed(items: &mut [TranscriptItem]) {
     for item in items {
         if let TranscriptItem::ToolCall(tool) = item {
+            let tool = Arc::make_mut(tool);
             normalize_update_focus_tool(tool);
 
             if let Some(diffs) = tool.diffs.as_mut() {

@@ -837,6 +837,7 @@ impl ChatView {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use gpui::{
@@ -955,7 +956,7 @@ mod tests {
             ChatPhase::Ready,
             vec![
                 thought_item("th-1", 1, shared_thought_text, 1_000),
-                TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                TranscriptItem::ToolCall(Arc::new(ToolCallItem {
                     id: TranscriptItemId::from("tc-1"),
                     turn: 1,
                     tool_call_id: ToolCallId::from("call-1"),
@@ -964,8 +965,8 @@ mod tests {
                     tool_type: ToolCallType::Execute,
                     status: ToolCallStatus::Completed,
                     locations: Vec::new(),
-                    input_text: Some("echo test".to_string()),
-                    output_text: Some(shared_thought_text.to_string()),
+                    input_text: Some(Arc::from("echo test")),
+                    output_text: Some(Arc::from(shared_thought_text)),
                     exit_code: Some(0),
                     diffs: None,
                     images: None,

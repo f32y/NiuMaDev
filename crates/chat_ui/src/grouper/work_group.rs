@@ -1,6 +1,7 @@
 //! Semantic work-group construction, step categorization, and tool summary builders.
 
 use std::hash::Hash;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_base::format::collapse_whitespace;
@@ -363,10 +364,10 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
         return;
     }
 
-    let non_empty = |opt: &Option<String>| {
+    let non_empty = |opt: &Option<Arc<str>>| {
         opt.as_ref()
             .filter(|text| !text.trim().is_empty())
-            .map(|text| SharedString::from(text.clone()))
+            .map(SharedString::from)
     };
 
     let tool_images = tool.images.clone().unwrap_or_default();

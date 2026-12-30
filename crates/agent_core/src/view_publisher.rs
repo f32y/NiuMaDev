@@ -13,8 +13,8 @@ use nmd_protocol::chat::{
 use tokio::sync::broadcast;
 
 pub const DEFAULT_COALESCE_MS: u64 = 16;
-pub const DEFAULT_MAX_PATCH_LOG: usize = 200;
-pub const DEFAULT_MAX_PATCH_LOG_BYTES: usize = 2 * 1024 * 1024;
+pub const DEFAULT_MAX_PATCH_LOG: usize = 64;
+pub const DEFAULT_MAX_PATCH_LOG_BYTES: usize = 256 * 1024;
 pub const DEFAULT_PAGE_SIZE: usize = 80;
 pub const PATCH_BROADCAST_CAPACITY: usize = 256;
 
@@ -26,6 +26,21 @@ pub struct ViewPublisherConfig {
     pub max_patch_log: usize,
     pub max_patch_log_bytes: usize,
     pub default_page_size: usize,
+    pub broadcast_capacity: usize,
+}
+
+impl ViewPublisherConfig {
+    /// Configuration for streams that never serve `patches_since` replay or direct broadcast
+    /// subscribers (such as subagent hot streams and archive replay reducers).
+    pub const fn unbuffered() -> Self {
+        Self {
+            coalesce_ms: DEFAULT_COALESCE_MS,
+            max_patch_log: 0,
+            max_patch_log_bytes: 0,
+            default_page_size: DEFAULT_PAGE_SIZE,
+            broadcast_capacity: 0,
+        }
+    }
 }
 
 impl Default for ViewPublisherConfig {
@@ -35,6 +50,7 @@ impl Default for ViewPublisherConfig {
             max_patch_log: DEFAULT_MAX_PATCH_LOG,
             max_patch_log_bytes: DEFAULT_MAX_PATCH_LOG_BYTES,
             default_page_size: DEFAULT_PAGE_SIZE,
+            broadcast_capacity: PATCH_BROADCAST_CAPACITY,
         }
     }
 }
@@ -52,7 +68,7 @@ pub struct ViewPublisher {
     pending_ops: Vec<ViewOp>,
     patch_log: VecDeque<LoggedPatch>,
     patch_log_bytes: usize,
-    sender: broadcast::Sender<ChatPatch>,
+    sender: Option<broadcast::Sender<ChatPatch>>,
 }
 
 impl ViewPublisher {
@@ -75,7 +91,8 @@ impl ViewPublisher {
         initial: InitialTranscriptWindow,
         config: ViewPublisherConfig,
     ) -> Self {
-        let (sender, _) = broadcast::channel(PATCH_BROADCAST_CAPACITY);
+        let sender = (config.broadcast_capacity > 0)
+            .then(|| broadcast::channel(config.broadcast_capacity).0);
         let persistence = PersistenceTracker::from_initial(&initial);
         let window = TranscriptWindow::from_initial(stream, initial_slots, initial, false);
 
@@ -216,13 +233,15 @@ impl ViewPublisher {
         self.window.prepend_page(req)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn patch_log_bytes(&self) -> usize {
         self.patch_log_bytes
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ChatPatch> {
-        self.sender.subscribe()
+        match &self.sender {
+            Some(sender) => sender.subscribe(),
+            None => broadcast::channel(1).1,
+        }
     }
 
     pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
@@ -421,9 +440,17 @@ impl ViewPublisher {
             to_revision,
             ops,
         };
-        let estimated_bytes = estimate_patch_bytes(&patch);
-        self.record_patch(patch.clone(), estimated_bytes);
-        let _ = self.sender.send(patch.clone());
+
+        if self.config.max_patch_log > 0 && self.config.max_patch_log_bytes > 0 {
+            let estimated_bytes = estimate_patch_bytes(&patch);
+            self.record_patch(patch.clone(), estimated_bytes);
+        }
+
+        if let Some(sender) = &self.sender
+            && sender.receiver_count() > 0
+        {
+            let _ = sender.send(patch.clone());
+        }
 
         Some(patch)
     }
@@ -565,7 +592,12 @@ fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
+    use std::sync::Arc;
+
+    use nmd_base::id::ToolCallId;
+    use nmd_protocol::chat::{
+        AssistantMessageItem, ToolCallItem, ToolCallStatus, ToolCallType, UserMessageItem,
+    };
 
     use super::*;
 
@@ -784,6 +816,7 @@ mod tests {
                 max_patch_log: 50,
                 max_patch_log_bytes: 256,
                 default_page_size: 40,
+                ..ViewPublisherConfig::default()
             },
         );
 
@@ -855,5 +888,74 @@ mod tests {
             publisher.patches_since(1).is_none(),
             "evicted revision must return None to trigger snapshot resync"
         );
+    }
+
+    #[test]
+    fn unbuffered_publisher_skips_log_and_tool_call_shares_arc() {
+        let mut unbuffered = ViewPublisher::new_for_chat(
+            ChatId::from("chat-unbuf"),
+            ViewSlots::default(),
+            ViewPublisherConfig::unbuffered(),
+        );
+        unbuffered.push_item(user_item("u1", 1, "hello"));
+        assert!(unbuffered.flush().is_some());
+        assert_eq!(unbuffered.patch_log_bytes(), 0);
+        assert!(unbuffered.patches_since(0).is_none());
+
+        let mut buffered = ViewPublisher::new_for_chat(
+            ChatId::from("chat-shared"),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        let shared_output: Arc<str> = Arc::from("shared tool output payload exceeding inline size");
+
+        let tool = Arc::new(ToolCallItem {
+            id: TranscriptItemId::from("tc-1"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-1"),
+            name: "shell".to_string(),
+            title: "Run check".to_string(),
+            tool_type: ToolCallType::Execute,
+            status: ToolCallStatus::Completed,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: None,
+            output_text: Some(Arc::clone(&shared_output)),
+            exit_code: Some(0),
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: 10,
+        });
+
+        buffered.push_item(TranscriptItem::ToolCall(Arc::clone(&tool)));
+        let patch = buffered.flush().expect("flushed tool patch");
+        let snapshot = buffered.snapshot(None);
+
+        let TranscriptItem::ToolCall(snap_tool) = &snapshot.items[0] else {
+            panic!("expected tool call in snapshot");
+        };
+
+        assert!(Arc::ptr_eq(&tool, snap_tool));
+
+        let ViewOp::SpliceItems { items, .. } = &patch.ops[0] else {
+            panic!("expected splice op");
+        };
+        let TranscriptItem::ToolCall(patch_tool) = &items[0] else {
+            panic!("expected tool call in patch");
+        };
+
+        assert!(Arc::ptr_eq(&tool, patch_tool));
+
+        // Copy-on-write mutation must not alter previously captured snapshots.
+        let mut updated = Arc::clone(&tool);
+        Arc::make_mut(&mut updated).status = ToolCallStatus::Failed;
+        buffered.replace_item(0, TranscriptItem::ToolCall(updated));
+        assert_eq!(snap_tool.status, ToolCallStatus::Completed);
     }
 }

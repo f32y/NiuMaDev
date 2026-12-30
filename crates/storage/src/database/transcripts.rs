@@ -238,8 +238,10 @@ pub(super) fn build_keyset_page(
     }
 
     let safe_limit = page_size.max(1);
+    let before_cap = initial_before_seq.map_or(usize::MAX, |seq| seq.max(0) as usize);
+    let initial_cap = safe_limit.min(total_rows).min(before_cap).min(4096);
     let mut cursor = initial_before_seq;
-    let mut decoded_desc: Vec<(i64, TranscriptItem)> = Vec::with_capacity(safe_limit);
+    let mut decoded_desc: Vec<(i64, TranscriptItem)> = Vec::with_capacity(initial_cap);
     let mut has_more_before = false;
     let mut corrupt_skipped: usize = 0;
     let mut is_first_batch = true;

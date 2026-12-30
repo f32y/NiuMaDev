@@ -185,7 +185,7 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 async_question_replies: None,
                 created_at_ms: 1000,
             })),
-            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            TranscriptItem::ToolCall(Arc::new(ToolCallItem {
                 id: TranscriptItemId::from("tc-1"),
                 turn: 1,
                 tool_call_id: ToolCallId::from("call-mcp-1"),
@@ -197,8 +197,10 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 diffs: None,
                 images: None,
                 html_render: None,
-                input_text: Some("{\"query\":\"ios companion\",\"state\":\"open\"}".to_string()),
-                output_text: Some("Found 2 matching issues".to_string()),
+                input_text: Some(Arc::from(
+                    "{\"query\":\"ios companion\",\"state\":\"open\"}",
+                )),
+                output_text: Some(Arc::from("Found 2 matching issues")),
                 exit_code: None,
                 input_summary: None,
                 local_image_paths: None,

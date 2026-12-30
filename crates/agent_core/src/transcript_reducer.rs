@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use nmd_base::FieldPatch;
 use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
@@ -231,7 +232,7 @@ impl TranscriptReducer {
         for (abs_seq, mut tool) in pending {
             tool.status = target_status;
             self.publisher
-                .replace_item(abs_seq, TranscriptItem::ToolCall(Box::new(tool)));
+                .replace_item(abs_seq, TranscriptItem::ToolCall(Arc::new(tool)));
             changed = true;
         }
 
@@ -579,33 +580,33 @@ impl TranscriptReducer {
 
                 let (resolved_name, resolved_title) = if let Some(&existing_seq) =
                     self.tool_indices.get(&tool_call_id)
-                    && let Some(TranscriptItem::ToolCall(existing)) =
+                    && let Some(TranscriptItem::ToolCall(mut updated)) =
                         self.publisher.get_abs(existing_seq).cloned()
                 {
-                    let mut updated = existing;
+                    let tool = Arc::make_mut(&mut updated);
 
                     if !title.is_empty()
-                        && !should_preserve_existing_tool_title(&updated.title, &title)
+                        && !should_preserve_existing_tool_title(&tool.title, &title)
                     {
-                        updated.title = title;
+                        tool.title = title;
                     }
 
-                    updated.status = status;
+                    tool.status = status;
 
                     if !locations.is_empty() {
-                        updated.locations = locations;
+                        tool.locations = locations;
                     }
 
                     if let Some(input) = input_text
                         && !input.trim().is_empty()
                     {
-                        updated.input_text = Some(input);
+                        tool.input_text = Some(Arc::from(input));
                     }
 
-                    apply_tool_normalized_meta(&mut updated, normalized);
-                    normalize_update_focus_tool(&mut updated);
-                    let out_name = updated.name.clone();
-                    let out_title = updated.title.clone();
+                    apply_tool_normalized_meta(tool, normalized);
+                    normalize_update_focus_tool(tool);
+                    let out_name = tool.name.clone();
+                    let out_title = tool.title.clone();
                     self.publisher
                         .replace_item(existing_seq, TranscriptItem::ToolCall(updated));
 
@@ -623,7 +624,9 @@ impl TranscriptReducer {
                         diffs: None,
                         images: None,
                         html_render: None,
-                        input_text: input_text.filter(|text| !text.trim().is_empty()),
+                        input_text: input_text
+                            .filter(|text| !text.trim().is_empty())
+                            .map(Arc::from),
                         output_text: None,
                         exit_code: None,
                         input_summary: None,
@@ -640,7 +643,7 @@ impl TranscriptReducer {
                     let out_title = item.title.clone();
                     let abs_seq = self
                         .publisher
-                        .push_item(TranscriptItem::ToolCall(Box::new(item)));
+                        .push_item(TranscriptItem::ToolCall(Arc::new(item)));
                     self.tool_indices.insert(tool_call_id, abs_seq);
                     outcome.tool_started = true;
 
@@ -732,62 +735,62 @@ impl TranscriptReducer {
         now: u64,
     ) -> (String, String, bool) {
         if let Some(&abs_seq) = self.tool_indices.get(&update.tool_call_id)
-            && let Some(TranscriptItem::ToolCall(existing)) =
+            && let Some(TranscriptItem::ToolCall(mut updated)) =
                 self.publisher.get_abs(abs_seq).cloned()
         {
-            let mut updated = existing;
+            let tool = Arc::make_mut(&mut updated);
 
             if let Some(name) = update.name
                 && !name.is_empty()
             {
-                updated.name = name;
+                tool.name = name;
             }
 
             if let Some(title) = update.title
                 && !title.is_empty()
-                && !should_preserve_existing_tool_title(&updated.title, &title)
+                && !should_preserve_existing_tool_title(&tool.title, &title)
             {
-                updated.title = title;
+                tool.title = title;
             }
 
             if let Some(ty) = update.tool_type {
-                updated.tool_type = ty;
+                tool.tool_type = ty;
             }
             if let Some(status) = update.status {
-                updated.status = status;
+                tool.status = status;
             }
             if !update.locations.is_empty() {
-                updated.locations = update.locations;
+                tool.locations = update.locations;
             }
             if !update.diffs.is_empty() {
-                updated.diffs = Some(update.diffs);
+                tool.diffs = Some(update.diffs);
             }
             if !stored_images.is_empty() {
-                append_unique_blob_refs(&mut updated.images, stored_images);
+                append_unique_blob_refs(&mut tool.images, stored_images);
             }
 
             if let Some(input) = update.input_text
                 && !input.trim().is_empty()
             {
-                updated.input_text = Some(input);
+                tool.input_text = Some(Arc::from(input));
             }
 
             if let Some(output) = update.output_text {
-                if is_builtin_html_render_tool_name(&updated.name)
+                if is_builtin_html_render_tool_name(&tool.name)
                     && let Some(html_ref) = extract_html_render_ref_from_tool_output(&output)
                 {
-                    updated.html_render = Some(html_ref);
+                    tool.html_render = Some(html_ref);
                 }
 
-                updated.output_text = Some(output);
+                tool.output_text = Some(Arc::from(output));
             }
 
             if let Some(code) = update.exit_code {
-                updated.exit_code = Some(code);
+                tool.exit_code = Some(code);
             }
 
             apply_tool_normalized_meta(
-                &mut updated,
+                tool,
                 ToolCallNormalizedMeta {
                     input_summary: update.input_summary,
                     local_image_paths: update.local_image_paths,
@@ -797,9 +800,9 @@ impl TranscriptReducer {
                 },
             );
 
-            normalize_update_focus_tool(&mut updated);
-            let out_name = updated.name.clone();
-            let out_title = updated.title.clone();
+            normalize_update_focus_tool(tool);
+            let out_name = tool.name.clone();
+            let out_title = tool.title.clone();
             self.publisher
                 .replace_item(abs_seq, TranscriptItem::ToolCall(updated));
 
@@ -832,8 +835,11 @@ impl TranscriptReducer {
             diffs: (!update.diffs.is_empty()).then_some(update.diffs),
             images: (!stored_images.is_empty()).then_some(stored_images),
             html_render,
-            input_text: update.input_text.filter(|text| !text.trim().is_empty()),
-            output_text: update.output_text,
+            input_text: update
+                .input_text
+                .filter(|text| !text.trim().is_empty())
+                .map(Arc::from),
+            output_text: update.output_text.map(Arc::from),
             exit_code: update.exit_code,
             input_summary: None,
             local_image_paths: None,
@@ -860,7 +866,7 @@ impl TranscriptReducer {
         let out_title = item.title.clone();
         let abs_seq = self
             .publisher
-            .push_item(TranscriptItem::ToolCall(Box::new(item)));
+            .push_item(TranscriptItem::ToolCall(Arc::new(item)));
         self.tool_indices.insert(update.tool_call_id, abs_seq);
 
         (out_name, out_title, true)

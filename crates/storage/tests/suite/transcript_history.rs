@@ -399,6 +399,16 @@ fn build_keyset_page_skips_corrupt_json_rows_accurately_for_main_and_subagent() 
         assert!(!all_corrupt.has_more_before);
         assert_eq!(all_corrupt.total_items, 0);
 
+        // 5. Large page_size must not preallocate capacity proportional to page_size on small chats.
+        let huge_limit_page =
+            reader.load_transcript_page(TranscriptStorageTarget::Main(&chat_id), None, 50_000)?;
+        assert_eq!(huge_limit_page.items.len(), 4);
+        assert!(
+            huge_limit_page.items.capacity() < 64,
+            "unexpected over-allocated capacity: {}",
+            huge_limit_page.items.capacity()
+        );
+
         Ok(())
     })
     .unwrap();

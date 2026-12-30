@@ -20,7 +20,7 @@ use crate::active_chat::initial_window_from_page;
 use crate::agent_client::{LoadedSubagentHistory, SubagentDelta, TranscriptEvent};
 use crate::time::now_ms;
 use crate::transcript_reducer::TranscriptReducer;
-use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
+use crate::view_publisher::ViewPublisherConfig;
 
 pub const MAX_TRACKED_SUBAGENTS: usize = 128;
 pub const MAX_HOT_SUBAGENT_STREAMS: usize = 8;
@@ -28,12 +28,7 @@ pub const MAX_SUBAGENT_PREVIEW_CHARS: usize = 4_000;
 pub(crate) const MAX_LOADED_SUBAGENT_ITEMS: usize = 5_000;
 const SUBAGENT_STREAM_BROADCAST_CAPACITY: usize = 256;
 
-const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig {
-    coalesce_ms: DEFAULT_COALESCE_MS,
-    max_patch_log: 100,
-    max_patch_log_bytes: 512 * 1024,
-    default_page_size: DEFAULT_PAGE_SIZE,
-};
+const SUBAGENT_PUBLISHER_CONFIG: ViewPublisherConfig = ViewPublisherConfig::unbuffered();
 
 /// Result of attempting to reload a cold subagent transcript tail from SQLite.
 pub(crate) enum SubagentWindowReload {

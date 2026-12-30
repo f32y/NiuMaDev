@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use nmd_base::id::{BotId, ChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{
     PrecomputedToolDiff, SubagentItem, SubagentStatus, SubagentSummary, ToolCallItem,
@@ -65,7 +67,7 @@ fn tool_item(
     diff: Option<(u32, u32)>,
     ts: u64,
 ) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from(id),
         turn,
         tool_call_id: ToolCallId::from(format!("call-{id}")),

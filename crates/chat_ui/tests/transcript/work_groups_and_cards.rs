@@ -152,7 +152,7 @@ async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_
         }
     });
 
-    let failed_mcp = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    let failed_mcp = TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from("t-mcp-fail"),
         turn: 1,
         tool_call_id: ToolCallId::from("t-mcp-fail"),
@@ -164,8 +164,8 @@ async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_
         diffs: None,
         images: None,
         html_render: None,
-        input_text: Some("rg foo".to_string()),
-        output_text: Some("command failed: bad flag".to_string()),
+        input_text: Some(Arc::from("rg foo")),
+        output_text: Some(Arc::from("command failed: bad flag")),
         exit_code: None,
         input_summary: None,
         local_image_paths: None,
@@ -175,7 +175,7 @@ async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_
         created_at_ms: 1_100,
     }));
 
-    let failed_read = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    let failed_read = TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from("t-read-fail"),
         turn: 1,
         tool_call_id: ToolCallId::from("t-read-fail"),
@@ -191,7 +191,7 @@ async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_
         images: None,
         html_render: None,
         input_text: None,
-        output_text: Some("EACCES: permission denied".to_string()),
+        output_text: Some(Arc::from("EACCES: permission denied")),
         exit_code: None,
         input_summary: None,
         local_image_paths: None,

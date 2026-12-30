@@ -328,6 +328,7 @@ impl SessionSupervisor {
         size_of::<ChatHandle>()
             + size_of::<SessionSupervisor>()
             + items_bytes
+            + self.publisher.patch_log_bytes()
             + bg_tasks_bytes
             + slots_plan_bytes
             + strings

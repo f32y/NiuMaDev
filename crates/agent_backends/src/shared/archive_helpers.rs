@@ -454,7 +454,7 @@ impl ExternalTranscriptReplayer {
             reducer: TranscriptReducer::new_for_chat(
                 ChatId::from(format!("external-replay-{source_prefix}")),
                 ViewSlots::default(),
-                ViewPublisherConfig::default(),
+                ViewPublisherConfig::unbuffered(),
             ),
         }
     }

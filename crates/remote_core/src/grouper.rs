@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::mem;
+use std::sync::Arc;
 
 use nmd_base::id::SubagentId;
 use nmd_chat_core::diff::{
@@ -65,7 +66,7 @@ pub struct FileDiffSummary {
 #[serde(tag = "kind", content = "item", rename_all = "snake_case")]
 pub enum WorkStep {
     Thought(Box<ThoughtItem>),
-    ToolCall(Box<ToolCallItem>),
+    ToolCall(Arc<ToolCallItem>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -129,7 +130,7 @@ pub enum GroupedRow {
     Assistant { item: Box<AssistantMessageItem> },
     WorkGroup(WorkGroupRow),
     SingleThought { item: Box<ThoughtItem> },
-    SingleToolCall { item: Box<ToolCallItem> },
+    SingleToolCall { item: Arc<ToolCallItem> },
     TurnDiffRollup(TurnDiffRollup),
     QuestionAnswer { item: Box<QuestionAnswerItem> },
     Notice { item: Box<NoticeItem> },
@@ -382,7 +383,7 @@ pub fn group_transcript_with_focus(
                 }
 
                 state.work_turn = Some(tool.turn);
-                state.work_buf.push(WorkStep::ToolCall(tool.clone()));
+                state.work_buf.push(WorkStep::ToolCall(Arc::clone(tool)));
             }
             TranscriptItem::Subagent(sub) => {
                 state.flush_work();
@@ -553,6 +554,8 @@ pub fn format_unified_patch(diff: &ToolDiff) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use nmd_base::id::{SubagentId, ToolCallId, TranscriptItemId};
     use nmd_protocol::chat::{
         AssistantMessageItem, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
@@ -596,7 +599,7 @@ mod tests {
         status: ToolCallStatus,
         ts: u64,
     ) -> TranscriptItem {
-        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        TranscriptItem::ToolCall(Arc::new(ToolCallItem {
             id: TranscriptItemId::from(id),
             turn,
             tool_call_id: ToolCallId::from(id),

@@ -143,7 +143,7 @@ async fn main() {
             async_question_replies: None,
             created_at_ms: 1_733_920_200_000,
         })),
-        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        TranscriptItem::ToolCall(Arc::new(ToolCallItem {
             id: TranscriptItemId::from("tc-1"),
             turn: 1,
             tool_call_id: ToolCallId::from("call-mcp-1"),
@@ -155,13 +155,12 @@ async fn main() {
             diffs: None,
             images: None,
             html_render: None,
-            input_text: Some(
-                "{\n  \"query\": \"ios companion\",\n  \"state\": \"open\"\n}".to_string(),
-            ),
-            output_text: Some(
-                "Found 2 matching issues:\n#128 Liquid Glass composer\n#142 Web pairing QR"
-                    .to_string(),
-            ),
+            input_text: Some(Arc::from(
+                "{\n  \"query\": \"ios companion\",\n  \"state\": \"open\"\n}",
+            )),
+            output_text: Some(Arc::from(
+                "Found 2 matching issues:\n#128 Liquid Glass composer\n#142 Web pairing QR",
+            )),
             exit_code: None,
             input_summary: None,
             local_image_paths: None,

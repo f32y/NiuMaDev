@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use nmd_base::id::{ToolCallId, TranscriptItemId};
 use nmd_protocol::chat::{ToolCallItem, ToolCallStatus, ToolCallType, TranscriptItem, TurnOutcome};
 use nmd_protocol::fixtures::{assistant_msg_at, turn_status_span, user_msg_at};
@@ -37,7 +39,7 @@ fn search_chat(
 }
 
 fn tool_call_msg(id: &str, turn: u32, title: &str, output: &str, ts: u64) -> TranscriptItem {
-    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+    TranscriptItem::ToolCall(Arc::new(ToolCallItem {
         id: TranscriptItemId::from(id),
         turn,
         tool_call_id: ToolCallId::from(format!("tc-{id}")),
@@ -50,7 +52,7 @@ fn tool_call_msg(id: &str, turn: u32, title: &str, output: &str, ts: u64) -> Tra
         images: None,
         html_render: None,
         input_text: None,
-        output_text: Some(output.to_string()),
+        output_text: Some(Arc::from(output)),
         exit_code: Some(0),
         input_summary: None,
         local_image_paths: None,

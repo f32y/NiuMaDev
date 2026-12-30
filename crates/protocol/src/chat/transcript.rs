@@ -3,6 +3,7 @@
 #![cfg_attr(feature = "schemars", allow(clippy::absolute_paths))]
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
@@ -348,9 +349,9 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_render: Option<HtmlRenderRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_text: Option<String>,
+    pub input_text: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_text: Option<String>,
+    pub output_text: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,7 +564,7 @@ pub enum TranscriptItem {
     UserMessage(Box<UserMessageItem>),
     AssistantMessage(Box<AssistantMessageItem>),
     Thought(Box<ThoughtItem>),
-    ToolCall(Box<ToolCallItem>),
+    ToolCall(Arc<ToolCallItem>),
     QuestionAnswer(Box<QuestionAnswerItem>),
     Notice(Box<NoticeItem>),
     TurnStatus(Box<TurnStatusItem>),
@@ -592,7 +593,7 @@ impl TranscriptItem {
             "user_message" => from_object(map).map(Box::new).map(Self::UserMessage),
             "assistant_message" => from_object(map).map(Box::new).map(Self::AssistantMessage),
             "thought" => from_object(map).map(Box::new).map(Self::Thought),
-            "tool_call" => from_object(map).map(Box::new).map(Self::ToolCall),
+            "tool_call" => from_object(map).map(Arc::new).map(Self::ToolCall),
             "question_answer" => from_object(map).map(Box::new).map(Self::QuestionAnswer),
             "notice" => from_object(map).map(Box::new).map(Self::Notice),
             "turn_status" => from_object(map).map(Box::new).map(Self::TurnStatus),
@@ -758,6 +759,10 @@ impl TranscriptItem {
             value.as_ref().map_or(0, String::capacity)
         }
 
+        fn opt_arc_str_len(value: &Option<Arc<str>>) -> usize {
+            value.as_deref().map_or(0, str::len)
+        }
+
         fn blobs_bytes(blobs: &[BlobRef]) -> usize {
             blobs
                 .iter()
@@ -857,8 +862,8 @@ impl TranscriptItem {
                     + diffs
                     + item.images.as_deref().map_or(0, blobs_bytes)
                     + render
-                    + opt_str_cap(&item.input_text)
-                    + opt_str_cap(&item.output_text)
+                    + opt_arc_str_len(&item.input_text)
+                    + opt_arc_str_len(&item.output_text)
                     + opt_str_cap(&item.input_summary)
                     + local_imgs
                     + mcp
