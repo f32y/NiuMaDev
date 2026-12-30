@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Image, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, px,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, px,
 };
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat_core::ComposerDraftState;
@@ -229,7 +229,7 @@ impl ComposerSessionState {
 
 #[derive(Clone)]
 struct AttachmentPreview {
-    preview: Option<Arc<Image>>,
+    preview: Option<Arc<RenderImage>>,
     label: SharedString,
 }
 
@@ -392,8 +392,12 @@ impl ComposerView {
         ];
 
         let initial_height = px((52.0 + f32::from(input.read(cx).desired_height())).ceil());
-        cx.on_release(|this, cx| this.flush_pending_draft(cx))
-            .detach();
+
+        cx.on_release(|this, cx| {
+            this.flush_pending_draft(cx);
+            this.release_all_attachment_previews(cx);
+        })
+        .detach();
 
         Self {
             store,

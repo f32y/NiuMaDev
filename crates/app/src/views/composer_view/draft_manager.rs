@@ -1,12 +1,15 @@
 //! Composer draft persistence, per-chat draft switching, queued-prompt editing, and quote/reference insertion.
 
 use std::collections::HashSet;
+use std::mem;
 #[cfg(test)]
 use std::path::PathBuf;
 
 use gpui::{App, Context, Window};
 use nmd_base::id::ChatId;
 use nmd_chat_ui::parse_client_command;
+#[cfg(test)]
+use nmd_chat_ui::{ATTACHMENT_PREVIEW_MAX_EDGE_PX, decode_image_preview_bytes};
 use nmd_protocol::chat::{BlobRef, FileReference, RewoundPromptDraft, StoredComposerDraft};
 #[cfg(test)]
 use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, normalize_image_media_type};
@@ -24,7 +27,9 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         if let Some(item_id) = self.editing_queued_id.take() {
-            self.stashed_draft = None;
+            if let Some(stashed) = self.stashed_draft.take() {
+                self.drop_unreferenced_preview_images(stashed.previews.into_values(), cx);
+            }
             self.emit_queued_prompt_editing(self.session.chat_id.clone(), item_id, false, cx);
         }
 
@@ -51,7 +56,7 @@ impl ComposerView {
         self.bump_draft_generation();
         self.draft.set_input_silently(&self.input, text, window, cx);
         self.draft.state.clear();
-        self.attachment_previews.clear();
+        let retired_previews = mem::take(&mut self.attachment_previews);
         self.draft.state.references = references.to_vec();
 
         for blob_ref in attachments {
@@ -60,6 +65,7 @@ impl ComposerView {
                 .insert(blob_ref.blob_id.clone(), AttachmentPreview::placeholder());
         }
 
+        self.drop_unreferenced_preview_images(retired_previews.into_values(), cx);
         self.load_missing_attachment_previews(cx);
         self.sync_input_flags(cx);
         self.refresh_completion_trigger(cx);
@@ -138,7 +144,8 @@ impl ComposerView {
         self.input
             .update(cx, |i, cx| i.restore_snapshot(draft.input, window, cx));
         self.draft.state = draft.state;
-        self.attachment_previews = draft.previews;
+        let retired_previews = mem::replace(&mut self.attachment_previews, draft.previews);
+        self.drop_unreferenced_preview_images(retired_previews.into_values(), cx);
         self.load_missing_attachment_previews(cx);
         self.sync_input_flags(cx);
     }
@@ -179,18 +186,22 @@ impl ComposerView {
                 let outgoing = self.capture_draft(cx);
                 let stored = self.draft.capture_stored(&self.input, cx);
 
-                if outgoing.is_empty() {
-                    self.drafts_by_chat.remove(prev_id);
+                let replaced = if outgoing.is_empty() {
+                    self.drafts_by_chat.remove(prev_id)
                 } else {
-                    self.drafts_by_chat.insert(prev_id.clone(), outgoing);
+                    self.drafts_by_chat.insert(prev_id.clone(), outgoing)
+                };
+
+                if let Some(old_draft) = replaced {
+                    self.drop_unreferenced_preview_images(old_draft.previews.into_values(), cx);
                 }
 
                 if self.draft.is_dirty() {
                     self.store
                         .update(cx, |s, _| s.save_chat_draft(prev_id, stored));
                 }
-            } else {
-                self.drafts_by_chat.remove(prev_id);
+            } else if let Some(old_draft) = self.drafts_by_chat.remove(prev_id) {
+                self.drop_unreferenced_preview_images(old_draft.previews.into_values(), cx);
             }
         }
 
@@ -234,7 +245,9 @@ impl ComposerView {
         if self.editing_queued_id.is_none() {
             self.restore_history_stashed_draft(Some(window), cx);
             self.flush_pending_draft(cx);
-            self.stashed_draft = Some(self.capture_draft(cx));
+            if let Some(prev) = self.stashed_draft.replace(self.capture_draft(cx)) {
+                self.drop_unreferenced_preview_images(prev.previews.into_values(), cx);
+            }
         }
 
         let prev_id = self.editing_queued_id.replace(item_id.clone());
@@ -357,12 +370,18 @@ impl ComposerView {
             return;
         }
 
-        match self
-            .bridge
-            .store_image_blob(&bytes, &normalize_image_media_type(media_type))
-        {
+        let normalized = normalize_image_media_type(media_type);
+
+        match self.bridge.store_image_blob(&bytes, &normalized) {
             Ok(blob) => {
-                self.push_stored_image_attachment(blob, bytes, "test-image.png".to_string(), cx);
+                let preview = decode_image_preview_bytes(
+                    &bytes,
+                    Some(&normalized),
+                    ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+                    &cx.svg_renderer(),
+                )
+                .ok();
+                self.push_stored_image_attachment(blob, preview, "test-image.png".to_string(), cx);
             }
             Err(err) => self.emit_attachment_error(err.to_string(), cx),
         }
@@ -391,7 +410,8 @@ impl ComposerView {
         self.sync_history_navigation_capture(cx);
 
         self.draft.state.clear();
-        self.attachment_previews.clear();
+        let retired_previews = mem::take(&mut self.attachment_previews);
+        self.drop_unreferenced_preview_images(retired_previews.into_values(), cx);
         self.last_input_has_text = false;
         self.last_input_is_client_command = false;
 
@@ -502,9 +522,20 @@ impl ComposerView {
         self.history_by_chat.len()
     }
 
-    pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
-        self.drafts_by_chat
-            .retain(|id, _| open_chat_ids.contains(id));
+    pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>, cx: &mut App) {
+        let mut retired = Vec::new();
+
+        self.drafts_by_chat.retain(|id, saved| {
+            if open_chat_ids.contains(id) {
+                true
+            } else {
+                retired.extend(mem::take(&mut saved.previews).into_values());
+                false
+            }
+        });
+
+        self.drop_unreferenced_preview_images(retired, cx);
+
         self.history_by_chat
             .retain(|id, _| open_chat_ids.contains(id));
     }

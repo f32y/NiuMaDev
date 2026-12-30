@@ -309,7 +309,7 @@ impl UserMediaCtx<'_> {
         if self.gallery.len() == 1 {
             let item = &self.gallery[0];
             let cached =
-                peek_or_queue_image(&item.source, ImageLoadTier::Inline, 0, self.pending_images);
+                peek_or_queue_image(&item.source, ImageLoadTier::Compact, 0, self.pending_images);
 
             let natural_dims = match &cached {
                 Some(ImageCacheEntry::Ready(asset)) => {

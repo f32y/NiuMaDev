@@ -65,8 +65,10 @@ pub const MAX_IMAGE_TOTAL_PIXELS: u64 = 36_000_000;
 pub const MAX_LOCAL_IMAGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_REMOTE_IMAGE_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
-pub const THUMBNAIL_MAX_EDGE_PX: u32 = 512;
-pub const INLINE_MAX_EDGE_PX: u32 = 1440;
+pub const ATTACHMENT_PREVIEW_MAX_EDGE_PX: u32 = 128;
+pub const THUMBNAIL_MAX_EDGE_PX: u32 = 320;
+pub const COMPACT_INLINE_MAX_EDGE_PX: u32 = 640;
+pub const INLINE_MAX_EDGE_PX: u32 = 1024;
 pub const FULL_LIGHTBOX_MAX_EDGE_PX: u32 = 4096;
 
 /// Identifies the origin of an image displayed in the chat transcript or lightbox.
@@ -195,6 +197,7 @@ impl ImageSourceRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImageLoadTier {
     Thumbnail,
+    Compact,
     Inline,
     Full,
 }
@@ -203,6 +206,7 @@ impl ImageLoadTier {
     pub const fn max_edge_px(self) -> u32 {
         match self {
             Self::Thumbnail => THUMBNAIL_MAX_EDGE_PX,
+            Self::Compact => COMPACT_INLINE_MAX_EDGE_PX,
             Self::Inline => INLINE_MAX_EDGE_PX,
             Self::Full => FULL_LIGHTBOX_MAX_EDGE_PX,
         }
@@ -1275,11 +1279,39 @@ fn is_svg_payload(bytes: &[u8], media_type_hint: Option<&str>) -> bool {
         || looks_like_svg(bytes)
 }
 
+/// Decodes and downsamples raw image bytes to a bounded `RenderImage` preview off the UI thread
+/// without inserting full-resolution images into GPUI's global asset cache.
+pub fn decode_image_preview_bytes(
+    bytes: &[u8],
+    media_type_hint: Option<&str>,
+    max_edge_px: u32,
+    svg_renderer: &SvgRenderer,
+) -> Result<Arc<RenderImage>, String> {
+    decode_image_bytes_with_max_edge(bytes, media_type_hint, None, max_edge_px, svg_renderer)
+        .map(|asset| asset.render_image)
+}
+
 pub fn decode_image_bytes_for_tier(
     bytes: &[u8],
     media_type_hint: Option<&str>,
     reveal_path: Option<PathBuf>,
     tier: ImageLoadTier,
+    svg_renderer: &SvgRenderer,
+) -> Result<DecodedImageAsset, String> {
+    decode_image_bytes_with_max_edge(
+        bytes,
+        media_type_hint,
+        reveal_path,
+        tier.max_edge_px(),
+        svg_renderer,
+    )
+}
+
+fn decode_image_bytes_with_max_edge(
+    bytes: &[u8],
+    media_type_hint: Option<&str>,
+    reveal_path: Option<PathBuf>,
+    max_edge_px: u32,
     svg_renderer: &SvgRenderer,
 ) -> Result<DecodedImageAsset, String> {
     if bytes.is_empty() {
@@ -1332,7 +1364,7 @@ pub fn decode_image_bytes_for_tier(
     let natural_height = dynamic.height().max(1);
     validate_image_dimensions(natural_width, natural_height)?;
     let (target_w, target_h) =
-        compute_downsampled_dimensions(natural_width, natural_height, tier.max_edge_px());
+        compute_downsampled_dimensions(natural_width, natural_height, max_edge_px);
 
     let mut rgba = if target_w < natural_width || target_h < natural_height {
         resize(
@@ -2312,5 +2344,54 @@ mod tests {
         assert_eq!(pending[0].media_epoch, 2);
         assert_eq!(pending[0].known_stamp, Some(stamp));
         clear_image_cache_without_app();
+    }
+
+    #[test]
+    fn preview_and_tier_decoding_downsample_without_upscaling() {
+        let svg_renderer = SvgRenderer::new(Arc::new(()));
+        let large_png = make_png_bytes(1600, 800);
+
+        let preview = decode_image_preview_bytes(
+            &large_png,
+            Some("image/png"),
+            ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+            &svg_renderer,
+        )
+        .expect("decode oversized preview");
+
+        assert_eq!(
+            render_image_pixel_size(&preview),
+            (
+                ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+                ATTACHMENT_PREVIEW_MAX_EDGE_PX / 2
+            )
+        );
+
+        let compact = decode_image_bytes_for_tier(
+            &large_png,
+            Some("image/png"),
+            None,
+            ImageLoadTier::Compact,
+            &svg_renderer,
+        )
+        .expect("decode compact tier");
+
+        let compact_max = ImageLoadTier::Compact.max_edge_px();
+        assert_eq!(
+            render_image_pixel_size(&compact.render_image),
+            (compact_max, compact_max / 2)
+        );
+        assert_eq!((compact.natural_width, compact.natural_height), (1600, 800));
+
+        let small_png = make_png_bytes(40, 20);
+
+        let small_preview = decode_image_preview_bytes(
+            &small_png,
+            Some("image/png"),
+            ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+            &svg_renderer,
+        )
+        .expect("decode small preview");
+        assert_eq!(render_image_pixel_size(&small_preview), (40, 20));
     }
 }

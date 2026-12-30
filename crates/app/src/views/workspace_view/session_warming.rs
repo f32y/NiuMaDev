@@ -312,7 +312,8 @@ impl WorkspaceView {
             .iter()
             .map(|c| c.chat_id.clone())
             .collect();
-        self.composer.update(cx, |c, _| c.retain_drafts(&open_ids));
+        self.composer
+            .update(cx, |c, cx| c.retain_drafts(&open_ids, cx));
     }
 
     pub(super) fn resolve_fork_banner_info(&self, chat: &ChatSummary) -> Option<ForkBannerInfo> {

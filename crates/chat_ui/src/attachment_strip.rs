@@ -4,9 +4,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Image, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, px,
 };
 use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_ui::{ActiveTheme, FileIcon, Icon, IconName, StyledExt, center_box, text_el, tooltip_text};
@@ -15,7 +15,7 @@ pub type AttachmentIndexFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub struct AttachmentThumbnailRef<'a> {
     pub label: &'a SharedString,
-    pub preview: Option<&'a Arc<Image>>,
+    pub preview: Option<&'a Arc<RenderImage>>,
 }
 
 pub struct AttachmentStripHandlers {

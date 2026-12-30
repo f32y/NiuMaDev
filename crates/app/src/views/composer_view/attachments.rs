@@ -1,24 +1,24 @@
 //! Image & file attachment pipeline, clipboard media handling, lightbox opening, and strip rendering.
 
 use std::collections::HashSet;
+use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
-    SharedString,
+    AnyElement, App, AppContext, ClipboardItem, Context, Image, PathPromptOptions, RenderImage,
+    SharedString, SvgRenderer,
 };
 use nmd_base::id::ChatId;
 use nmd_chat_ui::{
-    AttachmentStripHandlers, AttachmentThumbnailRef, ImageGalleryItem, ImageLightboxRequest,
-    ImageSourceRef, render_attachment_strip,
+    ATTACHMENT_PREVIEW_MAX_EDGE_PX, AttachmentStripHandlers, AttachmentThumbnailRef,
+    ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, decode_image_preview_bytes,
+    render_attachment_strip,
 };
 use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, FileReference};
-use nmd_storage::blob_store::{
-    MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
-};
+use nmd_storage::blob_store::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
 
 use crate::app_runtime::AppRuntime;
 use crate::views::clipboard_media::{
@@ -31,11 +31,21 @@ use crate::views::composer_view::{AttachmentPreview, ComposerEvent, ComposerView
 fn store_prepared_image(
     bridge: &AppRuntime,
     prepared: PreparedImagePayload,
-) -> Result<(BlobRef, Vec<u8>, String), String> {
+    svg_renderer: &SvgRenderer,
+) -> Result<(BlobRef, Option<Arc<RenderImage>>, String), String> {
     let blob = bridge
         .store_image_blob(&prepared.bytes, prepared.media_type)
         .map_err(|e| e.to_string())?;
-    Ok((blob, prepared.bytes, prepared.label))
+
+    let preview = decode_image_preview_bytes(
+        &prepared.bytes,
+        Some(prepared.media_type),
+        ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+        svg_renderer,
+    )
+    .ok();
+
+    Ok((blob, preview, prepared.label))
 }
 
 impl ComposerView {
@@ -60,9 +70,87 @@ impl ComposerView {
         }
     }
 
+    fn live_preview_image_ptrs(&self) -> HashSet<usize> {
+        let mut live_ptrs = HashSet::new();
+
+        for meta in self.attachment_previews.values() {
+            if let Some(image) = &meta.preview {
+                live_ptrs.insert(Arc::as_ptr(image) as usize);
+            }
+        }
+
+        if let Some(stashed) = &self.stashed_draft {
+            for meta in stashed.previews.values() {
+                if let Some(image) = &meta.preview {
+                    live_ptrs.insert(Arc::as_ptr(image) as usize);
+                }
+            }
+        }
+
+        for saved in self.drafts_by_chat.values() {
+            for meta in saved.previews.values() {
+                if let Some(image) = &meta.preview {
+                    live_ptrs.insert(Arc::as_ptr(image) as usize);
+                }
+            }
+        }
+
+        live_ptrs
+    }
+
+    pub(super) fn drop_unreferenced_preview_images(
+        &self,
+        candidates: impl IntoIterator<Item = AttachmentPreview>,
+        cx: &mut App,
+    ) {
+        let mut live_ptrs: Option<HashSet<usize>> = None;
+        let mut dropped_ptrs: HashSet<usize> = HashSet::new();
+
+        for meta in candidates {
+            let Some(image) = meta.preview else {
+                continue;
+            };
+
+            let live = live_ptrs.get_or_insert_with(|| self.live_preview_image_ptrs());
+            let ptr = Arc::as_ptr(&image) as usize;
+
+            if !live.contains(&ptr) && dropped_ptrs.insert(ptr) {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    pub(super) fn release_all_attachment_previews(&mut self, cx: &mut App) {
+        let mut retired: Vec<AttachmentPreview> = mem::take(&mut self.attachment_previews)
+            .into_values()
+            .collect();
+
+        if let Some(stashed) = self.stashed_draft.take() {
+            retired.extend(stashed.previews.into_values());
+        }
+
+        for (_, saved) in mem::take(&mut self.drafts_by_chat) {
+            retired.extend(saved.previews.into_values());
+        }
+
+        let mut dropped_ptrs: HashSet<usize> = HashSet::new();
+
+        for meta in retired {
+            if let Some(image) = meta.preview {
+                let ptr = Arc::as_ptr(&image) as usize;
+
+                if dropped_ptrs.insert(ptr) {
+                    cx.drop_image(image, None);
+                }
+            }
+        }
+    }
+
     pub(super) fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(removed) = self.draft.state.remove_attachment(index) {
-            self.attachment_previews.remove(&removed.blob_id);
+            if let Some(preview) = self.attachment_previews.remove(&removed.blob_id) {
+                self.drop_unreferenced_preview_images([preview], cx);
+            }
             self.finish_media_mutation(true, cx);
         }
     }
@@ -87,6 +175,7 @@ impl ComposerView {
 
         let generation = self.draft_generation;
         let blobs = Arc::clone(self.bridge.blob_store());
+        let svg_renderer = cx.svg_renderer();
 
         cx.spawn(async move |this, cx| {
             let (loaded, missing) = cx
@@ -95,12 +184,14 @@ impl ComposerView {
 
                     for blob_ref in pending_blobs {
                         if let Some(stored) = blobs.get(&blob_ref.blob_id) {
-                            let fmt = image_format_from_media_type(&blob_ref.media_type)
-                                .unwrap_or(ImageFormat::Png);
-                            loaded.push((
-                                blob_ref.blob_id,
-                                Arc::new(Image::from_bytes(fmt, stored.bytes)),
-                            ));
+                            if let Ok(render_image) = decode_image_preview_bytes(
+                                &stored.bytes,
+                                Some(&blob_ref.media_type),
+                                ATTACHMENT_PREVIEW_MAX_EDGE_PX,
+                                &svg_renderer,
+                            ) {
+                                loaded.push((blob_ref.blob_id, render_image));
+                            }
                         } else {
                             missing.insert(blob_ref.blob_id);
                         }
@@ -150,8 +241,19 @@ impl ComposerView {
                         .state
                         .attachments
                         .retain(|b| !missing.contains(&b.blob_id));
-                    this.attachment_previews
-                        .retain(|id, _| !missing.contains(id));
+
+                    let mut retired = Vec::new();
+
+                    this.attachment_previews.retain(|id, preview| {
+                        if missing.contains(id) {
+                            retired.push(preview.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+
+                    this.drop_unreferenced_preview_images(retired, cx);
                 }
 
                 if this.draft.state.attachments.len() != before {
@@ -286,12 +388,11 @@ impl ComposerView {
     pub(super) fn push_stored_image_attachment(
         &mut self,
         blob: BlobRef,
-        bytes: Vec<u8>,
+        preview: Option<Arc<RenderImage>>,
         label: String,
         cx: &mut Context<Self>,
     ) {
         let blob_id = blob.blob_id.clone();
-        let format = image_format_from_media_type(&blob.media_type).unwrap_or(ImageFormat::Png);
 
         if !self
             .draft
@@ -301,13 +402,15 @@ impl ComposerView {
             return;
         }
 
-        self.attachment_previews.insert(
+        if let Some(replaced) = self.attachment_previews.insert(
             blob_id,
             AttachmentPreview {
-                preview: Some(Arc::new(Image::from_bytes(format, bytes))),
+                preview,
                 label: SharedString::from(label),
             },
-        );
+        ) {
+            self.drop_unreferenced_preview_images([replaced], cx);
+        }
 
         self.finish_media_mutation(false, cx);
     }
@@ -316,7 +419,7 @@ impl ComposerView {
         &mut self,
         target_chat_id: Option<&ChatId>,
         target_gen: u64,
-        result: Result<(BlobRef, Vec<u8>, String), String>,
+        result: Result<(BlobRef, Option<Arc<RenderImage>>, String), String>,
         cx: &mut Context<Self>,
     ) {
         if !self.matches_draft_target(target_chat_id, target_gen) {
@@ -326,7 +429,9 @@ impl ComposerView {
         self.pending_image_slots = self.pending_image_slots.saturating_sub(1);
 
         match result {
-            Ok((blob, bytes, label)) => self.push_stored_image_attachment(blob, bytes, label, cx),
+            Ok((blob, preview, label)) => {
+                self.push_stored_image_attachment(blob, preview, label, cx)
+            }
             Err(detail) => self.emit_attachment_error(detail, cx),
         }
     }
@@ -349,10 +454,11 @@ impl ComposerView {
             return;
         }
 
-        let (target_chat_id, target_gen, bridge) = (
+        let (target_chat_id, target_gen, bridge, svg_renderer) = (
             self.session.chat_id.clone(),
             self.draft_generation,
             self.bridge.clone(),
+            cx.svg_renderer(),
         );
 
         let (declared_media_type, raw_bytes) =
@@ -371,7 +477,7 @@ impl ComposerView {
                         PrepareImageError::Unsupported(d) | PrepareImageError::Invalid(d) => d,
                     })?;
 
-                    store_prepared_image(&bridge, prepared)
+                    store_prepared_image(&bridge, prepared, &svg_renderer)
                 })
                 .await;
 
@@ -387,11 +493,12 @@ impl ComposerView {
             return;
         }
 
-        let (target_chat_id, target_gen, workspace, bridge) = (
+        let (target_chat_id, target_gen, workspace, bridge, svg_renderer) = (
             self.session.chat_id.clone(),
             self.draft_generation,
             self.session.workspace.clone(),
             self.bridge.clone(),
+            cx.svg_renderer(),
         );
 
         cx.spawn(async move |this, cx| {
@@ -444,10 +551,11 @@ impl ComposerView {
                         }
 
                         let store_bridge = bridge.clone();
+                        let store_svg = svg_renderer.clone();
 
                         let res = cx
                             .background_spawn(async move {
-                                store_prepared_image(&store_bridge, prepared)
+                                store_prepared_image(&store_bridge, prepared, &store_svg)
                             })
                             .await;
 
@@ -577,16 +685,6 @@ fn format_image_too_large(label: &str) -> String {
         "{label} exceeds the {} MB limit",
         MAX_IMAGE_BLOB_BYTES / (1024 * 1024)
     )
-}
-
-pub(super) fn image_format_from_media_type(media_type: &str) -> Option<ImageFormat> {
-    match normalize_image_media_type(media_type).as_str() {
-        "image/png" => Some(ImageFormat::Png),
-        "image/jpeg" => Some(ImageFormat::Jpeg),
-        "image/webp" => Some(ImageFormat::Webp),
-        "image/gif" => Some(ImageFormat::Gif),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

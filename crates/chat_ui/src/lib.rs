@@ -77,10 +77,10 @@ pub use crate::html_frame::{
     tool_html_render_toggle_key,
 };
 pub use crate::image_cache::{
-    ImageActionNotice, ImageByteLoader, ImageContextMenuRequest, ImageGalleryItem,
-    ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, LocalFileStamp,
+    ATTACHMENT_PREVIEW_MAX_EDGE_PX, ImageActionNotice, ImageByteLoader, ImageContextMenuRequest,
+    ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, LocalFileStamp,
     MAX_LOCAL_IMAGE_FILE_BYTES, MAX_REMOTE_IMAGE_FILE_BYTES, clear_image_cache,
-    detect_media_type_from_bytes_and_path, image_cache_memory_bytes,
+    decode_image_preview_bytes, detect_media_type_from_bytes_and_path, image_cache_memory_bytes,
     local_file_stamp_from_metadata, probe_local_file_stamp,
 };
 pub use crate::input_history::{
