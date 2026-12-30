@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use nmd_agent_core::managed_process::{
+    DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, ProcessStdin, ProcessStdout,
+};
 use nmd_agent_core::utils::extract_http_host_port;
 use nmd_base::format::sanitize_ascii_ident;
 use nmd_platform::path::resolve_home_dir;
@@ -16,7 +18,6 @@ use nmd_storage::mcp::{
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tracing::info;
@@ -354,7 +355,7 @@ pub(super) async fn spawn_mcp_process(
     env_entries: &[McpKeyValueEntry],
     cwd: Option<PathBuf>,
     empty_command_error: &str,
-) -> Result<(Arc<ManagedProcess>, ChildStdin, ChildStdout), ChatError> {
+) -> Result<(Arc<ManagedProcess>, ProcessStdin, ProcessStdout), ChatError> {
     let trimmed_cmd = command.trim();
 
     if trimmed_cmd.is_empty() {

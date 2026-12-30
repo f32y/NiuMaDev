@@ -1,10 +1,12 @@
+pub use nmd_platform::process_stdio::{ProcessStderr, ProcessStdin, ProcessStdout};
+
 use std::collections::{BTreeMap, VecDeque};
 #[cfg(windows)]
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -16,9 +18,10 @@ use nmd_platform::ProcessTracker;
 use nmd_platform::login_env::{LoginShellEnv, apply_env_overrides_and_unsets};
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, Command};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -147,7 +150,9 @@ pub struct ManagedProcess {
 
 impl ManagedProcess {
     /// Spawns a subprocess returning the process handle alongside its piped stdin and stdout.
-    pub fn spawn(spec: &ProcessLaunchSpec) -> Result<(Self, ChildStdin, ChildStdout), ChatError> {
+    pub fn spawn(
+        spec: &ProcessLaunchSpec,
+    ) -> Result<(Self, ProcessStdin, ProcessStdout), ChatError> {
         if spec.program.as_os_str().is_empty() {
             return Err(ChatError::invalid_request(
                 "Executable path cannot be empty",
@@ -186,12 +191,7 @@ impl ManagedProcess {
 
         let mut command = Command::new(&spec.program);
 
-        command
-            .args(&spec.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        command.args(&spec.args).kill_on_drop(true);
 
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
@@ -236,7 +236,12 @@ impl ManagedProcess {
             }
         };
 
-        let mut child = command.spawn().map_err(|error| {
+        let SpawnedProcessStdio {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        } = spawn_with_async_stdio(command, true, true, true).map_err(|error| {
             warn!(
                 program = %spec.program.display(),
                 cwd = ?spec.cwd.as_ref().map(|path| path.display().to_string()),
@@ -267,16 +272,10 @@ impl ManagedProcess {
             }
         });
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ChatError::internal("child process stdin unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ChatError::internal("child process stdout unavailable"))?;
+        let stdin = stdin.ok_or_else(|| ChatError::internal("child process stdin unavailable"))?;
+        let stdout =
+            stdout.ok_or_else(|| ChatError::internal("child process stdout unavailable"))?;
 
-        let stderr = child.stderr.take();
         let stderr_buffer = Arc::new(Mutex::new(StderrRingBuffer::default()));
         let debug_log_file = spec.debug_log_path.as_deref().and_then(open_debug_log_file);
         let stderr_task = stderr
@@ -438,7 +437,7 @@ fn open_debug_log_file(path: &Path) -> Option<File> {
 }
 
 fn spawn_stderr_reader(
-    stderr: ChildStderr,
+    stderr: ProcessStderr,
     buffer: Arc<Mutex<StderrRingBuffer>>,
     debug_log: Option<File>,
 ) -> JoinHandle<()> {

@@ -16,10 +16,10 @@ nmd_base.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 hex.workspace = true
-uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -37,4 +37,3 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-uuid.workspace = true

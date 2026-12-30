@@ -11,6 +11,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, Location, catch_unwind};
 use std::pin::Pin;
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
@@ -40,6 +41,25 @@ impl<F> AutoBox<F> {
 pub struct BlockingRunnable(Runnable<RunnableMeta>);
 
 impl BlockingRunnable {
+    /// Wraps an `async-task` runnable into a [`BlockingRunnable`].
+    pub fn from_runnable(runnable: Runnable<RunnableMeta>) -> Self {
+        Self(runnable)
+    }
+
+    /// Converts this runnable into a raw pointer suitable for FFI/thread-pool callbacks.
+    pub fn into_raw(self) -> NonNull<()> {
+        self.0.into_raw()
+    }
+
+    /// Reconstructs a [`BlockingRunnable`] from a raw pointer returned by [`Self::into_raw`].
+    ///
+    /// # Safety
+    /// `ptr` must originate from [`Self::into_raw`] and must only be reconstructed once.
+    pub unsafe fn from_raw(ptr: NonNull<()>) -> Self {
+        // SAFETY: `ptr` was produced by `Runnable::into_raw` in `BlockingRunnable::into_raw`.
+        Self(unsafe { Runnable::from_raw(ptr) })
+    }
+
     /// Executes the blocking closure and delivers its output to the paired [`BlockingHandle`].
     pub fn run(self) {
         let _ = self.0.run();

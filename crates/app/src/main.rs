@@ -18,6 +18,8 @@ mod memory_diagnostics;
 mod menus;
 mod notifications;
 mod shortcuts;
+#[cfg(target_os = "windows")]
+mod thread_pool;
 mod update;
 mod views;
 mod window;
@@ -28,10 +30,15 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+#[cfg(target_os = "windows")]
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{App, AppContext, AssetSource, Result, SharedString, WindowAppearance, frame_stats};
+#[cfg(not(target_os = "windows"))]
 use gpui_platform::application;
+#[cfg(target_os = "windows")]
+use gpui_platform::application_with_background_dispatcher;
 use mimalloc::MiMalloc;
 use nmd_chat::mcp::{MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge};
 use nmd_platform::ipc::SingleInstanceSpec;
@@ -173,7 +180,26 @@ fn run_application(
         nmd_profiling::set_enabled(true);
     }
 
+    #[cfg(target_os = "windows")]
+    let (app, mut desktop_tokio_runtime) = {
+        let unified_pool = thread_pool::create_unified_windows_thread_pool()
+            .expect("Failed to initialize unified Windows thread pool");
+        gpui_tokio::install_blocking_pool(thread_pool::create_blocking_pool_adapter(Arc::clone(
+            &unified_pool,
+        )));
+        let runtime = thread_pool::build_desktop_tokio_runtime(Arc::clone(&unified_pool))
+            .expect("Failed to initialize Tokio runtime");
+        let app = application_with_background_dispatcher(
+            thread_pool::create_gpui_background_dispatcher(unified_pool),
+        )
+        .with_assets(AppAssets);
+
+        (app, Some(runtime))
+    };
+
+    #[cfg(not(target_os = "windows"))]
     let app = application().with_assets(AppAssets);
+
     let reopen_data_dir = data_dir.clone();
 
     app.on_reopen(move |cx| {
@@ -200,8 +226,20 @@ fn run_application(
     });
 
     app.run(move |cx: &mut App| {
-        gpui_tokio::init(cx);
-        install_desktop_blocking_pool(cx);
+        #[cfg(target_os = "windows")]
+        {
+            let runtime = desktop_tokio_runtime
+                .take()
+                .expect("desktop Tokio runtime already initialized");
+            gpui_tokio::init_with_runtime(cx, runtime);
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            gpui_tokio::init(cx);
+            install_desktop_blocking_pool(cx);
+        }
+
         notifications::warm_os_notification_identity(cx);
         ipc::spawn_ipc_server(single_instance_spec, cx);
         nmd_ui::init(cx, WindowAppearance::Light);
@@ -244,7 +282,7 @@ fn run_application(
     });
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn install_desktop_blocking_pool(cx: &App) {
     use gpui::Priority;
     use gpui_tokio::install_background_executor_blocking_pool;

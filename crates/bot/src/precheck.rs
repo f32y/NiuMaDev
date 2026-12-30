@@ -16,6 +16,7 @@ use nmd_platform::process::KillOnCloseJob;
 use nmd_platform::process::configure_no_window;
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use nmd_protocol::bot::{
     BOT_SCRIPT_SCHEMA_VERSION, BotAutomationPrecheck, BotAutomationPrecheckResult, BotScriptAction,
     BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotScriptOutput,
@@ -329,8 +330,6 @@ pub async fn run_precheck(
 
     cmd.current_dir(&effective_cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear()
         .envs(&env);
@@ -339,8 +338,13 @@ pub async fn run_precheck(
     #[cfg(unix)]
     cmd.process_group(0);
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let SpawnedProcessStdio {
+        mut child,
+        stdout: stdout_pipe,
+        stderr: stderr_pipe,
+        ..
+    } = match spawn_with_async_stdio(cmd, false, true, true) {
+        Ok(spawned) => spawned,
         Err(error) => {
             return BotAutomationPrecheckResult {
                 command: command_text,
@@ -359,8 +363,6 @@ pub async fn run_precheck(
     let _job_guard = attach_windows_kill_job(&child);
     #[cfg(unix)]
     let child_pid = child.id();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
     let script_mode = precheck.mode;
 
     let stdout_task = tokio::spawn(async move {

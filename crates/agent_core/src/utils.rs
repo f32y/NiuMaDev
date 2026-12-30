@@ -15,6 +15,7 @@ use nmd_platform::configure_no_window;
 use nmd_platform::login_env::LoginShellEnv;
 #[cfg(unix)]
 use nmd_platform::process::send_process_group_signal;
+use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -133,8 +134,6 @@ pub async fn run_bounded_command(
         .args(&final_args)
         .current_dir(spec.cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear()
         .envs(spec.env);
@@ -143,8 +142,13 @@ pub async fn run_bounded_command(
     #[cfg(unix)]
     command.process_group(0);
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let SpawnedProcessStdio {
+        mut child,
+        stdout: stdout_pipe,
+        stderr: stderr_pipe,
+        ..
+    } = match spawn_with_async_stdio(command, false, true, true) {
+        Ok(spawned) => spawned,
         Err(err) if err.kind() == IoErrorKind::NotFound => {
             return Err(BoundedCommandError::NotFound);
         }
@@ -156,8 +160,6 @@ pub async fn run_bounded_command(
     };
 
     let mut tree_guard = ChildTreeGuard::attach(&child);
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
 
     let run_fut = async {
         let stdout_task = async {

@@ -1,4 +1,7 @@
-//! Windows-specific OS integrations (process jobs, DPAPI, locale, memory, IPC, Toast, Explorer).
+//! Windows-specific OS integrations (process jobs, DPAPI, locale, memory, IPC, Toast, Explorer, thread pool, async pipes).
+
+pub mod async_pipe;
+pub mod thread_pool;
 
 pub(crate) mod env;
 pub(crate) mod fonts;

@@ -3,7 +3,7 @@ pub use self::blocking::{
     install_background_executor_blocking_pool, install_blocking_pool, run_blocking, spawn_blocking,
 };
 #[cfg(feature = "gpui")]
-pub use self::gpui_bridge::{JoinError, Tokio, init, init_from_handle};
+pub use self::gpui_bridge::{JoinError, Tokio, init, init_from_handle, init_with_runtime};
 
 mod blocking;
 
@@ -44,6 +44,18 @@ mod gpui_bridge {
             .build()
             .expect("Failed to initialize Tokio");
 
+        let handle = runtime.handle().clone();
+
+        cx.set_global(GlobalTokio {
+            owned_runtime: Some(runtime),
+            handle,
+        });
+    }
+
+    /// Initializes the Tokio wrapper using a caller-constructed owned [`Runtime`].
+    ///
+    /// `GlobalTokio` takes ownership of `runtime` and invokes `shutdown_background()` on drop.
+    pub fn init_with_runtime(cx: &mut App, runtime: Runtime) {
         let handle = runtime.handle().clone();
 
         cx.set_global(GlobalTokio {

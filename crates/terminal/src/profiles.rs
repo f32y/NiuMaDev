@@ -10,6 +10,7 @@ use std::time::Duration;
 use nmd_base::id::TerminalProfileId;
 use nmd_platform::fs::is_executable_file;
 use nmd_platform::login_env::{LoginShellEnv, get_env_value};
+use nmd_platform::process_stdio::output_with_async_stdio;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;
@@ -574,13 +575,14 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
     cmd.args(["-l", "-q"])
         .env("WSL_UTF8", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
 
     nmd_platform::configure_no_window(cmd.as_std_mut());
 
-    let Ok(Ok(output)) = timeout(WSL_PROBE_TIMEOUT, cmd.output()).await else {
+    let Ok(Ok(output)) =
+        timeout(WSL_PROBE_TIMEOUT, output_with_async_stdio(cmd, true, false)).await
+    else {
         return Vec::new();
     };
     if !output.status.success() {

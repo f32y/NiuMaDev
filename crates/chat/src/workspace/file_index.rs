@@ -11,6 +11,7 @@ use gpui_tokio::spawn_blocking;
 use nmd_base::id::WorkspaceId;
 use nmd_base::path::normalize_local_path;
 use nmd_platform::path::to_native_path_buf;
+use nmd_platform::process_stdio::spawn_with_async_stdio;
 use nmd_protocol::chat::{FileReference, FileReferenceType};
 use nmd_storage::records::WorkspaceConfig;
 use tokio::io::AsyncReadExt;
@@ -538,13 +539,13 @@ async fn list_files_with_git(dir_path: &Path, max_files: usize) -> Option<(Vec<S
     ])
     .current_dir(dir_path)
     .stdin(Stdio::null())
-    .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
 
     nmd_platform::configure_no_window(cmd.as_std_mut());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let spawned = spawn_with_async_stdio(cmd, false, true, false).ok()?;
+    let mut child = spawned.child;
+    let mut stdout = spawned.stdout?;
 
     let mut files = Vec::new();
     let mut pending = Vec::new();

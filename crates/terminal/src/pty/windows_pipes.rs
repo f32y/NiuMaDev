@@ -1,43 +1,25 @@
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, ready};
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{io, mem, process, ptr};
+use std::{io, mem, ptr};
 
 use futures::task::AtomicWaker;
+use nmd_platform::async_pipe::{PipeDirection, pipe_pair};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use windows_sys::Win32::Foundation::{
-    ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, WriteFile,
-};
+use windows_sys::Win32::Foundation::{ERROR_IO_INCOMPLETE, ERROR_IO_PENDING};
+use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PeekNamedPipe,
-};
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{CreateEventW, WT_EXECUTEINWAITTHREAD};
 
-use crate::pty::windows::win32_string;
 use crate::pty::windows_child::RegisteredWait;
 
-const PIPE_BUFFER: usize = 64 * 1024;
 const WRITE_CHUNK: usize = 64 * 1024;
-
-static NEXT_PIPE: AtomicU32 = AtomicU32::new(0);
-
-#[derive(Clone, Copy)]
-enum Direction {
-    Inbound,
-    Outbound,
-}
 
 /// Create the console output pipe: overlapped reader registered with Tokio's
 /// IOCP on our side, synchronous write handle passed to ConPTY.
 pub(crate) fn conout_pair() -> io::Result<(ConoutPipe, OwnedHandle)> {
-    let (ours, theirs) = pipe_pair(Direction::Inbound)?;
+    let (ours, theirs) = pipe_pair(PipeDirection::Inbound)?;
     let pipe = unsafe { NamedPipeServer::from_raw_handle(ours.into_raw_handle()) }?;
     Ok((ConoutPipe { pipe }, theirs))
 }
@@ -45,64 +27,8 @@ pub(crate) fn conout_pair() -> io::Result<(ConoutPipe, OwnedHandle)> {
 /// Create the console input pipe: synchronous read handle passed to ConPTY,
 /// overlapped writer driven by an auto-reset event on our side.
 pub(crate) fn conin_pair() -> io::Result<(OwnedHandle, ConinPipe)> {
-    let (ours, theirs) = pipe_pair(Direction::Outbound)?;
+    let (ours, theirs) = pipe_pair(PipeDirection::Outbound)?;
     Ok((theirs, ConinPipe::new(ours)?))
-}
-
-/// Single-instance named pipe pair: `FILE_FLAG_FIRST_PIPE_INSTANCE` and max
-/// instances = 1 ensure no third process can attach to the terminal stream.
-fn pipe_pair(direction: Direction) -> io::Result<(OwnedHandle, OwnedHandle)> {
-    let (access, peer_access) = match direction {
-        Direction::Inbound => (PIPE_ACCESS_INBOUND, GENERIC_WRITE),
-        Direction::Outbound => (PIPE_ACCESS_OUTBOUND, GENERIC_READ),
-    };
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.subsec_nanos());
-
-    let name = win32_string(&format!(
-        r"\\.\pipe\nmd-conpty.{}.{}.{nanos}",
-        process::id(),
-        NEXT_PIPE.fetch_add(1, Ordering::Relaxed),
-    ));
-
-    let ours = unsafe {
-        CreateNamedPipeW(
-            name.as_ptr(),
-            access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            PIPE_BUFFER as u32,
-            PIPE_BUFFER as u32,
-            0,
-            ptr::null(),
-        )
-    };
-
-    if ours == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-
-    let ours = unsafe { OwnedHandle::from_raw_handle(ours) };
-
-    let theirs = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            peer_access,
-            0,
-            ptr::null(),
-            OPEN_EXISTING,
-            0,
-            ptr::null_mut(),
-        )
-    };
-
-    if theirs == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-
-    Ok((ours, unsafe { OwnedHandle::from_raw_handle(theirs) }))
 }
 
 unsafe extern "system" fn operation_completed(ctx: *mut c_void, _timed_out: u8) {

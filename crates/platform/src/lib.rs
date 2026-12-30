@@ -3,6 +3,10 @@
 #[cfg(windows)]
 pub use self::process::{KillOnCloseJob, ProcessTree};
 pub use self::process::{ProcessTracker, configure_no_window};
+#[cfg(windows)]
+pub use self::windows::async_pipe;
+#[cfg(windows)]
+pub use self::windows::thread_pool;
 
 pub mod dirs;
 pub mod fonts;
@@ -14,6 +18,7 @@ pub mod memory;
 pub mod notifications;
 pub mod path;
 pub mod process;
+pub mod process_stdio;
 pub mod secret_protect;
 pub mod shell_integration;
 pub mod timezone;

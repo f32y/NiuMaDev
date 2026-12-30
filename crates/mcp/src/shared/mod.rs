@@ -14,10 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_agent_core::error::ChatError;
-use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess};
+use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessStdin};
 use nmd_base::id::{ChatId, McpServerId};
 use nmd_storage::mcp::{McpServerConfig, McpSharedIdleShutdown};
-use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -107,7 +106,7 @@ pub(super) enum ActorInternalEvent {
 
 pub(super) struct HostedHttpInstance {
     pub(super) process: Arc<ManagedProcess>,
-    pub(super) _stdin: ChildStdin,
+    pub(super) _stdin: ProcessStdin,
     pub(super) stdout_task: JoinHandle<()>,
 }
 
