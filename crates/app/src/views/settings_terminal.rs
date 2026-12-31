@@ -44,7 +44,6 @@ const ALL_PROFILE_ICONS: &[TerminalProfileIcon] = &[
     TerminalProfileIcon::Powershell,
     TerminalProfileIcon::Cmd,
     TerminalProfileIcon::Bash,
-    TerminalProfileIcon::Zsh,
     TerminalProfileIcon::Fish,
     TerminalProfileIcon::Wsl,
     TerminalProfileIcon::Ssh,
@@ -764,25 +763,25 @@ impl TerminalSettingsPanel {
             );
 
             let mut icon_row = h_wrap(6.0);
+            let draft_icon_name = terminal_profile_icon(Some(draft.icon));
 
             for &icon_opt in ALL_PROFILE_ICONS {
-                let active = draft.icon == icon_opt;
+                let opt_icon_name = terminal_profile_icon(Some(icon_opt));
+                let active = draft_icon_name == opt_icon_name;
 
                 icon_row = icon_row.child(
                     IconChoiceChip::new(
                         ("terminal-profile-icon-opt", icon_opt as usize),
-                        Icon::new(terminal_profile_icon(Some(icon_opt)))
-                            .size(px(15.0))
-                            .color(if active {
-                                theme.accent
-                            } else {
-                                theme.fg_secondary
-                            }),
+                        Icon::new(opt_icon_name).size(px(15.0)).color(if active {
+                            theme.accent
+                        } else {
+                            theme.fg_secondary
+                        }),
                     )
                     .selected(active)
                     .on_click(cx.listener(move |this, _ev, _window, cx| {
                         if let Some(d) = this.draft.as_mut()
-                            && d.icon != icon_opt
+                            && terminal_profile_icon(Some(d.icon)) != opt_icon_name
                         {
                             d.icon = icon_opt;
                             cx.notify();

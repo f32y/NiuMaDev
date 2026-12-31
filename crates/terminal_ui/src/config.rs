@@ -318,10 +318,9 @@ pub fn build_terminal_theme(
 pub fn terminal_profile_icon(icon: Option<TerminalProfileIcon>) -> IconName {
     match icon.unwrap_or(TerminalProfileIcon::Terminal) {
         TerminalProfileIcon::Terminal => IconName::Terminal,
-        TerminalProfileIcon::Powershell => IconName::SquareTerminal,
+        TerminalProfileIcon::Powershell | TerminalProfileIcon::Zsh => IconName::SquareTerminal,
         TerminalProfileIcon::Cmd => IconName::Monitor,
         TerminalProfileIcon::Bash => IconName::Code2,
-        TerminalProfileIcon::Zsh => IconName::Command,
         TerminalProfileIcon::Fish => IconName::Activity,
         TerminalProfileIcon::Wsl => IconName::Box,
         TerminalProfileIcon::Ssh => IconName::Globe,
