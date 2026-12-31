@@ -8,6 +8,7 @@ pub use crate::analytics::{
     stacked_proportion_track, table_expand_toggle,
 };
 pub use crate::assets::{IconName, UiAssets};
+pub use crate::async_weak::AsyncWeakEntity;
 pub use crate::badge::{Badge, Chip, IconBadge, Kbd, KbdChord, StatusDot};
 pub use crate::banner::Banner;
 pub use crate::bottom_sheet::BottomSheet;
@@ -151,6 +152,7 @@ pub use crate::value_stepper::{StepperSpec, StepperValue, ValueStepper, steppabl
 mod macros;
 mod analytics;
 mod assets;
+mod async_weak;
 mod badge;
 mod banner;
 mod bottom_sheet;

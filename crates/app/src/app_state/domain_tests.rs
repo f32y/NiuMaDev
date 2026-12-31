@@ -5,9 +5,13 @@ use std::thread;
 use std::time::Duration;
 
 use gpui::{AppContext, Entity, TestAppContext, WindowAppearance};
-use nmd_base::id::{ChatId, WorkspaceId};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, ChatId, WorkspaceId};
 use nmd_bot::CreateBotInput;
 use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType, HostEvent};
+use nmd_protocol::bot::{
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
+    BotAutomationTargetMode, BotAutomationTriggerType,
+};
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::preferences::AppPreferencesPatch;
@@ -658,6 +662,130 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
         assert!(store.bots_enabled());
         assert!(store.bot_summary(&created_bot.bot.id).is_some());
         assert!(store.has_open_chat(&bot_chat.chat_id));
+    });
+
+    // Seed a persisted automation + run linked to `bot_chat`, then disable and re-enable Bots.
+    // Re-enabling loads `automations_snapshot()` with a non-empty run chat list while
+    // `AppState::start_bot_watchers` is running; this must not re-enter `AppState::update`.
+    let bot_id = created_bot.bot.id.clone();
+    let run_chat_id = bot_chat.chat_id.clone();
+    let automation_id = BotAutomationId::from("auto-reentry-check");
+
+    let automation = BotAutomationRecord {
+        id: automation_id.clone(),
+        bot_id: bot_id.clone(),
+        name: "Daily Check".into(),
+        prompt: "Check status".into(),
+        schedule: BotAutomationSchedule::Once {
+            run_at_ms: 4_000_000_000_000,
+        },
+        timezone: None,
+        target_mode: BotAutomationTargetMode::HomeChat,
+        precheck: None,
+        pipeline: None,
+        enabled: false,
+        once: true,
+        missed_run_grace_ms: 60_000,
+        next_run_at_ms: None,
+        last_run_at_ms: Some(1_700_000_000_000),
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_000_000,
+    };
+
+    let run = BotAutomationRunRecord {
+        id: BotAutomationRunId::from("run-reentry-check"),
+        automation_id,
+        bot_id,
+        trigger_type: BotAutomationTriggerType::Manual,
+        status: BotAutomationRunStatus::Succeeded,
+        scheduled_for_ms: 1_700_000_000_000,
+        started_at_ms: Some(1_700_000_000_000),
+        finished_at_ms: Some(1_700_000_001_000),
+        chat_id: Some(run_chat_id.clone()),
+        precheck: None,
+        item_runs: Vec::new(),
+        script_errors: Vec::new(),
+        summary_text: None,
+        error_text: None,
+        created_at_ms: 1_700_000_000_000,
+    };
+
+    cx.update(|cx| {
+        runtime.call_runtime(cx, move |rt| async move {
+            rt.db()
+                .write(move |db| {
+                    db.upsert_bot_automation(&automation)?;
+                    db.create_bot_automation_run(&run, 20)?;
+                    Ok(())
+                })
+                .await
+        })
+    })
+    .await
+    .expect("seed automation run");
+
+    store.update(cx, |store, cx| {
+        assert!(store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(false),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        ));
+    });
+
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if runtime.bot_service().is_none() && runtime.automation_scheduler().is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    assert!(runtime.bot_service().is_none());
+
+    store.update(cx, |store, cx| {
+        assert!(store.patch_preferences(
+            AppPreferencesPatch {
+                bots_enabled: Some(true),
+                ..AppPreferencesPatch::default()
+            },
+            cx,
+        ));
+    });
+
+    for _ in 0..100 {
+        cx.run_until_parked();
+
+        let restored = store.read_with(cx, |store, cx| {
+            store.has_open_chat(&run_chat_id)
+                && !store
+                    .bot_automations_store()
+                    .read(cx)
+                    .snapshot()
+                    .recent_runs
+                    .is_empty()
+        });
+
+        if restored && runtime.bot_service().is_some() {
+            break;
+        }
+
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    store.read_with(cx, |store, cx| {
+        assert!(store.bots_enabled());
+        assert!(store.has_open_chat(&run_chat_id));
+        assert!(
+            store
+                .bot_automations_store()
+                .read(cx)
+                .snapshot()
+                .recent_runs
+                .iter()
+                .any(|entry| entry.chat_id.as_ref() == Some(&run_chat_id))
+        );
     });
 
     runtime.shutdown().await;

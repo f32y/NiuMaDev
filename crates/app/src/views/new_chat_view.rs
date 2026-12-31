@@ -6,7 +6,7 @@ use std::mem;
 use gpui::{
     AnyWindowHandle, App, AppContext, ClickEvent, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmd_app_core::{ToastMessage, ToastSpec};
 use nmd_base::id::{ProviderId, WorkspaceId};
@@ -15,7 +15,10 @@ use nmd_i18n::tr;
 use nmd_protocol::chat::{BlobRef, ChatPhase, FileReference};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::records::WorkspaceConfig;
-use nmd_ui::{ActiveTheme, Button, IconName, InsetCanvas, RenderCounter, text_el, v_flex, v_stack};
+use nmd_ui::{
+    ActiveTheme, AsyncWeakEntity, Button, IconName, InsetCanvas, RenderCounter, text_el, v_flex,
+    v_stack,
+};
 
 use crate::app_state::{ActiveSurface, AppState};
 use crate::views::app_actions::{copy_text_with_toast, emit_err_toast, emit_toast};
@@ -33,7 +36,7 @@ const NEW_CHAT_COMPOSER_BOTTOM_INSET: f32 = 16.0;
 pub(crate) struct NewChatView {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
-    workspace_view: WeakEntity<WorkspaceView>,
+    workspace_view: AsyncWeakEntity<WorkspaceView>,
     composer: Entity<ComposerView>,
     composer_height: Pixels,
     selected_workspace_id: Option<WorkspaceId>,
@@ -56,7 +59,7 @@ impl NewChatView {
     pub fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
-        workspace_view: WeakEntity<WorkspaceView>,
+        workspace_view: AsyncWeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -591,17 +594,15 @@ impl NewChatView {
 
         self.composer.update(cx, |c, cx| c.clear_draft(window, cx));
 
-        if let Some(ws_view) = self.workspace_view.upgrade() {
-            ws_view.update(cx, |ws, cx| {
-                ws.submit_prompt_for_newly_created_chat(
-                    &summary.chat_id,
-                    text,
-                    attachments,
-                    references,
-                    cx,
-                );
-            });
-        }
+        self.workspace_view.defer_update(cx, move |ws, cx| {
+            ws.submit_prompt_for_newly_created_chat(
+                &summary.chat_id,
+                text,
+                attachments,
+                references,
+                cx,
+            );
+        });
     }
 
     fn handle_composer_event(

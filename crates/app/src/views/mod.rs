@@ -228,7 +228,7 @@ impl MainView {
             TopbarRightCluster::new(
                 store.clone(),
                 overlays.clone(),
-                topbar.downgrade(),
+                nmd_ui::AsyncWeakEntity::from_entity(&topbar),
                 workspace_view.downgrade(),
                 window,
                 cx,
@@ -251,7 +251,7 @@ impl MainView {
             NewChatView::new(
                 store.clone(),
                 overlays.clone(),
-                workspace_view.downgrade(),
+                nmd_ui::AsyncWeakEntity::from_entity(&workspace_view),
                 window,
                 cx,
             )

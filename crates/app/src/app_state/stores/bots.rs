@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use gpui::{Context, WeakEntity};
+use gpui::Context;
 use nmd_base::id::ChatId;
 use nmd_protocol::bot::{BotAutomationsSnapshot, BotItemsSnapshot};
+use nmd_ui::AsyncWeakEntity;
 
 use crate::app_runtime::AppRuntime;
 use crate::app_state::AppState;
@@ -80,35 +81,32 @@ impl BotAutomationsStore {
         let _ = self.apply_snapshot(Arc::new(BotAutomationsSnapshot::default()), cx);
     }
 
+    /// Starts watching automation snapshots and returns any run chat IDs from the initial snapshot
+    /// so the caller (`AppState`) can ensure those chats are loaded without re-entering `AppState`.
     pub fn start_watcher(
         &mut self,
         runtime: &AppRuntime,
-        app_state: WeakEntity<AppState>,
+        app_state: AsyncWeakEntity<AppState>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(svc) = runtime.bot_service() {
-            if let Some(ids) = self.apply_snapshot(svc.automations_snapshot(), cx)
-                && !ids.is_empty()
-            {
-                let _ = app_state.update(cx, |store, cx| {
-                    store.ensure_bot_run_chats_loaded(&ids, cx);
-                });
-            }
+    ) -> Option<Vec<ChatId>> {
+        let svc = runtime.bot_service()?;
+        let initial_run_chat_ids = self.apply_snapshot(svc.automations_snapshot(), cx);
 
-            self.core.subscribe_then(
-                svc.subscribe_automations(),
-                cx,
-                |store, next, cx| store.apply_snapshot(next, cx),
-                move |maybe_ids, cx| {
-                    if let Some(ids) = maybe_ids
-                        && !ids.is_empty()
-                    {
-                        let _ = app_state.update(cx, |store, cx| {
-                            store.ensure_bot_run_chats_loaded(&ids, cx);
-                        });
-                    }
-                },
-            );
-        }
+        self.core.subscribe_then(
+            svc.subscribe_automations(),
+            cx,
+            |store, next, cx| store.apply_snapshot(next, cx),
+            move |maybe_ids, cx| {
+                if let Some(ids) = maybe_ids
+                    && !ids.is_empty()
+                {
+                    let _ = app_state.update(cx, |store, cx| {
+                        store.ensure_bot_run_chats_loaded(&ids, cx);
+                    });
+                }
+            },
+        );
+
+        initial_run_chat_ids
     }
 }

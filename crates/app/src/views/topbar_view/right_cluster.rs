@@ -8,8 +8,8 @@ use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
-    ActiveTheme, ContextMenuItem, IconButton, IconName, PopoverMenu, SystemFontCatalogStore,
-    UiSize, h_stack,
+    ActiveTheme, AsyncWeakEntity, ContextMenuItem, IconButton, IconName, PopoverMenu,
+    SystemFontCatalogStore, UiSize, h_stack,
 };
 
 use crate::app_state::{
@@ -50,7 +50,7 @@ impl RightClusterSlice {
 pub(crate) struct TopbarRightCluster {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
-    topbar: WeakEntity<TopbarView>,
+    topbar: AsyncWeakEntity<TopbarView>,
     workspace: WeakEntity<WorkspaceView>,
     last_slice: RightClusterSlice,
     last_data_revision: u64,
@@ -66,7 +66,7 @@ impl TopbarRightCluster {
     pub fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
-        topbar: WeakEntity<TopbarView>,
+        topbar: AsyncWeakEntity<TopbarView>,
         workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -267,10 +267,13 @@ impl Render for TopbarRightCluster {
 
                     items.push(
                         ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
-                            let _ = topbar_rename.update(cx, |this, cx| {
+                            let chat_id = chat_id.clone();
+                            let title = title_for_rename.clone();
+
+                            topbar_rename.defer_update_in(window, cx, move |this, window, cx| {
                                 this.begin_inline_rename(
-                                    InlineRenameTarget::Chat(chat_id.clone()),
-                                    &title_for_rename,
+                                    InlineRenameTarget::Chat(chat_id),
+                                    &title,
                                     window,
                                     cx,
                                 );

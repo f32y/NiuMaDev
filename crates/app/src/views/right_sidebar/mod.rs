@@ -14,7 +14,7 @@ use gpui::{
     SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, WindowControlArea, div, point, px,
 };
-use nmd_app_core::{LifecycleRequest, ToastMessage};
+use nmd_app_core::ToastMessage;
 use nmd_base::id::{BotId, ChatId, TranscriptItemId};
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::tr;
@@ -34,7 +34,6 @@ use crate::views::app_actions::{AppActions, PromptPayload, emit_err_toast};
 use crate::views::bot_panel::BotPanelView;
 use crate::views::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
 use crate::views::view_helpers::observe_theme_locale;
-use crate::views::workspace_view::WorkspaceView;
 use crate::views::workspace_view::chat_session_host::focus_handle_deferred;
 use crate::views::workspace_view::trust_modal_host::PendingTrustApproval;
 use crate::views::{INSET_MARGIN, ShellOverlayState};
@@ -59,6 +58,11 @@ pub(crate) enum RightSidebarEvent {
         parent_chat_id: ChatId,
         side_chat_id: ChatId,
     },
+    RequestDeleteSideChat {
+        parent_chat_id: ChatId,
+        side_chat_id: ChatId,
+        title: String,
+    },
 }
 
 struct HostedSideChat {
@@ -70,7 +74,6 @@ struct HostedSideChat {
 pub(crate) struct RightSidebarPane {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
-    workspace: WeakEntity<WorkspaceView>,
     parent_chat: Option<ParentChatContext>,
     panel_state: ChatRightPanelState,
     last_right_panel_revision: u64,
@@ -97,7 +100,6 @@ impl RightSidebarPane {
     pub(crate) fn new(
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
-        workspace: WeakEntity<WorkspaceView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -168,7 +170,6 @@ impl RightSidebarPane {
         Self {
             store,
             overlays,
-            workspace,
             parent_chat: None,
             panel_state: ChatRightPanelState::default(),
             last_right_panel_revision,
@@ -661,11 +662,10 @@ impl RightSidebarPane {
 
         let store = self.store.clone();
         let overlays = self.overlays.clone();
-        let workspace = self.workspace.clone();
         let this_weak = cx.weak_entity();
         let window_handle = window.window_handle();
 
-        AppActions::with_weak_workspace(&store, &overlays, &workspace, cx).spawn_create_side_chat(
+        AppActions::new(&store, &overlays, cx).spawn_create_side_chat(
             parent_id,
             window_handle,
             move |entry, window, cx| {
@@ -1296,23 +1296,14 @@ impl RightSidebarPane {
                             .ghost()
                             .tooltip(tooltip_text(tr!(cx, "side_chat.delete")))
                             .on_click(cx.listener(
-                                move |this, _ev, _window, cx| {
+                                move |_this, _ev, _window, cx| {
                                     cx.stop_propagation();
 
-                                    AppActions::with_weak_workspace(
-                                        &this.store,
-                                        &this.overlays,
-                                        &this.workspace,
-                                        cx,
-                                    )
-                                    .request_lifecycle(
-                                        LifecycleRequest::DeleteSideChat {
-                                            parent_chat_id: pid_del.clone(),
-                                            side_chat_id: side_id_del.clone(),
-                                            title: title_del.clone(),
-                                        },
-                                        None,
-                                    );
+                                    cx.emit(RightSidebarEvent::RequestDeleteSideChat {
+                                        parent_chat_id: pid_del.clone(),
+                                        side_chat_id: side_id_del.clone(),
+                                        title: title_del.clone(),
+                                    });
                                 },
                             )),
                         ),

@@ -25,7 +25,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement,
     Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
-use nmd_app_core::{LifecycleEffect, ToastMessage};
+use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
 use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
@@ -248,9 +248,8 @@ impl WorkspaceView {
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
 
-        let right_sidebar = cx.new(|cx| {
-            RightSidebarPane::new(store.clone(), overlays.clone(), weak_workspace, window, cx)
-        });
+        let right_sidebar =
+            cx.new(|cx| RightSidebarPane::new(store.clone(), overlays.clone(), window, cx));
 
         let initial_chat_width = last_slice.chat_width;
         let running_items_tray = cx.new(|_| RunningItemsTrayView::new(initial_chat_width));
@@ -296,6 +295,20 @@ impl WorkspaceView {
                         LifecycleEffect::DeleteSideChat {
                             parent_chat_id: parent_chat_id.clone(),
                             side_chat_id: side_chat_id.clone(),
+                        },
+                        None,
+                    );
+                }
+                RightSidebarEvent::RequestDeleteSideChat {
+                    parent_chat_id,
+                    side_chat_id,
+                    title,
+                } => {
+                    this.actions(cx).request_lifecycle(
+                        LifecycleRequest::DeleteSideChat {
+                            parent_chat_id: parent_chat_id.clone(),
+                            side_chat_id: side_chat_id.clone(),
+                            title: title.clone(),
                         },
                         None,
                     );

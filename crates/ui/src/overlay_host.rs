@@ -131,6 +131,7 @@ pub enum TransientOverlayKind {
 }
 
 struct ActiveOverlayEntry {
+    registration_id: u64,
     kind: TransientOverlayKind,
     id: SharedString,
     entity_id: EntityId,
@@ -141,18 +142,67 @@ struct ActiveOverlayEntry {
 /// Global coordinator ensuring at most one transient dropdown or popover stays open at once.
 #[derive(Default)]
 pub struct ActiveTransientOverlay {
+    next_registration_id: u64,
     active: Option<ActiveOverlayEntry>,
 }
 
 impl Global for ActiveTransientOverlay {}
+
+fn defer_dismiss_entry(entry: ActiveOverlayEntry, cx: &mut App) {
+    let entity_id = entry.entity_id;
+    let kind = entry.kind;
+    let registration_id = entry.registration_id;
+    let dismiss = entry.dismiss;
+
+    cx.defer(move |cx| {
+        let still_superseded = cx
+            .try_global::<ActiveTransientOverlay>()
+            .and_then(|slot| slot.active.as_ref())
+            .is_none_or(|cur| {
+                cur.registration_id != registration_id
+                    && (cur.entity_id != entity_id || cur.kind != kind)
+            });
+
+        if still_superseded {
+            let _ = dismiss(cx);
+        }
+    });
+}
+
+fn take_and_defer_dismiss(
+    cx: &mut App,
+    predicate: impl FnOnce(&ActiveOverlayEntry) -> bool,
+) -> bool {
+    let matches = cx
+        .try_global::<ActiveTransientOverlay>()
+        .and_then(|slot| slot.active.as_ref())
+        .is_some_and(predicate);
+
+    if !matches {
+        return false;
+    }
+
+    let Some(entry) = cx.default_global::<ActiveTransientOverlay>().active.take() else {
+        return false;
+    };
+
+    if !(entry.is_alive)() {
+        return false;
+    }
+
+    defer_dismiss_entry(entry, cx);
+
+    true
+}
 
 /// Registers an active transient overlay for global mutual exclusion.
 ///
 /// Read queries (`active_transient_overlay_kind`, `active_overlay_matches`) treat registration as
 /// active while `entity` stays alive, without calling `Entity::read(cx)` (so an entity querying
 /// the coordinator during its own update can never re-enter GPUI's lease table). Callers must call
-/// [`unregister_transient_overlay`] on close. `dismiss` runs inside `Entity::update` when another
-/// overlay replaces or dismisses this one and returns whether the overlay was open.
+/// [`unregister_transient_overlay`] on close. Any superseded overlay's `dismiss` runs via
+/// `cx.defer` after the active update unwinds so parent/child overlay transitions can never
+/// re-enter a leased entity.
 pub fn register_entity_overlay<T: 'static>(
     kind: TransientOverlayKind,
     id: SharedString,
@@ -163,7 +213,12 @@ pub fn register_entity_overlay<T: 'static>(
     let entity_id = entity.entity_id();
     let (w_alive, w_close) = (entity.downgrade(), entity.downgrade());
 
+    let slot = cx.default_global::<ActiveTransientOverlay>();
+    slot.next_registration_id = slot.next_registration_id.wrapping_add(1);
+    let registration_id = slot.next_registration_id;
+
     let entry = ActiveOverlayEntry {
+        registration_id,
         kind,
         id,
         entity_id,
@@ -175,15 +230,12 @@ pub fn register_entity_overlay<T: 'static>(
         }),
     };
 
-    let prev = cx
-        .default_global::<ActiveTransientOverlay>()
-        .active
-        .replace(entry);
+    let prev = slot.active.replace(entry);
 
     if let Some(prev) = prev
-        && prev.entity_id != entity_id
+        && (prev.entity_id != entity_id || prev.kind != kind)
     {
-        let _ = (prev.dismiss)(cx);
+        defer_dismiss_entry(prev, cx);
     }
 }
 
@@ -211,28 +263,11 @@ pub fn active_transient_overlay_kind(cx: &App) -> Option<TransientOverlayKind> {
 }
 
 pub fn dismiss_other_transient_overlays(exclude_entity_id: EntityId, cx: &mut App) -> bool {
-    let should_dismiss = cx
-        .try_global::<ActiveTransientOverlay>()
-        .and_then(|slot| slot.active.as_ref())
-        .is_some_and(|entry| entry.entity_id != exclude_entity_id);
-
-    should_dismiss
-        && cx
-            .default_global::<ActiveTransientOverlay>()
-            .active
-            .take()
-            .is_some_and(|entry| (entry.dismiss)(cx))
+    take_and_defer_dismiss(cx, |entry| entry.entity_id != exclude_entity_id)
 }
 
 pub fn dismiss_active_transient_overlay(cx: &mut App) -> bool {
-    if !cx.has_global::<ActiveTransientOverlay>() {
-        return false;
-    }
-
-    cx.default_global::<ActiveTransientOverlay>()
-        .active
-        .take()
-        .is_some_and(|entry| (entry.dismiss)(cx))
+    take_and_defer_dismiss(cx, |_| true)
 }
 
 pub(crate) fn open_presence_overlay<T: 'static>(
@@ -279,17 +314,7 @@ pub(crate) fn active_overlay_matches(
 }
 
 pub(crate) fn dismiss_active_overlay(kind: TransientOverlayKind, cx: &mut App) -> bool {
-    let matches = cx
-        .try_global::<ActiveTransientOverlay>()
-        .and_then(|s| s.active.as_ref())
-        .is_some_and(|e| e.kind == kind);
-
-    matches
-        && cx
-            .default_global::<ActiveTransientOverlay>()
-            .active
-            .take()
-            .is_some_and(|e| (e.dismiss)(cx))
+    take_and_defer_dismiss(cx, |e| e.kind == kind)
 }
 
 #[derive(Clone, Copy)]
@@ -392,5 +417,112 @@ pub fn anchored_overlay(
         div().relative().size_0().child(layer).into_any_element()
     } else {
         layer.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext, Entity, SharedString, TestAppContext};
+
+    use super::{
+        TransientOverlayKind, active_transient_overlay_kind, dismiss_active_transient_overlay,
+        register_entity_overlay, unregister_transient_overlay,
+    };
+
+    struct OverlayOwner {
+        open: bool,
+        child: Option<Entity<OverlayOwner>>,
+    }
+
+    impl OverlayOwner {
+        fn open_overlay(&mut self, id: &'static str, cx: &mut gpui::Context<Self>) {
+            self.open = true;
+
+            register_entity_overlay(
+                TransientOverlayKind::Dropdown,
+                SharedString::new_static(id),
+                &cx.entity(),
+                |this: &mut Self, cx| {
+                    let was = this.open;
+                    this.open = false;
+
+                    unregister_transient_overlay(
+                        cx.entity().entity_id(),
+                        TransientOverlayKind::Dropdown,
+                        cx,
+                    );
+
+                    was
+                },
+                cx,
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn parent_opening_child_overlay_while_leased_defers_parent_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        let child = cx.new(|_| OverlayOwner {
+            open: false,
+            child: None,
+        });
+        let parent = cx.new(|_| OverlayOwner {
+            open: false,
+            child: Some(child.clone()),
+        });
+
+        // Register parent's overlay, then from inside a leased `parent.update` open the child's
+        // overlay. Deferring `prev.dismiss` prevents re-entering `parent`.
+        parent.update(cx, |p, cx| {
+            p.open_overlay("parent-dropdown", cx);
+            assert!(p.open);
+        });
+
+        parent.update(cx, |p, cx| {
+            let child = p.child.clone().expect("child");
+            child.update(cx, |c, cx| c.open_overlay("child-dropdown", cx));
+        });
+
+        assert!(!parent.read_with(cx, |p, _| p.open));
+        assert!(child.read_with(cx, |c, _| c.open));
+
+        cx.read(|cx| {
+            assert_eq!(
+                active_transient_overlay_kind(cx),
+                Some(TransientOverlayKind::Dropdown)
+            );
+        });
+
+        // Dismissing while the active overlay owner is leased must also defer safely.
+        child.update(cx, |_, cx| {
+            assert!(dismiss_active_transient_overlay(cx));
+        });
+
+        assert!(!child.read_with(cx, |c, _| c.open));
+        cx.read(|cx| {
+            assert_eq!(active_transient_overlay_kind(cx), None);
+        });
+    }
+
+    #[gpui::test]
+    async fn reopening_overlay_before_defer_runs_ignores_stale_dismiss(cx: &mut TestAppContext) {
+        let first = cx.new(|_| OverlayOwner {
+            open: false,
+            child: None,
+        });
+        let second = cx.new(|_| OverlayOwner {
+            open: false,
+            child: None,
+        });
+
+        cx.update(|cx| {
+            first.update(cx, |f, cx| f.open_overlay("first", cx));
+            second.update(cx, |s, cx| s.open_overlay("second", cx));
+            first.update(cx, |f, cx| f.open_overlay("first", cx));
+        });
+
+        assert!(first.read_with(cx, |f, _| f.open));
+        assert!(!second.read_with(cx, |s, _| s.open));
     }
 }

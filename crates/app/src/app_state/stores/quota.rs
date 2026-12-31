@@ -2,11 +2,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use gpui::{Context, Task, WeakEntity};
+use gpui::{Context, Task};
 use nmd_base::id::ProviderId;
 use nmd_chat::quota::is_subscription_quota_provider_in_registry;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, ProviderQuotaStatus, QuotaDisplayMode};
 use nmd_storage::provider::ProviderConfig;
+use nmd_ui::AsyncWeakEntity;
 
 use crate::app_runtime::AppRuntime;
 use crate::app_state::AppState;
@@ -177,7 +178,7 @@ impl QuotaStore {
         );
     }
 
-    pub fn start_watchers(&mut self, app_state: WeakEntity<AppState>, cx: &mut Context<Self>) {
+    pub fn start_watchers(&mut self, app_state: AsyncWeakEntity<AppState>, cx: &mut Context<Self>) {
         let (initial, rx) = {
             let rt = self.runtime.chat_runtime_ref();
             (rt.get_provider_quotas(), rt.subscribe_provider_quotas())

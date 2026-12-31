@@ -876,7 +876,7 @@ impl AppState {
             Ok(()) => {
                 self.host.runtime_ready = true;
                 self.host.runtime_error = None;
-                let app_weak = cx.weak_entity();
+                let app_weak = nmd_ui::AsyncWeakEntity::new(cx.weak_entity());
                 self.stores
                     .quota
                     .update(cx, |s, cx| s.start_watchers(app_weak, cx));
@@ -884,7 +884,7 @@ impl AppState {
 
                 if self.cfg.prefs.bots_enabled {
                     if self.runtime.bot_service().is_some() {
-                        self.start_bot_watchers(cx);
+                        self.start_bot_watchers(true, cx);
                     } else {
                         self.sync_bots_enabled_runtime(true, cx);
                     }

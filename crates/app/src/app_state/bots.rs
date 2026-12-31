@@ -9,6 +9,7 @@ use gpui::Context;
 use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_protocol::bot::{BotCatalogSnapshot, BotSummary};
 use nmd_storage::records::{ChatRecord, WorkspaceConfig};
+use nmd_ui::AsyncWeakEntity;
 
 use crate::app_state::models::ChatSummary;
 use crate::app_state::right_panel::AuxTabId;
@@ -179,7 +180,11 @@ impl AppState {
         .detach();
     }
 
-    pub(super) fn start_bot_watchers(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn start_bot_watchers(
+        &mut self,
+        load_initial_run_chats: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.cfg.prefs.bots_enabled {
             return false;
         }
@@ -209,10 +214,18 @@ impl AppState {
             .bot_items
             .update(cx, |store, cx| store.start_watcher(&runtime, cx));
 
-        let app_weak = cx.weak_entity();
-        self.stores
+        let app_weak = AsyncWeakEntity::new(cx.weak_entity());
+        let initial_run_chat_ids = self
+            .stores
             .bot_automations
             .update(cx, |store, cx| store.start_watcher(&runtime, app_weak, cx));
+
+        if load_initial_run_chats
+            && let Some(ids) = initial_run_chat_ids
+            && !ids.is_empty()
+        {
+            self.ensure_bot_run_chats_loaded(&ids, cx);
+        }
 
         catalog_changed
     }
@@ -348,7 +361,9 @@ impl AppState {
                         return None;
                     }
 
-                    if store.start_bot_watchers(cx) {
+                    // Skip initial run-chat loading inside `start_bot_watchers` because
+                    // `load_bot_state_snapshot` immediately fetches the same bot chats in one pass.
+                    if store.start_bot_watchers(false, cx) {
                         store.notify_if_visible(cx);
                     }
 
