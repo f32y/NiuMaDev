@@ -7,8 +7,6 @@ pub use self::process::{ProcessTracker, configure_no_window};
 pub use self::windows::async_pipe;
 #[cfg(windows)]
 pub use self::windows::ntapi;
-#[cfg(windows)]
-pub use self::windows::thread_pool;
 
 pub mod capabilities;
 pub mod dirs;
@@ -26,6 +24,8 @@ pub mod process_stdio;
 pub mod secret_protect;
 pub mod shell_integration;
 pub mod signal;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub mod thread_pool;
 pub mod timezone;
 pub mod worker;
 

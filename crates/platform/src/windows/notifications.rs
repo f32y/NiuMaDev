@@ -23,7 +23,7 @@ use crate::notifications::{
     OsNotification, active_notification_identity, build_windows_toast_xml,
     emit_notification_activation, normalize_toast_tag,
 };
-use crate::windows::thread_pool::{ThreadPoolPriority, WindowsThreadPool};
+use crate::thread_pool::{OsThreadPool, ThreadPoolPriority};
 
 const APP_ID_KEY: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
@@ -194,7 +194,7 @@ impl<T> Drop for DrainResetGuard<'_, T> {
 }
 
 struct NotificationDispatcher {
-    pool: WindowsThreadPool,
+    pool: OsThreadPool,
     queue: Mutex<SerialPoolQueue<WorkerCommand>>,
     state: Mutex<WorkerState>,
 }
@@ -202,7 +202,7 @@ struct NotificationDispatcher {
 impl NotificationDispatcher {
     fn new() -> Self {
         Self {
-            pool: WindowsThreadPool::process_default(),
+            pool: OsThreadPool::process_default(),
             queue: Mutex::new(SerialPoolQueue {
                 pending: VecDeque::new(),
                 draining: false,
@@ -454,7 +454,7 @@ mod tests {
         ComMtaGuard, DrainResetGuard, SerialPoolQueue, ensure_identity_at,
         shortcut_matches_identity,
     };
-    use crate::windows::thread_pool::{ThreadPoolPriority, WindowsThreadPool};
+    use crate::thread_pool::{OsThreadPool, ThreadPoolPriority};
 
     #[test]
     fn windows_shortcut_registration_writes_and_verifies_aumid_in_temp_dir() {
@@ -501,7 +501,7 @@ mod tests {
         let shortcut = dir.path().join("NiuMaDevMta.lnk");
         fs::write(&exe, b"stub-mta").expect("write stub exe");
 
-        let pool = WindowsThreadPool::process_default();
+        let pool = OsThreadPool::process_default();
         let (tx, rx) = mpsc::channel();
         let exe_clone = exe.clone();
         let shortcut_clone = shortcut.clone();
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn notification_serial_pool_queue_drains_in_fifo_order_and_resets_idle() {
-        let pool = WindowsThreadPool::process_default();
+        let pool = OsThreadPool::process_default();
         let queue = Arc::new(Mutex::new(SerialPoolQueue::<usize> {
             pending: VecDeque::new(),
             draining: false,

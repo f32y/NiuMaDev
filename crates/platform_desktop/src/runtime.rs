@@ -2,49 +2,56 @@
 
 use std::io;
 
-#[cfg(target_os = "macos")]
-use gpui::Priority;
 use gpui::{App, Application};
 #[cfg(not(target_os = "windows"))]
 use gpui_platform::application;
 #[cfg(target_os = "windows")]
 use gpui_platform::application_with_background_dispatcher;
-#[cfg(target_os = "macos")]
-use gpui_tokio::install_background_executor_blocking_pool;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tokio::runtime::Runtime;
 
-#[cfg(target_os = "windows")]
-mod windows_pool {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod os_pool {
     use std::ffi::c_void;
+    #[cfg(target_os = "windows")]
+    use std::mem;
     use std::ptr::NonNull;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(target_os = "windows")]
     use std::time::Duration;
-    use std::{io, mem, thread};
+    use std::{io, thread};
 
+    #[cfg(target_os = "windows")]
     use gpui::{BackgroundDispatcher, Priority, RunnableVariant, execute_background_runnable};
     use gpui_tokio::{BlockingPool, BlockingRunnable};
+    #[cfg(target_os = "windows")]
     use nmd_platform::ntapi::NtApi;
-    use nmd_platform::thread_pool::{RawPoolTask, ThreadPoolPriority, WindowsThreadPool};
+    use nmd_platform::thread_pool::{OsThreadPool, RawPoolTask, ThreadPoolPriority};
     use tokio::runtime::{BlockingExecutor, BlockingTaskType, BlockingWork, Builder, Runtime};
     use tracing::warn;
 
     const TOKIO_WORKER_THREADS: usize = 2;
 
+    #[cfg(target_os = "windows")]
     const DEFAULT_TP_STACK_RESERVE: usize = 2 * 1024 * 1024;
+
+    #[cfg(target_os = "windows")]
     const DEFAULT_TP_STACK_COMMIT: usize = 64 * 1024;
 
     /// Configures the Windows process default thread pool stack size (2 MiB reserve, 64 KiB commit)
     /// via `TpSetDefaultPoolStackInformation` before subsystems spawn default-pool workers.
+    #[cfg(target_os = "windows")]
     pub(super) fn configure_default_thread_pool_stack() -> io::Result<()> {
         NtApi::get().set_default_pool_stack_size(DEFAULT_TP_STACK_RESERVE, DEFAULT_TP_STACK_COMMIT)
     }
 
-    /// Builds the desktop Tokio runtime backed by the Windows process default thread pool.
+    /// Builds the desktop Tokio runtime backed by the OS-managed process thread pool (Windows
+    /// default `TP_POOL` / macOS labeled GCD concurrent queues).
     ///
-    /// - `BlockingTaskType::SchedulerWorker` runs on 2 dedicated named OS threads (`tokio-rt-worker-N`)
-    ///   so permanent IOCP/Condvar event loops stay observable in profilers and never occupy TP slots.
+    /// - `BlockingTaskType::SchedulerWorker` runs on 2 dedicated named OS threads
+    ///   (`tokio-rt-worker-N`) so permanent IOCP/kqueue event loops stay observable in profilers
+    ///   and never occupy OS thread pool slots.
     /// - `BlockingTaskType::BlockInPlaceWorker` dispatches at `Normal` + `runs_long = true`.
     /// - `BlockingTaskType::Blocking` and `BlockingTaskType::BlockingIo` dispatch at
     ///   `Low` + `runs_long = true`.
@@ -57,30 +64,31 @@ mod windows_pool {
     }
 
     /// Builds the GPUI `BackgroundDispatcher` adapter backed by the Windows process default pool.
+    #[cfg(target_os = "windows")]
     pub(super) fn create_gpui_background_dispatcher() -> Arc<dyn BackgroundDispatcher> {
         Arc::new(GpuiThreadPoolDispatcher {
-            pool: WindowsThreadPool::process_default(),
+            pool: OsThreadPool::process_default(),
         })
     }
 
-    /// Builds the `gpui_tokio::BlockingPool` adapter backed by the Windows process default pool
-    /// (`Low` + `runs_long = true`) so `gpui_tokio::spawn_blocking` can also be invoked safely from
-    /// non-Tokio threads (e.g. the GPUI main thread) with zero extra boxing.
+    /// Builds the `gpui_tokio::BlockingPool` adapter backed directly by the OS-managed process
+    /// thread pool (`Low` + `runs_long = true`) so `gpui_tokio::spawn_blocking` works from startup
+    /// onward (including from non-Tokio threads) with zero extra boxing.
     pub(super) fn create_blocking_pool_adapter() -> Arc<dyn BlockingPool> {
-        Arc::new(DirectWindowsBlockingPool {
-            pool: WindowsThreadPool::process_default(),
+        Arc::new(DirectOsBlockingPool {
+            pool: OsThreadPool::process_default(),
         })
     }
 
     struct TokioThreadPoolExecutor {
-        pool: WindowsThreadPool,
+        pool: OsThreadPool,
         next_worker_id: AtomicUsize,
     }
 
     impl TokioThreadPoolExecutor {
         fn new() -> Self {
             Self {
-                pool: WindowsThreadPool::process_default(),
+                pool: OsThreadPool::process_default(),
                 next_worker_id: AtomicUsize::new(0),
             }
         }
@@ -112,8 +120,10 @@ mod windows_pool {
         }
     }
 
+    #[cfg(target_os = "windows")]
     struct GpuiRunnableTask(RunnableVariant);
 
+    #[cfg(target_os = "windows")]
     impl RawPoolTask for GpuiRunnableTask {
         fn into_raw_ptr(self) -> NonNull<c_void> {
             self.0.into_raw().cast::<c_void>()
@@ -129,10 +139,12 @@ mod windows_pool {
         }
     }
 
+    #[cfg(target_os = "windows")]
     struct GpuiThreadPoolDispatcher {
-        pool: WindowsThreadPool,
+        pool: OsThreadPool,
     }
 
+    #[cfg(target_os = "windows")]
     impl BackgroundDispatcher for GpuiThreadPoolDispatcher {
         fn dispatch(&self, runnable: RunnableVariant, priority: Priority) {
             let tp_priority = match priority {
@@ -190,18 +202,18 @@ mod windows_pool {
         }
     }
 
-    struct DirectWindowsBlockingPool {
-        pool: WindowsThreadPool,
+    struct DirectOsBlockingPool {
+        pool: OsThreadPool,
     }
 
-    impl BlockingPool for DirectWindowsBlockingPool {
+    impl BlockingPool for DirectOsBlockingPool {
         fn spawn(&self, runnable: BlockingRunnable) {
             if let Err((error, task)) = self.pool.submit_raw(
                 ThreadPoolPriority::Low,
                 true,
                 BlockingRunnableTask(runnable),
             ) {
-                warn!(%error, "failed to submit blocking runnable to Windows default thread pool");
+                warn!(%error, "failed to submit blocking runnable to OS default thread pool");
                 // Dropping `task` marks the `FallibleTask` as cancelled (`BlockingJoinError`).
                 drop(task);
             }
@@ -213,7 +225,7 @@ mod windows_pool {
 pub fn configure_process_runtime() -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows_pool::configure_default_thread_pool_stack()
+        os_pool::configure_default_thread_pool_stack()
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -225,31 +237,20 @@ pub fn configure_process_runtime() -> io::Result<()> {
 /// Deferred runtime initializer consumed inside `Application::run` to install `gpui_tokio` and
 /// platform blocking-pool adapters on `App`.
 pub struct DesktopRuntimeInit {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     tokio_runtime: Option<Runtime>,
 }
 
 impl DesktopRuntimeInit {
     /// Initializes `gpui_tokio` and platform blocking-pool adapters on `cx`.
     pub fn init_gpui_tokio(&mut self, cx: &mut App) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let runtime = self
                 .tokio_runtime
                 .take()
                 .expect("desktop Tokio runtime already initialized");
             gpui_tokio::init_with_runtime(cx, runtime);
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            gpui_tokio::init(cx);
-            // Schedule backend blocking tasks at low priority so UI syntax highlighting and
-            // image decoding retain scheduling preference on OS-managed thread pools.
-            install_background_executor_blocking_pool(
-                cx.background_executor().scheduler_executor(),
-                Priority::Low,
-            );
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -263,14 +264,17 @@ impl DesktopRuntimeInit {
 
 /// Builds the platform `gpui::Application` together with its matching [`DesktopRuntimeInit`].
 pub fn prepare_desktop_application() -> (Application, DesktopRuntimeInit) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        gpui_tokio::install_blocking_pool(windows_pool::create_blocking_pool_adapter());
-        let runtime = windows_pool::build_desktop_tokio_runtime()
-            .expect("Failed to initialize Tokio runtime");
-        let app = application_with_background_dispatcher(
-            windows_pool::create_gpui_background_dispatcher(),
-        );
+        gpui_tokio::install_blocking_pool(os_pool::create_blocking_pool_adapter());
+        let runtime =
+            os_pool::build_desktop_tokio_runtime().expect("Failed to initialize Tokio runtime");
+
+        #[cfg(target_os = "windows")]
+        let app =
+            application_with_background_dispatcher(os_pool::create_gpui_background_dispatcher());
+        #[cfg(target_os = "macos")]
+        let app = application();
 
         (
             app,
@@ -280,31 +284,58 @@ pub fn prepare_desktop_application() -> (Application, DesktopRuntimeInit) {
         )
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         (application(), DesktopRuntimeInit {})
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use std::ffi::{CStr, c_char, c_void};
+    #[cfg(target_os = "macos")]
+    use std::ptr;
+    #[cfg(target_os = "windows")]
     use std::sync::mpsc;
     use std::thread;
+    #[cfg(target_os = "windows")]
     use std::time::Duration;
 
+    #[cfg(target_os = "windows")]
     use gpui::Priority;
+    #[cfg(target_os = "windows")]
     use gpui_platform::current_platform_with_background_dispatcher;
     use tokio::runtime::Handle;
     use tokio::task;
 
-    use super::{configure_process_runtime, windows_pool};
+    use super::{configure_process_runtime, os_pool};
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        fn dispatch_queue_get_label(queue: *mut c_void) -> *const c_char;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn current_gcd_queue_label() -> String {
+        let raw = unsafe { dispatch_queue_get_label(ptr::null_mut()) };
+
+        if raw.is_null() {
+            return String::new();
+        }
+
+        unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned()
+    }
 
     #[test]
     fn desktop_tokio_runtime_uses_named_workers_and_default_pool() {
         configure_process_runtime().expect("configure default TP stack");
-        let rt = windows_pool::build_desktop_tokio_runtime().expect("build runtime");
+        gpui_tokio::install_blocking_pool(os_pool::create_blocking_pool_adapter());
+        let rt = os_pool::build_desktop_tokio_runtime().expect("build runtime");
 
-        let (worker_name, blocking_value, bip_value) = rt.block_on(async {
+        let (worker_name, blocking_value, bip_value, direct_blocking_value) = rt.block_on(async {
             let worker_name =
                 tokio::spawn(async { thread::current().name().unwrap_or_default().to_owned() })
                     .await
@@ -312,6 +343,8 @@ mod tests {
 
             let blocking_value = task::spawn_blocking(|| {
                 assert!(Handle::try_current().is_ok());
+                #[cfg(target_os = "macos")]
+                assert_eq!(current_gcd_queue_label(), "com.niumadev.pool.utility");
                 40 + 2
             })
             .await
@@ -321,7 +354,20 @@ mod tests {
                 .await
                 .unwrap();
 
-            (worker_name, blocking_value, bip_value)
+            let direct_blocking_value = gpui_tokio::spawn_blocking(|| {
+                #[cfg(target_os = "macos")]
+                assert_eq!(current_gcd_queue_label(), "com.niumadev.pool.utility");
+                7 * 6
+            })
+            .await
+            .unwrap();
+
+            (
+                worker_name,
+                blocking_value,
+                bip_value,
+                direct_blocking_value,
+            )
         });
 
         assert!(
@@ -330,37 +376,41 @@ mod tests {
         );
         assert_eq!(blocking_value, 42);
         assert_eq!(bip_value, 99);
+        assert_eq!(direct_blocking_value, 42);
 
-        let dispatcher = windows_pool::create_gpui_background_dispatcher();
-        let platform = current_platform_with_background_dispatcher(true, dispatcher);
-        let bg = platform.background_executor();
+        #[cfg(target_os = "windows")]
+        {
+            let dispatcher = os_pool::create_gpui_background_dispatcher();
+            let platform = current_platform_with_background_dispatcher(true, dispatcher);
+            let bg = platform.background_executor();
 
-        let (tx, rx) = mpsc::channel();
-        bg.spawn_with_priority(Priority::High, async move {
-            let _ = tx.send("from-default-gpui-dispatcher");
-        })
-        .detach();
+            let (tx, rx) = mpsc::channel();
+            bg.spawn_with_priority(Priority::High, async move {
+                let _ = tx.send("from-default-gpui-dispatcher");
+            })
+            .detach();
 
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2))
-                .expect("GPUI runnable should execute"),
-            "from-default-gpui-dispatcher"
-        );
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2))
+                    .expect("GPUI runnable should execute"),
+                "from-default-gpui-dispatcher"
+            );
 
-        let (timer_tx, timer_rx) = mpsc::channel();
-        let bg_for_timer = bg.clone();
+            let (timer_tx, timer_rx) = mpsc::channel();
+            let bg_for_timer = bg.clone();
 
-        bg.spawn(async move {
-            bg_for_timer.timer(Duration::from_millis(20)).await;
-            let _ = timer_tx.send(true);
-        })
-        .detach();
+            bg.spawn(async move {
+                bg_for_timer.timer(Duration::from_millis(20)).await;
+                let _ = timer_tx.send(true);
+            })
+            .detach();
 
-        assert!(
-            timer_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("GPUI timer should fire on default pool")
-        );
+            assert!(
+                timer_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("GPUI timer should fire on default pool")
+            );
+        }
 
         drop(rt);
     }

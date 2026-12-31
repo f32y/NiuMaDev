@@ -1,36 +1,37 @@
 //! Cross-platform background worker pool backed by persistent per-slot state `S`.
 //!
-//! - On Windows, persistent states stay warm in memory and drain on demand onto the Windows
-//!   process default thread pool (`WindowsThreadPool::process_default()`), leaving zero idle OS
-//!   threads when no work is queued.
-//! - On non-Windows platforms, each slot runs on a dedicated named OS thread parked on a
+//! - On Windows and macOS, persistent states stay warm in memory and drain on demand onto the
+//!   OS-managed process thread pool (`OsThreadPool::process_default()`: Windows default `TP_POOL`
+//!   or macOS labeled GCD concurrent queues), leaving zero idle OS threads when no work is queued.
+//! - On other platforms (e.g. Linux), each slot runs on a dedicated named OS thread parked on a
 //!   [`Condvar`] until woken.
 //!
 //! Callers implement [`WorkerHandler`] once with zero platform conditionals.
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::ffi::c_void;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{io, mem};
 
 use parking_lot::{Condvar, Mutex};
 use tokio::sync::oneshot;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tracing::error;
 
-#[cfg(target_os = "windows")]
-use crate::windows::thread_pool::{RawPoolTask, ThreadPoolPriority, WindowsThreadPool};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::thread_pool::{OsThreadPool, RawPoolTask, ThreadPoolPriority};
 
 /// Configuration for a [`WorkerPool`].
 #[derive(Clone, Copy, Debug)]
 pub struct WorkerPoolConfig {
-    /// Base thread name on non-Windows platforms (suffixed with `-0`, `-1`, ... when `slots > 1`).
+    /// Base thread name on platforms using dedicated OS threads (suffixed with `-0`, `-1`, ...
+    /// when `slots > 1`).
     pub thread_name: &'static str,
     /// Marks Windows thread pool callbacks with `LongFunction` (`RunsLong`) for blocking I/O work.
     pub runs_long: bool,
@@ -43,7 +44,8 @@ pub struct WorkerPoolConfig {
 pub enum PollWork<T> {
     /// Execute `T` outside the queue lock with exclusive access to a persistent state `S`.
     Item(T),
-    /// Queue has no work right now; yield back to the pool (Windows) or park on the condvar.
+    /// Queue has no work right now; yield back to the OS thread pool (Windows/macOS) or park on
+    /// the condvar.
     Idle,
     /// Shutdown has completed draining; run [`WorkerHandler::on_shutdown`] and retire this slot.
     Shutdown,
@@ -133,7 +135,7 @@ impl Drop for ExitGuard {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 struct PoolSlots<S> {
     idle: Vec<S>,
     active: usize,
@@ -143,13 +145,13 @@ struct PoolSlots<S> {
 struct WorkerPoolInner<H: WorkerHandler> {
     handler: H,
     queue: Mutex<H::Queue>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     slots: Mutex<PoolSlots<H::State>>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     runs_long: bool,
     condvar: Condvar,
     exit_tracker: Arc<ExitTracker>,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -169,16 +171,16 @@ impl<H: WorkerHandler> Clone for WorkerPool<H> {
 impl<H: WorkerHandler> WorkerPool<H> {
     /// Creates a new worker pool managing `states`.
     ///
-    /// On Windows this does not spawn OS threads (unless `config.kick_on_start` submits one
-    /// initial task to the Windows process default thread pool). On non-Windows platforms this
-    /// spawns `states.len()` named OS threads.
+    /// On Windows and macOS this does not spawn OS threads (unless `config.kick_on_start` submits
+    /// one initial task to the OS-managed process thread pool). On other platforms this spawns
+    /// `states.len()` named OS threads.
     pub fn new(
         handler: H,
         queue: H::Queue,
         states: Vec<H::State>,
         config: WorkerPoolConfig,
     ) -> io::Result<Self> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let inner = Arc::new(WorkerPoolInner {
                 handler,
@@ -202,7 +204,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
             Ok(pool)
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = config.runs_long;
             let _ = config.kick_on_start;
@@ -250,7 +252,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
 
     /// Mutates the shared queue under lock and optionally wakes one worker when `wake` is `true`.
     pub fn update_queue<R>(&self, f: impl FnOnce(&mut H::Queue) -> (R, bool)) -> R {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let (result, state_to_run) = {
                 let mut queue = self.inner.queue.lock();
@@ -275,13 +277,13 @@ impl<H: WorkerHandler> WorkerPool<H> {
             };
 
             if let Some(state) = state_to_run {
-                schedule_windows_drain(state, &self.inner);
+                schedule_pool_drain(state, &self.inner);
             }
 
             result
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let (result, wake) = {
                 let mut queue = self.inner.queue.lock();
@@ -304,7 +306,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
     /// Mutates the shared queue under lock and optionally wakes every idle worker slot when
     /// `wake_all` is `true`.
     pub fn update_queue_wake_all<R>(&self, f: impl FnOnce(&mut H::Queue) -> (R, bool)) -> R {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let (result, states_to_run) = {
                 let mut queue = self.inner.queue.lock();
@@ -328,13 +330,13 @@ impl<H: WorkerHandler> WorkerPool<H> {
             };
 
             for state in states_to_run {
-                schedule_windows_drain(state, &self.inner);
+                schedule_pool_drain(state, &self.inner);
             }
 
             result
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let (result, wake_all) = {
                 let mut queue = self.inner.queue.lock();
@@ -352,15 +354,15 @@ impl<H: WorkerHandler> WorkerPool<H> {
     /// Marks the pool for shutdown, runs `mark_shutdown` on the queue under lock, wakes or
     /// schedules workers to drain and run `on_shutdown`, and awaits all workers asynchronously.
     ///
-    /// When `run_on_shutdown_for_idle` is `true`, idle states on Windows are dispatched to the
-    /// thread pool so `on_shutdown` runs off the caller's thread (e.g. SQLite WAL checkpoint);
-    /// when `false`, idle states are dropped immediately.
+    /// When `run_on_shutdown_for_idle` is `true`, idle states on Windows/macOS are dispatched to
+    /// the OS thread pool so `on_shutdown` runs off the caller's thread (e.g. SQLite WAL
+    /// checkpoint); when `false`, idle states are dropped immediately.
     pub async fn shutdown_async(
         &self,
         run_on_shutdown_for_idle: bool,
         mark_shutdown: impl FnOnce(&mut H::Queue),
     ) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let idle_states = {
                 let mut queue = self.inner.queue.lock();
@@ -378,7 +380,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
 
             if run_on_shutdown_for_idle {
                 for state in idle_states {
-                    schedule_windows_drain(state, &self.inner);
+                    schedule_pool_drain(state, &self.inner);
                 }
             } else {
                 drop(idle_states);
@@ -387,7 +389,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
             self.inner.exit_tracker.wait_all().await;
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = run_on_shutdown_for_idle;
 
@@ -410,7 +412,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
         timeout: Option<Duration>,
         mark_shutdown: impl FnOnce(&mut H::Queue),
     ) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let idle_states = {
                 let mut queue = self.inner.queue.lock();
@@ -444,7 +446,7 @@ impl<H: WorkerHandler> WorkerPool<H> {
             }
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (run_on_shutdown_for_idle, timeout);
 
@@ -463,15 +465,15 @@ impl<H: WorkerHandler> WorkerPool<H> {
     }
 }
 
-#[cfg(target_os = "windows")]
-struct WindowsDrainTask<H: WorkerHandler> {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct OsPoolDrainTask<H: WorkerHandler> {
     state: H::State,
     inner: Arc<WorkerPoolInner<H>>,
     _exit_guard: ExitGuard,
 }
 
-#[cfg(target_os = "windows")]
-impl<H: WorkerHandler> RawPoolTask for WindowsDrainTask<H> {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl<H: WorkerHandler> RawPoolTask for OsPoolDrainTask<H> {
     fn into_raw_ptr(self) -> NonNull<c_void> {
         let raw = Box::into_raw(Box::new(self)).cast::<c_void>();
         // SAFETY: `Box::into_raw` always yields a non-null pointer.
@@ -489,26 +491,24 @@ impl<H: WorkerHandler> RawPoolTask for WindowsDrainTask<H> {
             inner,
             _exit_guard,
         } = self;
-        run_windows_drain(state, &inner);
+        run_pool_drain(state, &inner);
     }
 }
 
-#[cfg(target_os = "windows")]
-fn schedule_windows_drain<H: WorkerHandler>(state: H::State, inner: &Arc<WorkerPoolInner<H>>) {
-    let task = WindowsDrainTask {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn schedule_pool_drain<H: WorkerHandler>(state: H::State, inner: &Arc<WorkerPoolInner<H>>) {
+    let task = OsPoolDrainTask {
         state,
         inner: Arc::clone(inner),
         _exit_guard: inner.exit_tracker.acquire(),
     };
 
-    if let Err((err, task)) = WindowsThreadPool::process_default().submit_raw(
-        ThreadPoolPriority::Low,
-        inner.runs_long,
-        task,
-    ) {
-        error!(%err, "failed to submit worker drain to Windows default thread pool");
+    if let Err((err, task)) =
+        OsThreadPool::process_default().submit_raw(ThreadPoolPriority::Low, inner.runs_long, task)
+    {
+        error!(%err, "failed to submit worker drain to OS default thread pool");
 
-        let WindowsDrainTask {
+        let OsPoolDrainTask {
             state,
             inner,
             _exit_guard,
@@ -537,8 +537,8 @@ fn schedule_windows_drain<H: WorkerHandler>(state: H::State, inner: &Arc<WorkerP
     }
 }
 
-#[cfg(target_os = "windows")]
-fn run_windows_drain<H: WorkerHandler>(state: H::State, inner: &WorkerPoolInner<H>) {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn run_pool_drain<H: WorkerHandler>(state: H::State, inner: &WorkerPoolInner<H>) {
     struct SlotGuard<'a, H: WorkerHandler> {
         inner: &'a WorkerPoolInner<H>,
         state: Option<H::State>,
@@ -650,7 +650,7 @@ fn run_windows_drain<H: WorkerHandler>(state: H::State, inner: &WorkerPoolInner<
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn drain_until_shutdown_inline<H: WorkerHandler>(state: &mut H::State, inner: &WorkerPoolInner<H>) {
     loop {
         let next = {
@@ -667,7 +667,7 @@ fn drain_until_shutdown_inline<H: WorkerHandler>(state: &mut H::State, inner: &W
     inner.handler.on_shutdown(state, &inner.queue);
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn run_dedicated_thread<H: WorkerHandler>(mut state: H::State, inner: &WorkerPoolInner<H>) {
     loop {
         let next_work = {

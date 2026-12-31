@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
+use gpui_tokio::spawn_blocking;
 use nmd_base::id::{BotId, ChatId, WorkspaceId};
 use nmd_chat::ChatRuntime;
 use nmd_chat::active_chat::PromptInjector;
@@ -15,7 +16,6 @@ use nmd_protocol::chat::TurnOutcome;
 use nmd_storage::utils::sha256_hex;
 use parking_lot::Mutex;
 use tokio::sync::watch;
-use tokio::task::spawn_blocking;
 
 use crate::home::{read_bot_home_files, resolve_bot_home_dir};
 use crate::preamble::{BotContextUpdateInput, build_bot_context_update, build_bot_preamble};

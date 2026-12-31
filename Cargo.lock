@@ -4740,6 +4740,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "croner",
+ "gpui_tokio",
  "nmd_agent_core",
  "nmd_base",
  "nmd_chat",

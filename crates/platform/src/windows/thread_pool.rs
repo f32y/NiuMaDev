@@ -1,5 +1,4 @@
-//! Windows process default thread pool (Vista / Win7+ V3 `TP_POOL`) adapter shared across
-//! GPUI, Tokio, logging, and notifications.
+//! Windows process default thread pool (Vista / Win7+ V3 `TP_POOL`) backend.
 //!
 //! Submits work and timers directly onto the Windows process default thread pool (`Pool == NULL`)
 //! without creating an additional `TP_POOL`, while preserving 3-tier callback priorities
@@ -20,149 +19,71 @@ use windows_sys::Win32::System::Threading::{
     TrySubmitThreadpoolCallback,
 };
 
+use crate::thread_pool::{RawPoolTask, ThreadPoolPriority};
+
 /// `TP_CALLBACK_ENVIRON_V3::u::s::LongFunction` bit (bit 0 in `winnt.h`).
 const TP_CALLBACK_LONG_FUNCTION_FLAG: u32 = 1;
 
-/// Scheduling priority mapped to Win32 `TP_CALLBACK_PRIORITY`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThreadPoolPriority {
-    High,
-    #[default]
-    Normal,
-    Low,
-}
-
-impl ThreadPoolPriority {
-    const fn to_win32(self) -> TP_CALLBACK_PRIORITY {
-        match self {
-            Self::High => TP_CALLBACK_PRIORITY_HIGH,
-            Self::Normal => TP_CALLBACK_PRIORITY_NORMAL,
-            Self::Low => TP_CALLBACK_PRIORITY_LOW,
-        }
+const fn to_win32_priority(priority: ThreadPoolPriority) -> TP_CALLBACK_PRIORITY {
+    match priority {
+        ThreadPoolPriority::High => TP_CALLBACK_PRIORITY_HIGH,
+        ThreadPoolPriority::Normal => TP_CALLBACK_PRIORITY_NORMAL,
+        ThreadPoolPriority::Low => TP_CALLBACK_PRIORITY_LOW,
     }
 }
 
-/// Pointer-sized task that can be dispatched directly across the Win32 thread pool callback
-/// boundary without an intermediate `Box` allocation.
-pub trait RawPoolTask: Sized + Send + 'static {
-    /// Consumes `self` into an opaque non-null pointer passed as `pv` to the Win32 callback.
-    fn into_raw_ptr(self) -> NonNull<c_void>;
+pub(crate) fn submit_raw<T: RawPoolTask>(
+    priority: ThreadPoolPriority,
+    runs_long: bool,
+    task: T,
+) -> Result<(), (io::Error, T)> {
+    let environ = callback_environ(priority, runs_long);
+    let ptr = task.into_raw_ptr();
 
-    /// Reconstructs `Self` from a pointer previously returned by [`Self::into_raw_ptr`].
-    ///
-    /// # Safety
-    /// `ptr` must originate from [`Self::into_raw_ptr`] and must only be reconstructed once.
-    unsafe fn from_raw_ptr(ptr: NonNull<c_void>) -> Self;
+    let ok =
+        unsafe { TrySubmitThreadpoolCallback(Some(work_trampoline::<T>), ptr.as_ptr(), &environ) };
 
-    /// Executes the task on a thread pool worker thread.
-    fn run(self);
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: Submission failed, so the kernel will never invoke `work_trampoline`.
+        let task = unsafe { T::from_raw_ptr(ptr) };
+        return Err((err, task));
+    }
+
+    Ok(())
 }
 
-struct ClosurePoolTask<F>(Box<F>);
+pub(crate) fn submit_raw_after<T: RawPoolTask>(
+    duration: Duration,
+    priority: ThreadPoolPriority,
+    task: T,
+) -> Result<(), (io::Error, T)> {
+    let environ = callback_environ(priority, false);
+    let ptr = task.into_raw_ptr();
 
-impl<F> RawPoolTask for ClosurePoolTask<F>
-where
-    F: FnOnce() + Send + 'static,
-{
-    fn into_raw_ptr(self) -> NonNull<c_void> {
-        let raw = Box::into_raw(self.0).cast::<c_void>();
-        // SAFETY: `Box::into_raw` always yields a non-null pointer.
-        unsafe { NonNull::new_unchecked(raw) }
+    let timer =
+        unsafe { CreateThreadpoolTimer(Some(timer_trampoline::<T>), ptr.as_ptr(), &environ) };
+
+    if timer == 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: Timer creation failed, so the kernel will never invoke `timer_trampoline`.
+        let task = unsafe { T::from_raw_ptr(ptr) };
+        return Err((err, task));
     }
 
-    unsafe fn from_raw_ptr(ptr: NonNull<c_void>) -> Self {
-        // SAFETY: `ptr` was created by `Box::into_raw` in `into_raw_ptr`.
-        Self(unsafe { Box::from_raw(ptr.as_ptr().cast::<F>()) })
+    // Negative FILETIME expresses a relative delay in 100ns ticks.
+    let ticks = (duration.as_nanos() / 100).min(i64::MAX as u128) as i64;
+    let due = (-ticks) as u64;
+    let due_time = FILETIME {
+        dwLowDateTime: due as u32,
+        dwHighDateTime: (due >> 32) as u32,
+    };
+
+    unsafe {
+        SetThreadpoolTimer(timer, &due_time, 0, 0);
     }
 
-    fn run(self) {
-        (self.0)();
-    }
-}
-
-/// Zero-sized handle targeting the Windows process default thread pool (`TP_POOL == NULL`).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WindowsThreadPool;
-
-impl WindowsThreadPool {
-    /// Returns a handle targeting the Windows process default thread pool.
-    pub const fn process_default() -> Self {
-        Self
-    }
-
-    /// Submits a closure onto the Windows process default thread pool with the given priority and
-    /// `RunsLong` hint.
-    pub fn submit<F>(&self, priority: ThreadPoolPriority, runs_long: bool, f: F) -> io::Result<()>
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        self.submit_raw(priority, runs_long, ClosurePoolTask(Box::new(f)))
-            .map_err(|(err, _task)| err)
-    }
-
-    /// Submits a [`RawPoolTask`] directly onto the Windows process default thread pool without
-    /// extra boxing.
-    ///
-    /// On failure, ownership of `task` is returned alongside the OS error so the caller can
-    /// decide whether to drop or handle it.
-    pub fn submit_raw<T: RawPoolTask>(
-        &self,
-        priority: ThreadPoolPriority,
-        runs_long: bool,
-        task: T,
-    ) -> Result<(), (io::Error, T)> {
-        let environ = callback_environ(priority, runs_long);
-        let ptr = task.into_raw_ptr();
-
-        let ok = unsafe {
-            TrySubmitThreadpoolCallback(Some(work_trampoline::<T>), ptr.as_ptr(), &environ)
-        };
-
-        if ok == 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Submission failed, so the kernel will never invoke `work_trampoline`.
-            let task = unsafe { T::from_raw_ptr(ptr) };
-            return Err((err, task));
-        }
-
-        Ok(())
-    }
-
-    /// Schedules a [`RawPoolTask`] to run on the Windows process default thread pool after
-    /// `duration`.
-    pub fn submit_raw_after<T: RawPoolTask>(
-        &self,
-        duration: Duration,
-        priority: ThreadPoolPriority,
-        task: T,
-    ) -> Result<(), (io::Error, T)> {
-        let environ = callback_environ(priority, false);
-        let ptr = task.into_raw_ptr();
-
-        let timer =
-            unsafe { CreateThreadpoolTimer(Some(timer_trampoline::<T>), ptr.as_ptr(), &environ) };
-
-        if timer == 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Timer creation failed, so the kernel will never invoke `timer_trampoline`.
-            let task = unsafe { T::from_raw_ptr(ptr) };
-            return Err((err, task));
-        }
-
-        // Negative FILETIME expresses a relative delay in 100ns ticks.
-        let ticks = (duration.as_nanos() / 100).min(i64::MAX as u128) as i64;
-        let due = (-ticks) as u64;
-        let due_time = FILETIME {
-            dwLowDateTime: due as u32,
-            dwHighDateTime: (due >> 32) as u32,
-        };
-
-        unsafe {
-            SetThreadpoolTimer(timer, &due_time, 0, 0);
-        }
-
-        Ok(())
-    }
+    Ok(())
 }
 
 #[inline]
@@ -177,7 +98,7 @@ fn callback_environ(priority: ThreadPoolPriority, runs_long: bool) -> TP_CALLBAC
                 0
             },
         },
-        CallbackPriority: priority.to_win32(),
+        CallbackPriority: to_win32_priority(priority),
         Size: size_of::<TP_CALLBACK_ENVIRON_V3>() as u32,
         ..Default::default()
     }
@@ -213,40 +134,14 @@ unsafe extern "system" fn timer_trampoline<T: RawPoolTask>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, mpsc};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use super::*;
-
-    #[test]
-    fn submits_concurrent_tasks_and_runs_long_without_starvation() {
-        let pool = WindowsThreadPool::process_default();
-
-        const COUNT: usize = 16;
-
-        let barrier = Arc::new(Barrier::new(COUNT + 1));
-        let done = Arc::new(AtomicUsize::new(0));
-
-        for _ in 0..COUNT {
-            let barrier = Arc::clone(&barrier);
-            let done = Arc::clone(&done);
-
-            pool.submit(ThreadPoolPriority::Low, true, move || {
-                done.fetch_add(1, Ordering::SeqCst);
-                barrier.wait();
-            })
-            .expect("submit blocking task");
-        }
-
-        // All 16 blocking tasks must run concurrently and reach the barrier.
-        barrier.wait();
-        assert_eq!(done.load(Ordering::SeqCst), COUNT);
-    }
+    use crate::thread_pool::{ClosurePoolTask, OsThreadPool, ThreadPoolPriority};
 
     #[test]
     fn timer_fires_on_default_pool() {
-        let pool = WindowsThreadPool::process_default();
+        let pool = OsThreadPool::process_default();
         let (tx, rx) = mpsc::channel();
         let started = Instant::now();
 
@@ -264,27 +159,5 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("timer should fire");
         assert!(fired_at.duration_since(started) >= Duration::from_millis(15));
-    }
-
-    #[test]
-    fn panic_inside_callback_is_caught_and_pool_keeps_working() {
-        let pool = WindowsThreadPool::process_default();
-        let (tx, rx) = mpsc::channel();
-
-        pool.submit(ThreadPoolPriority::Normal, false, || {
-            panic!("intentional test panic inside Win32 TP callback");
-        })
-        .expect("submit panicking task");
-
-        pool.submit(ThreadPoolPriority::High, false, move || {
-            let _ = tx.send(123usize);
-        })
-        .expect("submit follow-up task");
-
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2))
-                .expect("pool should remain healthy after panic"),
-            123
-        );
     }
 }
