@@ -261,14 +261,16 @@ trim-paths = "object"
 [profile.release.package]
 # Desktop UI views, business orchestration, storage/serde glue, and RPC/discovery crates:
 # keep gpui, terminal/VT, rasterizers, crypto, SQLite, and regex hot paths at opt-level = 3.
+# Cargo per-package overrides reset `strip` to `debuginfo` unless restated, so binary crates
+# listed here must repeat `strip = "symbols"` to keep Mach-O symbol tables stripped.
 nmd_agent_backends = { opt-level = "s" }
 nmd_agent_core = { opt-level = "s" }
-nmd_app = { opt-level = "s" }
+nmd_app = { opt-level = "s", strip = "symbols" }
 nmd_app_core = { opt-level = "s" }
 nmd_bot = { opt-level = "s" }
 nmd_chat = { opt-level = "s" }
 nmd_chat_ui = { opt-level = "s" }
-nmd_mcp = { opt-level = "s" }
+nmd_mcp = { opt-level = "s", strip = "symbols" }
 nmd_platform = { opt-level = "s" }
 nmd_platform_desktop = { opt-level = "s" }
 nmd_protocol = { opt-level = "s" }

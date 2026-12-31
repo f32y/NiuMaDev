@@ -25,6 +25,13 @@ fn main() {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         emit_framework_rpaths();
+
+        if env::var("PROFILE").as_deref() == Ok("release") {
+            // Standalone GUI executables have no plugins loading symbols from them;
+            // omitting the Mach-O export trie avoids multi-MB dyld export metadata
+            // and allows ld's dead-strip pass to reclaim unreferenced global symbols.
+            println!("cargo:rustc-link-arg-bins=-Wl,-no_exported_symbols");
+        }
     }
 }
 
