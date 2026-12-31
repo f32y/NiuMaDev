@@ -26,7 +26,7 @@ struct ChatSessionView: View {
 
     @State private var showingOutline = false
     @State private var showingRewindFork = false
-    @State private var showingMetrics = false
+    @State private var showingChatInfo = false
     @State private var botDetailInput: BotDetailSheetInput?
     @State private var showingRenameAlert = false
     @State private var showingDeleteConfirm = false
@@ -104,9 +104,6 @@ struct ChatSessionView: View {
                                 .foregroundStyle(Theme.accent)
                                 .accessibilityHidden(true)
                         }
-                    } else if let provider = session.provider {
-                        ProviderLogoView(provider: provider, size: 16, color: Theme.ink)
-                            .accessibilityHidden(true)
                     }
 
                     Text(session.displayTitle)
@@ -163,12 +160,10 @@ struct ChatSessionView: View {
                         Label(tr("Rewind or Fork"), systemImage: "arrow.uturn.backward.circle")
                     }
 
-                    if slots.turnMetrics != nil || slots.usage != nil {
-                        Button {
-                            showingMetrics = true
-                        } label: {
-                            Label(tr("Turn Metrics"), systemImage: "chart.bar")
-                        }
+                    Button {
+                        showingChatInfo = true
+                    } label: {
+                        Label(tr("Chat Info"), systemImage: "info.circle")
                     }
 
                     Divider()
@@ -371,8 +366,13 @@ struct ChatSessionView: View {
                 model.openChat(hostId: newRoute.hostId, chatId: newRoute.chatId)
             }
         }
-        .sheet(isPresented: $showingMetrics) {
-            TurnMetricsSheet(usage: slots.usage, metrics: slots.turnMetrics)
+        .sheet(isPresented: $showingChatInfo) {
+            ChatInfoSheet(
+                provider: session.provider,
+                fallbackProviderName: session.summary?.providerId ?? session.bot?.providerId,
+                usage: slots.usage,
+                metrics: slots.turnMetrics
+            )
         }
         .alert(
             tr("Open External Link?"),
@@ -882,7 +882,7 @@ struct ChatSessionView: View {
             || activeUrlPrompt != nil
             || showingOutline
             || showingRewindFork
-            || showingMetrics
+            || showingChatInfo
             || botDetailInput != nil
     }
 
@@ -1036,7 +1036,7 @@ struct ChatSessionView: View {
         activeUrlPrompt = nil
         showingOutline = false
         showingRewindFork = false
-        showingMetrics = false
+        showingChatInfo = false
         botDetailInput = nil
     }
 

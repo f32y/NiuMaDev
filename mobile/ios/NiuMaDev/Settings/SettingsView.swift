@@ -115,6 +115,8 @@ struct SettingsView: View {
                 Text(tr("No paired computers yet."))
                     .foregroundStyle(Theme.secondary)
             } else {
+                let canReorder = model.hosts.count > 1
+
                 ForEach(model.hosts) { host in
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -133,8 +135,17 @@ struct SettingsView: View {
 
                         Spacer()
 
-                        StatusBadge(text: host.status.label, color: host.status.color)
+                        HostConnectionIndicator(status: host.status, size: 14)
+
+                        if canReorder {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(width: 24, height: 28, alignment: .trailing)
+                                .accessibilityLabel(tr("Reorder"))
+                        }
                     }
+                    .pairedHostDragItem(host.hostId, enabled: canReorder)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             hostToForget = host
@@ -152,6 +163,9 @@ struct SettingsView: View {
                             .tint(Theme.accent)
                         }
                     }
+                }
+                .onMove { source, destination in
+                    model.moveHosts(fromOffsets: source, toOffset: destination)
                 }
             }
 
@@ -362,6 +376,19 @@ struct SettingsView: View {
         case .authorized, .provisional, .ephemeral: Theme.online
         case .denied: Theme.danger
         default: Theme.secondary
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func pairedHostDragItem(_ hostId: String, enabled: Bool) -> some View {
+        if enabled {
+            self.onDrag {
+                NSItemProvider(object: hostId as NSString)
+            }
+        } else {
+            self
         }
     }
 }

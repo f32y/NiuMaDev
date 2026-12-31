@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Color tokens aligned with Desktop default neutral surfaces and Cobalt Blue accent.
+/// Color tokens with neutral surfaces and minimal monochrome Graphite accent.
 enum Theme {
-    static let accent = Color(light: 0x2F75C3, dark: 0x2F71E3)
+    static let accent = Color(light: 0x27272A, dark: 0xE4E4E7)
     static let ink = Color(light: 0x0A0A0C, dark: 0xFFFFFF)
     static let transcriptInk = Color(light: 0x0A0A0C, dark: 0xF4F4F6)
     static let ink2 = Color(light: 0x3A3A40, dark: 0xD4D4D8)
@@ -17,7 +17,7 @@ enum Theme {
     static let rule = Color(light: 0x0A0A0C, lightOpacity: 0.11, dark: 0xFFFFFF, darkOpacity: 0.11)
     static let rowBackground = Color(light: 0xFFFFFF, dark: 0x1A1A1F)
 
-    static let onAccent = Color(light: 0xFFFFFF, dark: 0xFFFFFF)
+    static let onAccent = Color(light: 0xFFFFFF, dark: 0x0A0A0C)
     static let card = Color(light: 0xFFFFFF, dark: 0x1A1A1F)
     static let fill = Color(light: 0x0A0A0C, lightOpacity: 0.06, dark: 0xFFFFFF, darkOpacity: 0.075)
     static let inlineCodeBg = Color(light: 0x0A0A0C, lightOpacity: 0.06, dark: 0x232329, darkOpacity: 1.0)
@@ -26,7 +26,7 @@ enum Theme {
     static let danger = Color(light: 0xCB3D3D, dark: 0xDE5555)
     static let online = Color(light: 0x16A34A, dark: 0x22C55E)
     static let offline = Color(light: 0xA1A1AA, dark: 0x63636B)
-    static let directory = Color(light: 0x2F75C3, dark: 0x2F71E3)
+    static let directory = Color(light: 0x52525B, dark: 0xA1A1AA)
 
     static let diffAddedBg = Color(light: 0x16A34A, lightOpacity: 0.12, dark: 0x22C55E, darkOpacity: 0.18)
     static let diffDeletedBg = Color(light: 0xCB3D3D, lightOpacity: 0.12, dark: 0xDE5555, darkOpacity: 0.18)

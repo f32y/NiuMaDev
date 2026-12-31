@@ -76,6 +76,12 @@ extension BotRecord: @retroactive Identifiable {
     public var id: String { "\(hostId)/\(botId)" }
 }
 
+enum HostConnectionKind: Hashable {
+    case lan
+    case relay
+    case offline
+}
+
 enum HostStatus: Decodable, Hashable {
     case disconnected
     case connecting
@@ -111,6 +117,17 @@ enum HostStatus: Decodable, Hashable {
             self = .unreachable(message: try container.decode(String.self, forKey: .message))
         default:
             self = .disconnected
+        }
+    }
+
+    var connectionKind: HostConnectionKind {
+        switch self {
+        case .onlineLan:
+            .lan
+        case .onlineRelay:
+            .relay
+        case .disconnected, .connecting, .reconnecting, .offline, .refused, .versionMismatch, .unreachable:
+            .offline
         }
     }
 

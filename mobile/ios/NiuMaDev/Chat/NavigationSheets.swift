@@ -266,15 +266,44 @@ struct RewindForkSheet: View {
     }
 }
 
-struct TurnMetricsSheet: View {
+struct ChatInfoSheet: View {
+    let provider: ProviderRecord?
+    let fallbackProviderName: String?
     let usage: ContextUsagePayload?
     let metrics: ChatTurnMetricsPayload?
 
     @Environment(\.dismiss) private var dismiss
 
+    private var resolvedProviderName: String? {
+        if let name = provider?.name, !name.isEmpty {
+            return name
+        }
+        if let fallback = fallbackProviderName, !fallback.isEmpty {
+            return fallback
+        }
+
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if let providerName = resolvedProviderName {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProviderLogoView(provider: provider, size: 18, color: Theme.ink)
+                            Text(providerName)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        SectionLabel(tr("Provider"))
+                    }
+                    .listRowBackground(Theme.card)
+                }
+
                 if let usage {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
@@ -338,7 +367,7 @@ struct TurnMetricsSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Theme.canvas)
-            .navigationTitle(tr("Turn Metrics"))
+            .navigationTitle(tr("Chat Info"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

@@ -110,16 +110,6 @@ struct HostListView: View {
                             },
                             onRequestDeleteChat: { chat in
                                 deletingChat = chat
-                            },
-                            onQuickCreate: { workspace, provider in
-                                performChatAction {
-                                    let created = try await model.createChat(
-                                        hostId: host.hostId,
-                                        workspaceId: workspace.id,
-                                        providerId: provider.id
-                                    )
-                                    onSelectChat(ChatRoute(hostId: host.hostId, chatId: created.chatId))
-                                }
                             }
                         )
                     }
@@ -295,11 +285,9 @@ private struct HostSectionView: View {
     let onUnarchiveChat: (ChatSummaryRecord) -> Void
     let onCloseChat: (ChatSummaryRecord) -> Void
     let onRequestDeleteChat: (ChatSummaryRecord) -> Void
-    let onQuickCreate: (WorkspaceRecord, ProviderRecord) -> Void
 
     var body: some View {
         let workspaces = model.workspacesByHost[host.hostId] ?? []
-        let providers = (model.providersByHost[host.hostId] ?? []).filter { $0.enabled }
         let chats = model.chatsByHost[host.hostId] ?? []
 
         Section {
@@ -355,24 +343,18 @@ private struct HostSectionView: View {
 
                     WorkspaceGroupRow(
                         workspace: workspace,
-                        providers: providers,
                         isExpanded: isExpanded,
                         totalCount: wsChats.count,
                         onToggleExpand: {
                             withAnimation(.snappy(duration: 0.28)) {
                                 model.toggleWorkspaceExpanded(for: foldKey)
                             }
-                        },
-                        onQuickCreate: { provider in onQuickCreate(workspace, provider) }
+                        }
                     )
                     .listRowBackground(Theme.card.opacity(0.65))
 
                     ForEach(visibleChats) { chat in
-                        ChatSummaryRow(
-                            chat: chat,
-                            providerName: model.provider(hostId: host.hostId, providerId: chat.providerId)?.name
-                                ?? chat.providerId
-                        ) {
+                        ChatSummaryRow(chat: chat) {
                             onSelectChat(ChatRoute(hostId: host.hostId, chatId: chat.chatId))
                         }
                         .listRowBackground(Theme.card)
@@ -468,7 +450,7 @@ private struct HostSectionView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                     .textCase(nil)
-                StatusBadge(text: host.status.label, color: host.status.color)
+                HostConnectionIndicator(status: host.status)
                     .textCase(nil)
 
                 if host.status.isOnline && host.isSyncing {
@@ -514,88 +496,85 @@ private struct HostSectionView: View {
 
 private struct WorkspaceGroupRow: View {
     let workspace: WorkspaceRecord
-    let providers: [ProviderRecord]
     let isExpanded: Bool
     let totalCount: Int
     let onToggleExpand: () -> Void
-    let onQuickCreate: (ProviderRecord) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onToggleExpand) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
+        Button(action: onToggleExpand) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: 14)
+                    .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                    .animation(.snappy(duration: 0.25), value: isExpanded)
+
+                Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
+                    .font(.caption)
+                    .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
+                Text(workspace.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+
+                if workspace.temporary {
+                    Text(tr("Temporary"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.attention)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.attention.opacity(0.14), in: .capsule)
+                }
+
+                if let branch = workspace.gitBranch, !branch.isEmpty {
+                    Text(branch)
+                        .font(.caption2)
                         .foregroundStyle(Theme.secondary)
-                        .frame(width: 14)
-                        .rotationEffect(.degrees(isExpanded ? 0 : -90))
-                        .animation(.snappy(duration: 0.25), value: isExpanded)
-
-                    Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
-                        .font(.caption)
-                        .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
-                    Text(workspace.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-
-                    if workspace.temporary {
-                        Text(tr("Temporary"))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Theme.attention)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.attention.opacity(0.14), in: .capsule)
-                    }
-
-                    if let branch = workspace.gitBranch, !branch.isEmpty {
-                        Text(branch)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.fill, in: .capsule)
-                    }
-
-                    Text("\(totalCount)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(Theme.tertiary)
-                    Spacer(minLength: 0)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.fill, in: .capsule)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
-            if !providers.isEmpty {
-                Menu {
-                    ForEach(providers) { provider in
-                        Button(provider.name) {
-                            onQuickCreate(provider)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 28, height: 28)
-                        .glassCircle(interactive: true)
-                }
-                .accessibilityLabel(tr("New Session in %@", workspace.name))
+                Text("\(totalCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.tertiary)
+                Spacer(minLength: 0)
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
 private struct ChatSummaryRow: View {
     let chat: ChatSummaryRecord
-    let providerName: String
     let onTap: () -> Void
+
+    private var hasIndicator: Bool {
+        chat.needsAttention
+            || chat.isWorking
+            || chat.isArchived
+            || chat.isHibernated
+            || chat.hasUnread
+    }
+
+    private var hasSubtitleContent: Bool {
+        chat.isArchived
+            || chat.isHibernated
+            || !(chat.latestPreview ?? "").isEmpty
+            || chat.activeSubagentCount > 0
+            || chat.activeBgTaskCount > 0
+            || chat.changedFilesCount > 0
+    }
 
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 10) {
-                indicatorView
-                    .frame(width: 16)
+                if hasIndicator {
+                    indicatorView
+                        .frame(width: 16)
+                }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -609,47 +588,45 @@ private struct ChatSummaryRow: View {
                             .foregroundStyle(Theme.tertiary)
                     }
 
-                    HStack(spacing: 6) {
-                        Text(providerName)
-                            .font(.caption)
-                            .foregroundStyle(Theme.accent)
+                    if hasSubtitleContent {
+                        HStack(spacing: 6) {
+                            if chat.isArchived {
+                                Text(tr("Archived"))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Theme.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Theme.fill, in: .capsule)
+                            } else if chat.isHibernated {
+                                Text(tr("Hibernated"))
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.tertiary)
+                            } else if let preview = chat.latestPreview, !preview.isEmpty {
+                                Text(preview)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                            }
 
-                        if chat.isArchived {
-                            Text(tr("Archived"))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(Theme.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Theme.fill, in: .capsule)
-                        } else if chat.isHibernated {
-                            Text(tr("Hibernated"))
-                                .font(.caption2)
-                                .foregroundStyle(Theme.tertiary)
-                        } else if let preview = chat.latestPreview, !preview.isEmpty {
-                            Text(preview)
-                                .font(.caption)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
-                        }
+                            Spacer()
 
-                        Spacer()
+                            if chat.activeSubagentCount > 0 {
+                                Label("\(chat.activeSubagentCount)", systemImage: "person.2")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                            }
 
-                        if chat.activeSubagentCount > 0 {
-                            Label("\(chat.activeSubagentCount)", systemImage: "person.2")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
-                        }
+                            if chat.activeBgTaskCount > 0 {
+                                Label("\(chat.activeBgTaskCount)", systemImage: "terminal")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                            }
 
-                        if chat.activeBgTaskCount > 0 {
-                            Label("\(chat.activeBgTaskCount)", systemImage: "terminal")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
-                        }
-
-                        if chat.changedFilesCount > 0 {
-                            Label("\(chat.changedFilesCount)", systemImage: "doc.badge.plus")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
+                            if chat.changedFilesCount > 0 {
+                                Label("\(chat.changedFilesCount)", systemImage: "doc.badge.plus")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                            }
                         }
                     }
                 }
@@ -681,10 +658,6 @@ private struct ChatSummaryRow: View {
             Circle()
                 .fill(Theme.accent)
                 .frame(width: 8, height: 8)
-        } else {
-            Circle()
-                .fill(Theme.online.opacity(0.6))
-                .frame(width: 7, height: 7)
         }
     }
 }

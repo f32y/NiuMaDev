@@ -817,6 +817,23 @@
         }
       }
     },
+    "Chat Info": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat Info"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天信息"
+          }
+        }
+      }
+    },
     "Chats": {
       "extractionState": "manual",
       "localizations": {
@@ -3741,6 +3758,23 @@
         }
       }
     },
+    "Provider": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提供商"
+          }
+        }
+      }
+    },
     "Push Status": {
       "extractionState": "manual",
       "localizations": {
@@ -4094,6 +4128,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "重命名会话"
+          }
+        }
+      }
+    },
+    "Reorder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reorder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动排序"
           }
         }
       }

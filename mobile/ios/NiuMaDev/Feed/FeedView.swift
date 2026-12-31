@@ -250,12 +250,6 @@ struct FeedEntryRow: View {
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
-
-                        Text("·")
-                            .foregroundStyle(Theme.tertiary)
-                        Text(entry.providerName)
-                            .font(.caption)
-                            .foregroundStyle(Theme.accent)
                         Spacer()
 
                         if entry.chat.activeSubagentCount > 0 {

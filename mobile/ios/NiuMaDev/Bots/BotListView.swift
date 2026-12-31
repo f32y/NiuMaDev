@@ -274,7 +274,7 @@ private struct BotHostSectionView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                     .textCase(nil)
-                StatusBadge(text: host.status.label, color: host.status.color)
+                HostConnectionIndicator(status: host.status)
                     .textCase(nil)
 
                 if host.status.isOnline && host.isSyncing {

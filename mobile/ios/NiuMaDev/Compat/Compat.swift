@@ -171,6 +171,40 @@ struct SectionLabel: View {
     }
 }
 
+struct HostConnectionIndicator: View {
+    let status: HostStatus
+    var size: CGFloat = 13
+
+    private var iconName: String {
+        switch status.connectionKind {
+        case .lan:
+            "dot.radiowaves.left.and.right"
+        case .relay:
+            "cloud"
+        case .offline:
+            "network.slash"
+        }
+    }
+
+    private var iconColor: Color {
+        switch status.connectionKind {
+        case .lan, .relay:
+            Theme.secondary
+        case .offline:
+            Theme.tertiary
+        }
+    }
+
+    var body: some View {
+        Image(systemName: iconName)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(iconColor)
+            .frame(width: size + 6, height: size + 4, alignment: .center)
+            .accessibilityLabel(status.label)
+            .help(status.label)
+    }
+}
+
 struct StatusBadge: View {
     let text: String
     let color: Color

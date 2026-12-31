@@ -149,6 +149,7 @@ final class AppModel {
     }
 
     var foldStates: [String: HostFoldState] = [:]
+    private var hostOrder: [String] = []
 
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "io.f32.niumadev.network-path")
@@ -158,6 +159,7 @@ final class AppModel {
 
     private enum Keys {
         static let appearance = "nmd.appearance"
+        static let hostOrder = "nmd.hostOrder"
         static let networkMode = "nmd.networkMode"
         static let monospacedTranscript = "nmd.agent.monospacedTranscript"
         static let transcriptFontSize = "nmd.agent.transcriptFontSize"
@@ -184,6 +186,7 @@ final class AppModel {
         ])
 
         self.appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        self.hostOrder = defaults.stringArray(forKey: Keys.hostOrder) ?? []
         self.language = LocalizationStore.shared.language
         self.networkMode = Self.parseNetworkMode(defaults.string(forKey: Keys.networkMode))
         self.monospacedTranscript = defaults.bool(forKey: Keys.monospacedTranscript)
@@ -473,7 +476,8 @@ final class AppModel {
                         return (latestHosts, nextWorkspaces, nextProviders, nextChats, nextBots, nextFeed)
                     }.value
 
-                    if self.hosts != loaded.0 { self.hosts = loaded.0 }
+                    let sortedHosts = self.orderedHosts(loaded.0)
+                    if self.hosts != sortedHosts { self.hosts = sortedHosts }
                     if self.workspacesByHost != loaded.1 { self.workspacesByHost = loaded.1 }
                     if self.providersByHost != loaded.2 { self.providersByHost = loaded.2 }
                     if self.chatsByHost != loaded.3 { self.chatsByHost = loaded.3 }
@@ -573,6 +577,8 @@ final class AppModel {
         }.value
         PushKeys.remove(for: hostId)
         clearPushHostState(for: hostId)
+        hostOrder.removeAll { $0 == hostId }
+        UserDefaults.standard.set(hostOrder, forKey: Keys.hostOrder)
 
         if selectedRoute?.hostId == hostId {
             selectedRoute = nil
@@ -585,6 +591,43 @@ final class AppModel {
         }
 
         reloadAllSnapshots()
+    }
+
+    func moveHosts(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var reordered = hosts
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered != hosts else { return }
+        hosts = reordered
+        let ids = reordered.map(\.hostId)
+        hostOrder = ids
+        UserDefaults.standard.set(ids, forKey: Keys.hostOrder)
+    }
+
+    private func orderedHosts(_ incoming: [PairedHostRecordView]) -> [PairedHostRecordView] {
+        guard !hostOrder.isEmpty else { return incoming }
+
+        var rankById: [String: Int] = [:]
+        rankById.reserveCapacity(hostOrder.count)
+
+        for (index, id) in hostOrder.enumerated() where rankById[id] == nil {
+            rankById[id] = index
+        }
+
+        return incoming.enumerated().sorted { lhs, rhs in
+            let leftRank = rankById[lhs.element.hostId]
+            let rightRank = rankById[rhs.element.hostId]
+
+            switch (leftRank, rightRank) {
+            case let (l?, r?):
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
     }
 
     func renameHost(_ hostId: String, name: String) async throws {
