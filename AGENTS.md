@@ -46,7 +46,7 @@ Before writing a new helper (parsing, formatting, path/env/process handling, tim
 - **`crates/chat/src/utils.rs`**: shared JSON helpers such as `extract_str_any` and `parse_embedded_json_object` (shared across CLI probes like `antigravity` and `ccusage`).
 - **`crates/chat_core`**: shared transcript/composer logic (prompt history extraction, focus labels, assistant preview truncation) reused across `ChatView`, `ComposerView`, and `SideChatPane`.
 - **`crates/chat_ui`**: `format_exact_timestamp`, `ProviderIcon`, `ProviderLogo::from_icon_key`.
-- **`crates/ui`**: `Card`, `Banner`, `EmptyState`, `Select`, `SegmentedControl`, `Button`, `Spinner`, `TooltipView` / `tooltip_text`, `AnimatedPresence`, `TwoGenCache`, `BoundedGpuCache`.
+- **`crates/ui`**: `Card`, `Banner`, `EmptyState`, `Select`, `SegmentedControl`, `Button`, `Spinner`, `TooltipView` / `tooltip_text`, `AnimatedPresence`, `AsyncWeakEntity`, `TwoGenCache`, `BoundedGpuCache`.
 
 If two modules need the same non-trivial helper (e.g. tolerantly extracting JSON from noisy CLI stdout), extract it into the appropriate shared `utils` module instead of copy-pasting. Only keep a separate formatter when the product formatting spec intentionally differs (e.g. `nmd_protocol::token_usage::format_compact_token_count` vs `nmd_base::format::format_compact_tokens`), and document why in its doc comment.
 
@@ -113,3 +113,24 @@ Do not add new `#[cfg(target_os = ...)]`, `#[cfg(windows)]`, `#[cfg(unix)]`, `st
 - **Pre-commit ratchet enforcement (`platform-boundary`)**
   - `tools/hooks/platform_boundary.py` (wired into `.pre-commit-config.yaml`) rejects any new platform conditional or OS-SDK dependency outside `crates/platform` and `crates/platform_desktop`.
   - Remaining legacy files are tracked in `tools/hooks/platform_boundary_allowlist.json` as a monotonic ratchet: counts may shrink (regenerate with `python tools/hooks/platform_boundary.py --update-baseline` after migrating a file), but never grow.
+
+---
+
+## 8. Avoid GPUI Entity Re-entrancy
+
+GPUI's `EntityMap` enforces exclusive, non-reentrant leases during every `Entity::update`. Calling `Entity::update`, `WeakEntity::update`, `Entity::read`, or `WeakEntity::read_with` on any entity already leased on the current call stack panics (`cannot update/read X while it is already being updated`). Keep synchronous entity calls strictly acyclic (a DAG):
+
+- **Enforce a strict downward update DAG**
+  - Layers: `AppState` / `ShellOverlayState` (L0) -> domain sub-stores like `BotAutomationsStore` / `QuotaStore` (L1); `WorkspaceView` (L2) -> owned child views like `RightSidebarPane` / `ComposerView` / `ChatView` (L3) -> widgets and global coordinators like `ActiveTransientOverlay` (L4).
+  - Synchronous `.update(cx, ...)` / `.read(cx)` may only flow downward (L0 -> L1, L2 -> L3 -> L4, or top-level UI handlers -> L0/L2/L3). Never synchronously `.update()` or `.read()` an ancestor entity from a child store, child view, or global coordinator.
+- **Use `nmd_ui::AsyncWeakEntity<T>` for ancestor back-references**
+  - When a child store or child view needs a weak reference to an ancestor (such as `AppState`, `WorkspaceView`, or `TopbarView`), store `AsyncWeakEntity<T>` instead of a raw `WeakEntity<T>`.
+  - `AsyncWeakEntity::update` and `read_with` only accept `&mut AsyncApp` / `&AsyncApp`, turning accidental synchronous re-entrancy inside `&mut Context<Self>` methods into a compile error. For deferred transitions from sync code, use `defer_update` / `defer_update_in`.
+- **Use the right upward/cross-entity communication pattern**
+  - **Parent calls child and needs a parent side effect**: return data or an effect value from the child method (e.g. `BotAutomationsStore::start_watcher -> Option<Vec<ChatId>>`) and apply it on `&mut self` in the parent.
+  - **Child notifies parent of user intent**: emit an event via `cx.emit(...)` + `cx.subscribe(...)` (e.g. `RightSidebarEvent::RequestDeleteSideChat`), which GPUI runs in `flush_effects` after the active update unwinds.
+  - **Shared action facade called from inside an already-leased entity**: pass `&mut Self` / `&mut Context<Self>` through an active target (matching `AppActions::in_workspace` / `WorkspaceTarget::{Active, Detached}`) instead of routing back through `WeakEntity::update` or `window_handle.update -> entity.update`.
+  - **Global coordinators (e.g. `ActiveTransientOverlay`)**: never synchronously `read` or `update` another registered entity during registration or dismissal; treat liveness as active registration and defer superseded `dismiss` callbacks via `cx.defer` with generation/identity guards.
+  - **Controlled widget updates**: programmatic parent calls (`set_value`, `close`, `reset`, `sync_*`) must never synchronously fire user-facing `on_change` / `on_close` callbacks.
+- **Cover non-empty state in hot-toggle and overlay tests**
+  - Tests for watcher startup, feature toggles, and overlay mutual exclusion must seed non-empty persisted/live state (e.g. existing automation runs, open popovers/dropdowns, hidden side chats) so conditional branches that previously triggered re-entrancy are actually exercised.
