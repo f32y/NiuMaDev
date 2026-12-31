@@ -6,9 +6,10 @@ pub use self::models::{
     DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
     RIGHT_PANEL_DEFAULT_RATIO, ResolvedTabSlot, RightPanelSizing, SIDEBAR_DEFAULT_WIDTH,
     SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
-    clamp_sidebar_width, display_chat_title, format_relative_time, is_chat_busy,
-    next_relative_time_refresh_delay_ms, relative_time_bucket, resolve_right_panel_split_bounds,
-    resolve_workspace_tab_slots, resolve_workspace_tabs, terminal_display_title,
+    clamp_sidebar_width, display_chat_title, display_settings_chat_title, format_relative_time,
+    is_chat_busy, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    resolve_right_panel_split_bounds, resolve_workspace_tab_slots, resolve_workspace_tabs,
+    terminal_display_title,
 };
 #[cfg(test)]
 pub use self::right_panel::AuxTabId;

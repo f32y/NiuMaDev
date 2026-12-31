@@ -290,6 +290,8 @@ pub struct RecapSessionRow {
     pub workspace_id: WorkspaceId,
     pub workspace_name: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub is_bot: bool,
     pub lifecycle: ChatLifecycle,
     pub chat_type: ChatType,
     pub provider_type: ProviderType,

@@ -10,6 +10,7 @@ use nmd_chat_ui::{
     ImageActionNotice, ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest,
 };
 use nmd_i18n::tr;
+use nmd_protocol::bot::BotAutomationRecord;
 use nmd_protocol::chat::RewindScope;
 use nmd_ui::{AnimatedPresence, OverlayMotion, ToastQueue, ToastTone};
 
@@ -32,6 +33,10 @@ pub(crate) enum TerminalControlCommand {
 pub(super) enum ActiveDialog {
     AddWorkspace,
     BotForm(Option<BotId>),
+    BotAutomationForm {
+        bot_id: BotId,
+        automation: Option<Box<BotAutomationRecord>>,
+    },
     QuickSearch,
     ResumeSession {
         workspace_id: WorkspaceId,
@@ -47,6 +52,7 @@ pub(super) enum ActiveDialog {
 pub(super) enum ActiveDialogType {
     AddWorkspace,
     BotForm,
+    BotAutomationForm,
     QuickSearch,
     ResumeSession,
     ProjectHistory,
@@ -60,6 +66,7 @@ impl ActiveDialog {
         match self {
             Self::AddWorkspace => ActiveDialogType::AddWorkspace,
             Self::BotForm(_) => ActiveDialogType::BotForm,
+            Self::BotAutomationForm { .. } => ActiveDialogType::BotAutomationForm,
             Self::QuickSearch => ActiveDialogType::QuickSearch,
             Self::ResumeSession { .. } => ActiveDialogType::ResumeSession,
             Self::ProjectHistory(_) => ActiveDialogType::ProjectHistory,
@@ -266,6 +273,33 @@ impl ShellOverlayState {
         self.open_dialog(ActiveDialog::BotForm(Some(bot_id)), true, cx);
     }
 
+    pub fn open_create_bot_automation(&mut self, bot_id: BotId, cx: &mut Context<Self>) {
+        self.open_dialog(
+            ActiveDialog::BotAutomationForm {
+                bot_id,
+                automation: None,
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_edit_bot_automation(
+        &mut self,
+        bot_id: BotId,
+        automation: BotAutomationRecord,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::BotAutomationForm {
+                bot_id,
+                automation: Some(Box::new(automation)),
+            },
+            true,
+            cx,
+        );
+    }
+
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.open_dialog(ActiveDialog::QuickSearch, true, cx);
     }
@@ -381,6 +415,7 @@ impl ShellOverlayState {
             Some(
                 ActiveDialogType::AddWorkspace
                 | ActiveDialogType::BotForm
+                | ActiveDialogType::BotAutomationForm
                 | ActiveDialogType::QuickSearch,
             ) => true,
             Some(ActiveDialogType::Settings | ActiveDialogType::ImageLightbox) => {

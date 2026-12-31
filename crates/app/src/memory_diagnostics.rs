@@ -72,6 +72,7 @@ impl SharedUiCachesMemory {
 pub(crate) struct TabMemoryRow {
     pub(crate) ty: TabMemoryType,
     pub(crate) title: String,
+    pub(crate) is_bot: bool,
     pub(crate) workspace_name: String,
     pub(crate) status: TabMemoryStatus,
     pub(crate) has_drawer_terminal: bool,
@@ -140,6 +141,7 @@ struct ChatTabInput {
     id: ChatId,
     workspace_id: WorkspaceId,
     title: String,
+    is_bot: bool,
     hibernated: bool,
     is_active: bool,
     summary_bytes: usize,
@@ -178,11 +180,17 @@ pub(crate) fn capture_main_thread_inputs(
         .map(|view| view.collect_ui_memory_snapshot(cx))
         .unwrap_or_default();
 
-    let workspace_names: HashMap<WorkspaceId, String> = store
+    let mut workspace_names: HashMap<WorkspaceId, String> = store
         .workspaces()
         .iter()
         .map(|ws| (ws.id.clone(), ws.name.clone()))
         .collect();
+
+    for entry in &store.bot_catalog().bots {
+        workspace_names
+            .entry(entry.bot.workspace_id.clone())
+            .or_insert_with(|| entry.bot.name.clone());
+    }
 
     let active_chat_id = store.active_chat_id().cloned();
     let active_terminal_id = store.active_terminal().map(|term| term.id.clone());
@@ -198,10 +206,13 @@ pub(crate) fn capture_main_thread_inputs(
                 + chat.last_model_id.as_ref().map_or(0, String::capacity)
                 + chat.last_thought_level.as_ref().map_or(0, String::capacity);
 
+            let is_bot = chat.bot_id.is_some() || store.is_bot_home_workspace(&chat.workspace_id);
+
             ChatTabInput {
                 id: chat.chat_id.clone(),
                 workspace_id: chat.workspace_id.clone(),
                 title: chat.title.clone(),
+                is_bot,
                 hibernated: chat.hibernated,
                 is_active: active_chat_id.as_ref() == Some(&chat.chat_id),
                 summary_bytes,
@@ -487,6 +498,7 @@ fn build_snapshot_from_samples(
         tabs.push(TabMemoryRow {
             ty: TabMemoryType::Chat(chat.id),
             title: chat.title,
+            is_bot: chat.is_bot,
             workspace_name,
             status,
             has_drawer_terminal,
@@ -540,6 +552,7 @@ fn build_snapshot_from_samples(
         tabs.push(TabMemoryRow {
             ty: TabMemoryType::Terminal(term.id),
             title: term.title,
+            is_bot: false,
             workspace_name,
             status,
             has_drawer_terminal: false,

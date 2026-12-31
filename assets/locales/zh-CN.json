@@ -2060,6 +2060,18 @@
     "item_event_owner_answered": "主人已回复",
     "item_event_comment": "备注",
     "item_event_linked": "已附加链接",
-    "item_event_updated": "已更新"
+    "item_event_updated": "已更新",
+    "open_named_chat": "打开 %{name} 聊天",
+    "home_chat_label": "Home",
+    "summary_chat_label": "汇总",
+    "automation_skipped_group_label": "已跳过，共 %{count} 次",
+    "automation_dialog_create_title": "新建定时任务",
+    "automation_dialog_edit_title": "编辑定时任务",
+    "automation_dialog_subtitle": "配置触发周期、脚本检查及多 Provider 执行流水线。",
+    "model_default_option": "默认（%{model}）",
+    "model_default_auto": "跟随 Provider 默认",
+    "thought_label": "思考强度（可选）",
+    "thought_default_option": "默认（%{level}）",
+    "thought_default_auto": "默认"
   }
 }

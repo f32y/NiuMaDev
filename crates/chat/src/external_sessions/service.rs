@@ -19,7 +19,7 @@ use nmd_agent_core::jsonl::{FileWatermark, read_file_watermark};
 use nmd_agent_core::time::now_ms;
 use nmd_base::FieldPatch;
 use nmd_base::format::collapse_whitespace_truncated;
-use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
+use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
 use nmd_protocol::provider::{HarnessType, ProviderType};
 use nmd_protocol::workspace::{
@@ -55,6 +55,8 @@ pub struct ExternalScanDbSnapshot {
     cache_by_path: HashMap<String, ExternalChatCacheRecord>,
     existing_index: HashMap<(ProviderType, ExternalChatId), ChatRecord>,
     tombstones: HashSet<(ProviderType, ExternalChatId)>,
+    bot_home_workspaces: Vec<WorkspaceConfig>,
+    bot_home_workspace_ids: HashSet<WorkspaceId>,
 }
 
 /// Cache mutations produced by a lock-free disk scan, ready to commit under a brief DB transaction.
@@ -75,12 +77,35 @@ pub fn load_external_scan_db_snapshot(db: DbRead<'_>) -> ExternalScanDbSnapshot 
 
     let existing_index = build_existing_chat_index(db);
     let tombstones = db.list_deleted_tombstones().unwrap_or_default();
+    let bot_home_workspaces = db.list_bot_home_workspaces().unwrap_or_default();
+    let bot_home_workspace_ids = bot_home_workspaces.iter().map(|ws| ws.id.clone()).collect();
 
     ExternalScanDbSnapshot {
         cache_by_path,
         existing_index,
         tombstones,
+        bot_home_workspaces,
+        bot_home_workspace_ids,
     }
+}
+
+fn is_external_candidate_bot(
+    existing: Option<&ChatRecord>,
+    cwd: Option<&str>,
+    bot_home_workspace_ids: &HashSet<WorkspaceId>,
+    bot_home_workspaces: &[WorkspaceConfig],
+) -> bool {
+    if let Some(record) = existing
+        && (record.backend_meta.bot_session.is_some()
+            || bot_home_workspace_ids.contains(&record.workspace_id))
+    {
+        return true;
+    }
+
+    cwd.is_some()
+        && bot_home_workspaces
+            .iter()
+            .any(|ws| is_path_in_workspace(cwd, ws))
 }
 
 /// Commits external summary cache insertions and stale path prunes back to SQLite.
@@ -260,6 +285,14 @@ pub fn run_parallel_external_disk_scan(
         let cwd_matches = is_path_in_workspace(summary.cwd.as_deref(), workspace);
         let existing = snapshot.existing_index.get(&key);
         let was_deleted = snapshot.tombstones.contains(&key);
+
+        let is_bot = is_external_candidate_bot(
+            existing,
+            summary.cwd.as_deref(),
+            &snapshot.bot_home_workspace_ids,
+            &snapshot.bot_home_workspaces,
+        );
+
         let has_external_update = existing.and_then(|record| {
             let sync = inspect_chat_external_sync(record, scan_now);
             (sync.status == ExternalChatSyncState::Modified).then_some(true)
@@ -287,6 +320,7 @@ pub fn run_parallel_external_disk_scan(
             existing_chat_id: existing.map(|rec| rec.chat_id.clone()),
             existing_lifecycle: existing.map(|rec| rec.lifecycle),
             was_deleted,
+            is_bot,
             has_external_update,
         };
 
@@ -361,6 +395,9 @@ pub fn merge_remote_external_chats(
 ) -> Vec<ExternalChatCandidate> {
     let existing_index = build_existing_chat_index(db);
     let tombstones = db.list_deleted_tombstones().unwrap_or_default();
+    let bot_home_workspaces = db.list_bot_home_workspaces().unwrap_or_default();
+    let bot_home_workspace_ids: HashSet<WorkspaceId> =
+        bot_home_workspaces.iter().map(|ws| ws.id.clone()).collect();
     let fallback_now = now_ms();
     let mut by_key: HashMap<(ProviderType, ExternalChatId), ExternalChatCandidate> = existing
         .drain(..)
@@ -376,6 +413,14 @@ pub fn merge_remote_external_chats(
         let cwd_matches = is_path_in_workspace(cwd.as_deref(), workspace);
         let existing_rec = existing_index.get(&key);
         let was_deleted = tombstones.contains(&key);
+
+        let is_bot = is_external_candidate_bot(
+            existing_rec,
+            cwd.as_deref(),
+            &bot_home_workspace_ids,
+            &bot_home_workspaces,
+        );
+
         let source = discovered.provider_type;
         let updated_at_ms = discovered.chat.updated_at_ms.unwrap_or(fallback_now);
 
@@ -415,6 +460,7 @@ pub fn merge_remote_external_chats(
             existing_chat_id: existing_rec.map(|rec| rec.chat_id.clone()),
             existing_lifecycle: existing_rec.map(|rec| rec.lifecycle),
             was_deleted,
+            is_bot,
             has_external_update: None,
         };
 
@@ -456,6 +502,7 @@ fn minimal_file_candidate(
         existing_chat_id: None,
         existing_lifecycle: None,
         was_deleted: false,
+        is_bot: false,
         has_external_update: None,
     }
 }
@@ -796,6 +843,7 @@ fn build_existing_chat_index(
     let chats = db
         .list_chats(&ChatListFilter {
             include_archived: true,
+            include_bot_homes: true,
             ..ChatListFilter::default()
         })
         .unwrap_or_default();
@@ -921,6 +969,7 @@ fn merge_candidate_in_place(
 
     prev.cwd = prev.cwd.take().or(next.cwd);
     prev.cwd_matches_workspace |= next.cwd_matches_workspace;
+    prev.is_bot |= next.is_bot;
     prev.updated_at_ms = prev.updated_at_ms.max(next.updated_at_ms);
 
     if prev.file_path.is_none() && next.file_path.is_some() {

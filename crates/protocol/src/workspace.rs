@@ -1,5 +1,6 @@
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
 use nmd_base::impl_str_enum;
+use nmd_base::utils::is_false;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,8 @@ pub struct ExternalChatCandidate {
     pub existing_chat_id: Option<ChatId>,
     pub existing_lifecycle: Option<ChatLifecycle>,
     pub was_deleted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_bot: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_external_update: Option<bool>,
 }

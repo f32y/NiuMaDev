@@ -1,101 +1,56 @@
-//! Automations sub-tab view for `BotPanelView`: schedule & Fan-out pipeline CRUD,
-//! inline Dry-run script preview, pause/resume switches, manual `Run Now`, active run
-//! cancellation, and expandable execution history with script logs and worker chat links.
+//! Automations sub-tab view for `BotPanelView`: schedule & Fan-out pipeline list,
+//! pause/resume switches, manual `Run Now`, active run cancellation, and expandable execution
+//! history with consecutive-skipped grouping and named worker chat links.
+//!
+//! Creating and editing automations is hosted in the standalone `BotAutomationFormDialog`.
 
-mod form;
 mod run_row;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use anyhow::Context as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, px,
 };
 use nmd_base::FieldPatch;
-use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, ProviderId};
-use nmd_bot::{CreateBotAutomationRequest, UpdateBotAutomationRequest, describe_schedule};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId};
+use nmd_bot::{UpdateBotAutomationRequest, describe_schedule};
 use nmd_chat_ui::format_exact_timestamp;
 use nmd_i18n::tr;
-use nmd_protocol::bot::{
-    BotAutomationRecord, BotAutomationRunRecord, BotAutomationTargetMode, BotScriptMode,
-};
+use nmd_protocol::bot::{BotAutomationRecord, BotAutomationRunRecord, BotScriptMode};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Badge, CollapsibleReveal, Icon, IconButton, IconName,
-    StyledExt, ToggleSwitch, UiSize, UiTone, h_between_gap, h_flex, h_stack, h_wrap,
+    ActiveTheme, AnimatedDisclosureSet, Badge, Button, CollapsibleReveal, Icon, IconButton,
+    IconName, StyledExt, ToggleSwitch, UiSize, UiTone, h_between_gap, h_flex, h_stack, h_wrap,
     render_rotating_chevron, text_el, tooltip_text, v_stack,
 };
 
-use self::form::{AutomationFormState, render_automation_form};
-use self::run_row::render_run_row;
+use self::run_row::{
+    AutomationRunListEntry, group_automation_runs, render_run_entry, run_expand_key,
+    skip_group_expand_key,
+};
 use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::{
-    bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, observe_active_bot_store,
-    selectable_bot_providers, spawn_bot_mutation,
+    bot_card, bot_card_section, bot_empty_state, observe_active_bot_store, spawn_bot_mutation,
 };
-use crate::views::shell_overlays::OverlayToastExt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AutomationPresetChoice {
-    Hourly,
-    Daily,
-    Weekdays,
-    Weekly,
-    Cron,
-    Once,
-}
-
-impl AutomationPresetChoice {
-    const ALL: [Self; 6] = [
-        Self::Hourly,
-        Self::Daily,
-        Self::Weekdays,
-        Self::Weekly,
-        Self::Cron,
-        Self::Once,
-    ];
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Hourly => 0,
-            Self::Daily => 1,
-            Self::Weekdays => 2,
-            Self::Weekly => 3,
-            Self::Cron => 4,
-            Self::Once => 5,
-        }
-    }
-
-    const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Hourly,
-            1 => Self::Daily,
-            2 => Self::Weekdays,
-            3 => Self::Weekly,
-            4 => Self::Cron,
-            _ => Self::Once,
-        }
-    }
-}
+const MAX_VISIBLE_RUN_ENTRIES: usize = 10;
 
 pub(crate) struct BotAutomationsTab {
-    bot_id: BotId,
-    store: Entity<AppState>,
+    pub(super) bot_id: BotId,
+    pub(super) store: Entity<AppState>,
     bot_automations_store: Entity<BotAutomationsStore>,
-    overlays: Entity<ShellOverlayState>,
+    pub(super) overlays: Entity<ShellOverlayState>,
     active: bool,
     last_automations_revision: u64,
     cached_automations_key: u64,
     cached_automations: Rc<[BotAutomationRecord]>,
-    cached_runs_by_auto: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>>,
-    disclosures: AnimatedDisclosureSet,
-    show_form: bool,
-    form: Option<AutomationFormState>,
-    busy: bool,
+    cached_run_entries_by_auto: HashMap<BotAutomationId, Rc<[AutomationRunListEntry]>>,
+    pub(super) disclosures: AnimatedDisclosureSet,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,11 +81,8 @@ impl BotAutomationsTab {
             last_automations_revision,
             cached_automations_key: u64::MAX,
             cached_automations: Rc::from([]),
-            cached_runs_by_auto: HashMap::new(),
+            cached_run_entries_by_auto: HashMap::new(),
             disclosures: AnimatedDisclosureSet::new(),
-            show_form: false,
-            form: None,
-            busy: false,
             _subscriptions: subscriptions,
         };
         tab.ensure_cache(cx);
@@ -149,20 +101,6 @@ impl BotAutomationsTab {
             self.sync_from_store(cx);
             cx.notify();
         }
-    }
-
-    fn available_providers(&self, cx: &App) -> Vec<(ProviderId, String)> {
-        selectable_bot_providers(self.store.read(cx))
-    }
-
-    fn default_provider_id(&self, cx: &App) -> Option<ProviderId> {
-        let store = self.store.read(cx);
-
-        store
-            .bot_summary(&self.bot_id)
-            .map(|summary| summary.bot.provider_id.clone())
-            .or_else(|| store.default_provider().map(|p| p.id.clone()))
-            .or_else(|| store.providers().first().map(|p| p.id.clone()))
     }
 
     fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
@@ -203,58 +141,50 @@ impl BotAutomationsTab {
             }
         }
 
-        let next_runs: HashMap<BotAutomationId, Rc<[BotAutomationRunRecord]>> = grouped_runs
+        let next_entries: HashMap<BotAutomationId, Rc<[AutomationRunListEntry]>> = grouped_runs
             .into_iter()
-            .map(|(id, runs)| (id, Rc::from(runs)))
+            .map(|(id, runs)| {
+                let mut entries = group_automation_runs(&runs);
+                entries.truncate(MAX_VISIBLE_RUN_ENTRIES);
+                (id, Rc::from(entries))
+            })
             .collect();
 
         let changed = self.cached_automations.as_ref() != next_automations.as_slice()
-            || self.cached_runs_by_auto != next_runs;
+            || self.cached_run_entries_by_auto != next_entries;
 
         if changed {
+            let mut valid_keys: HashSet<SharedString> = HashSet::new();
+
+            for auto in &next_automations {
+                valid_keys.insert(automation_expand_key(&auto.id));
+            }
+
+            for (auto_id, entries) in &next_entries {
+                for entry in entries.iter() {
+                    match entry {
+                        AutomationRunListEntry::Single(run) => {
+                            valid_keys.insert(run_expand_key(&run.id));
+                        }
+                        AutomationRunListEntry::SkippedGroup {
+                            anchor_run_id,
+                            runs,
+                        } => {
+                            valid_keys.insert(skip_group_expand_key(auto_id, anchor_run_id));
+                            for run in runs.iter() {
+                                valid_keys.insert(run_expand_key(&run.id));
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.disclosures.retain(|key| valid_keys.contains(key));
             self.cached_automations = Rc::from(next_automations);
-            self.cached_runs_by_auto = next_runs;
+            self.cached_run_entries_by_auto = next_entries;
         }
 
         changed
-    }
-
-    fn ensure_form(&mut self, cx: &mut Context<Self>) -> &mut AutomationFormState {
-        if self.form.is_none() {
-            let default_provider = self.default_provider_id(cx);
-            self.form = Some(AutomationFormState::new(default_provider, cx));
-        }
-
-        self.form.as_mut().expect("form initialized")
-    }
-
-    fn open_create_form(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let default_provider = self.default_provider_id(cx);
-        let mut form = self
-            .form
-            .take()
-            .unwrap_or_else(|| AutomationFormState::new(default_provider.clone(), cx));
-        form.reset_for_create(default_provider, window, cx);
-        self.form = Some(form);
-        self.show_form = true;
-        cx.notify();
-    }
-
-    fn open_edit_form(
-        &mut self,
-        auto: &BotAutomationRecord,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let default_provider = self.default_provider_id(cx);
-        let mut form = self
-            .form
-            .take()
-            .unwrap_or_else(|| AutomationFormState::new(default_provider.clone(), cx));
-        form.load_for_edit(auto, default_provider, window, cx);
-        self.form = Some(form);
-        self.show_form = true;
-        cx.notify();
     }
 
     fn render_automation_card(&self, auto: &BotAutomationRecord, cx: &mut Context<Self>) -> Div {
@@ -395,8 +325,12 @@ impl BotAutomationsTab {
                                 .ghost()
                                 .tooltip(tooltip_text(tr!(cx, "bot.automation_edit")))
                                 .on_click(cx.listener(
-                                    move |this, _ev, window, cx| {
-                                        this.open_edit_form(&auto_for_edit, window, cx);
+                                    move |this, _ev, _window, cx| {
+                                        let bot_id = this.bot_id.clone();
+                                        let auto = auto_for_edit.clone();
+                                        this.overlays.update(cx, |overlays, cx| {
+                                            overlays.open_edit_bot_automation(bot_id, auto, cx);
+                                        });
                                     },
                                 )),
                             )
@@ -460,20 +394,22 @@ impl BotAutomationsTab {
             });
 
         if is_mounted {
-            let runs = self.cached_runs_by_auto.get(&auto.id).cloned();
+            let entries = self.cached_run_entries_by_auto.get(&auto.id).cloned();
             let mut run_section = bot_card_section(tr!(cx, "bot.automation_runs_title"), cx);
 
-            let run_slice = runs.as_deref().unwrap_or(&[]);
+            let entry_slice = entries.as_deref().unwrap_or(&[]);
 
-            if run_slice.is_empty() {
+            if entry_slice.is_empty() {
                 run_section = run_section.child(text_el(
                     11.0,
                     theme.fg_muted,
                     tr!(cx, "bot.automation_runs_empty"),
                 ));
             } else {
-                for run in run_slice.iter().take(10) {
-                    run_section = run_section.child(render_run_row(self, run, current_ms, cx));
+                for entry in entry_slice {
+                    run_section = run_section.child(render_run_entry(
+                        self, &auto.id, &auto.name, entry, current_ms, cx,
+                    ));
                 }
             }
 
@@ -488,190 +424,6 @@ impl BotAutomationsTab {
         }
 
         card
-    }
-
-    fn trigger_dry_run(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.form.as_ref() else {
-            return;
-        };
-
-        if form.dry_running {
-            return;
-        }
-
-        let Some(precheck) = form.build_precheck(cx) else {
-            let msg = tr!(cx, "bot.automation_validation_script_required");
-            self.overlays.toast_err(msg, None, cx);
-            return;
-        };
-
-        let pipeline = if form.is_pipeline {
-            let providers = self.available_providers(cx);
-            form.build_pipeline(&providers, cx)
-        } else {
-            None
-        };
-
-        let bot_id = self.bot_id.clone();
-        let scheduler = self.store.read(cx).runtime().automation_scheduler();
-
-        self.ensure_form(cx).dry_running = true;
-        cx.notify();
-
-        let fut = call_tokio(cx, "dry run bot automation script failed", async move {
-            let scheduler = scheduler.context("Automation scheduler is still starting")?;
-            Ok(scheduler
-                .dry_run_precheck(bot_id, precheck, pipeline)
-                .await?)
-        });
-
-        spawn_bot_mutation(
-            &self.overlays,
-            fut,
-            None,
-            |this, res, cx| {
-                if let Some(form) = this.form.as_mut() {
-                    form.dry_running = false;
-
-                    if let Ok(preview) = res {
-                        form.dry_run_result = Some(preview);
-                    }
-                }
-
-                cx.notify();
-            },
-            cx,
-        );
-    }
-
-    fn submit_form(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-
-        let Some(form) = self.form.as_ref() else {
-            return;
-        };
-
-        let name = form.name.read(cx).text().trim().to_string();
-
-        if name.is_empty() {
-            let msg = tr!(cx, "bot.automation_validation_name_required");
-            self.overlays.toast_err(msg, None, cx);
-            return;
-        }
-
-        let Some(schedule) = form.build_schedule(cx) else {
-            let msg = tr!(cx, "bot.automation_invalid_schedule");
-            self.overlays.toast_err(msg, None, cx);
-            return;
-        };
-
-        let precheck = form.build_precheck(cx);
-
-        let pipeline = if form.is_pipeline {
-            let providers = self.available_providers(cx);
-
-            let Some(built) = form.build_pipeline(&providers, cx) else {
-                let msg = tr!(cx, "bot.automation_validation_targets_required");
-                self.overlays.toast_err(msg, None, cx);
-                return;
-            };
-
-            Some(built)
-        } else {
-            None
-        };
-
-        let prompt = form.prompt.read(cx).text().trim().to_string();
-
-        if pipeline.is_none() && prompt.is_empty() {
-            let msg = tr!(cx, "bot.automation_validation_prompt_required");
-            self.overlays.toast_err(msg, None, cx);
-            return;
-        }
-
-        let target_mode = if form.use_home_chat || pipeline.is_some() {
-            BotAutomationTargetMode::HomeChat
-        } else {
-            BotAutomationTargetMode::NewChat
-        };
-
-        let runtime = self.store.read(cx).runtime().clone();
-        let editing_id = form.editing_automation_id.clone();
-
-        self.busy = true;
-        cx.notify();
-
-        if let Some(automation_id) = editing_id {
-            let request = UpdateBotAutomationRequest {
-                automation_id,
-                name: Some(name),
-                prompt: Some(prompt),
-                schedule: Some(schedule),
-                timezone: FieldPatch::Unchanged,
-                target_mode: Some(target_mode),
-                precheck: FieldPatch::from_option(precheck),
-                pipeline: FieldPatch::from_option(pipeline),
-                enabled: None,
-                missed_run_grace_ms: None,
-            };
-
-            let fut = runtime.call_bot_service(cx, move |svc| async move {
-                svc.update_automation(request).await
-            });
-
-            spawn_bot_mutation(
-                &self.overlays,
-                fut,
-                Some(tr!(cx, "bot.automation_updated_toast")),
-                |this, res, cx| {
-                    this.busy = false;
-
-                    if res.is_ok() {
-                        this.show_form = false;
-                        this.form = None;
-                    }
-
-                    cx.notify();
-                },
-                cx,
-            );
-        } else {
-            let request = CreateBotAutomationRequest {
-                bot_id: self.bot_id.clone(),
-                name,
-                prompt,
-                schedule,
-                timezone: None,
-                target_mode,
-                precheck,
-                pipeline,
-                enabled: true,
-                missed_run_grace_ms: None,
-            };
-
-            let fut = runtime.call_bot_service(cx, move |svc| async move {
-                svc.create_automation(request).await
-            });
-
-            spawn_bot_mutation(
-                &self.overlays,
-                fut,
-                Some(tr!(cx, "bot.automation_created_toast")),
-                |this, res, cx| {
-                    this.busy = false;
-
-                    if res.is_ok() {
-                        this.show_form = false;
-                        this.form = None;
-                    }
-
-                    cx.notify();
-                },
-                cx,
-            );
-        }
     }
 
     fn set_automation_enabled(
@@ -761,33 +513,18 @@ impl Render for BotAutomationsTab {
 
         container = container.child(
             h_flex().justify_end().child(
-                bot_new_toggle_button(
-                    "bot-auto-toggle-new",
-                    tr!(cx, "bot.automation_new"),
-                    self.show_form,
-                )
-                .on_click(cx.listener(|this, _ev, window, cx| {
-                    if this.show_form {
-                        this.show_form = false;
-
-                        if let Some(form) = this.form.as_mut() {
-                            form.editing_automation_id = None;
-                            form.dry_run_result = None;
-                        }
-
-                        cx.notify();
-                    } else {
-                        this.open_create_form(window, cx);
-                    }
-                })),
+                Button::new("bot-auto-toggle-new", tr!(cx, "bot.automation_new"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .icon(IconName::Plus)
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        let bot_id = this.bot_id.clone();
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.open_create_bot_automation(bot_id, cx);
+                        });
+                    })),
             ),
         );
-
-        if self.show_form
-            && let Some(form) = self.form.as_ref()
-        {
-            container = container.child(render_automation_form(self, form, cx));
-        }
 
         let automations = Rc::clone(&self.cached_automations);
 
@@ -812,15 +549,4 @@ impl Render for BotAutomationsTab {
 
 fn automation_expand_key(automation_id: &BotAutomationId) -> SharedString {
     SharedString::from(format!("auto:{}", automation_id.as_str()))
-}
-
-fn preset_label(preset: AutomationPresetChoice, cx: &App) -> SharedString {
-    match preset {
-        AutomationPresetChoice::Hourly => tr!(cx, "bot.automation_preset_hourly"),
-        AutomationPresetChoice::Daily => tr!(cx, "bot.automation_preset_daily"),
-        AutomationPresetChoice::Weekdays => tr!(cx, "bot.automation_preset_weekdays"),
-        AutomationPresetChoice::Weekly => tr!(cx, "bot.automation_preset_weekly"),
-        AutomationPresetChoice::Cron => tr!(cx, "bot.automation_preset_cron"),
-        AutomationPresetChoice::Once => tr!(cx, "bot.automation_preset_once"),
-    }
 }

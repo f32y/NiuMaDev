@@ -27,7 +27,7 @@ use nmd_ui::{
 };
 
 use crate::app_runtime::now_ms;
-use crate::app_state::{AppState, format_relative_time};
+use crate::app_state::{AppState, display_settings_chat_title, format_relative_time};
 use crate::utils::resolve_provider_logo;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
@@ -57,8 +57,16 @@ struct CandidateSearchText {
 
 impl CandidateSearchText {
     fn from_candidate(candidate: &ExternalChatCandidate) -> Self {
+        let raw_lower = candidate.title.to_ascii_lowercase();
+
+        let title_lower = if candidate.is_bot && !raw_lower.starts_with("[bot]") {
+            format!("[bot] {raw_lower}")
+        } else {
+            raw_lower
+        };
+
         Self {
-            title_lower: candidate.title.to_ascii_lowercase(),
+            title_lower,
             id_lower: candidate.external_chat_id.as_str().to_ascii_lowercase(),
             backend_lower: candidate.backend_id.to_ascii_lowercase(),
             cwd_lower: candidate
@@ -1067,8 +1075,12 @@ impl ExternalSessionsSettingsPanel {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(
-                text_el(13.5, theme.fg_primary, candidate.title.clone())
-                    .font_weight(FontWeight::SEMIBOLD),
+                text_el(
+                    13.5,
+                    theme.fg_primary,
+                    display_settings_chat_title(&candidate.title, candidate.is_bot, cx),
+                )
+                .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 h_wrap(8.0)
@@ -1574,9 +1586,13 @@ fn render_candidate_list_content(
                 h_between_gap(6.0)
                     .min_w_0()
                     .child(
-                        text_el(12.5, theme.fg_primary, candidate.title.clone())
-                            .ellipsis()
-                            .font_weight(FontWeight::MEDIUM),
+                        text_el(
+                            12.5,
+                            theme.fg_primary,
+                            display_settings_chat_title(&candidate.title, candidate.is_bot, cx),
+                        )
+                        .ellipsis()
+                        .font_weight(FontWeight::MEDIUM),
                     )
                     .child(badges),
             )

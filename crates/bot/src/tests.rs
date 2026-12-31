@@ -28,8 +28,9 @@ use nmd_protocol::bot::{
     BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
     BotAutomationTargetMode, BotAutomationTriggerType, BotItemEventType, BotItemLink,
     BotItemLinkType, BotItemQuestion, BotItemStatus, BotPipelineItemStatus,
-    BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskStatus, BotRecord, BotRecordPatch,
+    BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskStatus, BotRecord,
     BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotSessionMode, BotSummary, BotSummaryMode,
+    BotUpdate,
 };
 use nmd_protocol::chat::{ChatBackendMeta, TurnOutcome};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -1244,14 +1245,20 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
     assert!(!once_after.enabled);
     assert_eq!(once_after.next_run_at_ms, None);
 
-    // 4. Pause bot -> due recurring automation skips with SkippedUnavailable.
+    // 4. Pause bot -> due recurring automation stays silent (no run records emitted, schedule advances).
+    let runs_before_pause = stack
+        .service
+        .list_automation_runs(auto_catchup_id.clone(), 10)
+        .await
+        .expect("runs before pause");
+
     stack
         .service
         .update_bot(
             bot_id.clone(),
-            BotRecordPatch {
+            BotUpdate {
                 paused: Some(true),
-                ..BotRecordPatch::default()
+                ..BotUpdate::default()
             },
         )
         .await
@@ -1275,10 +1282,30 @@ async fn scheduler_precheck_run_now_serial_lane_catch_up_once_paused_and_mcp_e2e
         .await
         .expect("runs after pause");
 
+    assert_eq!(
+        paused_runs.len(),
+        runs_before_pause.len(),
+        "paused bot must not emit any automation run records"
+    );
     assert!(
-        paused_runs
+        !paused_runs
             .iter()
             .any(|r| r.status == BotAutomationRunStatus::SkippedUnavailable)
+    );
+
+    let next_after_pause = stack
+        .service
+        .list_automations(Some(bot_id.clone()), true)
+        .await
+        .expect("list autos after pause")
+        .into_iter()
+        .find(|a| a.id == auto_catchup_id)
+        .and_then(|a| a.next_run_at_ms)
+        .expect("next due after pause");
+
+    assert!(
+        next_after_pause > next_catchup_due + 1_000,
+        "paused bot schedule should silently advance past current time"
     );
 
     // 5. MCP `bot_automation_create` / `bot_automation_list` / `bot_automation_update` + delete!

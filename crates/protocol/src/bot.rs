@@ -143,7 +143,7 @@ pub struct BotRecord {
 
 /// Partial update patch for an existing `BotRecord`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BotRecordPatch {
+pub struct BotUpdate {
     pub name: Option<String>,
     pub provider_id: Option<ProviderId>,
     pub model_override: FieldPatch<String>,
@@ -813,7 +813,7 @@ pub struct BotAutomationRecord {
 
 /// Partial update patch for an existing `BotAutomationRecord`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BotAutomationPatch {
+pub struct BotAutomationUpdate {
     pub name: Option<String>,
     pub prompt: Option<String>,
     pub schedule: Option<BotAutomationSchedule>,
@@ -859,7 +859,7 @@ pub struct BotAutomationRunRecord {
 
 /// Partial update patch for transitioning a `BotAutomationRunRecord`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BotAutomationRunPatch {
+pub struct BotAutomationRunUpdate {
     pub status: Option<BotAutomationRunStatus>,
     pub started_at_ms: FieldPatch<u64>,
     pub finished_at_ms: FieldPatch<u64>,

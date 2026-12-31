@@ -2,8 +2,8 @@
 
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId};
 use nmd_protocol::bot::{
-    BotAutomationPatch, BotAutomationRecord, BotAutomationRunPatch, BotAutomationRunRecord,
-    BotAutomationRunStatus,
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationRunUpdate,
+    BotAutomationUpdate,
 };
 use rusqlite::{Result as SqliteResult, Row, params};
 
@@ -167,7 +167,7 @@ impl DbWrite<'_> {
     pub fn update_bot_automation(
         &mut self,
         automation_id: &BotAutomationId,
-        patch: BotAutomationPatch,
+        patch: BotAutomationUpdate,
         updated_at_ms: u64,
     ) -> Result<BotAutomationRecord, StorageError> {
         self.transaction(|tx| {
@@ -259,7 +259,7 @@ impl DbWrite<'_> {
     pub fn update_bot_automation_run(
         &mut self,
         run_id: &BotAutomationRunId,
-        patch: BotAutomationRunPatch,
+        patch: BotAutomationRunUpdate,
     ) -> Result<BotAutomationRunRecord, StorageError> {
         self.transaction(|tx| {
             let mut run = tx.read().get_bot_automation_run(run_id)?.ok_or_else(|| {

@@ -370,7 +370,7 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
     assert_eq!(snap.top_harness().unwrap().name, "Claude Code");
     assert_eq!(snap.harnesses.len(), 2);
 
-    // Including bots picks up chat-bot.
+    // Including bots picks up chat-bot and flags it with is_bot = true.
     let mut bot_query = query.clone();
     bot_query.include_bots = true;
     let bot_snap = db
@@ -379,6 +379,21 @@ async fn aggregates_core_metrics_deltas_harnesses_bots_and_cache_preservation() 
         .expect("query with bots");
     assert_eq!(bot_snap.summary.prompt_count, 4);
     assert_eq!(bot_snap.summary.active_session_count, 3);
+    assert!(snap.top_sessions.iter().all(|row| !row.is_bot));
+
+    let bot_session_row = bot_snap
+        .top_sessions
+        .iter()
+        .find(|row| row.chat_id.as_str() == "chat-bot")
+        .expect("chat-bot present in top_sessions when include_bots = true");
+    assert!(bot_session_row.is_bot);
+    assert!(
+        bot_snap
+            .top_sessions
+            .iter()
+            .filter(|row| row.chat_id.as_str() != "chat-bot")
+            .all(|row| !row.is_bot)
+    );
 
     // Clearing transcript cache MUST preserve historical recap stats.
     db.write(|tx| tx.clear_transcript_cache())

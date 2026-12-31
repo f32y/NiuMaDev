@@ -790,6 +790,8 @@ fn query_top_sessions(
            w.id IS NOT NULL, COALESCE(json_extract(w.payload_json, '$.name'), ''),
            COALESCE(w.root_path, ''), c.cwd,
            c.title, c.custom_title, c.lifecycle, c.chat_kind,
+           (COALESCE(w.workspace_type, 'standard') = 'bot_home'
+             OR json_extract(c.backend_meta_json, '$.botSession') IS NOT NULL),
            c.provider_kind, p.id,
            COALESCE(
              json_extract(p.payload_json, '$.options.harnessType'),
@@ -819,6 +821,7 @@ fn query_top_sessions(
         let (title_raw, custom_title) = (c.text()?, c.opt_text()?);
         let lifecycle = ChatLifecycle::parse(&c.text()?);
         let chat_type = ChatType::parse(c.opt_text()?.as_deref());
+        let is_bot = c.bool_nonzero()?;
         let h = read_harness_identity(&mut c)?;
 
         Ok(RecapSessionRow {
@@ -828,6 +831,7 @@ fn query_top_sessions(
             title: effective_chat_title(custom_title.as_deref(), &title_raw)
                 .unwrap_or("")
                 .to_string(),
+            is_bot,
             lifecycle,
             chat_type,
             provider_type: h.provider_type,

@@ -156,11 +156,31 @@ impl AppState {
         run_chat_ids: &[ChatId],
         cx: &mut Context<Self>,
     ) {
-        if !self.cfg.prefs.bots_enabled || !run_chat_ids.iter().any(|id| !self.has_open_chat(id)) {
+        let missing_ids: Vec<ChatId> = run_chat_ids
+            .iter()
+            .filter(|id| !self.has_open_chat(id))
+            .cloned()
+            .collect();
+
+        if !self.cfg.prefs.bots_enabled || missing_ids.is_empty() {
             return;
         }
 
-        let fut = self.runtime.list_bot_chats(cx);
+        let fut = self.runtime.call_runtime_flushed(cx, move |rt| async move {
+            rt.db()
+                .read(move |db| {
+                    let mut found = Vec::new();
+
+                    for chat_id in &missing_ids {
+                        if let Some(record) = db.get_chat(chat_id)? {
+                            found.push(record);
+                        }
+                    }
+
+                    Ok(found)
+                })
+                .await
+        });
 
         cx.spawn(async move |this, cx| {
             if let Ok(records) = fut.await {

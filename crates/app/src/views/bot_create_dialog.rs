@@ -1,4 +1,5 @@
-//! Independent GPUI modal dialog entity for creating or editing a persistent Bot.
+//! Independent GPUI modal dialog entity for creating or editing a persistent Bot,
+//! featuring composer-aligned Model & Reasoning Effort dropdown selectors.
 
 use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
@@ -9,15 +10,20 @@ use nmd_base::FieldPatch;
 use nmd_base::id::{BotId, ProviderId};
 use nmd_bot::CreateBotInput;
 use nmd_i18n::{UiLocale, tr};
-use nmd_protocol::bot::BotRecordPatch;
+use nmd_protocol::bot::BotUpdate;
 use nmd_ui::{
-    Button, Disableable, FormField, IconName, ModalDialog, ModalFooter,
+    AsyncWeakEntity, Button, Disableable, FormField, IconName, ModalDialog, ModalFooter,
     OVERLAY_PRIORITY_DIALOG_SELECT, Select, SelectAlign, SelectOption, StyledExt, TextAreaView,
     TextInputEvent, TextInputView, Theme, dismiss_active_select, h_stack, v_stack,
 };
 
 use crate::app_state::AppState;
 use crate::views::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
+use crate::views::bot_panel::model_options::{
+    BotModelOptionsCache, defer_ensure_bot_provider_models_loaded,
+    ensure_bot_provider_models_loaded, reconcile_thought_override_for_model,
+    render_bot_model_select, render_bot_thought_select,
+};
 use crate::views::bot_panel::selectable_bot_providers;
 use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
 use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
@@ -28,9 +34,14 @@ pub(crate) struct BotFormDialog {
     editing_bot_id: Option<BotId>,
     name_input: Entity<TextInputView>,
     emoji_input: Entity<TextInputView>,
-    model_input: Entity<TextInputView>,
     specialty_input: Entity<TextAreaView>,
     selected_provider_id: Option<ProviderId>,
+    model_override: Option<String>,
+    thought_level_override: Option<String>,
+    model_options_cache: BotModelOptionsCache,
+    last_providers_revision: u64,
+    last_health_refreshing_revision: u64,
+    locale_dirty: bool,
     submitting: bool,
     open: bool,
     _subscriptions: Vec<Subscription>,
@@ -43,39 +54,71 @@ impl BotFormDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (last_providers_revision, health_store) = {
+            let s = store.read(cx);
+            (s.providers_revision(), s.provider_health_store().clone())
+        };
+
+        let last_health_refreshing_revision = health_store.read(cx).refreshing_revision();
+
         let name_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.name_placeholder")));
         let emoji_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.emoji_placeholder")));
-        let model_input =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.model_placeholder")));
         let specialty_input =
             cx.new(|cx| TextAreaView::new(cx).placeholder(tr!(cx, "bot.specialty_placeholder")));
 
-        let [name_sub, emoji_sub, model_sub] =
-            [&name_input, &emoji_input, &model_input].map(|inp| {
-                cx.subscribe_in(inp, window, |this, _input, event, window, cx| match event {
-                    TextInputEvent::Submit(_) => this.submit(window, cx),
-                    TextInputEvent::Escape => {
-                        if !dismiss_active_select(cx) {
-                            this.overlays
-                                .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
-                        }
+        let [name_sub, emoji_sub] = [&name_input, &emoji_input].map(|inp| {
+            cx.subscribe_in(inp, window, |this, _input, event, window, cx| match event {
+                TextInputEvent::Submit(_) => this.submit(window, cx),
+                TextInputEvent::Escape => {
+                    if !dismiss_active_select(cx) {
+                        AsyncWeakEntity::new(this.overlays.downgrade())
+                            .defer_update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
                     }
-                    TextInputEvent::Changed(_) => {}
-                })
-            });
+                }
+                TextInputEvent::Changed(_) => {}
+            })
+        });
 
         let specialty_sub = cx.subscribe_in(
             &specialty_input,
             window,
             |this, _input, event: &TextInputEvent, _window, cx| {
                 if matches!(event, TextInputEvent::Escape) && !dismiss_active_select(cx) {
-                    this.overlays
-                        .update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+                    AsyncWeakEntity::new(this.overlays.downgrade())
+                        .defer_update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
                 }
             },
         );
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let rev = store.read(cx).providers_revision();
+
+            if rev == this.last_providers_revision {
+                return;
+            }
+
+            this.last_providers_revision = rev;
+
+            if this.open {
+                cx.notify();
+            }
+        });
+
+        let health_sub = cx.observe(&health_store, |this, health, cx| {
+            let rev = health.read(cx).refreshing_revision();
+
+            if rev == this.last_health_refreshing_revision {
+                return;
+            }
+
+            this.last_health_refreshing_revision = rev;
+
+            if this.open {
+                cx.notify();
+            }
+        });
 
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
             if this.open {
@@ -84,21 +127,11 @@ impl BotFormDialog {
         });
 
         let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            let name_ph = tr!(cx, "bot.name_placeholder");
-            let emoji_ph = tr!(cx, "bot.emoji_placeholder");
-            let model_ph = tr!(cx, "bot.model_placeholder");
-            let specialty_ph = tr!(cx, "bot.specialty_placeholder");
-            this.name_input
-                .update(cx, |i, cx| i.set_placeholder(name_ph, cx));
-            this.emoji_input
-                .update(cx, |i, cx| i.set_placeholder(emoji_ph, cx));
-            this.model_input
-                .update(cx, |i, cx| i.set_placeholder(model_ph, cx));
-            this.specialty_input
-                .update(cx, |i, cx| i.set_placeholder(specialty_ph, cx));
-
             if this.open {
+                this.sync_localized_placeholders(cx);
                 cx.notify();
+            } else {
+                this.locale_dirty = true;
             }
         });
 
@@ -108,20 +141,39 @@ impl BotFormDialog {
             editing_bot_id: None,
             name_input,
             emoji_input,
-            model_input,
             specialty_input,
             selected_provider_id: None,
+            model_override: None,
+            thought_level_override: None,
+            model_options_cache: BotModelOptionsCache::default(),
+            last_providers_revision,
+            last_health_refreshing_revision,
+            locale_dirty: false,
             submitting: false,
             open: false,
             _subscriptions: vec![
                 name_sub,
                 emoji_sub,
-                model_sub,
                 specialty_sub,
+                store_sub,
+                health_sub,
                 theme_sub,
                 locale_sub,
             ],
         }
+    }
+
+    fn sync_localized_placeholders(&mut self, cx: &mut Context<Self>) {
+        let name_ph = tr!(cx, "bot.name_placeholder");
+        let emoji_ph = tr!(cx, "bot.emoji_placeholder");
+        let specialty_ph = tr!(cx, "bot.specialty_placeholder");
+        self.name_input
+            .update(cx, |i, cx| i.set_placeholder(name_ph, cx));
+        self.emoji_input
+            .update(cx, |i, cx| i.set_placeholder(emoji_ph, cx));
+        self.specialty_input
+            .update(cx, |i, cx| i.set_placeholder(specialty_ph, cx));
+        self.locale_dirty = false;
     }
 
     pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -145,7 +197,7 @@ impl BotFormDialog {
         dismiss_active_select(cx);
         self.editing_bot_id = bot_id.clone();
 
-        let (name, emoji, model, provider_id) = {
+        let (name, emoji, model, thought, provider_id) = {
             let store = self.store.read(cx);
 
             if let Some(id) = bot_id.as_ref()
@@ -154,7 +206,20 @@ impl BotFormDialog {
                 (
                     summary.bot.name.clone(),
                     summary.bot.avatar_emoji.clone().unwrap_or_default(),
-                    summary.bot.model_override.clone().unwrap_or_default(),
+                    summary
+                        .bot
+                        .model_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    summary
+                        .bot
+                        .thought_level_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
                     Some(summary.bot.provider_id.clone()),
                 )
             } else {
@@ -168,24 +233,28 @@ impl BotFormDialog {
                             .map(|provider| provider.id.clone())
                     });
 
-                (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    default_provider,
-                )
+                (String::new(), String::new(), None, None, default_provider)
             }
         };
 
-        self.selected_provider_id = provider_id;
+        if self.locale_dirty {
+            self.sync_localized_placeholders(cx);
+        }
+
+        self.selected_provider_id = provider_id.clone();
+        self.model_override = model;
+        self.thought_level_override = thought;
         self.name_input
             .update(cx, |input, cx| input.set_text(name, window, cx));
         self.emoji_input
             .update(cx, |input, cx| input.set_text(emoji, window, cx));
-        self.model_input
-            .update(cx, |input, cx| input.set_text(model, window, cx));
         self.specialty_input
             .update(cx, |input, cx| input.set_text("", window, cx));
+
+        if let Some(pid) = provider_id {
+            defer_ensure_bot_provider_models_loaded(&self.store, pid, cx);
+        }
+
         let handle = self.name_input.focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -228,8 +297,20 @@ impl BotFormDialog {
         let emoji_raw = self.emoji_input.read(cx).text().trim().to_string();
         let emoji = (!emoji_raw.is_empty()).then_some(emoji_raw);
 
-        let model_raw = self.model_input.read(cx).text().trim().to_string();
-        let model = (!model_raw.is_empty()).then_some(model_raw);
+        let model = self
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let thought = reconcile_thought_override_for_model(
+            self.store.read(cx),
+            Some(&provider_id),
+            model.as_deref(),
+            self.thought_level_override.as_deref(),
+            cx,
+        );
 
         let specialty_raw = self.specialty_input.read(cx).text().trim().to_string();
         let specialty = (!specialty_raw.is_empty()).then_some(specialty_raw);
@@ -240,12 +321,13 @@ impl BotFormDialog {
         cx.notify();
 
         if let Some(bot_id) = self.editing_bot_id.clone() {
-            let patch = BotRecordPatch {
+            let patch = BotUpdate {
                 name: Some(name),
                 provider_id: Some(provider_id),
                 model_override: FieldPatch::from_option(model),
+                thought_level_override: FieldPatch::from_option(thought),
                 avatar_emoji: FieldPatch::from_option(emoji),
-                ..BotRecordPatch::default()
+                ..BotUpdate::default()
             };
 
             let update_fut = runtime.call_bot_service(cx, move |svc| async move {
@@ -281,7 +363,7 @@ impl BotFormDialog {
                 description: specialty,
                 provider_id,
                 model_override: model,
-                thought_level_override: None,
+                thought_level_override: thought,
                 permission_mode: None,
                 avatar_emoji: emoji,
                 avatar_color: None,
@@ -347,6 +429,9 @@ impl Render for BotFormDialog {
         let overlays_cancel = self.overlays.clone();
         let this_submit = cx.entity().clone();
         let this_select = cx.entity().clone();
+        let this_model = cx.entity().clone();
+        let this_thought = cx.entity().clone();
+        let store_for_provider = self.store.clone();
 
         let providers = self.available_providers(cx);
 
@@ -356,11 +441,74 @@ impl Render for BotFormDialog {
             .and_then(|id| providers.iter().position(|(pid, _)| pid == id))
             .unwrap_or(0);
 
+        let effective_provider_id = self
+            .selected_provider_id
+            .clone()
+            .filter(|id| providers.iter().any(|(pid, _)| pid == id))
+            .or_else(|| providers.first().map(|(id, _)| id.clone()));
+
         let select_options: Vec<SelectOption> = providers
             .iter()
             .map(|(_, label)| SelectOption::new(label.clone()).leading_icon(IconName::Cpu))
             .collect();
         let provider_ids: Vec<ProviderId> = providers.iter().map(|(id, _)| id.clone()).collect();
+
+        let resolved = self.model_options_cache.get_or_resolve(
+            self.store.read(cx),
+            effective_provider_id.as_ref(),
+            self.model_override.as_deref(),
+            self.thought_level_override.as_deref(),
+            cx,
+        );
+
+        let provider_for_model_cb = effective_provider_id.clone();
+
+        let model_select = render_bot_model_select(
+            "bot-form-model-select",
+            resolved,
+            self.model_override.as_deref(),
+            false,
+            Some(px(260.0)),
+            cx,
+            move |next_model, _window, cx| {
+                let pid = provider_for_model_cb.clone();
+
+                this_model.update(cx, |this, cx| {
+                    let next_thought = reconcile_thought_override_for_model(
+                        this.store.read(cx),
+                        pid.as_ref(),
+                        next_model.as_deref(),
+                        this.thought_level_override.as_deref(),
+                        cx,
+                    );
+
+                    if this.model_override != next_model
+                        || this.thought_level_override != next_thought
+                    {
+                        this.model_override = next_model;
+                        this.thought_level_override = next_thought;
+                        cx.notify();
+                    }
+                });
+            },
+        );
+
+        let thought_select = render_bot_thought_select(
+            "bot-form-thought-select",
+            resolved,
+            self.thought_level_override.as_deref(),
+            false,
+            Some(px(200.0)),
+            cx,
+            move |next_thought, _window, cx| {
+                this_thought.update(cx, |this, cx| {
+                    if this.thought_level_override != next_thought {
+                        this.thought_level_override = next_thought;
+                        cx.notify();
+                    }
+                });
+            },
+        );
 
         let title = if is_editing {
             tr!(cx, "bot.edit_title")
@@ -400,19 +548,29 @@ impl Render for BotFormDialog {
                     .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
                     .on_select(move |&idx, _window, cx| {
                         if let Some(pid) = provider_ids.get(idx).cloned() {
+                            let mut changed = false;
+
                             this_select.update(cx, |this, cx| {
                                 if this.selected_provider_id.as_ref() != Some(&pid) {
-                                    this.selected_provider_id = Some(pid);
+                                    this.selected_provider_id = Some(pid.clone());
+                                    this.model_override = None;
+                                    this.thought_level_override = None;
+                                    changed = true;
                                     cx.notify();
                                 }
                             });
+
+                            if changed {
+                                ensure_bot_provider_models_loaded(&store_for_provider, &pid, cx);
+                            }
                         }
                     }),
             ))
-            .child(FormField::new(
-                tr!(cx, "bot.model_label"),
-                self.model_input.clone(),
-            ));
+            .child(FormField::new(tr!(cx, "bot.model_label"), model_select));
+
+        if let Some(thought_el) = thought_select {
+            body = body.child(FormField::new(tr!(cx, "bot.thought_label"), thought_el));
+        }
 
         if !is_editing {
             body = body.child(FormField::new(
@@ -423,7 +581,7 @@ impl Render for BotFormDialog {
 
         ModalDialog::new("bot-form-modal")
             .open(self.open)
-            .width(px(500.0))
+            .width(px(520.0))
             .title(title)
             .subtitle(subtitle)
             .scrollable_body()

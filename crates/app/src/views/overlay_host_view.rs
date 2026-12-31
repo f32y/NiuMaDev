@@ -21,6 +21,7 @@ use crate::update::UpdaterController;
 use crate::views::add_workspace_dialog::AddWorkspaceDialog;
 use crate::views::app_actions::open_target;
 use crate::views::bot_create_dialog::BotFormDialog;
+use crate::views::bot_panel::automation_dialog::BotAutomationFormDialog;
 use crate::views::onboarding_dialog::OnboardingDialog;
 use crate::views::quick_search_dialog::QuickSearchDialog;
 use crate::views::settings_dialog::SettingsDialog;
@@ -63,6 +64,7 @@ pub(crate) struct ShellOverlayHostView {
     image_lightbox_sub: Option<Subscription>,
     add_workspace: Option<Entity<AddWorkspaceDialog>>,
     bot_form: Option<Entity<BotFormDialog>>,
+    bot_automation_form: Option<Entity<BotAutomationFormDialog>>,
     last_busy_chat_count: usize,
     update_card_presence: AnimatedPresence<()>,
     last_open_dialog: Option<ActiveDialogType>,
@@ -160,6 +162,11 @@ impl ShellOverlayHostView {
                             dialog.update(cx, |dialog, cx| dialog.set_open(false, cx));
                         }
                     }
+                    Some(ActiveDialogType::BotAutomationForm) => {
+                        if let Some(dialog) = &this.bot_automation_form {
+                            dialog.update(cx, |dialog, cx| dialog.set_open(false, cx));
+                        }
+                    }
                     _ => {}
                 }
 
@@ -225,6 +232,7 @@ impl ShellOverlayHostView {
             image_lightbox_sub: None,
             add_workspace: None,
             bot_form: None,
+            bot_automation_form: None,
             last_busy_chat_count,
             update_card_presence: if initial_updater_card_shown {
                 AnimatedPresence::opened(())
@@ -411,6 +419,17 @@ impl ShellOverlayHostView {
             .clone()
     }
 
+    fn ensure_bot_automation_form(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<BotAutomationFormDialog> {
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        self.bot_automation_form
+            .get_or_insert_with(|| cx.new(|cx| BotAutomationFormDialog::new(store, overlays, cx)))
+            .clone()
+    }
+
     fn activate_dialog(
         &mut self,
         dialog: ActiveDialog,
@@ -429,6 +448,17 @@ impl ShellOverlayHostView {
                 }
                 let d = self.ensure_bot_form(window, cx);
                 d.update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
+            }
+            ActiveDialog::BotAutomationForm { bot_id, automation } => {
+                if !self.store.read(cx).bots_enabled() {
+                    self.overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
+                    return;
+                }
+
+                let d = self.ensure_bot_automation_form(cx);
+                d.update(cx, |d, cx| {
+                    d.open_for_automation(bot_id, automation.map(|a| *a), window, cx);
+                });
             }
             ActiveDialog::QuickSearch => {
                 let d = self.ensure_quick_search(cx);
@@ -514,6 +544,10 @@ impl Render for ShellOverlayHostView {
             }
             Some((ActiveDialogType::BotForm, _)) => {
                 let dialog = self.ensure_bot_form(window, cx);
+                host = host.mount(OverlayLayer::Dialog, dialog);
+            }
+            Some((ActiveDialogType::BotAutomationForm, _)) => {
+                let dialog = self.ensure_bot_automation_form(cx);
                 host = host.mount(OverlayLayer::Dialog, dialog);
             }
             None => {}

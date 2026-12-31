@@ -8,7 +8,7 @@ use nmd_app_core::{
 };
 use nmd_base::id::{BotId, ChatId, TerminalId, WorkspaceId};
 use nmd_i18n::tr;
-use nmd_protocol::bot::{BotRecordPatch, BotSummary};
+use nmd_protocol::bot::{BotSummary, BotUpdate};
 use nmd_protocol::chat::{RewindChatOutcome, RewindScope};
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::WorkspaceConfig;
@@ -584,9 +584,9 @@ impl AppActions<'_, '_> {
         }
 
         let runtime = self.store.read(cx).runtime().clone();
-        let patch = BotRecordPatch {
+        let patch = BotUpdate {
             paused: Some(paused),
-            ..BotRecordPatch::default()
+            ..BotUpdate::default()
         };
 
         let fut =

@@ -20,11 +20,11 @@ use nmd_chat::host_events::HostEvent;
 use nmd_chat::mcp::BuiltinToolProvider;
 use nmd_chat::runtime::{ResumeChatRequest, new_local_chat_record};
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPatch, BotAutomationPipeline, BotAutomationPrecheck,
-    BotAutomationRecord, BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationRecord,
+    BotAutomationRunRecord, BotAutomationSchedule, BotAutomationTargetMode, BotAutomationUpdate,
     BotAutomationsSnapshot, BotCatalogSnapshot, BotItemCreateInput, BotItemRecord, BotItemStatus,
-    BotItemUpdateInput, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotRecordPatch,
-    BotSessionMeta, BotSessionMode, BotSummary, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
+    BotItemUpdateInput, BotItemsSnapshot, BotMemoryHistoryEntry, BotRecord, BotSessionMeta,
+    BotSessionMode, BotSummary, BotUpdate, DEFAULT_BOT_MISSED_RUN_GRACE_MS,
     MAX_BOT_PIPELINE_CONCURRENT_ITEMS, MAX_BOT_PIPELINE_TARGETS,
     MAX_BOT_PIPELINE_TASK_TIMEOUT_SECS, MIN_BOT_PIPELINE_TASK_TIMEOUT_SECS,
 };
@@ -307,7 +307,7 @@ impl BotRuntimeService {
 
     actor_methods! {
         pub async fn create_bot(&self, input: CreateBotInput) -> BotResult<BotSummary> => handle_create_bot;
-        pub async fn update_bot(&self, bot_id: BotId, patch: BotRecordPatch) -> BotResult<BotSummary> => handle_update_bot;
+        pub async fn update_bot(&self, bot_id: BotId, patch: BotUpdate) -> BotResult<BotSummary> => handle_update_bot;
         pub async fn delete_bot(&self, bot_id: BotId, remove_home_dir: bool) -> BotResult<Vec<ChatId>> => handle_delete_bot;
         pub async fn save_soul(&self, bot_id: BotId, content: String) -> BotResult<()> => handle_save_soul;
         pub async fn save_owner_memory(&self, bot_id: BotId, content: String) -> BotResult<Option<BotMemoryHistoryEntry>> => handle_save_owner_memory;
@@ -375,9 +375,9 @@ impl BotRuntimeService {
             let _ = self
                 .update_bot(
                     request.bot.id,
-                    BotRecordPatch {
+                    BotUpdate {
                         home_chat_id: FieldPatch::Set(record.chat_id.clone()),
-                        ..BotRecordPatch::default()
+                        ..BotUpdate::default()
                     },
                 )
                 .await;
@@ -951,7 +951,7 @@ impl BotActor {
     async fn handle_update_bot(
         &mut self,
         bot_id: BotId,
-        mut patch: BotRecordPatch,
+        mut patch: BotUpdate,
     ) -> BotResult<BotSummary> {
         patch.name = patch
             .name
@@ -1463,7 +1463,7 @@ impl BotActor {
 
         let once_patch = request.schedule.as_ref().map(|sched| sched.is_once());
 
-        let patch = BotAutomationPatch {
+        let patch = BotAutomationUpdate {
             name: next_name,
             prompt: next_prompt,
             schedule: request.schedule,
@@ -1624,9 +1624,9 @@ impl BotActor {
             .write(move |db| {
                 db.update_bot(
                     &bot_id_patch,
-                    BotRecordPatch {
+                    BotUpdate {
                         first_run: Some(false),
-                        ..BotRecordPatch::default()
+                        ..BotUpdate::default()
                     },
                     now,
                 )

@@ -196,17 +196,6 @@ impl AppRuntime {
         })
     }
 
-    pub fn list_bot_chats(
-        &self,
-        cx: &App,
-    ) -> impl Future<Output = Result<Vec<ChatRecord>>> + 'static + use<> {
-        self.call_runtime_flushed(cx, |rt| async move {
-            rt.db()
-                .read(|db| read_bot_workspaces_and_chats(db).map(|(_, chats)| chats))
-                .await
-        })
-    }
-
     pub fn create_bot(
         &self,
         input: CreateBotInput,

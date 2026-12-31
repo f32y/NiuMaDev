@@ -5,7 +5,7 @@ use nmd_base::id::{
 use nmd_protocol::bot::{
     BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRunStatus,
     BotAutomationSchedule, BotAutomationTargetMode, BotAutomationTriggerType, BotItemStatus,
-    BotRecordPatch, BotScriptMode,
+    BotScriptMode, BotUpdate,
 };
 use nmd_protocol::chat::{StoredComposerDraft, SubagentStatus};
 use nmd_protocol::chat_recap::{ChatRecapQuery, RecapGranularity};
@@ -744,9 +744,9 @@ fn v15_to_v16_migration_roundtrips_all_eight_tables_and_preserves_fks() {
             // 7. Post-migration FK enforcement & cross-table updates
             db.update_bot(
                 &bot_id,
-                BotRecordPatch {
+                BotUpdate {
                     name: Some("Scout V16".to_string()),
-                    ..BotRecordPatch::default()
+                    ..BotUpdate::default()
                 },
                 5000,
             )?;

@@ -65,15 +65,27 @@ impl BotAutomationsStore {
             return None;
         }
 
-        Some(
-            self.core
-                .slot
-                .value
-                .recent_runs
-                .iter()
-                .filter_map(|run| run.chat_id.clone())
-                .collect(),
-        )
+        let mut chat_ids = Vec::new();
+
+        for run in &self.core.slot.value.recent_runs {
+            if let Some(id) = &run.chat_id {
+                chat_ids.push(id.clone());
+            }
+
+            for item in &run.item_runs {
+                if let Some(id) = &item.summary_chat_id {
+                    chat_ids.push(id.clone());
+                }
+
+                for task in &item.tasks {
+                    if let Some(id) = &task.chat_id {
+                        chat_ids.push(id.clone());
+                    }
+                }
+            }
+        }
+
+        Some(chat_ids)
     }
 
     pub fn stop_watcher(&mut self, cx: &mut Context<Self>) {

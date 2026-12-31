@@ -22,7 +22,7 @@ use nmd_ui::{
 };
 
 use crate::app_runtime::StorageDiagnosticsSnapshot;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, display_settings_chat_title};
 use crate::memory::format_mib;
 use crate::memory_diagnostics::{
     SharedProcessPoolMemory, TabMemoryRow, TabMemorySnapshot, TabMemoryStatus, TabMemoryType,
@@ -592,6 +592,11 @@ impl MemoryDiagnosticsPanel {
         let ext_sub = (!row.external_processes.is_empty())
             .then(|| format!("{} proc", row.external_processes.len()));
 
+        let display_title = match &row.ty {
+            TabMemoryType::Chat(_) => display_settings_chat_title(&row.title, row.is_bot, cx),
+            TabMemoryType::Terminal(_) => SharedString::from(row.title.clone()),
+        };
+
         let header = h_stack(8.0)
             .id(("mem-tab-row", index))
             .py(px(8.0))
@@ -617,7 +622,7 @@ impl MemoryDiagnosticsPanel {
                         v_stack(2.0)
                             .flex_min_w_0()
                             .child(
-                                text_el(12.5, theme.fg_primary, row.title.clone())
+                                text_el(12.5, theme.fg_primary, display_title)
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate(),
                             )
@@ -666,8 +671,16 @@ impl MemoryDiagnosticsPanel {
         let kind_focus = row.ty.clone();
         let kind_hibernate = row.ty.clone();
         let kind_close = row.ty.clone();
-        let title_hibernate = row.title.clone();
-        let title_close = row.title.clone();
+
+        let display_title = match &row.ty {
+            TabMemoryType::Chat(_) => {
+                display_settings_chat_title(&row.title, row.is_bot, cx).to_string()
+            }
+            TabMemoryType::Terminal(_) => row.title.clone(),
+        };
+
+        let title_hibernate = display_title.clone();
+        let title_close = display_title;
 
         let mut proc_section = v_stack(4.0).flex_1().min_w(px(220.0)).child(
             text_el(

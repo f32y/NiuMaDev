@@ -3,13 +3,13 @@ use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationPatch, BotAutomationPipeline, BotAutomationPrecheck,
-    BotAutomationPrecheckResult, BotAutomationRecord, BotAutomationRunPatch,
-    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
-    BotAutomationTriggerType, BotItemCreateInput, BotItemEventType, BotItemLink, BotItemLinkType,
-    BotItemQuestion, BotItemStatus, BotItemUpdateInput, BotPipelineItemRun, BotPipelineItemStatus,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult,
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationRunUpdate,
+    BotAutomationSchedule, BotAutomationTargetMode, BotAutomationTriggerType, BotAutomationUpdate,
+    BotItemCreateInput, BotItemEventType, BotItemLink, BotItemLinkType, BotItemQuestion,
+    BotItemStatus, BotItemUpdateInput, BotPipelineItemRun, BotPipelineItemStatus,
     BotPipelineSummaryConfig, BotPipelineTarget, BotPipelineTaskRun, BotPipelineTaskStatus,
-    BotRecord, BotRecordPatch, BotScriptMode, BotSessionMeta, BotSessionMode, BotSummaryMode,
+    BotRecord, BotScriptMode, BotSessionMeta, BotSessionMode, BotSummaryMode, BotUpdate,
     DEFAULT_BOT_MISSED_RUN_GRACE_MS,
 };
 use nmd_protocol::chat::ChatBackendMeta;
@@ -137,10 +137,10 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
 
         tx.update_bot(
             &bot.id,
-            BotRecordPatch {
+            BotUpdate {
                 home_chat_id: FieldPatch::Set(ChatId::from("chat-bot")),
                 name: Some("Scout Prime".to_string()),
-                ..BotRecordPatch::default()
+                ..BotUpdate::default()
             },
             500,
         )?;
@@ -425,7 +425,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         // Finish run-5 with precheck metadata and update automation next_run_at_ms.
         let finished = tx.update_bot_automation_run(
             &BotAutomationRunId::from("run-5"),
-            BotAutomationRunPatch {
+            BotAutomationRunUpdate {
                 status: Some(BotAutomationRunStatus::SkippedPrecheck),
                 finished_at_ms: FieldPatch::Set(5_100),
                 precheck: FieldPatch::Set(BotAutomationPrecheckResult {
@@ -438,7 +438,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                     truncated: false,
                     error: None,
                 }),
-                ..BotAutomationRunPatch::default()
+                ..BotAutomationRunUpdate::default()
             },
         )?;
         assert_eq!(finished.status, BotAutomationRunStatus::SkippedPrecheck);
@@ -450,7 +450,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
 
         let updated_auto = tx.update_bot_automation(
             &due_auto.id,
-            BotAutomationPatch {
+            BotAutomationUpdate {
                 pipeline: FieldPatch::Set(BotAutomationPipeline {
                     workspace_id: None,
                     cwd: Some("F:/Temp/DumpAnalysis".to_string()),
@@ -474,7 +474,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                 }),
                 next_run_at_ms: FieldPatch::Set(9_000),
                 last_run_at_ms: FieldPatch::Set(5_100),
-                ..BotAutomationPatch::default()
+                ..BotAutomationUpdate::default()
             },
             5_100,
         )?;
@@ -489,7 +489,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
 
         let patched_run = tx.update_bot_automation_run(
             &BotAutomationRunId::from("run-5"),
-            BotAutomationRunPatch {
+            BotAutomationRunUpdate {
                 status: Some(BotAutomationRunStatus::PartialSucceeded),
                 item_runs: Some(vec![BotPipelineItemRun {
                     item_key: "win/1322465".to_string(),
@@ -516,7 +516,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                     finished_at_ms: Some(5_100),
                 }]),
                 script_errors: Some(vec!["#9999 download failed".to_string()]),
-                ..BotAutomationRunPatch::default()
+                ..BotAutomationRunUpdate::default()
             },
         )?;
 

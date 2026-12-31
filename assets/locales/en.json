@@ -2060,6 +2060,18 @@
     "item_event_owner_answered": "Owner answered",
     "item_event_comment": "Comment",
     "item_event_linked": "Attached link",
-    "item_event_updated": "Updated"
+    "item_event_updated": "Updated",
+    "open_named_chat": "Open %{name} chat",
+    "home_chat_label": "Home",
+    "summary_chat_label": "Summary",
+    "automation_skipped_group_label": "Skipped, %{count} times",
+    "automation_dialog_create_title": "New Automation",
+    "automation_dialog_edit_title": "Edit Automation",
+    "automation_dialog_subtitle": "Configure schedule, trigger script, and multi-provider pipeline.",
+    "model_default_option": "Default (%{model})",
+    "model_default_auto": "Provider default",
+    "thought_label": "Reasoning Effort (optional)",
+    "thought_default_option": "Default (%{level})",
+    "thought_default_auto": "Default"
   }
 }

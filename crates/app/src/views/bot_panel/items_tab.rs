@@ -28,7 +28,7 @@ use crate::app_state::{AppState, BotItemsStore, format_relative_time};
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::{
     bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, bot_open_chat_button,
-    observe_active_bot_store, spawn_bot_mutation,
+    observe_active_bot_store, resolve_bot_chat_display_name, spawn_bot_mutation,
 };
 
 const ITEM_FILTERS: [Option<BotItemStatus>; 7] = [
@@ -224,10 +224,21 @@ impl BotItemsTab {
                         .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when_some(item.origin_chat_id.clone(), |el, chat_id| {
+                        let chat_name = resolve_bot_chat_display_name(
+                            &chat_id,
+                            &self.bot_id,
+                            Some(&item.title),
+                            self.store.read(cx),
+                            cx,
+                        );
+
                         el.child(bot_open_chat_button(
                             SharedString::from(format!("bot-item-open-chat-{}", item.id.as_str())),
+                            chat_name,
                             chat_id,
+                            self.bot_id.clone(),
                             self.store.clone(),
+                            self.overlays.clone(),
                             cx,
                         ))
                     }),

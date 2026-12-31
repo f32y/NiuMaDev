@@ -1,6 +1,9 @@
 //! Auxiliary right-sidebar Bot management panel hosting lazy `Items`,
 //! `Automations`, and `Soul & Memory` sub-tabs for a single persistent Bot.
 
+pub(crate) mod automation_dialog;
+pub(crate) mod model_options;
+
 mod automations_tab;
 mod items_tab;
 mod memory_tab;
@@ -167,19 +170,90 @@ pub(crate) fn selectable_bot_providers(store: &AppState) -> Vec<(ProviderId, Str
     list
 }
 
+pub(super) fn open_bot_chat_keeping_panel(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    chat_id: ChatId,
+    bot_id: BotId,
+    cx: &mut App,
+) {
+    if store.read(cx).has_open_chat(&chat_id) {
+        store.update(cx, |store, cx| {
+            store.select_chat(&chat_id, cx);
+            store.open_bot_panel_tab(&chat_id, bot_id, cx);
+        });
+        return;
+    }
+
+    let reopen_task = store.update(cx, |store, cx| store.reopen_chat_from_history(&chat_id, cx));
+    let store_weak = store.downgrade();
+    let overlays_weak = overlays.downgrade();
+
+    cx.spawn(async move |cx| match reopen_task.await {
+        Ok(summary) => {
+            let _ = store_weak.update(cx, |store, cx| {
+                store.open_bot_panel_tab(&summary.chat_id, bot_id, cx);
+            });
+        }
+        Err(err) => {
+            let title = cx.update(|cx| tr!(cx, "resume.restore_failed"));
+            overlays_weak.toast_err_async(title, Some(SharedString::from(err.to_string())), cx);
+        }
+    })
+    .detach();
+}
+
+pub(super) fn resolve_bot_chat_display_name(
+    chat_id: &ChatId,
+    bot_id: &BotId,
+    fallback_name: Option<&str>,
+    store: &AppState,
+    cx: &App,
+) -> String {
+    let is_home = store
+        .bot_summary(bot_id)
+        .and_then(|summary| summary.bot.home_chat_id.as_ref())
+        == Some(chat_id);
+
+    if is_home {
+        return tr!(cx, "bot.home_chat_label").to_string();
+    }
+
+    if let Some(title) = store
+        .chats()
+        .iter()
+        .find(|chat| &chat.chat_id == chat_id)
+        .map(|chat| chat.title.trim())
+        .filter(|title| !title.is_empty())
+    {
+        return title.to_string();
+    }
+
+    if let Some(fallback) = fallback_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return fallback.to_string();
+    }
+
+    tr!(cx, "bot.home_chat_label").to_string()
+}
+
 pub(super) fn bot_open_chat_button(
     id: SharedString,
+    chat_name: impl Into<String>,
     chat_id: ChatId,
+    bot_id: BotId,
     store: Entity<AppState>,
+    overlays: Entity<ShellOverlayState>,
     cx: &App,
 ) -> Button {
-    Button::new(id, tr!(cx, "bot.item_open_chat"))
+    let name = chat_name.into();
+    let label = tr!(cx, "bot.open_named_chat", name = name);
+
+    Button::new(id, label)
         .size(UiSize::Xs)
         .ghost()
+        .icon(IconName::ExternalLink)
         .on_click(move |_ev, _window, cx| {
-            store.update(cx, |store, cx| {
-                store.select_chat(&chat_id, cx);
-            });
+            open_bot_chat_keeping_panel(&store, &overlays, chat_id.clone(), bot_id.clone(), cx);
         })
 }
 
@@ -263,7 +337,9 @@ pub(crate) struct BotPanelView {
     active: bool,
     active_tab: BotPanelSubTab,
     summary: Option<BotSummary>,
+    viewing_non_home_chat: bool,
     last_bots_revision: u64,
+    last_data_revision: u64,
     items_tab: Option<Entity<BotItemsTab>>,
     automations_tab: Option<Entity<BotAutomationsTab>>,
     memory_tab: Option<Entity<BotMemoryTab>>,
@@ -279,9 +355,17 @@ impl BotPanelView {
         window_handle: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (summary, last_bots_revision) = {
+        let (summary, viewing_non_home_chat, last_bots_revision, last_data_revision) = {
             let s = store.read(cx);
-            (s.bot_summary(&bot_id).cloned(), s.bots_revision())
+            let summary = s.bot_summary(&bot_id).cloned();
+            let viewing_non_home = is_viewing_non_home_bot_chat(s, summary.as_ref());
+
+            (
+                summary,
+                viewing_non_home,
+                s.bots_revision(),
+                s.data_revision(),
+            )
         };
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
@@ -304,7 +388,9 @@ impl BotPanelView {
             active: true,
             active_tab: BotPanelSubTab::Items,
             summary,
+            viewing_non_home_chat,
             last_bots_revision,
+            last_data_revision,
             items_tab: None,
             automations_tab: None,
             memory_tab: None,
@@ -430,24 +516,40 @@ impl BotPanelView {
     }
 
     fn sync_summary_from_store(&mut self, cx: &mut Context<Self>) -> bool {
-        let bots_rev = self.store.read(cx).bots_revision();
+        let (bots_rev, data_rev) = {
+            let s = self.store.read(cx);
+            (s.bots_revision(), s.data_revision())
+        };
 
-        if bots_rev == self.last_bots_revision {
+        if bots_rev == self.last_bots_revision && data_rev == self.last_data_revision {
             return false;
         }
 
-        self.last_bots_revision = bots_rev;
-        let next_summary = self.store.read(cx).bot_summary(&self.bot_id).cloned();
+        let mut changed = false;
 
-        if self.summary != next_summary {
-            self.summary = next_summary;
-            if self.summary.is_some() {
-                self.ensure_active_tab(cx);
+        if bots_rev != self.last_bots_revision {
+            self.last_bots_revision = bots_rev;
+            let next_summary = self.store.read(cx).bot_summary(&self.bot_id).cloned();
+
+            if self.summary != next_summary {
+                self.summary = next_summary;
+                if self.summary.is_some() {
+                    self.ensure_active_tab(cx);
+                }
+                changed = true;
             }
-            return true;
         }
 
-        false
+        self.last_data_revision = data_rev;
+        let next_non_home =
+            is_viewing_non_home_bot_chat(self.store.read(cx), self.summary.as_ref());
+
+        if self.viewing_non_home_chat != next_non_home {
+            self.viewing_non_home_chat = next_non_home;
+            changed = true;
+        }
+
+        changed
     }
 
     fn toggle_paused(&mut self, cx: &mut Context<Self>) {
@@ -494,8 +596,25 @@ impl BotPanelView {
                 }),
         );
 
+        let home_chat_btn = self
+            .viewing_non_home_chat
+            .then(|| bot.home_chat_id.clone())
+            .flatten()
+            .map(|home_chat_id| {
+                bot_open_chat_button(
+                    SharedString::new_static("bot-panel-open-home-chat"),
+                    tr!(cx, "bot.home_chat_label").to_string(),
+                    home_chat_id,
+                    bot.id.clone(),
+                    self.store.clone(),
+                    self.overlays.clone(),
+                    cx,
+                )
+            });
+
         let trailing = h_stack(4.0)
             .flex_shrink_0()
+            .when_some(home_chat_btn, |el, btn| el.child(btn))
             .child(
                 IconButton::new(
                     "bot-panel-pause-toggle",
@@ -543,6 +662,16 @@ impl BotPanelView {
             .leading(leading)
             .trailing(trailing)
     }
+}
+
+fn is_viewing_non_home_bot_chat(store: &AppState, summary: Option<&BotSummary>) -> bool {
+    let Some(home_chat_id) = summary.and_then(|s| s.bot.home_chat_id.as_ref()) else {
+        return false;
+    };
+
+    store
+        .active_chat_id()
+        .is_some_and(|active_id| active_id != home_chat_id)
 }
 
 impl Render for BotPanelView {

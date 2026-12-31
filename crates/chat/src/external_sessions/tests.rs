@@ -10,7 +10,7 @@ use nmd_agent_core::harness::{
 };
 use nmd_agent_core::jsonl::{FileWatermark, read_file_watermark};
 use nmd_agent_core::time::now_ms;
-use nmd_base::id::{ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_base::id::{BotId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{AssistantMessageItem, TranscriptItem, UserMessageItem};
 use nmd_protocol::provider::{HarnessType, ProviderType};
 use nmd_protocol::workspace::{
@@ -421,4 +421,76 @@ async fn scan_caches_watermarks_merges_remote_previews_imports_and_tracks_sync()
     )
     .await;
     assert!(after_delete[0].was_deleted);
+}
+
+#[tokio::test]
+async fn bot_home_external_sessions_are_flagged_is_bot() {
+    let tmp = TempDir::new().expect("tempdir");
+    let std_dir = tmp.path().join("repo");
+    let bot_home_dir = tmp.path().join("bots").join("reviewer");
+    let archive_dir = tmp.path().join("archives");
+    fs::create_dir_all(&std_dir).unwrap();
+    fs::create_dir_all(&bot_home_dir).unwrap();
+    fs::create_dir_all(&archive_dir).unwrap();
+
+    let session_file = archive_dir.join("bot-ext-1.txt");
+    fs::write(&session_file, "Bot daily check\nAll green\n").unwrap();
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let std_workspace = sample_workspace(&std_dir);
+
+    let bot_workspace = WorkspaceConfig {
+        id: WorkspaceId::from("ws-bot-reviewer"),
+        name: "Reviewer Bot".to_string(),
+        root_path: bot_home_dir.to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: None,
+        workspace_type: WorkspaceType::BotHome,
+        bot_id: Some(BotId::from("bot-reviewer")),
+        temporary: false,
+        pinned: false,
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+    };
+
+    let std_ws_db = std_workspace.clone();
+    let bot_ws_db = bot_workspace.clone();
+
+    db.write(move |tx| {
+        tx.upsert_workspace(&std_ws_db, None)?;
+        tx.upsert_workspace(&bot_ws_db, None)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let provider = mock_provider();
+    let parse_calls = Arc::new(AtomicUsize::new(0));
+    let archive = Arc::new(MockSessionArchive {
+        cwd: bot_home_dir.to_string_lossy().into_owned(),
+        parse_calls,
+    });
+    let harnesses = Arc::new(HarnessRegistry::from_harnesses(vec![Arc::new(
+        MockHarness::new(HarnessType::Claude).with_archive(archive),
+    )]));
+
+    let overrides =
+        ExternalScanRootsOverride::new().with_roots(HarnessType::Claude, vec![archive_dir]);
+
+    let scanned = scan_external_chats_on_disk(
+        harnesses,
+        &db,
+        &std_workspace,
+        slice::from_ref(&provider),
+        Some(&overrides),
+        DEFAULT_MAX_FILES_PER_SOURCE,
+    )
+    .await;
+
+    assert_eq!(scanned.len(), 1);
+    assert!(
+        scanned[0].is_bot,
+        "external candidate whose cwd falls inside a BotHome workspace must be flagged is_bot"
+    );
 }

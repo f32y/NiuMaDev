@@ -212,6 +212,7 @@ mod tests {
             existing_chat_id: None,
             existing_lifecycle: None,
             was_deleted: false,
+            is_bot: false,
             has_external_update: None,
         };
 
@@ -266,6 +267,7 @@ mod tests {
             existing_chat_id: None,
             existing_lifecycle: None,
             was_deleted: false,
+            is_bot: false,
             has_external_update: None,
         };
 

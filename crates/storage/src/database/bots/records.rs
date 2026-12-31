@@ -1,7 +1,7 @@
 //! SQLite persistence for `bots` records and atomic creation with their `bot_home` workspace.
 
 use nmd_base::id::{BotId, ChatId, WorkspaceId};
-use nmd_protocol::bot::{BotRecord, BotRecordPatch};
+use nmd_protocol::bot::{BotRecord, BotUpdate};
 use rusqlite::{Result as SqliteResult, Row, params};
 
 use crate::database::query_helpers::{RowCursor, apply_opt, exec_cached, query_all, query_opt};
@@ -109,7 +109,7 @@ impl DbWrite<'_> {
     pub fn update_bot(
         &mut self,
         bot_id: &BotId,
-        patch: BotRecordPatch,
+        patch: BotUpdate,
         updated_at_ms: u64,
     ) -> Result<BotRecord, StorageError> {
         self.transaction(|tx| {

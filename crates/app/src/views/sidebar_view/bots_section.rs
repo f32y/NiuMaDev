@@ -1,5 +1,6 @@
-//! Isolated sidebar `Bots` section observing only `bots_revision`, active chat selection,
-//! and Bot chat list summaries so Bot catalog updates never redraw the Workspaces tree.
+//! Isolated sidebar `Bots` section observing only `bots_revision` and active Bot selection
+//! so Bot catalog updates never redraw the Workspaces tree, and Bot-launched chats stay out of
+//! the sidebar (opened directly from each execution entry in the right-side Bot panel).
 //!
 //! Shares `CollapsibleSectionHeader`, `AnimatedDisclosureSet`, `Theme::sidebar_*` row tokens,
 //! gradient hover action strips, and right-click context menus with the Workspaces tree.
@@ -8,113 +9,57 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Anchor, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, point, px,
+    Anchor, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
 use nmd_app_core::LifecycleRequest;
-use nmd_base::id::{BotId, ChatId};
+use nmd_base::id::BotId;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::{BotCatalogSnapshot, BotSummary};
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, CollapsibleReveal,
     CollapsibleSectionHeader, CollapsibleSectionHeaderConfig, ContextMenu, ContextMenuItem,
     DotPulseSpinner, Icon, IconName, MenuTrigger, OverlayMotion, SectionHeaderEvent, StyledExt,
-    Theme, UiTone, center_box, h_stack, render_rotating_chevron, text_el, tooltip_text, v_flex,
-    v_stack,
+    Theme, UiTone, h_stack, text_el, tooltip_text, v_flex, v_stack,
 };
 
-use crate::app_state::{ActiveSurface, AppState, display_chat_title};
+use crate::app_state::{ActiveSurface, AppState};
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::{AppActions, open_bot_home_dir};
 use crate::views::bot_panel::render_bot_avatar;
+use crate::views::sidebar_view::SidebarMenuAnchor;
 use crate::views::sidebar_view::row_chrome::{
     sidebar_action_icon_button, sidebar_hover_actions_strip,
 };
-use crate::views::sidebar_view::{SidebarMenuAnchor, WORKSPACE_TAB_BODY_INDENT};
 
 const BOTS_SECTION_KEY: SharedString = SharedString::new_static("bots-section");
-
-fn bot_disclosure_key(bot_id: &BotId) -> SharedString {
-    SharedString::from(format!("bot:{}", bot_id.as_str()))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BotChatRowModel {
-    chat_id: ChatId,
-    title: String,
-    is_working: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BotsSectionSnapshot {
     catalog: Arc<BotCatalogSnapshot>,
     active_surface: ActiveSurface,
-    active_chat_id: Option<ChatId>,
-    bot_chats: Vec<(BotId, Vec<BotChatRowModel>)>,
+    active_bot_id: Option<BotId>,
 }
 
 impl BotsSectionSnapshot {
     fn capture(store: &AppState) -> Self {
         let catalog = Arc::clone(store.bot_catalog());
+        let active_surface = store.active_surface();
 
-        let bot_chats = catalog
-            .bots
-            .iter()
-            .map(|summary| {
-                let rows = store
-                    .bot_chats(&summary.bot.id)
-                    .into_iter()
-                    .take(8)
-                    .map(|chat| BotChatRowModel {
-                        chat_id: chat.chat_id.clone(),
-                        title: chat.title.clone(),
-                        is_working: chat.phase.is_working(),
-                    })
-                    .collect();
-
-                (summary.bot.id.clone(), rows)
+        let active_bot_id = (active_surface == ActiveSurface::Workspace)
+            .then(|| {
+                store
+                    .active_chat_id()
+                    .and_then(|chat_id| store.chat_bot_id(chat_id))
             })
-            .collect();
+            .flatten();
 
         Self {
             catalog,
-            active_surface: store.active_surface(),
-            active_chat_id: store.active_chat_id().cloned(),
-            bot_chats,
+            active_surface,
+            active_bot_id,
         }
-    }
-
-    fn matches_live_chat_rows(&self, store: &AppState) -> bool {
-        if self.active_surface != store.active_surface()
-            || self.active_chat_id.as_ref() != store.active_chat_id()
-        {
-            return false;
-        }
-
-        let chats = store.chats();
-
-        for (_, rows) in &self.bot_chats {
-            for row in rows {
-                let Some(live) = chats.iter().find(|chat| chat.chat_id == row.chat_id) else {
-                    return false;
-                };
-
-                if live.title != row.title || live.phase.is_working() != row.is_working {
-                    return false;
-                }
-            }
-        }
-
-        true
-    }
-
-    fn chats_for(&self, bot_id: &BotId) -> &[BotChatRowModel] {
-        self.bot_chats
-            .iter()
-            .find(|(id, _)| id == bot_id)
-            .map(|(_, rows)| rows.as_slice())
-            .unwrap_or(&[])
     }
 
     fn total_needs_you(&self) -> u32 {
@@ -127,7 +72,6 @@ pub(super) struct SidebarBotsSection {
     overlays: Entity<ShellOverlayState>,
     snapshot: BotsSectionSnapshot,
     last_bots_revision: u64,
-    last_chats_catalog_revision: u64,
     last_data_revision: u64,
     window_visible: bool,
     header: Entity<CollapsibleSectionHeader>,
@@ -142,19 +86,12 @@ impl SidebarBotsSection {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (
-            snapshot,
-            last_bots_revision,
-            last_chats_catalog_revision,
-            last_data_revision,
-            window_visible,
-        ) = {
+        let (snapshot, last_bots_revision, last_data_revision, window_visible) = {
             let s = store.read(cx);
 
             (
                 BotsSectionSnapshot::capture(s),
                 s.bots_revision(),
-                s.chats_catalog_revision(),
                 s.data_revision(),
                 s.is_window_visible(),
             )
@@ -204,25 +141,14 @@ impl SidebarBotsSection {
         let store_sub = cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
             let bots_rev = s.bots_revision();
-            let chats_cat_rev = s.chats_catalog_revision();
             let data_rev = s.data_revision();
 
-            if bots_rev == this.last_bots_revision
-                && chats_cat_rev == this.last_chats_catalog_revision
-                && data_rev == this.last_data_revision
-            {
+            if bots_rev == this.last_bots_revision && data_rev == this.last_data_revision {
                 return;
             }
 
-            let structural_changed = bots_rev != this.last_bots_revision
-                || chats_cat_rev != this.last_chats_catalog_revision;
             this.last_bots_revision = bots_rev;
-            this.last_chats_catalog_revision = chats_cat_rev;
             this.last_data_revision = data_rev;
-
-            if !structural_changed && this.snapshot.matches_live_chat_rows(s) {
-                return;
-            }
 
             let next = BotsSectionSnapshot::capture(s);
 
@@ -239,16 +165,6 @@ impl SidebarBotsSection {
                         }),
                         cx,
                     );
-                });
-
-                this.disclosures.retain(|key| {
-                    key == &BOTS_SECTION_KEY
-                        || key.as_ref().strip_prefix("bot:").is_some_and(|raw_id| {
-                            next.catalog
-                                .bots
-                                .iter()
-                                .any(|summary| summary.bot.id.as_str() == raw_id)
-                        })
                 });
 
                 this.snapshot = next;
@@ -305,7 +221,6 @@ impl SidebarBotsSection {
             overlays,
             snapshot,
             last_bots_revision,
-            last_chats_catalog_revision,
             last_data_revision,
             window_visible,
             header,
@@ -326,15 +241,9 @@ impl SidebarBotsSection {
         is_open.then_some(&summary.bot.id)
     }
 
-    fn open_or_create_bot_chat(
-        &self,
-        summary: &BotSummary,
-        force_new: bool,
-        open_panel: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_bot_page(&self, summary: &BotSummary, cx: &mut Context<Self>) {
         AppActions::new(&self.store, &self.overlays, cx)
-            .open_or_create_bot_chat(summary, force_new, open_panel);
+            .open_or_create_bot_chat(summary, false, true);
     }
 
     fn toggle_bot_paused(&self, bot_id: BotId, paused: bool, cx: &mut Context<Self>) {
@@ -348,8 +257,6 @@ impl SidebarBotsSection {
         let bot_name = bot.name.clone();
         let is_paused = bot.paused;
 
-        let this_new = cx.entity().clone();
-        let summary_new = summary.clone();
         let this_panel = cx.entity().clone();
         let summary_panel = summary.clone();
         let this_pause = cx.entity().clone();
@@ -370,16 +277,9 @@ impl SidebarBotsSection {
         };
 
         let items = vec![
-            ContextMenuItem::action(tr!(cx, "bot.new_chat"), move |_window, cx| {
-                this_new.update(cx, |this, cx| {
-                    this.open_or_create_bot_chat(&summary_new, true, true, cx);
-                });
-            })
-            .with_icon(IconName::Plus)
-            .with_debug_selector("sidebar-bot-menu-new-chat"),
             ContextMenuItem::action(tr!(cx, "bot.open_panel"), move |_window, cx| {
                 this_panel.update(cx, |this, cx| {
-                    this.open_or_create_bot_chat(&summary_panel, false, true, cx);
+                    this.open_bot_page(&summary_panel, cx);
                 });
             })
             .with_icon(IconName::PanelRight)
@@ -452,28 +352,13 @@ impl SidebarBotsSection {
         )
     }
 
-    fn render_bot_row(&self, summary: &BotSummary, cx: &mut Context<Self>) -> Div {
+    fn render_bot_row(&self, summary: &BotSummary, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let bot = &summary.bot;
-        let bot_id = bot.id.clone();
         let bot_dom_id = bot.id.as_str().to_string();
         let bot_group = SharedString::from(format!("sidebar-bot-row-{bot_dom_id}"));
-        let chats = self.snapshot.chats_for(&bot.id);
-        let disclosure_key = bot_disclosure_key(&bot.id);
-        let is_expanded = self.disclosures.is_open(&disclosure_key);
-        let is_mounted = self.disclosures.is_mounted(&disclosure_key);
-        let initial_open = self.disclosures.initial_open(&disclosure_key);
         let is_menu_open = self.open_menu_bot_id() == Some(&bot.id);
-
-        let is_bot_active = self.snapshot.active_surface == ActiveSurface::Workspace
-            && self
-                .snapshot
-                .active_chat_id
-                .as_ref()
-                .is_some_and(|active_id| {
-                    bot.home_chat_id.as_ref() == Some(active_id)
-                        || chats.iter().any(|row| &row.chat_id == active_id)
-                });
+        let is_bot_active = self.snapshot.active_bot_id.as_ref() == Some(&bot.id);
 
         let hover_surface = theme.sidebar_hover;
         let selected_surface = theme.sidebar_selected;
@@ -497,10 +382,7 @@ impl SidebarBotsSection {
         let summary_click = summary.clone();
         let summary_right = summary.clone();
         let summary_more = summary.clone();
-        let summary_new_chat = summary.clone();
-        let disclosure_key_toggle = disclosure_key.clone();
         let this_more = cx.entity().clone();
-        let this_new = cx.entity().clone();
 
         let avatar_el = render_bot_avatar(bot.avatar_emoji.as_deref(), is_bot_active, false, theme);
 
@@ -527,68 +409,6 @@ impl SidebarBotsSection {
                     .open((summary, SidebarMenuAnchor::Button(bounds)), cx);
             });
         });
-
-        let bot_add_btn = sidebar_action_icon_button(
-            SharedString::from(format!("bot-add-chat-{bot_dom_id}")),
-            format!("bot-add-chat:{bot_dom_id}"),
-            SharedString::from(format!("bot-add-btn-{bot_dom_id}")),
-            IconName::Plus,
-            px(14.0),
-            theme,
-        )
-        .tooltip(tooltip_text(tr!(cx, "bot.new_chat")))
-        .on_click(move |_ev, _window, cx| {
-            cx.stop_propagation();
-
-            let summary = summary_new_chat.clone();
-
-            this_new.update(cx, |this, cx| {
-                this.open_or_create_bot_chat(&summary, true, true, cx);
-            });
-        });
-
-        let expand_slot = if !chats.is_empty() {
-            let action_hover_bg = theme.sidebar_action_hover;
-
-            center_box()
-                .id(SharedString::from(format!(
-                    "sidebar-bot-expand-{bot_dom_id}"
-                )))
-                .debug_selector({
-                    let id = bot_dom_id.clone();
-                    move || format!("sidebar-bot-expand:{id}")
-                })
-                .size(px(16.0))
-                .rounded(px(4.0))
-                .flex_shrink_0()
-                .hover(move |s| s.bg(action_hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    cx.stop_propagation();
-
-                    this.disclosures.toggle(
-                        disclosure_key_toggle.clone(),
-                        |this| &mut this.disclosures,
-                        |_, _, _| {},
-                        cx,
-                    );
-
-                    cx.notify();
-                }))
-                .child(render_rotating_chevron(
-                    SharedString::from(format!("sidebar-bot-chevron-{bot_dom_id}")),
-                    is_expanded,
-                    px(11.0),
-                    theme.fg_muted,
-                ))
-                .into_any_element()
-        } else {
-            // Reserve the exact 16px disclosure slot so bots with and without chats stay aligned.
-            center_box()
-                .size(px(16.0))
-                .flex_shrink_0()
-                .into_any_element()
-        };
 
         let title_fg = if is_bot_active || is_menu_open {
             theme.fg_primary
@@ -647,7 +467,7 @@ impl SidebarBotsSection {
             .gap(px(6.0))
             .w_full()
             .h(px(32.0))
-            .pl(px(6.0))
+            .pl(px(8.0))
             .pr(px(8.0))
             .surface(8.0, row_border, row_bg)
             .cursor_pointer()
@@ -657,7 +477,7 @@ impl SidebarBotsSection {
                 window.prevent_default();
             })
             .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.open_or_create_bot_chat(&summary_click, false, true, cx);
+                this.open_bot_page(&summary_click, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -673,7 +493,6 @@ impl SidebarBotsSection {
                     );
                 }),
             )
-            .child(expand_slot)
             .child(avatar_el)
             .child(
                 div()
@@ -694,7 +513,7 @@ impl SidebarBotsSection {
             row = row.child(trailing_status);
         }
 
-        row = row.child(
+        row.child(
             sidebar_hover_actions_strip(
                 format!("bot-actions:{bot_dom_id}"),
                 action_surface,
@@ -706,101 +525,9 @@ impl SidebarBotsSection {
             .id(SharedString::from(format!("bot-actions-{bot_dom_id}")))
             .gap(px(2.0))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(bot_more_btn)
-            .child(bot_add_btn),
-        );
-
-        let mut block = v_flex().w_full().child(row);
-
-        if is_mounted && !chats.is_empty() {
-            let mut chat_list = v_stack(1.0)
-                .relative()
-                .pt(px(1.0))
-                .pl(px(WORKSPACE_TAB_BODY_INDENT))
-                .w_full();
-
-            for chat_row in chats {
-                let chat_id = chat_row.chat_id.clone();
-                let chat_dom = chat_row.chat_id.as_str().to_string();
-                let is_selected = self.snapshot.active_surface == ActiveSurface::Workspace
-                    && self.snapshot.active_chat_id.as_ref() == Some(&chat_row.chat_id);
-                let store_select = self.store.clone();
-                let title = display_chat_title(&chat_row.title, cx);
-
-                let (chat_bg, chat_border) = if is_selected {
-                    (selected_surface, theme.sidebar_selected_border)
-                } else {
-                    (Hsla::transparent_black(), Hsla::transparent_black())
-                };
-
-                chat_list = chat_list.child(
-                    h_stack(6.0)
-                        .id(SharedString::from(format!("sidebar-bot-chat-{chat_dom}")))
-                        .debug_selector({
-                            let id = chat_dom.clone();
-                            move || format!("sidebar-bot-chat:{id}")
-                        })
-                        .w_full()
-                        .h(px(32.0))
-                        .pl(px(9.0))
-                        .pr(px(8.0))
-                        .surface(8.0, chat_border, chat_bg)
-                        .cursor_pointer()
-                        .when(!is_selected, |el| el.hover(move |s| s.bg(hover_surface)))
-                        .on_click(move |_event, _window, cx| {
-                            store_select.update(cx, |store, cx| {
-                                store.select_chat(&chat_id, cx);
-                            });
-                        })
-                        .when(chat_row.is_working, |el| {
-                            el.child(
-                                DotPulseSpinner::new(SharedString::from(format!(
-                                    "sidebar-bot-chat-spin-{chat_dom}"
-                                )))
-                                .size(px(10.0))
-                                .color(theme.accent)
-                                .active(self.window_visible),
-                            )
-                        })
-                        .child(
-                            text_el(
-                                13.0,
-                                if is_selected {
-                                    theme.fg_primary
-                                } else {
-                                    theme.fg_secondary
-                                },
-                                title,
-                            )
-                            .line_height(px(18.0))
-                            .ellipsis(),
-                        ),
-                );
-            }
-
-            if !is_expanded {
-                chat_list = chat_list.child(div().absolute().inset_0().occlude());
-            }
-
-            block = block.child(
-                div()
-                    .w_full()
-                    .debug_selector({
-                        let id = bot_id.as_str().to_string();
-                        move || format!("sidebar-bot-chats-reveal:{id}")
-                    })
-                    .child(
-                        CollapsibleReveal::new(
-                            SharedString::from(format!("sidebar-bot-chats-reveal-{bot_dom_id}")),
-                            is_expanded,
-                            chat_list,
-                        )
-                        .initial_open(initial_open),
-                    ),
-            );
-        }
-
-        block
+            .child(bot_more_btn),
+        )
+        .into_any_element()
     }
 }
 

@@ -18,7 +18,7 @@ use nmd_ui::{
     v_stack,
 };
 
-use crate::app_state::display_chat_title;
+use crate::app_state::display_settings_chat_title;
 use crate::views::settings_chat_recap::helpers::tool_type_label;
 
 const INITIAL_VISIBLE_SESSIONS: usize = 8;
@@ -381,7 +381,7 @@ pub(super) fn render_top_sessions_card(
         .enumerate()
         .map(|(idx, session)| {
             let logo = ProviderLogo::from_icon_key(&session.harness_icon_key);
-            let title = display_chat_title(&session.title, cx);
+            let title = display_settings_chat_title(&session.title, session.is_bot, cx);
             let row_clone = session.clone();
             let open_cb = on_open_session.clone();
             let hover_bg = theme.bg_control_hover;
