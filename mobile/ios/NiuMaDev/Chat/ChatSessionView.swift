@@ -91,7 +91,19 @@ struct ChatSessionView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
-                    if let provider = session.provider {
+                    if let bot = session.bot {
+                        if let emoji = bot.avatarEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !emoji.isEmpty {
+                            Text(emoji)
+                                .font(.system(size: 15))
+                                .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .accessibilityHidden(true)
+                        }
+                    } else if let provider = session.provider {
                         ProviderLogoView(provider: provider, size: 16, color: Theme.ink)
                             .accessibilityHidden(true)
                     }
@@ -101,6 +113,15 @@ struct ChatSessionView: View {
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
+
+                    if session.bot?.paused == true {
+                        Text(tr("Paused"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.fill, in: .capsule)
+                    }
                 }
             }
 
@@ -128,53 +149,80 @@ struct ChatSessionView: View {
 
                     Divider()
 
-                    Button {
-                        renameDraft = session.displayTitle
-                        showingRenameAlert = true
-                    } label: {
-                        Label(tr("Rename Session"), systemImage: "pencil")
-                    }
-
-                    if !session.state.isHibernatedPreview {
+                    if let bot = session.bot {
                         Button {
                             Task {
-                                try? await model.hibernateChat(hostId: route.hostId, chatId: route.chatId)
+                                _ = try? await model.setBotPaused(
+                                    hostId: bot.hostId,
+                                    botId: bot.botId,
+                                    paused: !bot.paused
+                                )
                             }
                         } label: {
-                            Label(tr("Hibernate"), systemImage: "moon.zzz")
+                            Label(
+                                bot.paused ? tr("Resume Bot") : tr("Pause Bot"),
+                                systemImage: bot.paused ? "play.circle" : "pause.circle"
+                            )
                         }
-                    }
 
-                    if session.summary?.isArchived == true {
-                        Button {
-                            Task {
-                                try? await model.unarchiveChat(hostId: route.hostId, chatId: route.chatId)
+                        if !session.state.isHibernatedPreview {
+                            Button {
+                                Task {
+                                    try? await model.hibernateChat(hostId: route.hostId, chatId: route.chatId)
+                                }
+                            } label: {
+                                Label(tr("Hibernate"), systemImage: "moon.zzz")
                             }
-                        } label: {
-                            Label(tr("Unarchive"), systemImage: "tray.and.arrow.up")
                         }
                     } else {
                         Button {
+                            renameDraft = session.displayTitle
+                            showingRenameAlert = true
+                        } label: {
+                            Label(tr("Rename Session"), systemImage: "pencil")
+                        }
+
+                        if !session.state.isHibernatedPreview {
+                            Button {
+                                Task {
+                                    try? await model.hibernateChat(hostId: route.hostId, chatId: route.chatId)
+                                }
+                            } label: {
+                                Label(tr("Hibernate"), systemImage: "moon.zzz")
+                            }
+                        }
+
+                        if session.summary?.isArchived == true {
+                            Button {
+                                Task {
+                                    try? await model.unarchiveChat(hostId: route.hostId, chatId: route.chatId)
+                                }
+                            } label: {
+                                Label(tr("Unarchive"), systemImage: "tray.and.arrow.up")
+                            }
+                        } else {
+                            Button {
+                                Task {
+                                    try? await model.archiveChat(hostId: route.hostId, chatId: route.chatId)
+                                }
+                            } label: {
+                                Label(tr("Archive"), systemImage: "archivebox")
+                            }
+                        }
+
+                        Button {
                             Task {
-                                try? await model.archiveChat(hostId: route.hostId, chatId: route.chatId)
+                                try? await model.closeChat(hostId: route.hostId, chatId: route.chatId)
                             }
                         } label: {
-                            Label(tr("Archive"), systemImage: "archivebox")
+                            Label(tr("Close Session"), systemImage: "xmark.circle")
                         }
-                    }
 
-                    Button {
-                        Task {
-                            try? await model.closeChat(hostId: route.hostId, chatId: route.chatId)
+                        Button(role: .destructive) {
+                            showingDeleteConfirm = true
+                        } label: {
+                            Label(tr("Delete Session"), systemImage: "trash")
                         }
-                    } label: {
-                        Label(tr("Close Session"), systemImage: "xmark.circle")
-                    }
-
-                    Button(role: .destructive) {
-                        showingDeleteConfirm = true
-                    } label: {
-                        Label(tr("Delete Session"), systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")

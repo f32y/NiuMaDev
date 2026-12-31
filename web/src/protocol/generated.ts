@@ -180,6 +180,8 @@ export interface CachedHostCatalog {
   providerQuotas?: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
   feed: RemoteFeedEntry[];
+  botsEnabled?: boolean;
+  bots?: RemoteBotSummary[];
 }
 
 export type CatalogSyncEffect =
@@ -783,6 +785,22 @@ export type RemoteBlobPutResult =
   | { status: "already_present"; blob: BlobRef }
   | { status: "upload_ready"; transferId: number };
 
+export interface RemoteBotSummary {
+  botId: string;
+  name: string;
+  slug: string;
+  workspaceId: string;
+  providerId: string;
+  avatarEmoji?: string;
+  avatarColor?: string;
+  homeChatId?: string;
+  paused?: boolean;
+  specialtyPreview?: string;
+  needsYouCount: number;
+  activeRunCount: number;
+  updatedAtMs: number;
+}
+
 export interface RemoteChatSummary {
   chatId: string;
   workspaceId: string;
@@ -792,6 +810,7 @@ export interface RemoteChatSummary {
   lifecycle: ChatLifecycle;
   chatType: ChatType;
   parentChatId?: string;
+  botId?: string;
   phase: ChatPhase;
   isHibernated: boolean;
   hasPendingPermission: boolean;
@@ -960,6 +979,9 @@ export type RemoteCommand =
     }
   | { op: "blob_get"; blobId: string }
   | { op: "html_render_get"; renderId: string }
+  | { op: "bot_list" }
+  | { op: "bot_open_home_chat"; botId: string }
+  | { op: "bot_set_paused"; botId: string; paused: boolean }
   | { op: "push_register"; registration: RemotePushRegistration }
   | { op: "push_unregister" };
 
@@ -1018,7 +1040,8 @@ export type RemoteEvent =
       oldId: string;
       newId: string;
     }
-  | { type: "background_task_output"; chatId: string; delta: BackgroundTaskOutputDelta };
+  | { type: "background_task_output"; chatId: string; delta: BackgroundTaskOutputDelta }
+  | { type: "bots_changed"; botsEnabled: boolean; bots: RemoteBotSummary[] };
 
 export type RemoteFeedBlocker =
   | {
@@ -1068,6 +1091,8 @@ export interface RemoteHostInfo {
   providers: RemoteProviderSummary[];
   providerQuotas?: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
+  botsEnabled?: boolean;
+  bots?: RemoteBotSummary[];
 }
 
 export interface RemoteProviderSummary {

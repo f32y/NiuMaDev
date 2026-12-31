@@ -37,6 +37,13 @@ func decodeJsonOrLog<T: Decodable>(
     }
 }
 
+enum RootTab: String, CaseIterable, Identifiable {
+    case chats
+    case bots
+
+    var id: String { rawValue }
+}
+
 struct ChatRoute: Hashable, Identifiable {
     let hostId: String
     let chatId: String
@@ -63,6 +70,10 @@ extension ProviderRecord: @retroactive Identifiable {}
 
 extension ChatSummaryRecord: @retroactive Identifiable {
     public var id: String { "\(hostId)/\(chatId)" }
+}
+
+extension BotRecord: @retroactive Identifiable {
+    public var id: String { "\(hostId)/\(botId)" }
 }
 
 enum HostStatus: Decodable, Hashable {
@@ -152,6 +163,21 @@ enum HostStatus: Decodable, Hashable {
             return false
         }
     }
+
+    func statusHint(hostName: String) -> String {
+        switch self {
+        case .refused:
+            tr("This device was revoked on the host. Forget and pair again.")
+        case .versionMismatch(let major):
+            tr("Host uses protocol v%d. Update NiuMaDev to match.", Int(major))
+        case .unreachable(let msg):
+            msg
+        case .connecting, .reconnecting:
+            tr("Connecting to %@...", hostName)
+        default:
+            tr("Host is currently offline.")
+        }
+    }
 }
 
 struct PairedHostRecordView: Decodable, Identifiable, Hashable {
@@ -167,8 +193,43 @@ struct PairedHostRecordView: Decodable, Identifiable, Hashable {
     let relayFallbackUrls: [String]
     let status: HostStatus
     let isSyncing: Bool
+    let botsEnabled: Bool
     let pairedAtMs: UInt64
     let lastConnectedAtMs: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case hostId
+        case formattedHostId
+        case hostName
+        case platform
+        case appVersion
+        case lanAddresses
+        case relayUrl
+        case relayFallbackUrls
+        case status
+        case isSyncing
+        case botsEnabled
+        case pairedAtMs
+        case lastConnectedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hostId = try container.decode(String.self, forKey: .hostId)
+        self.formattedHostId = try container.decode(String.self, forKey: .formattedHostId)
+        self.hostName = try container.decode(String.self, forKey: .hostName)
+        self.platform = try container.decode(RemoteDevicePlatform.self, forKey: .platform)
+        self.appVersion = try container.decode(String.self, forKey: .appVersion)
+        self.lanAddresses = try container.decode([String].self, forKey: .lanAddresses)
+
+        self.relayUrl = try container.decodeIfPresent(String.self, forKey: .relayUrl)
+        self.relayFallbackUrls = try container.decode([String].self, forKey: .relayFallbackUrls)
+        self.status = try container.decode(HostStatus.self, forKey: .status)
+        self.isSyncing = try container.decode(Bool.self, forKey: .isSyncing)
+        self.botsEnabled = try container.decodeIfPresent(Bool.self, forKey: .botsEnabled) ?? false
+        self.pairedAtMs = try container.decode(UInt64.self, forKey: .pairedAtMs)
+        self.lastConnectedAtMs = try container.decode(UInt64.self, forKey: .lastConnectedAtMs)
+    }
 }
 
 struct FeedChatSummary: Decodable, Hashable {

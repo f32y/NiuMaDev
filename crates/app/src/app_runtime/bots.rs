@@ -120,8 +120,12 @@ impl AppRuntime {
         }
 
         let running = bot_service.is_some();
-        *self.inner.bot_service.lock() = bot_service;
+        *self.inner.bot_service.lock() = bot_service.clone();
         *self.inner.automation_scheduler.lock() = automation_scheduler;
+
+        if let Some(remote_host) = self.inner.remote_host.lock().clone() {
+            remote_host.set_bot_service(bot_service);
+        }
 
         running
     }
@@ -132,6 +136,10 @@ impl AppRuntime {
     }
 
     async fn stop_bot_services_locked(&self) {
+        if let Some(remote_host) = self.inner.remote_host.lock().clone() {
+            remote_host.set_bot_service(None);
+        }
+
         let scheduler = self.inner.automation_scheduler.lock().take();
 
         if let Some(scheduler) = scheduler {

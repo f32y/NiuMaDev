@@ -46,6 +46,7 @@ fn free_loopback_port() -> u16 {
 
 struct TestRemoteHost {
     dir: TempDir,
+    db: Database,
     html_renders: Arc<HtmlRenderStore>,
     runtime: Arc<ChatRuntime>,
     host: RemoteHostService,
@@ -59,7 +60,7 @@ impl TestRemoteHost {
         let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
 
         let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
-            db,
+            db.clone(),
             Arc::clone(&blobs),
             Arc::clone(&html_renders),
             MockHarness::registry_with_default_profiles(),
@@ -78,6 +79,7 @@ impl TestRemoteHost {
 
         Self {
             dir,
+            db,
             html_renders,
             runtime,
             host,
@@ -671,4 +673,188 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     drop(client);
     env.host.shutdown();
     fallback_relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn end_to_end_v3_bots_list_open_home_chat_pause_and_hot_toggle() {
+    use nmd_bot::{BotRuntimeService, BotServiceConfig, CreateBotInput};
+    use nmd_remote_core::protocol::{RemoteBotSummary, RemoteChatSummary};
+
+    let env = TestRemoteHost::start().await;
+    let regular_chat = env
+        .seed_workspace_and_chat("ws-regular", "Main Repo", "Regular Chat")
+        .await;
+    let provider_id = regular_chat.provider_id.clone().unwrap();
+
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Bot Loopback Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x88u8; 32], "Bot iPhone", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "client reached online",
+    )
+    .await;
+
+    // Before attaching BotRuntimeService, bots_enabled is false.
+    let info_before: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
+    assert!(!info_before.bots_enabled);
+    assert!(info_before.bots.is_empty());
+
+    // Start BotRuntimeService and create a Bot, then attach it to RemoteHostService.
+    let bot_service = BotRuntimeService::start(BotServiceConfig {
+        db: env.db.clone(),
+        chat_runtime: Arc::clone(&env.runtime),
+        bots_root: env.dir.path().join("bots"),
+    })
+    .await
+    .unwrap();
+
+    let created_bot = bot_service
+        .create_bot(CreateBotInput {
+            name: "Ops Assistant".to_string(),
+            description: Some("Watches CI and daily builds".to_string()),
+            provider_id,
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
+            avatar_emoji: Some("🤖".to_string()),
+            avatar_color: Some("#2f75c3".to_string()),
+        })
+        .await
+        .unwrap();
+    let bot_id = created_bot.bot.id.clone();
+
+    env.host.set_bot_service(Some(bot_service.clone()));
+
+    // Connected client receives BotsChanged with bots_enabled: true.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ClientHostEvent::RemoteEvent { event, .. }) = events_rx.recv().await
+                && let RemoteEvent::BotsChanged {
+                    bots_enabled: true,
+                    bots,
+                } = event.as_ref()
+                && bots.iter().any(|b| b.bot_id == bot_id)
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("received BotsChanged after enabling Bot service");
+
+    // BotList RPC returns the created Bot.
+    let listed: Vec<RemoteBotSummary> =
+        serde_json::from_value(client.request(RemoteCommand::BotList).await.unwrap()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bot_id, bot_id);
+    assert_eq!(listed[0].name, "Ops Assistant");
+    assert_eq!(listed[0].avatar_emoji.as_deref(), Some("🤖"));
+    assert!(!listed[0].paused);
+
+    // BotOpenHomeChat creates the Home chat and returns its summary.
+    let home_chat: RemoteChatSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotOpenHomeChat {
+                bot_id: bot_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(home_chat.bot_id.as_ref(), Some(&bot_id));
+
+    // Opening again returns the same Home chat idempotently.
+    let home_chat_again: RemoteChatSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotOpenHomeChat {
+                bot_id: bot_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(home_chat_again.chat_id, home_chat.chat_id);
+
+    // Bot Home chat must not leak into standard HostInfo.chats.
+    let info_after: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
+
+    assert!(info_after.bots_enabled);
+    assert_eq!(info_after.bots.len(), 1);
+    assert_eq!(
+        info_after.bots[0].home_chat_id.as_ref(),
+        Some(&home_chat.chat_id)
+    );
+    assert!(info_after.chats.iter().all(|c| c.bot_id.is_none()));
+    assert!(
+        info_after
+            .chats
+            .iter()
+            .any(|c| c.chat_id == regular_chat.chat_id)
+    );
+
+    // BotSetPaused pauses the Bot and returns the updated summary.
+    let paused_summary: RemoteBotSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotSetPaused {
+                bot_id: bot_id.clone(),
+                paused: true,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(paused_summary.paused);
+
+    // Detaching BotRuntimeService broadcasts BotsChanged with bots_enabled: false.
+    env.host.set_bot_service(None);
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ClientHostEvent::RemoteEvent { event, .. }) = events_rx.recv().await
+                && let RemoteEvent::BotsChanged {
+                    bots_enabled: false,
+                    bots,
+                } = event.as_ref()
+                && bots.is_empty()
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("received BotsChanged after disabling Bot service");
+
+    drop(client);
+    env.host.shutdown();
+    bot_service.shutdown().await;
 }

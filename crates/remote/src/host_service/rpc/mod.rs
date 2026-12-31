@@ -1,5 +1,6 @@
 //! Remote RPC command dispatcher, per-connection stream tracking, and shared response helpers.
 
+mod bots;
 mod chats;
 mod host;
 mod interactions;
@@ -116,6 +117,11 @@ impl RemoteHostService {
                 to_json_value(quotas)
             }
             RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
+            RemoteCommand::BotList => self.rpc_bot_list().await,
+            RemoteCommand::BotOpenHomeChat { bot_id } => self.rpc_bot_open_home_chat(bot_id).await,
+            RemoteCommand::BotSetPaused { bot_id, paused } => {
+                self.rpc_bot_set_paused(bot_id, paused).await
+            }
 
             RemoteCommand::ChatList { workspace_id } => {
                 let mut chats = self.list_remote_chats().await;

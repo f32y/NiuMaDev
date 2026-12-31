@@ -23,8 +23,10 @@ final class AppModel {
     private(set) var workspacesByHost: [String: [WorkspaceRecord]] = [:]
     private(set) var providersByHost: [String: [ProviderRecord]] = [:]
     private(set) var chatsByHost: [String: [ChatSummaryRecord]] = [:]
+    private(set) var botsByHost: [String: [BotRecord]] = [:]
     private(set) var feedEntries: [FeedEntryRecord] = []
 
+    var rootTab: RootTab = .chats
     var selectedRoute: ChatRoute?
     var activeChatRoute: ChatRoute?
     var pendingChatDirective: ChatNotificationDirective?
@@ -216,6 +218,18 @@ final class AppModel {
         feedEntries.filter { $0.bucket == .needsYou }.count
     }
 
+    var hasAnyBotsSupport: Bool {
+        hosts.contains { $0.botsEnabled } || botsByHost.values.contains { !$0.isEmpty }
+    }
+
+    var totalBotNeedsYouCount: UInt32 {
+        botsByHost.values.reduce(into: UInt32(0)) { total, list in
+            for bot in list {
+                total &+= bot.needsYouCount
+            }
+        }
+    }
+
     func host(for hostId: String) -> PairedHostRecordView? {
         hosts.first { $0.hostId == hostId }
     }
@@ -230,6 +244,14 @@ final class AppModel {
 
     func chatSummary(hostId: String, chatId: String) -> ChatSummaryRecord? {
         chatsByHost[hostId]?.first { $0.chatId == chatId }
+    }
+
+    func bots(for hostId: String) -> [BotRecord] {
+        botsByHost[hostId] ?? []
+    }
+
+    func bot(hostId: String, chatId: String) -> BotRecord? {
+        botsByHost[hostId]?.first { $0.homeChatId == chatId }
     }
 
     func isWorkspaceExpanded(for key: String) -> Bool {
@@ -414,11 +436,13 @@ final class AppModel {
                         var nextWorkspaces: [String: [WorkspaceRecord]] = [:]
                         var nextProviders: [String: [ProviderRecord]] = [:]
                         var nextChats: [String: [ChatSummaryRecord]] = [:]
+                        var nextBots: [String: [BotRecord]] = [:]
 
                         for host in latestHosts {
                             nextWorkspaces[host.hostId] = core.workspaces(hostId: host.hostId)
                             nextProviders[host.hostId] = core.providers(hostId: host.hostId)
                             nextChats[host.hostId] = core.chats(hostId: host.hostId)
+                            nextBots[host.hostId] = core.bots(hostId: host.hostId)
                         }
 
                         let nextFeed = decodeJsonOrLog(
@@ -427,25 +451,32 @@ final class AppModel {
                             context: "feedEntries"
                         ) ?? []
 
-                        return (latestHosts, nextWorkspaces, nextProviders, nextChats, nextFeed)
+                        return (latestHosts, nextWorkspaces, nextProviders, nextChats, nextBots, nextFeed)
                     }.value
 
                     if self.hosts != loaded.0 { self.hosts = loaded.0 }
                     if self.workspacesByHost != loaded.1 { self.workspacesByHost = loaded.1 }
                     if self.providersByHost != loaded.2 { self.providersByHost = loaded.2 }
                     if self.chatsByHost != loaded.3 { self.chatsByHost = loaded.3 }
-                    if self.feedEntries != loaded.4 { self.feedEntries = loaded.4 }
+                    if self.botsByHost != loaded.4 { self.botsByHost = loaded.4 }
+                    if self.feedEntries != loaded.5 { self.feedEntries = loaded.5 }
+                    if !self.hasAnyBotsSupport && self.rootTab == .bots {
+                        self.rootTab = .chats
+                    }
+
                     self.syncPushRegistrations()
                 } else {
                     let loaded = await Task.detached(priority: .userInitiated) {
                         var updatedWorkspaces: [String: [WorkspaceRecord]] = [:]
                         var updatedProviders: [String: [ProviderRecord]] = [:]
                         var updatedChats: [String: [ChatSummaryRecord]] = [:]
+                        var updatedBots: [String: [BotRecord]] = [:]
 
                         for hostId in hostIds {
                             updatedWorkspaces[hostId] = core.workspaces(hostId: hostId)
                             updatedProviders[hostId] = core.providers(hostId: hostId)
                             updatedChats[hostId] = core.chats(hostId: hostId)
+                            updatedBots[hostId] = core.bots(hostId: hostId)
                         }
 
                         let nextFeed: [FeedEntryRecord]? = runFeed
@@ -456,7 +487,7 @@ final class AppModel {
                             ) ?? [])
                             : nil
 
-                        return (updatedWorkspaces, updatedProviders, updatedChats, nextFeed)
+                        return (updatedWorkspaces, updatedProviders, updatedChats, updatedBots, nextFeed)
                     }.value
 
                     for (hostId, list) in loaded.0 where self.workspacesByHost[hostId] != list {
@@ -471,8 +502,16 @@ final class AppModel {
                         self.chatsByHost[hostId] = list
                     }
 
-                    if let nextFeed = loaded.3, self.feedEntries != nextFeed {
+                    for (hostId, list) in loaded.3 where self.botsByHost[hostId] != list {
+                        self.botsByHost[hostId] = list
+                    }
+
+                    if let nextFeed = loaded.4, self.feedEntries != nextFeed {
                         self.feedEntries = nextFeed
+                    }
+
+                    if !self.hasAnyBotsSupport && self.rootTab == .bots {
+                        self.rootTab = .chats
                     }
                 }
             }
@@ -627,6 +666,44 @@ final class AppModel {
         }
 
         reloadHostData(hostId: hostId)
+    }
+
+    func openBotHomeChat(hostId: String, botId: String) async throws -> ChatSummaryRecord {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let summary = try await Task.detached(priority: .userInitiated) {
+            try core.openBotHomeChat(hostId: hostId, botId: botId)
+        }.value
+
+        if var list = botsByHost[hostId],
+           let idx = list.firstIndex(where: { $0.botId == botId }),
+           list[idx].homeChatId != summary.chatId {
+            list[idx].homeChatId = summary.chatId
+            botsByHost[hostId] = list
+        }
+
+        return summary
+    }
+
+    func setBotPaused(hostId: String, botId: String, paused: Bool) async throws -> BotRecord {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let updated = try await Task.detached(priority: .userInitiated) {
+            try core.setBotPaused(hostId: hostId, botId: botId, paused: paused)
+        }.value
+
+        if var list = botsByHost[hostId],
+           let idx = list.firstIndex(where: { $0.botId == botId }),
+           list[idx] != updated {
+            list[idx] = updated
+            botsByHost[hostId] = list
+        }
+
+        return updated
     }
 
     func quickRespondPermission(

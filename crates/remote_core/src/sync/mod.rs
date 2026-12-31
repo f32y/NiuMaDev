@@ -168,14 +168,18 @@ impl<T> From<Result<T, SyncRpcError>> for SyncRpcResult<T> {
     }
 }
 
-/// Returns `true` when a chat belongs in the remote client's chat list (main chats that are not closed).
+/// Returns `true` when a chat belongs in the remote client's chat list (non-bot main chats that are not closed).
 pub fn is_remote_visible_chat(summary: &RemoteChatSummary) -> bool {
-    summary.chat_type == ChatType::Main && summary.lifecycle != ChatLifecycle::Closed
+    summary.chat_type == ChatType::Main
+        && summary.lifecycle != ChatLifecycle::Closed
+        && summary.bot_id.is_none()
 }
 
-/// Returns `true` when a feed entry belongs in the remote client's Task Feed (open main chats only).
+/// Returns `true` when a feed entry belongs in the remote client's Task Feed (non-bot open main chats only).
 pub fn is_remote_visible_feed_entry(entry: &RemoteFeedEntry) -> bool {
-    entry.chat.chat_type == ChatType::Main && entry.chat.lifecycle == ChatLifecycle::Open
+    entry.chat.chat_type == ChatType::Main
+        && entry.chat.lifecycle == ChatLifecycle::Open
+        && entry.chat.bot_id.is_none()
 }
 
 /// One cross-host feed entry paired with its owning host metadata.

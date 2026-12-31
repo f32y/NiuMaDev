@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+    BackgroundTaskId, BlobId, BotId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId,
+    WorkspaceId,
 };
 use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
@@ -15,8 +16,8 @@ use nmd_remote::{
     PairedHostStore, RemoteHostClient, pair_with_uri,
 };
 use nmd_remote_core::protocol::{
-    RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry, RemoteHostInfo,
-    RemotePushType, RemoteRelayHint,
+    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
+    RemoteHostInfo, RemotePushType, RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -40,7 +41,7 @@ use crate::chat::{
 use crate::diagnostics::init_mobile_logging;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
-    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver,
+    AppPhase, ArtifactAction, BlobDownloadResult, BotRecord, ChatSummaryRecord, CoreObserver,
     FeedEntryPayload, NetworkMode, PairedHostPayload, ProviderRecord, PushEnvironment,
     PushRegistrationRecord, PushType, StateObserver, WorkspaceRecord,
 };
@@ -246,7 +247,13 @@ impl MobileCore {
         self.observer.hosts_changed();
 
         let connecting = HostConnectionState::Connecting;
-        encode_json(&PairedHostPayload::from_record(&record, &connecting, false))
+
+        encode_json(&PairedHostPayload::from_record(
+            &record,
+            &connecting,
+            false,
+            false,
+        ))
     }
 
     pub fn forget_host(&self, host_id: String) -> Result<(), MobileError> {
@@ -304,8 +311,8 @@ impl MobileCore {
     pub fn paired_hosts_json(&self) -> String {
         let records = self.store.list();
 
-        let statuses: Vec<(HostConnectionState, bool)> = {
-            let snapshots: Vec<(Option<RemoteHostClient>, bool, bool)> = {
+        let statuses: Vec<(HostConnectionState, bool, bool)> = {
+            let snapshots: Vec<(Option<RemoteHostClient>, bool, bool, bool)> = {
                 let st = self.state.lock();
 
                 records
@@ -313,26 +320,26 @@ impl MobileCore {
                     .map(|rec| {
                         let client = st.clients.get(&rec.host_id).cloned();
 
-                        let (syncing, has_synced) = st
+                        let (syncing, has_synced, bots_enabled) = st
                             .catalog
                             .host(&rec.host_id)
-                            .map(|h| (h.syncing, h.has_synced))
-                            .unwrap_or((false, false));
+                            .map(|h| (h.syncing, h.has_synced, h.bots_enabled))
+                            .unwrap_or((false, false, false));
 
-                        (client, syncing, has_synced)
+                        (client, syncing, has_synced, bots_enabled)
                     })
                     .collect()
             };
 
             snapshots
                 .into_iter()
-                .map(|(client, syncing, has_synced)| {
+                .map(|(client, syncing, has_synced, bots_enabled)| {
                     let status = client
                         .as_ref()
                         .map(RemoteHostClient::state)
                         .unwrap_or(HostConnectionState::Disconnected);
                     let is_syncing = status.is_online() && (syncing || !has_synced);
-                    (status, is_syncing)
+                    (status, is_syncing, bots_enabled)
                 })
                 .collect()
         };
@@ -340,7 +347,9 @@ impl MobileCore {
         let payloads: Vec<PairedHostPayload<'_>> = records
             .iter()
             .zip(&statuses)
-            .map(|(rec, (status, syncing))| PairedHostPayload::from_record(rec, status, *syncing))
+            .map(|(rec, (status, syncing, bots_enabled))| {
+                PairedHostPayload::from_record(rec, status, *syncing, *bots_enabled)
+            })
             .collect();
 
         serde_json::to_string(&payloads).unwrap_or_else(|_| "[]".to_string())
@@ -419,6 +428,61 @@ impl MobileCore {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn bots(&self, host_id: String) -> Vec<BotRecord> {
+        let id = DeviceId::from(host_id.clone());
+        let st = self.state.lock();
+
+        st.catalog
+            .host(&id)
+            .map(|c| {
+                c.bots
+                    .iter()
+                    .map(|b| BotRecord::from_summary(b, &host_id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn open_bot_home_chat(
+        &self,
+        host_id: String,
+        bot_id: String,
+    ) -> Result<ChatSummaryRecord, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotOpenHomeChat {
+                bot_id: BotId::from(bot_id),
+            },
+        )?;
+
+        let summary: RemoteChatSummary = decode_json(val)?;
+
+        Ok(ChatSummaryRecord::from_summary(&summary, &host_id))
+    }
+
+    pub fn set_bot_paused(
+        &self,
+        host_id: String,
+        bot_id: String,
+        paused: bool,
+    ) -> Result<BotRecord, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotSetPaused {
+                bot_id: BotId::from(bot_id),
+                paused,
+            },
+        )?;
+
+        let summary: RemoteBotSummary = decode_json(val)?;
+
+        Ok(BotRecord::from_summary(&summary, &host_id))
     }
 
     /// Returns merged Task Feed entries as JSON sorted NeedsYou -> Working -> Unread -> Earlier.

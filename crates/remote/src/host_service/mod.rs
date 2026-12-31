@@ -14,13 +14,14 @@ use std::time::Duration;
 
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_base::now_ms;
+use nmd_bot::BotRuntimeService;
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::workspace::ChatType;
 use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
-    RemoteBinaryTransferMeta, RemoteConnectionPath, RemoteControlMessage, RemoteError, RemoteEvent,
-    RemoteRelayStatus,
+    RemoteBinaryTransferMeta, RemoteBotSummary, RemoteConnectionPath, RemoteControlMessage,
+    RemoteError, RemoteEvent, RemoteRelayStatus,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -106,6 +107,7 @@ struct HostInner {
     lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
     _push_dispatcher: PushDispatcher,
+    bot_service_tx: watch::Sender<Option<BotRuntimeService>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -145,6 +147,8 @@ impl RemoteHostService {
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (bot_service_tx, mut bot_service_rx) =
+            watch::channel::<Option<BotRuntimeService>>(None);
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -172,6 +176,7 @@ impl RemoteHostService {
             lan_wt_incoming_tx,
             relay_incoming_tx,
             _push_dispatcher: push_dispatcher,
+            bot_service_tx,
             shutdown_tx,
         });
         let service = Self { inner };
@@ -264,7 +269,119 @@ impl RemoteHostService {
             }
         });
 
+        // Forward Bot catalog snapshots and hot-toggle state changes to connected remote clients.
+        let bot_fanout_weak = Arc::downgrade(&service.inner);
+        let mut bot_fanout_shutdown = service.inner.shutdown_tx.subscribe();
+
+        tokio::spawn(async move {
+            let mut last_broadcast: Option<(bool, Vec<RemoteBotSummary>)> = None;
+
+            let mut publish_if_changed = |enabled: bool, bots: Vec<RemoteBotSummary>| -> bool {
+                let Some(inner) = bot_fanout_weak.upgrade() else {
+                    return false;
+                };
+
+                if last_broadcast
+                    .as_ref()
+                    .is_some_and(|(prev_enabled, prev_bots)| {
+                        *prev_enabled == enabled && *prev_bots == bots
+                    })
+                {
+                    return true;
+                }
+
+                last_broadcast = Some((enabled, bots.clone()));
+
+                Self { inner }.broadcast_event(RemoteEvent::BotsChanged {
+                    bots_enabled: enabled,
+                    bots,
+                });
+
+                true
+            };
+
+            loop {
+                let current_svc = bot_service_rx.borrow_and_update().clone();
+
+                if let Some(svc) = current_svc {
+                    let mut catalog_rx = svc.subscribe_catalog();
+
+                    let bots: Vec<RemoteBotSummary> = catalog_rx
+                        .borrow_and_update()
+                        .bots
+                        .iter()
+                        .map(RemoteBotSummary::from)
+                        .collect();
+
+                    if !publish_if_changed(true, bots) {
+                        break;
+                    }
+
+                    loop {
+                        tokio::select! {
+                            changed = bot_fanout_shutdown.changed() => {
+                                if changed.is_err() || *bot_fanout_shutdown.borrow() {
+                                    return;
+                                }
+                            }
+
+                            svc_changed = bot_service_rx.changed() => {
+                                if svc_changed.is_err() {
+                                    return;
+                                }
+                                break;
+                            }
+
+                            cat_changed = catalog_rx.changed() => {
+                                if cat_changed.is_err() {
+                                    break;
+                                }
+
+                                let bots: Vec<RemoteBotSummary> = catalog_rx
+                                    .borrow_and_update()
+                                    .bots
+                                    .iter()
+                                    .map(RemoteBotSummary::from)
+                                    .collect();
+
+                                if !publish_if_changed(true, bots) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+
+                    if bot_service_rx.borrow().is_none() && !publish_if_changed(false, Vec::new()) {
+                        break;
+                    }
+                } else {
+                    tokio::select! {
+                        changed = bot_fanout_shutdown.changed() => {
+                            if changed.is_err() || *bot_fanout_shutdown.borrow() {
+                                break;
+                            }
+                        }
+
+                        svc_changed = bot_service_rx.changed() => {
+                            if svc_changed.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
         Ok(service)
+    }
+
+    /// Binds or clears the running `BotRuntimeService`, broadcasting `BotsChanged` to clients.
+    pub fn set_bot_service(&self, service: Option<BotRuntimeService>) {
+        let _ = self.inner.bot_service_tx.send(service);
+    }
+
+    pub(super) fn bot_service(&self) -> Option<BotRuntimeService> {
+        self.inner.bot_service_tx.borrow().clone()
     }
 
     pub fn host_id(&self) -> DeviceId {

@@ -91,6 +91,17 @@ extension Color {
             opacity: opacity
         )
     }
+
+    init?(hexString: String, opacity: Double = 1) {
+        let trimmed = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+
+        guard stripped.count == 6, let value = UInt32(stripped, radix: 16) else {
+            return nil
+        }
+
+        self.init(hex: value, opacity: opacity)
+    }
 }
 
 extension UIColor {

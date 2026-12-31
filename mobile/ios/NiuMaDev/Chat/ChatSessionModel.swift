@@ -38,20 +38,28 @@ final class ChatSessionModel {
         appModel.chatSummary(hostId: route.hostId, chatId: route.chatId)
     }
 
+    var bot: BotRecord? {
+        appModel.bot(hostId: route.hostId, chatId: route.chatId)
+    }
+
     var workspace: WorkspaceRecord? {
-        guard let wsId = summary?.workspaceId else { return nil }
+        guard let wsId = summary?.workspaceId ?? bot?.workspaceId else { return nil }
         return appModel.workspace(hostId: route.hostId, workspaceId: wsId)
     }
 
     var provider: ProviderRecord? {
-        guard let pid = summary?.providerId else { return nil }
+        guard let pid = summary?.providerId ?? bot?.providerId else { return nil }
         return appModel.provider(hostId: route.hostId, providerId: pid)
     }
 
     var displayTitle: String {
+        if let bot {
+            return bot.name
+        }
         if !state.slots.title.isEmpty {
             return state.slots.title
         }
+
         return summary?.displayTitle ?? tr("Session")
     }
 
@@ -423,7 +431,9 @@ final class ChatSessionModel {
     }
 
     func searchWorkspaceFiles(query: String) async -> [FileReferencePayload] {
-        guard let core = appModel.core, let workspaceId = summary?.workspaceId else {
+        guard let core = appModel.core,
+              let workspaceId = summary?.workspaceId ?? bot?.workspaceId
+        else {
             return []
         }
 

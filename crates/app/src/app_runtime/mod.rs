@@ -1092,6 +1092,12 @@ impl AppRuntime {
                         .ok()
                 };
 
+                if let (Some(host), Some(bot_service)) =
+                    (remote_host.as_ref(), bridge_for_bots.bot_service())
+                {
+                    host.set_bot_service(Some(bot_service));
+                }
+
                 Ok(remote_host)
             },
             |err| format!("Tokio runtime join error: {err}"),

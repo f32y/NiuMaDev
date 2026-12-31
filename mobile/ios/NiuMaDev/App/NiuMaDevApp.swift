@@ -92,7 +92,7 @@ private struct iPhoneRootShell: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            HostListView(model: model) { route in
+            RootPrimaryView(model: model) { route in
                 model.openChat(hostId: route.hostId, chatId: route.chatId)
             }
             .navigationDestination(for: ChatRoute.self) { route in
@@ -135,7 +135,7 @@ private struct iPadSplitShell: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
-            HostListView(model: model) { route in
+            RootPrimaryView(model: model) { route in
                 model.openChat(hostId: route.hostId, chatId: route.chatId)
             }
         } detail: {
@@ -154,5 +154,34 @@ private struct iPadSplitShell: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+    }
+}
+
+private struct RootPrimaryView: View {
+    @Bindable var model: AppModel
+    let onSelectChat: (ChatRoute) -> Void
+
+    var body: some View {
+        Group {
+            switch model.rootTab {
+            case .chats:
+                HostListView(model: model, onSelectChat: onSelectChat)
+            case .bots:
+                BotListView(model: model, onSelectChat: onSelectChat)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if model.hasAnyBotsSupport {
+                FloatingRootSwitcher(
+                    selection: $model.rootTab,
+                    chatsAttentionCount: model.attentionCount,
+                    botNeedsYouCount: Int(model.totalBotNeedsYouCount)
+                )
+                .padding(.leading, 16)
+                .padding(.bottom, 12)
+                .transition(.scale(scale: 0.92, anchor: .bottomLeading).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: model.hasAnyBotsSupport)
     }
 }

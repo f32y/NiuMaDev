@@ -5,10 +5,10 @@ use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
 use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
-    ArtifactReviewAction, PromptSubmitIntent, RemoteChatSummary, RemoteConnectionPath,
-    RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteProviderSummary,
-    RemotePushEnvironment, RemotePushRegistration, RemotePushType, RemoteWorkspaceSummary,
-    UrlElicitationAction,
+    ArtifactReviewAction, PromptSubmitIntent, RemoteBotSummary, RemoteChatSummary,
+    RemoteConnectionPath, RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry,
+    RemoteProviderSummary, RemotePushEnvironment, RemotePushRegistration, RemotePushType,
+    RemoteWorkspaceSummary, UrlElicitationAction,
 };
 use serde::Serialize;
 
@@ -229,6 +229,7 @@ pub(crate) struct PairedHostPayload<'a> {
     pub relay_fallback_urls: &'a [String],
     pub status: HostStatusPayload<'a>,
     pub is_syncing: bool,
+    pub bots_enabled: bool,
     pub paired_at_ms: u64,
     pub last_connected_at_ms: u64,
 }
@@ -238,6 +239,7 @@ impl<'a> PairedHostPayload<'a> {
         record: &'a PairedHostRecord,
         status: &'a HostConnectionState,
         is_syncing: bool,
+        bots_enabled: bool,
     ) -> Self {
         Self {
             host_id: record.host_id.as_str(),
@@ -254,6 +256,7 @@ impl<'a> PairedHostPayload<'a> {
                 .unwrap_or(&[]),
             status: status.into(),
             is_syncing,
+            bots_enabled,
             paired_at_ms: record.paired_at_ms,
             last_connected_at_ms: record.last_connected_at_ms,
         }
@@ -289,6 +292,7 @@ mirror_uniffi_record!(
         chat_id: String => str,
         workspace_id: String => str,
         provider_id: String => str,
+        bot_id: Option<String> => opt_str,
         title: String => clone,
         custom_title: Option<String> => clone,
         display_title: String => expr(summary.display_title().to_string()),
@@ -310,6 +314,25 @@ mirror_uniffi_record!(
         plan_total: u32 => copy,
         changed_files_count: u32 => copy,
         created_at_ms: u64 => copy,
+        updated_at_ms: u64 => copy,
+    }
+);
+
+mirror_uniffi_record!(
+    pub struct BotRecord::from_summary(summary: &RemoteBotSummary, host_id: &str) {
+        host_id: String => expr(host_id.to_string()),
+        bot_id: String => str,
+        name: String => clone,
+        slug: String => clone,
+        workspace_id: String => str,
+        provider_id: String => str,
+        avatar_emoji: Option<String> => clone,
+        avatar_color: Option<String> => clone,
+        home_chat_id: Option<String> => opt_str,
+        paused: bool => copy,
+        specialty_preview: Option<String> => clone,
+        needs_you_count: u32 => copy,
+        active_run_count: u32 => copy,
         updated_at_ms: u64 => copy,
     }
 );

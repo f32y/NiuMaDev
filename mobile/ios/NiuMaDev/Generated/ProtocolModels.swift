@@ -529,6 +529,8 @@ struct CachedHostCatalog: Codable, Hashable, Sendable {
     let providerQuotas: [ProviderQuotaSnapshot]?
     let chats: [RemoteChatSummary]
     let feed: [RemoteFeedEntry]
+    let botsEnabled: Bool?
+    let bots: [RemoteBotSummary]?
 }
 
 enum CatalogSyncEffect: Codable, Hashable, Sendable {
@@ -3110,6 +3112,86 @@ enum QuotaWindowType: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+struct RemoteBotSummary: Codable, Hashable, Sendable {
+    let botId: String
+    let name: String
+    let slug: String
+    let workspaceId: String
+    let providerId: String
+    let avatarEmoji: String?
+    let avatarColor: String?
+    let homeChatId: String?
+    let paused: Bool?
+    let specialtyPreview: String?
+    let needsYouCount: UInt32
+    let activeRunCount: UInt32
+    let updatedAtMs: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case botId
+        case name
+        case slug
+        case workspaceId
+        case providerId
+        case avatarEmoji
+        case avatarColor
+        case homeChatId
+        case paused
+        case specialtyPreview
+        case needsYouCount
+        case activeRunCount
+        case updatedAtMs
+    }
+
+    init(
+        botId: String,
+        name: String,
+        slug: String,
+        workspaceId: String,
+        providerId: String,
+        avatarEmoji: String? = nil,
+        avatarColor: String? = nil,
+        homeChatId: String? = nil,
+        paused: Bool? = nil,
+        specialtyPreview: String? = nil,
+        needsYouCount: UInt32,
+        activeRunCount: UInt32,
+        updatedAtMs: UInt64
+    ) {
+        self.botId = botId
+        self.name = name
+        self.slug = slug
+        self.workspaceId = workspaceId
+        self.providerId = providerId
+        self.avatarEmoji = avatarEmoji
+        self.avatarColor = avatarColor
+        self.homeChatId = homeChatId
+        self.paused = paused
+        self.specialtyPreview = specialtyPreview
+        self.needsYouCount = needsYouCount
+        self.activeRunCount = activeRunCount
+        self.updatedAtMs = updatedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        botId = try container.decode(String.self, forKey: .botId)
+        name = try container.decode(String.self, forKey: .name)
+        slug = try container.decode(String.self, forKey: .slug)
+        workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        providerId = try container.decode(String.self, forKey: .providerId)
+        avatarEmoji = try container.decodeIfPresent(String.self, forKey: .avatarEmoji)
+        avatarColor = try container.decodeIfPresent(String.self, forKey: .avatarColor)
+        homeChatId = try container.decodeIfPresent(String.self, forKey: .homeChatId)
+        paused = try container.decodeIfPresent(Bool.self, forKey: .paused)
+        specialtyPreview = try container.decodeIfPresent(String.self, forKey: .specialtyPreview)
+        needsYouCount = try container.decodeIfPresent(UInt32.self, forKey: .needsYouCount) ?? 0
+        activeRunCount = try container.decodeIfPresent(UInt32.self, forKey: .activeRunCount) ?? 0
+        updatedAtMs = try container.decode(UInt64.self, forKey: .updatedAtMs)
+    }
+}
+
 struct RemoteChatSummary: Codable, Hashable, Sendable {
     let chatId: String
     let workspaceId: String
@@ -3119,6 +3201,7 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let lifecycle: ChatLifecycle
     let chatType: ChatType
     let parentChatId: String?
+    let botId: String?
     let phase: ChatPhase
     let isHibernated: Bool
     let hasPendingPermission: Bool
@@ -3190,6 +3273,9 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case blobPutInit(mediaType: String, byteLength: UInt64, sha256: String)
     case blobGet(blobId: String)
     case htmlRenderGet(renderId: String)
+    case botList
+    case botOpenHomeChat(botId: String)
+    case botSetPaused(botId: String, paused: Bool)
     case pushRegister(registration: RemotePushRegistration)
     case pushUnregister
     case unknown(String)
@@ -3230,6 +3316,8 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case sha256
         case blobId
         case renderId
+        case botId
+        case paused
         case registration
     }
 
@@ -3489,6 +3577,17 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             self = .htmlRenderGet(
                 renderId: try container.decode(String.self, forKey: .renderId)
             )
+        case "bot_list":
+            self = .botList
+        case "bot_open_home_chat":
+            self = .botOpenHomeChat(
+                botId: try container.decode(String.self, forKey: .botId)
+            )
+        case "bot_set_paused":
+            self = .botSetPaused(
+                botId: try container.decode(String.self, forKey: .botId),
+                paused: try container.decode(Bool.self, forKey: .paused)
+            )
         case "push_register":
             self = .pushRegister(
                 registration: try container.decode(RemotePushRegistration.self, forKey: .registration)
@@ -3708,6 +3807,15 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case .htmlRenderGet(let renderId):
             try container.encode("html_render_get", forKey: .op)
             try container.encode(renderId, forKey: .renderId)
+        case .botList:
+            try container.encode("bot_list", forKey: .op)
+        case .botOpenHomeChat(let botId):
+            try container.encode("bot_open_home_chat", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+        case .botSetPaused(let botId, let paused):
+            try container.encode("bot_set_paused", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(paused, forKey: .paused)
         case .pushRegister(let registration):
             try container.encode("push_register", forKey: .op)
             try container.encode(registration, forKey: .registration)
@@ -3900,6 +4008,8 @@ struct RemoteHostInfo: Codable, Hashable, Sendable {
     let providers: [RemoteProviderSummary]
     let providerQuotas: [ProviderQuotaSnapshot]?
     let chats: [RemoteChatSummary]
+    let botsEnabled: Bool?
+    let bots: [RemoteBotSummary]?
 }
 
 struct RemoteProviderSummary: Codable, Hashable, Sendable {

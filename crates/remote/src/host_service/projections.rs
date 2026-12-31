@@ -14,8 +14,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker,
-    RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
+    REMOTE_PROTOCOL_MAJOR, RemoteBotSummary, RemoteChatSummary, RemoteError, RemoteErrorCode,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
     RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
@@ -67,6 +67,7 @@ impl RemoteHostService {
         );
 
         let provider_quotas = self.inner.runtime.get_provider_quotas();
+        let (bots_enabled, bots) = self.list_remote_bots();
 
         RemoteHostInfo {
             host_id: self.host_id(),
@@ -79,7 +80,24 @@ impl RemoteHostService {
             providers,
             provider_quotas,
             chats,
+            bots_enabled,
+            bots,
         }
+    }
+
+    pub(super) fn list_remote_bots(&self) -> (bool, Vec<RemoteBotSummary>) {
+        let Some(svc) = self.bot_service() else {
+            return (false, Vec::new());
+        };
+
+        let bots = svc
+            .catalog_snapshot()
+            .bots
+            .iter()
+            .map(RemoteBotSummary::from)
+            .collect();
+
+        (true, bots)
     }
 
     pub(super) async fn list_remote_workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
@@ -141,7 +159,10 @@ impl RemoteHostService {
 
         records
             .into_iter()
-            .filter(|record| record.lifecycle != ChatLifecycle::Closed)
+            .filter(|record| {
+                record.lifecycle != ChatLifecycle::Closed
+                    && record.backend_meta.bot_session.is_none()
+            })
             .map(|record| self.record_to_summary(record))
             .collect()
     }
@@ -212,6 +233,11 @@ impl RemoteHostService {
             lifecycle: record.lifecycle,
             chat_type: record.chat_type,
             parent_chat_id: record.parent_chat_id,
+            bot_id: record
+                .backend_meta
+                .bot_session
+                .as_ref()
+                .map(|meta| meta.bot_id.clone()),
             phase,
             is_hibernated,
             has_pending_permission,

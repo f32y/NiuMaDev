@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::utils::is_false;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::ChatType;
 #[cfg(feature = "schemars")]
@@ -10,8 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
-    RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry, RemoteHostInfo,
-    RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use crate::sync::connection::HOST_READY_FALLBACK_DELAY_MS;
 use crate::sync::{
@@ -30,6 +31,10 @@ pub struct CachedHostCatalog {
     pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
     pub feed: Vec<RemoteFeedEntry>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bots_enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<RemoteBotSummary>,
 }
 
 /// Live in-memory catalog state for one paired host.
@@ -40,6 +45,8 @@ pub struct HostCatalogEntry {
     pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
     pub feed: Vec<RemoteFeedEntry>,
+    pub bots_enabled: bool,
+    pub bots: Vec<RemoteBotSummary>,
     pub conn_state: ClientConnectionState,
     pub has_synced: bool,
     pub syncing: bool,
@@ -56,6 +63,8 @@ impl HostCatalogEntry {
             provider_quotas: self.provider_quotas.clone(),
             chats: self.chats.clone(),
             feed: self.feed.clone(),
+            bots_enabled: self.bots_enabled,
+            bots: self.bots.clone(),
         }
     }
 
@@ -259,9 +268,12 @@ impl HostCatalogSyncEngine {
                         .filter(is_remote_visible_feed_entry)
                         .collect();
 
+                    entry.bots_enabled = cached.bots_enabled;
+                    entry.bots = cached.bots;
+
                     effects.push(CatalogSyncEffect::EmitCatalogChanged {
                         host_id: Some(host_id),
-                        hosts_changed: false,
+                        hosts_changed: entry.bots_enabled,
                         host_data_changed: true,
                         feed_changed: true,
                     });
@@ -488,6 +500,9 @@ impl HostCatalogSyncEngine {
             .filter(is_remote_visible_chat)
             .collect();
 
+        entry.bots_enabled = info.bots_enabled;
+        entry.bots = info.bots;
+
         entry.has_synced = true;
         entry.syncing = false;
         entry.sync_generation = entry.sync_generation.wrapping_add(1);
@@ -647,7 +662,8 @@ impl HostCatalogSyncEngine {
                 });
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
-                let is_main = summary.chat_type == ChatType::Main;
+                let is_feed_relevant =
+                    summary.chat_type == ChatType::Main && summary.bot_id.is_none();
                 let (changed, feed_changed, snapshot) =
                     self.upsert_chat_summary(&host_id, *summary);
 
@@ -665,7 +681,7 @@ impl HostCatalogSyncEngine {
                     });
                 }
 
-                if is_main
+                if is_feed_relevant
                     && self
                         .hosts
                         .get(&host_id)
@@ -676,6 +692,30 @@ impl HostCatalogSyncEngine {
             }
             RemoteEvent::ChatDeleted { chat_id } => {
                 self.remove_chat(&host_id, &chat_id, effects);
+            }
+            RemoteEvent::BotsChanged { bots_enabled, bots } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                let enabled_changed = entry.bots_enabled != bots_enabled;
+
+                if !enabled_changed && entry.bots == bots {
+                    return;
+                }
+
+                entry.bots_enabled = bots_enabled;
+                entry.bots = bots;
+                let snapshot = entry.to_cached_catalog();
+
+                effects.push(CatalogSyncEffect::WriteHostCache {
+                    host_id: host_id.clone(),
+                    snapshot: Box::new(snapshot),
+                });
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: enabled_changed,
+                    host_data_changed: true,
+                    feed_changed: false,
+                });
             }
             _ => {}
         }
@@ -801,6 +841,8 @@ mod tests {
             providers: Vec::new(),
             provider_quotas: Vec::new(),
             chats,
+            bots_enabled: false,
+            bots: Vec::new(),
         }
     }
 
@@ -814,6 +856,7 @@ mod tests {
             lifecycle: ChatLifecycle::Open,
             chat_type: ChatType::Main,
             parent_chat_id: None,
+            bot_id: None,
             phase: ChatPhase::Ready,
             is_hibernated: false,
             has_pending_permission: false,
@@ -903,5 +946,157 @@ mod tests {
                 })
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn bots_catalog_sync_caches_updates_and_hides_bot_chats_from_regular_list() {
+        use nmd_base::id::BotId;
+
+        use crate::protocol::RemoteBotSummary;
+
+        let make_bot = |id: &str, paused: bool| RemoteBotSummary {
+            bot_id: BotId::from(id),
+            name: format!("Bot {id}"),
+            slug: id.to_string(),
+            workspace_id: WorkspaceId::from("ws-bot"),
+            provider_id: ProviderId::from("claude"),
+            avatar_emoji: Some("🤖".to_string()),
+            avatar_color: Some("#2f75c3".to_string()),
+            home_chat_id: Some(ChatId::from("chat-bot-home")),
+            paused,
+            specialty_preview: Some("Daily standup helper".to_string()),
+            needs_you_count: 1,
+            active_run_count: 0,
+            updated_at_ms: 500,
+        };
+
+        let mut engine = HostCatalogSyncEngine::new();
+        let host_id = DeviceId::from("host-bot");
+        let _ = engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+
+        let mut bot_chat = make_chat("chat-bot-home");
+        bot_chat.bot_id = Some(BotId::from("b1"));
+        let normal_chat = make_chat("chat-normal");
+
+        let mut info = make_host_info("host-bot", vec![normal_chat.clone(), bot_chat]);
+        info.bots_enabled = true;
+        info.bots = vec![make_bot("b1", false)];
+
+        let effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::HostReady {
+                info: Box::new(info),
+            }),
+        });
+
+        let entry = engine.host(&host_id).unwrap();
+        assert!(entry.bots_enabled);
+        assert_eq!(entry.bots.len(), 1);
+        assert_eq!(entry.bots[0].bot_id.as_str(), "b1");
+        assert_eq!(entry.chats.len(), 1);
+        assert_eq!(entry.chats[0].chat_id, normal_chat.chat_id);
+
+        let cached = effects
+            .iter()
+            .find_map(|eff| match eff {
+                CatalogSyncEffect::WriteHostCache { snapshot, .. } => Some((**snapshot).clone()),
+                _ => None,
+            })
+            .expect("host ready writes cache");
+        assert!(cached.bots_enabled);
+        assert_eq!(cached.bots.len(), 1);
+
+        // Cold restart restores bots_enabled and bots from cache.
+        let mut cold_engine = HostCatalogSyncEngine::new();
+        let _ = cold_engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+
+        let loaded_effects = cold_engine.step(CatalogSyncInput::CacheLoaded {
+            host_id: host_id.clone(),
+            cached: Some(Box::new(cached)),
+        });
+        let cold_entry = cold_engine.host(&host_id).unwrap();
+
+        assert!(cold_entry.bots_enabled);
+        assert_eq!(cold_entry.bots.len(), 1);
+        assert!(loaded_effects.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EmitCatalogChanged {
+                hosts_changed: true,
+                host_data_changed: true,
+                ..
+            }
+        )));
+
+        // BotsChanged updates paused state and hot-toggle disabling emits hosts_changed.
+        let pause_effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::BotsChanged {
+                bots_enabled: true,
+                bots: vec![make_bot("b1", true)],
+            }),
+        });
+
+        assert!(engine.host(&host_id).unwrap().bots[0].paused);
+        assert!(pause_effects.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EmitCatalogChanged {
+                hosts_changed: false,
+                host_data_changed: true,
+                ..
+            }
+        )));
+
+        let disable_effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::BotsChanged {
+                bots_enabled: false,
+                bots: Vec::new(),
+            }),
+        });
+
+        let after_disable = engine.host(&host_id).unwrap();
+        assert!(!after_disable.bots_enabled);
+        assert!(after_disable.bots.is_empty());
+        assert!(disable_effects.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EmitCatalogChanged {
+                hosts_changed: true,
+                host_data_changed: true,
+                ..
+            }
+        )));
+
+        // Identical BotsChanged is a no-op (no cache write, no UI wakeup).
+        let dup_disable_effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::BotsChanged {
+                bots_enabled: false,
+                bots: Vec::new(),
+            }),
+        });
+        assert!(dup_disable_effects.is_empty());
+
+        // Bot chat summary changes must not trigger a FeedSnapshot RPC.
+        let _ = engine.step(CatalogSyncInput::ConnectionStateChanged {
+            host_id: host_id.clone(),
+            state: ClientConnectionState::Online {
+                path: RemoteConnectionPath::Lan,
+            },
+        });
+
+        let mut updated_bot_chat = make_chat("chat-bot-home");
+        updated_bot_chat.bot_id = Some(BotId::from("b1"));
+
+        let bot_chat_effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id,
+            event: Box::new(RemoteEvent::ChatSummaryChanged {
+                summary: Box::new(updated_bot_chat),
+            }),
+        });
+        assert!(bot_chat_effects.is_empty());
     }
 }

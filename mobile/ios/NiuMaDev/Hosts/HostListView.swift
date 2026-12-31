@@ -127,6 +127,7 @@ struct HostListView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .background(Theme.canvas)
+                .contentMargins(.bottom, model.hasAnyBotsSupport ? 76 : 0, for: .scrollContent)
                 .refreshable {
                     model.refreshAll()
                 }
@@ -310,7 +311,7 @@ private struct HostSectionView: View {
                             .tint(Theme.accent)
                     }
 
-                    Text(statusHint)
+                    Text(host.status.statusHint(hostName: host.hostName))
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
                     Spacer()
@@ -507,21 +508,6 @@ private struct HostSectionView: View {
                     .accessibilityLabel(tr("New Session"))
                 }
             }
-        }
-    }
-
-    private var statusHint: String {
-        switch host.status {
-        case .refused:
-            tr("This device was revoked on the host. Forget and pair again.")
-        case .versionMismatch(let major):
-            tr("Host uses protocol v%d. Update NiuMaDev to match.", Int(major))
-        case .unreachable(let msg):
-            msg
-        case .connecting, .reconnecting:
-            tr("Connecting to %@...", host.hostName)
-        default:
-            tr("Host is currently offline.")
         }
     }
 }

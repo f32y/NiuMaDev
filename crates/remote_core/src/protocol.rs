@@ -6,9 +6,11 @@ pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, Remo
 use std::collections::BTreeMap;
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+    BackgroundTaskId, BlobId, BotId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId,
+    WorkspaceId,
 };
 use nmd_base::utils::{FieldUpdate, is_false};
+use nmd_protocol::bot::BotSummary;
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
@@ -291,6 +293,8 @@ pub struct RemoteChatSummary {
     pub chat_type: ChatType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_chat_id: Option<ChatId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
     pub phase: ChatPhase,
     pub is_hibernated: bool,
     pub has_pending_permission: bool,
@@ -419,6 +423,53 @@ pub struct RemoteFeedEntry {
     pub blocker: Option<RemoteFeedBlocker>,
 }
 
+/// Lightweight remote projection of one persistent Bot for mobile and web clients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotSummary {
+    pub bot_id: BotId,
+    pub name: String,
+    pub slug: String,
+    pub workspace_id: WorkspaceId,
+    pub provider_id: ProviderId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_emoji: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_chat_id: Option<ChatId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialty_preview: Option<String>,
+    #[serde(default)]
+    pub needs_you_count: u32,
+    #[serde(default)]
+    pub active_run_count: u32,
+    pub updated_at_ms: u64,
+}
+
+impl From<&BotSummary> for RemoteBotSummary {
+    fn from(summary: &BotSummary) -> Self {
+        Self {
+            bot_id: summary.bot.id.clone(),
+            name: summary.bot.name.clone(),
+            slug: summary.bot.slug.clone(),
+            workspace_id: summary.bot.workspace_id.clone(),
+            provider_id: summary.bot.provider_id.clone(),
+            avatar_emoji: summary.bot.avatar_emoji.clone(),
+            avatar_color: summary.bot.avatar_color.clone(),
+            home_chat_id: summary.bot.home_chat_id.clone(),
+            paused: summary.bot.paused,
+            specialty_preview: summary.specialty_preview.clone(),
+            needs_you_count: summary.needs_you_count,
+            active_run_count: summary.active_run_count,
+            updated_at_ms: summary.bot.updated_at_ms,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -434,6 +485,10 @@ pub struct RemoteHostInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bots_enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<RemoteBotSummary>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -798,6 +853,16 @@ pub enum RemoteCommand {
         #[serde(rename = "renderId")]
         render_id: HtmlRenderId,
     },
+    BotList,
+    BotOpenHomeChat {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+    },
+    BotSetPaused {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        paused: bool,
+    },
     PushRegister {
         registration: RemotePushRegistration,
     },
@@ -1008,6 +1073,14 @@ impl RemoteCommand {
             "html_render_get" => Ok(Self::HtmlRenderGet {
                 render_id: take_req(&mut map, "renderId")?,
             }),
+            "bot_list" => Ok(Self::BotList),
+            "bot_open_home_chat" => Ok(Self::BotOpenHomeChat {
+                bot_id: take_req(&mut map, "botId")?,
+            }),
+            "bot_set_paused" => Ok(Self::BotSetPaused {
+                bot_id: take_req(&mut map, "botId")?,
+                paused: take_req(&mut map, "paused")?,
+            }),
             "push_register" => Ok(Self::PushRegister {
                 registration: take_req(&mut map, "registration")?,
             }),
@@ -1178,6 +1251,11 @@ pub enum RemoteEvent {
         chat_id: ChatId,
         delta: Box<BackgroundTaskOutputDelta>,
     },
+    BotsChanged {
+        #[serde(rename = "botsEnabled")]
+        bots_enabled: bool,
+        bots: Vec<RemoteBotSummary>,
+    },
 }
 
 impl RemoteEvent {
@@ -1233,6 +1311,10 @@ impl RemoteEvent {
             "background_task_output" => Ok(Self::BackgroundTaskOutput {
                 chat_id: take_req(&mut map, "chatId")?,
                 delta: Box::new(take_req(&mut map, "delta")?),
+            }),
+            "bots_changed" => Ok(Self::BotsChanged {
+                bots_enabled: take_default(&mut map, "botsEnabled")?,
+                bots: take_default(&mut map, "bots")?,
             }),
             other => Err(unknown_variant(other, &[])),
         }
