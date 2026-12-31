@@ -97,7 +97,6 @@ private struct iPhoneRootShell: View {
             }
             .navigationDestination(for: ChatRoute.self) { route in
                 ChatSessionView(model: model, route: route)
-                    .id(route.id)
             }
         }
         .onChange(of: model.selectedRoute, initial: true) { _, route in
@@ -109,15 +108,19 @@ private struct iPhoneRootShell: View {
             }
         }
         .onChange(of: path) { _, newPath in
-            if newPath.isEmpty && model.selectedRoute != nil {
-                model.selectedRoute = nil
+            if newPath.isEmpty {
+                if model.selectedRoute != nil {
+                    model.selectedRoute = nil
+                }
+            } else if let top = newPath.last, model.selectedRoute != top {
+                model.selectedRoute = top
             }
         }
     }
 
     private func syncPath(to route: ChatRoute?) {
         if let route {
-            if path != [route] {
+            if path.last != route {
                 path = [route]
             }
         } else if !path.isEmpty {

@@ -888,6 +888,27 @@ impl AppRuntime {
         })
     }
 
+    pub fn load_open_main_chats_snapshot(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<ChatRecord>>> + 'static {
+        let include_bot_homes = self.bots_enabled();
+
+        self.call_runtime_flushed(cx, move |rt| async move {
+            rt.db()
+                .read(move |rx| {
+                    rx.list_chats(&ChatListFilter {
+                        workspace_id: None,
+                        include_archived: false,
+                        include_bot_homes,
+                        chat_type: Some(ChatType::Main),
+                        parent_chat_id: None,
+                    })
+                })
+                .await
+        })
+    }
+
     pub fn remote_host(&self) -> Option<RemoteHostService> {
         self.inner.remote_host.lock().clone()
     }

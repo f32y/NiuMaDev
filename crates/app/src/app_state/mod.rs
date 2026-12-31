@@ -458,6 +458,7 @@ struct PendingState {
     bot_task: Option<Task<()>>,
     host_task: Option<Task<()>>,
     providers_sync_seq: SeqGuard,
+    chats_sync_seq: SeqGuard,
     recent_turn_attention: HashMap<ChatId, (TurnOutcome, Instant)>,
     approval_subagent_labels: HashMap<ChatId, String>,
     unread_chats: HashSet<ChatId>,
@@ -1720,7 +1721,7 @@ impl AppState {
         self.runtime.patch_app_state(Some(patch), None);
     }
 
-    fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
+    pub(super) fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
         self.runtime.patch_app_state(None, Some(patch));
     }
 
@@ -2315,6 +2316,132 @@ mod tests {
             assert!(s.workspaces().iter().any(|w| w.id == ws_id));
             assert!(!s.chats().iter().any(|c| c.chat_id == sibling.chat_id));
             assert_eq!(s.active_chat_id(), Some(&reset_chat.chat_id));
+        });
+    }
+
+    #[gpui::test]
+    async fn remote_chat_sync_uncollapses_workspace_without_preempting_and_lag_reload_recovers_chats(
+        cx: &mut TestAppContext,
+    ) {
+        use nmd_chat::host_events::HostEvent;
+        use tokio::time::sleep;
+
+        cx.background_executor.allow_parking();
+        cx.update(init_tokio);
+        let (dir, bridge, store) = open_test_store(cx);
+        let rt = Arc::clone(bridge.chat_runtime_ref());
+
+        let (ws_id, local_unpersisted) = store.update(cx, |s, cx| {
+            let ws = s
+                .add_workspace(dir.path().to_string_lossy().into_owned(), None, cx)
+                .unwrap();
+            let local = s
+                .create_chat(Some(ws.id.clone()), None, Some("Local Draft".into()), cx)
+                .unwrap();
+            s.toggle_workspace_collapsed(&ws.id, cx);
+            assert!(s.sidebar_slice().collapsed_workspaces.contains(&ws.id));
+
+            (ws.id, local)
+        });
+
+        // 1. Remote chat arrives via ChatSummaryChanged -> uncollapses workspace without preempting desktop focus.
+        let remote_id_1 = ChatId::from("chat-remote-uncollapse");
+
+        let remote_1 = sample_chat(
+            remote_id_1.clone(),
+            ws_id.clone(),
+            dir.path().to_string_lossy().into_owned(),
+            "Remote Tab 1",
+            None,
+            ChatBackendMeta::default(),
+        );
+
+        let rt_p1 = Arc::clone(&rt);
+        run_tokio(cx, async move { rt_p1.persist_local_chat(&remote_1).await }).await;
+
+        store.update(cx, |s, cx| {
+            s.handle_host_event(
+                HostEvent::ChatSummaryChanged {
+                    chat_id: remote_id_1.clone(),
+                },
+                cx,
+            );
+        });
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+
+            if store.read_with(cx, |s, _| {
+                s.chats().iter().any(|c| c.chat_id == remote_id_1)
+            }) {
+                break;
+            }
+
+            run_tokio(cx, async {
+                sleep(Duration::from_millis(10)).await;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(s.chats().iter().any(|c| c.chat_id == remote_id_1));
+            assert!(
+                !s.sidebar_slice().collapsed_workspaces.contains(&ws_id),
+                "remote chat insert must uncollapse its workspace"
+            );
+            assert_eq!(
+                s.active_chat_id(),
+                Some(&local_unpersisted.chat_id),
+                "desktop active chat must not be preempted"
+            );
+        });
+
+        // 2. Simulate HostEvent::Lagged recovery via reload_chats_from_runtime -> recovers missed remote chat
+        // while keeping local unpersisted draft tab intact.
+        let remote_id_2 = ChatId::from("chat-remote-lagged");
+
+        let remote_2 = sample_chat(
+            remote_id_2.clone(),
+            ws_id.clone(),
+            dir.path().to_string_lossy().into_owned(),
+            "Remote Tab 2",
+            None,
+            ChatBackendMeta::default(),
+        );
+
+        let rt_p2 = Arc::clone(&rt);
+        run_tokio(cx, async move { rt_p2.persist_local_chat(&remote_2).await }).await;
+
+        store.update(cx, |s, cx| {
+            s.reload_chats_from_runtime(cx);
+        });
+
+        for _ in 0..40 {
+            cx.run_until_parked();
+
+            if store.read_with(cx, |s, _| {
+                s.chats().iter().any(|c| c.chat_id == remote_id_2)
+            }) {
+                break;
+            }
+
+            run_tokio(cx, async {
+                sleep(Duration::from_millis(10)).await;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+        }
+
+        store.read_with(cx, |s, _| {
+            assert!(s.chats().iter().any(|c| c.chat_id == remote_id_2));
+            assert!(
+                s.chats()
+                    .iter()
+                    .any(|c| c.chat_id == local_unpersisted.chat_id && !c.persisted),
+                "lag recovery reload must preserve unpersisted local chat"
+            );
+            assert_eq!(s.active_chat_id(), Some(&local_unpersisted.chat_id));
         });
     }
 }

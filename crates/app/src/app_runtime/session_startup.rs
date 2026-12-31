@@ -1,5 +1,11 @@
 //! Pre-start option resolution and live agent session startup / resume coordination.
 
+pub(super) use nmd_chat::runtime::{
+    PreStartChatOptions, StartupModelSource, apply_configured_default_thought_level,
+    find_config_option, find_config_option_value, load_prestart_chat_options,
+    resolve_startup_mode_target, resolve_startup_model_target_with_source,
+};
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -7,10 +13,7 @@ use anyhow::Result;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::harness::HarnessRegistry;
-use nmd_chat::provider_ops::{
-    PendingChatOptions, resolve_provider_default_mode_with_ops, resolve_provider_thought_level,
-    sanitize_endpoint_for_log,
-};
+use nmd_chat::provider_ops::{PendingChatOptions, sanitize_endpoint_for_log};
 use nmd_chat::runtime::{ChatRuntime, ResumeChatRequest};
 use nmd_protocol::chat::{ChatConfigOption, is_thought_level_option_id};
 use nmd_storage::Database;
@@ -20,102 +23,8 @@ use tracing::{debug, warn};
 
 use crate::app_runtime::{PromptActionError, ProviderOptionTemplateCache};
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct PreStartChatOptions {
-    pub(super) saved_mode: Option<String>,
-    pub(super) saved_model: Option<String>,
-    pub(super) saved_thought_level: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StartupModelSource {
-    /// Historical `last_model_id` persisted on a resumed chat (best-effort; old models may be retired).
-    SavedChat,
-    /// Configured `provider.models.default_model` from Provider Settings.
-    ProviderDefault,
-}
-
 pub(super) fn is_thought_key(id: &str) -> bool {
     is_thought_level_option_id(id) || id.eq_ignore_ascii_case("thoughtlevel")
-}
-
-pub(super) fn find_config_option<'a>(
-    options: &'a [ChatConfigOption],
-    key: &str,
-) -> Option<&'a ChatConfigOption> {
-    options.iter().find(|opt| {
-        opt.id.eq_ignore_ascii_case(key)
-            || opt
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case(key))
-    })
-}
-
-pub(super) fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<String> {
-    find_config_option(options, key)
-        .map(|opt| opt.current_value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-pub(super) async fn load_prestart_chat_options(
-    db: &Database,
-    chat_id: &ChatId,
-) -> PreStartChatOptions {
-    let chat_id = chat_id.clone();
-
-    let Some(record) = db
-        .read(move |db| db.get_chat(&chat_id))
-        .await
-        .ok()
-        .flatten()
-    else {
-        return PreStartChatOptions::default();
-    };
-
-    let clean = |val: Option<String>| {
-        val.and_then(|raw| {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        })
-    };
-
-    PreStartChatOptions {
-        saved_mode: clean(record.last_mode_id),
-        saved_model: clean(record.last_model_id),
-        saved_thought_level: clean(record.last_thought_level),
-    }
-}
-
-pub(super) fn resolve_startup_mode_target(
-    harnesses: &HarnessRegistry,
-    provider: &ProviderConfig,
-    pre_start: &PreStartChatOptions,
-    live_options: &[ChatConfigOption],
-) -> Option<String> {
-    let config_ops = harnesses.get(provider.ty())?.config_ops();
-
-    let desired = pre_start
-        .saved_mode
-        .as_deref()
-        .and_then(|raw| config_ops.normalize_mode_id(raw))
-        .or_else(|| resolve_provider_default_mode_with_ops(provider, config_ops))?;
-
-    if desired == "full-access" {
-        return Some(desired);
-    }
-
-    if let Some(mode_opt) = find_config_option(live_options, "mode")
-        && !mode_opt.options.is_empty()
-        && !mode_opt
-            .options
-            .iter()
-            .any(|choice| choice.value == desired)
-    {
-        return None;
-    }
-
-    Some(desired)
 }
 
 #[cfg(test)]
@@ -127,65 +36,6 @@ pub(super) fn resolve_startup_model_target(
 ) -> Option<String> {
     resolve_startup_model_target_with_source(harnesses, provider, pre_start, live_options)
         .map(|(model, _)| model)
-}
-
-pub(super) fn resolve_startup_model_target_with_source(
-    harnesses: &HarnessRegistry,
-    provider: &ProviderConfig,
-    pre_start: &PreStartChatOptions,
-    live_options: &[ChatConfigOption],
-) -> Option<(String, StartupModelSource)> {
-    let live_model_opt = find_config_option(live_options, "model");
-    let config_ops = harnesses.get(provider.ty()).map(|h| h.config_ops());
-
-    let custom_models = provider
-        .models
-        .as_ref()
-        .map(|s| s.custom_models.as_slice())
-        .unwrap_or(&[]);
-
-    let is_allowed = |candidate: &str| -> bool {
-        let Some(model_opt) = live_model_opt else {
-            return true;
-        };
-
-        model_opt.options.is_empty()
-            || model_opt
-                .options
-                .iter()
-                .any(|choice| choice.value == candidate)
-            || custom_models
-                .iter()
-                .any(|custom| custom.slug.trim() == candidate)
-    };
-
-    if let Some(saved) = pre_start.saved_model.as_deref() {
-        if let Some(model_opt) = live_model_opt
-            && !model_opt.options.is_empty()
-            && let Some(ops) = config_ops
-            && let Some(matched) = ops.match_saved_model_slug(saved, &model_opt.options)
-        {
-            return Some((matched.to_string(), StartupModelSource::SavedChat));
-        }
-
-        if is_allowed(saved) {
-            return Some((saved.to_string(), StartupModelSource::SavedChat));
-        }
-    }
-
-    let configured_default = provider
-        .models
-        .as_ref()
-        .and_then(|s| s.default_model.as_deref())
-        .map(str::trim)
-        .filter(|val| !val.is_empty())?;
-
-    is_allowed(configured_default).then(|| {
-        (
-            configured_default.to_string(),
-            StartupModelSource::ProviderDefault,
-        )
-    })
 }
 
 pub(super) fn store_provider_option_template(
@@ -548,41 +398,4 @@ pub(super) async fn flush_pending_options_after_start(
     }
 
     Ok(())
-}
-
-pub(super) async fn apply_configured_default_thought_level(
-    harnesses: &HarnessRegistry,
-    active: &Arc<ActiveChat>,
-    provider: &ProviderConfig,
-    saved_thought_level: Option<&str>,
-) {
-    let live_options = active.config_options();
-
-    let Some((thought_id, desired_effort, current_value)) = resolve_provider_thought_level(
-        &live_options,
-        provider.models.as_ref(),
-        saved_thought_level,
-    ) else {
-        return;
-    };
-
-    let force_sync = harnesses
-        .get(provider.ty())
-        .is_some_and(|h| h.capabilities().requires_startup_thought_level_sync);
-
-    if !force_sync && current_value == desired_effort {
-        return;
-    }
-
-    if let Err(err) = active
-        .set_config_option_with_options(thought_id.clone(), desired_effort.clone(), false, false)
-        .await
-    {
-        warn!(
-            config_id = thought_id.as_str(),
-            effort = desired_effort.as_str(),
-            error = %err,
-            "failed to apply configured default thought level"
-        );
-    }
 }

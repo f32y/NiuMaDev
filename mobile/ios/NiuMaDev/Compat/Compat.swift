@@ -117,10 +117,42 @@ struct GlassActionPillStyle: ButtonStyle {
             .foregroundStyle(fg)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+            .contentShape(Capsule())
             .glassCapsule(tint: glassTint, interactive: true)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+struct ApprovalOptionButtonStyle: ButtonStyle {
+    var tint: Color? = nil
+    var foreground: Color = Theme.ink
+    var capsule = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let content = configuration.label
+            .foregroundStyle(foreground)
+            .frame(maxWidth: .infinity, alignment: capsule ? .center : .leading)
+
+        Group {
+            if capsule {
+                content
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Capsule())
+                    .glassCapsule(tint: tint, interactive: true)
+            } else {
+                content
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .glassRounded(16, tint: tint, interactive: true)
+            }
+        }
+        .opacity(configuration.isPressed ? 0.88 : 1)
+        .scaleEffect(configuration.isPressed ? 0.985 : 1)
+        .animation(.snappy(duration: 0.15), value: configuration.isPressed)
     }
 }
 

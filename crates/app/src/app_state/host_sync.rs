@@ -4,7 +4,7 @@
 //! so mutations initiated by mobile/web remote clients, bots, or automations stay in sync
 //! with the desktop shell without duplicating redraws for desktop-originated writes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use crate::app_state::models::{
     ActiveSurface, ChatSummary, chat_tab_order_key, display_chat_title, partition_pinned_first,
 };
 use crate::app_state::right_panel::{AuxTabId, SideChatEntry};
-use crate::app_state::{AppState, ChatTeardown, StateChange, UnreadClear};
+use crate::app_state::{AppState, ChatTeardown, DesktopUiStatePatch, StateChange, UnreadClear};
 #[cfg(not(test))]
 use crate::notifications::submit_os_notification;
 use crate::notifications::{
@@ -164,6 +164,7 @@ impl AppState {
                         .update(cx, |s, cx| {
                             s.reload_workspaces_from_runtime(cx);
                             s.reload_providers_from_runtime(cx);
+                            s.reload_chats_from_runtime(cx);
                         })
                         .is_ok(),
                     Err(RecvError::Closed) => false,
@@ -419,6 +420,104 @@ impl AppState {
         });
     }
 
+    pub(crate) fn reload_chats_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let seq = self.pending.chats_sync_seq.advance();
+        let fut = self.runtime.load_open_main_chats_snapshot(cx);
+
+        Self::spawn_reconcile(fut, cx, move |s, records, cx| {
+            if !s.pending.chats_sync_seq.is_current(seq) {
+                return;
+            }
+            s.reconcile_chats_snapshot(records, cx);
+        });
+    }
+
+    fn reconcile_chats_snapshot(&mut self, records: Vec<ChatRecord>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let mut sidebar_layout_changed = false;
+        let mut missing_workspace = false;
+        let mut seen_ids = HashSet::with_capacity(records.len());
+
+        for record in records {
+            if record.lifecycle != ChatLifecycle::Open || record.chat_type != ChatType::Main {
+                continue;
+            }
+
+            let chat_id = record.chat_id.clone();
+            seen_ids.insert(chat_id.clone());
+            let mut incoming = ChatSummary::from(record);
+            let pending_unread = self.pending.unread_chats.remove(&chat_id);
+
+            if let Some(existing) = self.chat_mut(&chat_id) {
+                if merge_main_chat(existing, incoming) {
+                    changed = true;
+                }
+
+                if pending_unread && !existing.activity.has_unread {
+                    existing.activity.has_unread = true;
+                    changed = true;
+                }
+            } else {
+                if pending_unread {
+                    incoming.activity.has_unread = true;
+                }
+
+                let workspace_id = incoming.workspace_id.clone();
+                let tab_key = chat_tab_order_key(&incoming.chat_id);
+                let prev_collapsed_len = self.layout.collapsed_ws.len();
+                self.chats.push(incoming);
+                self.uncollapse_workspace(&workspace_id);
+
+                if self.workspaces.iter().any(|ws| ws.id == workspace_id) {
+                    self.append_workspace_tab_key(&workspace_id, tab_key);
+                    sidebar_layout_changed = true;
+                } else if !self
+                    .bot_home_workspaces
+                    .iter()
+                    .any(|ws| ws.id == workspace_id)
+                {
+                    missing_workspace = true;
+                }
+
+                if self.layout.collapsed_ws.len() != prev_collapsed_len {
+                    sidebar_layout_changed = true;
+                }
+
+                changed = true;
+            }
+        }
+
+        let removed_ids: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| chat.persisted && !seen_ids.contains(&chat.chat_id))
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+
+        for chat_id in removed_ids {
+            self.reconcile_chat_deleted(&chat_id, cx);
+            sidebar_layout_changed = true;
+        }
+
+        if sidebar_layout_changed {
+            self.persist_desktop_ui(DesktopUiStatePatch {
+                collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
+                workspace_tab_order: Some(self.layout.tab_order.clone()),
+                ..DesktopUiStatePatch::default()
+            });
+        }
+
+        if missing_workspace {
+            self.reload_workspaces_from_runtime(cx);
+        }
+
+        self.notify_if(
+            changed,
+            StateChange::CHATS_CATALOG.union(StateChange::FEED),
+            cx,
+        );
+    }
+
     fn reconcile_workspaces_snapshot(
         &mut self,
         mut workspaces: Vec<WorkspaceConfig>,
@@ -530,10 +629,29 @@ impl AppState {
 
                     let workspace_id = incoming.workspace_id.clone();
                     let tab_key = chat_tab_order_key(&incoming.chat_id);
+                    let prev_collapsed_len = self.layout.collapsed_ws.len();
                     self.chats.push(incoming);
+                    self.uncollapse_workspace(&workspace_id);
+
+                    let mut persist_sidebar = self.layout.collapsed_ws.len() != prev_collapsed_len;
 
                     if self.workspaces.iter().any(|ws| ws.id == workspace_id) {
                         self.append_workspace_tab_key(&workspace_id, tab_key);
+                        persist_sidebar = true;
+                    } else if !self
+                        .bot_home_workspaces
+                        .iter()
+                        .any(|ws| ws.id == workspace_id)
+                    {
+                        self.reload_workspaces_from_runtime(cx);
+                    }
+
+                    if persist_sidebar {
+                        self.persist_desktop_ui(DesktopUiStatePatch {
+                            collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
+                            workspace_tab_order: Some(self.layout.tab_order.clone()),
+                            ..DesktopUiStatePatch::default()
+                        });
                     }
 
                     true

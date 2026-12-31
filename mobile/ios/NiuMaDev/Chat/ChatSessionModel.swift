@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -14,10 +15,14 @@ final class ChatSessionModel {
     private(set) var refreshTick: Int = 0
     private(set) var isLoadingOlder = false
     private(set) var isSubmitting = false
-    var bannerError: String?
 
     private var handle: ChatSessionHandle?
     private var observerBridge: StateObserverBridge?
+    private var attachTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var needsAnotherRefresh = false
+    private var lifecycleGeneration: UInt64 = 0
+    private var isDetached = false
     private var draftTask: Task<Void, Never>?
 
     init(appModel: AppModel, route: ChatRoute) {
@@ -67,29 +72,66 @@ final class ChatSessionModel {
     }
 
     func attach() {
-        guard handle == nil, let core = appModel.core else { return }
+        guard handle == nil, attachTask == nil, let core = appModel.core else { return }
+        isDetached = false
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         appModel.activeChatRoute = route
+
         let bridge = StateObserverBridge { [weak self] in
-            self?.refreshRenderState()
+            self?.scheduleRefreshRenderState()
         }
         self.observerBridge = bridge
 
-        do {
-            let opened = try core.openChat(
-                hostId: route.hostId,
-                chatId: route.chatId,
-                observer: bridge
-            )
-            self.handle = opened
-            refreshRenderState()
-        } catch let error as MobileError {
-            bannerError = error.friendlyMessage
-        } catch {
-            bannerError = error.localizedDescription
+        let hostId = route.hostId
+        let chatId = route.chatId
+
+        attachTask = Task { [weak self] in
+            let opened = await Task.detached(priority: .userInitiated) {
+                try? core.openChat(
+                    hostId: hostId,
+                    chatId: chatId,
+                    observer: bridge
+                )
+            }.value
+
+            guard let self else {
+                if let opened {
+                    Task.detached(priority: .utility) {
+                        opened.detach()
+                    }
+                }
+
+                return
+            }
+
+            self.attachTask = nil
+
+            guard !self.isDetached, self.lifecycleGeneration == generation else {
+                if let opened {
+                    Task.detached(priority: .utility) {
+                        opened.detach()
+                    }
+                }
+
+                return
+            }
+
+            if let opened {
+                self.handle = opened
+                self.scheduleRefreshRenderState()
+            }
         }
     }
 
     func detach() {
+        isDetached = true
+        lifecycleGeneration &+= 1
+        attachTask?.cancel()
+        attachTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        needsAnotherRefresh = false
         draftTask?.cancel()
         draftTask = nil
 
@@ -97,23 +139,79 @@ final class ChatSessionModel {
             appModel.activeChatRoute = nil
         }
 
-        handle?.detach()
+        let oldHandle = handle
         handle = nil
         observerBridge = nil
+
+        if let oldHandle {
+            Task.detached(priority: .utility) {
+                oldHandle.detach()
+            }
+        }
     }
 
-    func refreshRenderState() {
-        guard let handle else { return }
-        let json = handle.renderStateJson()
+    func scheduleRefreshRenderState() {
+        guard !isDetached, handle != nil else { return }
 
-        guard let decoded = decodeJsonOrLog(
-            ChatRenderPayload.self,
-            from: json,
-            context: "chatRenderState"
-        ) else { return }
+        if refreshTask != nil {
+            needsAnotherRefresh = true
+            return
+        }
 
-        state = decoded
-        refreshTick &+= 1
+        let generation = lifecycleGeneration
+
+        refreshTask = Task { [weak self] in
+            while let self {
+                guard !self.isDetached,
+                      self.lifecycleGeneration == generation,
+                      let currentHandle = self.handle
+                else {
+                    break
+                }
+
+                self.needsAnotherRefresh = false
+                let fontSize = CGFloat(self.appModel.transcriptFontSize)
+                let monospaced = self.appModel.monospacedTranscript
+
+                let decoded: ChatRenderPayload? = await Task.detached(priority: .userInitiated) {
+                    let json = currentHandle.renderStateJson()
+
+                    guard let payload = decodeJsonOrLog(
+                        ChatRenderPayload.self,
+                        from: json,
+                        context: "chatRenderState"
+                    ) else {
+                        return nil
+                    }
+
+                    MarkdownRenderCache.shared.preparseRows(
+                        payload.rows,
+                        fontSize: fontSize,
+                        monospaced: monospaced
+                    )
+
+                    return payload
+                }.value
+
+                guard !Task.isCancelled,
+                      !self.isDetached,
+                      self.lifecycleGeneration == generation
+                else {
+                    break
+                }
+
+                if let decoded {
+                    self.state = decoded
+                    self.refreshTick &+= 1
+                }
+
+                if !self.needsAnotherRefresh {
+                    break
+                }
+            }
+
+            self?.refreshTask = nil
+        }
     }
 
     func reload() {
@@ -125,18 +223,9 @@ final class ChatSessionModel {
 
     func wakeAndAttach() {
         guard let handle else { return }
-        bannerError = nil
 
-        Task {
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try handle.wakeAndAttach()
-                }.value
-            } catch let error as MobileError {
-                bannerError = error.friendlyMessage
-            } catch {
-                bannerError = error.localizedDescription
-            }
+        Task.detached(priority: .userInitiated) {
+            try? handle.wakeAndAttach()
         }
     }
 
@@ -145,39 +234,23 @@ final class ChatSessionModel {
         isLoadingOlder = true
         defer { isLoadingOlder = false }
 
-        do {
-            let loaded = try await Task.detached(priority: .userInitiated) {
-                try handle.loadOlderPage()
-            }.value
+        let loaded = await Task.detached(priority: .userInitiated) {
+            (try? handle.loadOlderPage()) ?? false
+        }.value
 
-            if loaded {
-                refreshRenderState()
-            }
-
-            return loaded
-        } catch let error as MobileError {
-            bannerError = error.friendlyMessage
-            return false
-        } catch {
-            bannerError = error.localizedDescription
-            return false
+        if loaded {
+            scheduleRefreshRenderState()
         }
+
+        return loaded
     }
 
     func loadHistoryUntil(itemId: String) async -> Bool {
         guard let handle else { return false }
 
-        do {
-            return try await Task.detached(priority: .userInitiated) {
-                try handle.loadHistoryUntilItem(itemId: itemId)
-            }.value
-        } catch let error as MobileError {
-            bannerError = error.friendlyMessage
-            return false
-        } catch {
-            bannerError = error.localizedDescription
-            return false
-        }
+        return await Task.detached(priority: .userInitiated) {
+            (try? handle.loadHistoryUntilItem(itemId: itemId)) ?? false
+        }.value
     }
 
     func fetchOutline() async throws -> ConversationOutlinePayload {
@@ -204,29 +277,24 @@ final class ChatSessionModel {
     ) async -> Bool {
         guard let handle else { return false }
         isSubmitting = true
-        bannerError = nil
         defer { isSubmitting = false }
         let attachmentsJson = encodeJson(attachments)
         let referencesJson = encodeJson(references)
 
-        do {
-            try await Task.detached(priority: .userInitiated) {
+        return await Task.detached(priority: .userInitiated) {
+            do {
                 try handle.submitPrompt(
                     text: text,
                     attachmentsJson: attachmentsJson,
                     referencesJson: referencesJson,
                     intent: intent
                 )
-            }.value
 
-            return true
-        } catch let error as MobileError {
-            bannerError = error.friendlyMessage
-            return false
-        } catch {
-            bannerError = error.localizedDescription
-            return false
-        }
+                return true
+            } catch {
+                return false
+            }
+        }.value
     }
 
     func cancelTurn() {
@@ -297,8 +365,13 @@ final class ChatSessionModel {
         }
     }
 
-    func respondPermission(requestId: String, optionId: String?) {
-        runHandleAction { try $0.respondPermission(requestId: requestId, optionId: optionId) }
+    func respondPermission(requestId: String, optionId: String?) async throws {
+        try await appModel.quickRespondPermission(
+            hostId: route.hostId,
+            chatId: route.chatId,
+            requestId: requestId,
+            optionId: optionId
+        )
     }
 
     func respondQuestion(requestId: String, answers: [String: Any]?) {
@@ -319,8 +392,13 @@ final class ChatSessionModel {
         runHandleAction { try $0.respondUrl(requestId: requestId, action: action) }
     }
 
-    func reviewArtifact(artifactId: String, action: ArtifactAction) {
-        runHandleAction { try $0.reviewArtifact(artifactId: artifactId, action: action) }
+    func reviewArtifact(artifactId: String, action: ArtifactAction) async throws {
+        try await appModel.quickReviewArtifact(
+            hostId: route.hostId,
+            chatId: route.chatId,
+            artifactId: artifactId,
+            action: action
+        )
     }
 
     func fork(targetTurn: UInt32?) async throws -> ChatRoute {
@@ -387,18 +465,9 @@ final class ChatSessionModel {
 
     private func runHandleAction(_ action: @escaping @Sendable (ChatSessionHandle) throws -> Void) {
         guard let handle else { return }
-        bannerError = nil
 
-        Task {
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try action(handle)
-                }.value
-            } catch let error as MobileError {
-                bannerError = error.friendlyMessage
-            } catch {
-                bannerError = error.localizedDescription
-            }
+        Task.detached(priority: .userInitiated) {
+            try? action(handle)
         }
     }
 

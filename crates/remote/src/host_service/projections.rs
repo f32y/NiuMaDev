@@ -1,11 +1,16 @@
 //! Read-model projections building remote host hello, summaries, feed snapshots, and cached chat views.
 
 use std::collections::HashMap;
+use std::mem;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_chat::provider_ops::{
+    apply_provider_model_curation_with_ops, build_prestart_config_options_with_ops,
+};
 use nmd_protocol::chat::{
-    ArtifactStatus, ChatPhase, ChatSnapshot, PlanStepStatus, ViewCursor, ViewSlots,
-    classify_chat_feed_bucket, derive_view_slots_activity, question_prompt_title,
+    ArtifactStatus, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, PlanStepStatus,
+    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, classify_chat_feed_bucket,
+    derive_view_slots_activity, question_prompt_title,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
@@ -342,7 +347,9 @@ impl RemoteHostService {
     ) -> Result<ChatSnapshot, RemoteError> {
         let rt = &self.inner.runtime;
 
-        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
+        if let Some(mut snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
+            self.enrich_snapshot_config_options(chat_id, &mut snapshot)
+                .await;
             return Ok(snapshot);
         }
 
@@ -357,14 +364,16 @@ impl RemoteHostService {
             .await
             .map_err(chat_err)?;
 
-        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
+        if let Some(mut snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
+            self.enrich_snapshot_config_options(chat_id, &mut snapshot)
+                .await;
             return Ok(snapshot);
         }
 
         let start_index = page.cursor_start_index();
         let end_index = start_index.saturating_add(page.items.len());
 
-        Ok(ChatSnapshot {
+        let mut snapshot = ChatSnapshot {
             chat_id: record.chat_id.clone(),
             cursor: ViewCursor {
                 revision: 0,
@@ -380,6 +389,76 @@ impl RemoteHostService {
                 usage: record.usage,
                 ..ViewSlots::default()
             },
-        })
+        };
+        self.enrich_snapshot_config_options(chat_id, &mut snapshot)
+            .await;
+
+        Ok(snapshot)
+    }
+
+    pub(super) async fn curate_chat_config_options(
+        &self,
+        chat_id: &ChatId,
+        options: Vec<ChatConfigOption>,
+    ) -> Vec<ChatConfigOption> {
+        let rt = &self.inner.runtime;
+
+        let Ok(Some(record)) = rt.get_chat(chat_id).await else {
+            return options;
+        };
+        let Ok(provider) = self.resolve_chat_provider(&record).await else {
+            return options;
+        };
+        let Some(harness) = rt.harnesses().get(provider.ty()) else {
+            return options;
+        };
+
+        let config_ops = harness.config_ops();
+        let pid = provider.id.clone();
+
+        let discovered = rt
+            .db()
+            .read(move |db| db.get_provider_model_cache(&pid))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+
+        if !options.is_empty() {
+            apply_provider_model_curation_with_ops(options, &provider, &discovered, config_ops)
+        } else {
+            build_prestart_config_options_with_ops(
+                &provider,
+                &discovered,
+                None,
+                record.last_mode_id.as_deref(),
+                record.last_model_id.as_deref(),
+                record.last_thought_level.as_deref(),
+                config_ops,
+            )
+        }
+    }
+
+    pub(super) async fn enrich_snapshot_config_options(
+        &self,
+        chat_id: &ChatId,
+        snapshot: &mut ChatSnapshot,
+    ) {
+        let raw = mem::take(&mut snapshot.slots.config_options);
+        snapshot.slots.config_options = self.curate_chat_config_options(chat_id, raw).await;
+    }
+
+    pub(super) async fn enrich_chat_patch_config_options(&self, patch: &mut ChatPatch) {
+        let chat_id = patch.chat_id.clone();
+
+        for op in &mut patch.ops {
+            if let ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::ConfigOptions(options),
+            } = op
+            {
+                let raw = mem::take(options);
+                *options = self.curate_chat_config_options(&chat_id, raw).await;
+            }
+        }
     }
 }

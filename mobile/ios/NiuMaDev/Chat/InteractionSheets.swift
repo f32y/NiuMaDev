@@ -43,9 +43,15 @@ private func parseQuestionBooleanString(_ raw: String) -> Bool? {
 
 struct ApprovalSheet: View {
     let prompt: PermissionPromptPayload
-    let onRespond: (String?) -> Void
+    let onRespond: (String?) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+
+    @State private var isSubmitting = false
+    @State private var submittingOptionKey: String?
+    @State private var submitError: String?
+
+    private static let cancelKey = "__nmd_cancel__"
 
     var body: some View {
         NavigationStack {
@@ -92,22 +98,41 @@ struct ApprovalSheet: View {
                         }
                     }
 
+                    if let submitError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Theme.danger)
+                            Text(submitError)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    }
+
                     GlassContainer(spacing: 10) {
                         VStack(spacing: 10) {
                             ForEach(prompt.options) { option in
                                 let isAllow = option.optionType == .allowOnce || option.optionType == .allowAlways
                                 let isReject = option.optionType == .rejectOnce || option.optionType == .rejectAlways
+                                let isThisSubmitting = submittingOptionKey == option.optionId
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     Button {
-                                        onRespond(option.optionId)
+                                        submit(option.optionId)
                                     } label: {
                                         HStack {
                                             Text(option.name)
                                                 .font(.subheadline.weight(.semibold))
                                             Spacer()
 
-                                            if isClientMcpApprovalOptionId(option.optionId) {
+                                            if isThisSubmitting {
+                                                ProgressView()
+                                                    .controlSize(.small)
+                                                    .tint(isAllow ? Theme.onAccent : Theme.accent)
+                                            } else if isClientMcpApprovalOptionId(option.optionId) {
                                                 Text("MCP")
                                                     .font(.caption2.weight(.bold))
                                                     .padding(.horizontal, 6)
@@ -115,18 +140,14 @@ struct ApprovalSheet: View {
                                                     .background(Color.white.opacity(0.2), in: .capsule)
                                             }
                                         }
-                                        .foregroundStyle(
-                                            isAllow ? Theme.onAccent : (isReject ? Theme.danger : Theme.ink)
-                                        )
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 14)
-                                        .glassRounded(
-                                            16,
-                                            tint: isAllow ? Theme.accent : (isReject ? Theme.danger.opacity(0.14) : nil),
-                                            interactive: true
-                                        )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(
+                                        ApprovalOptionButtonStyle(
+                                            tint: isAllow ? Theme.accent : (isReject ? Theme.danger.opacity(0.14) : nil),
+                                            foreground: isAllow ? Theme.onAccent : (isReject ? Theme.danger : Theme.ink)
+                                        )
+                                    )
+                                    .disabled(isSubmitting)
 
                                     if let warning = option.warning, !warning.isEmpty {
                                         Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -138,14 +159,27 @@ struct ApprovalSheet: View {
                             }
 
                             Button(role: .destructive) {
-                                onRespond(nil)
+                                submit(nil)
                             } label: {
-                                Text(tr("Deny & Cancel"))
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .glassCapsule(tint: Theme.danger.opacity(0.12), interactive: true)
+                                HStack(spacing: 8) {
+                                    if submittingOptionKey == Self.cancelKey {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(Theme.danger)
+                                    }
+
+                                    Text(tr("Deny & Cancel"))
+                                        .font(.subheadline.weight(.medium))
+                                }
                             }
+                            .buttonStyle(
+                                ApprovalOptionButtonStyle(
+                                    tint: Theme.danger.opacity(0.12),
+                                    foreground: Theme.danger,
+                                    capsule: true
+                                )
+                            )
+                            .disabled(isSubmitting)
                         }
                     }
                 }
@@ -159,8 +193,30 @@ struct ApprovalSheet: View {
                     Button(tr("Close")) {
                         dismiss()
                     }
+                    .disabled(isSubmitting)
                 }
             }
+        }
+    }
+
+    private func submit(_ optionId: String?) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        submittingOptionKey = optionId ?? Self.cancelKey
+        submitError = nil
+
+        Task {
+            do {
+                try await onRespond(optionId)
+                dismiss()
+            } catch let error as MobileError {
+                submitError = error.friendlyMessage
+            } catch {
+                submitError = error.localizedDescription
+            }
+
+            isSubmitting = false
+            submittingOptionKey = nil
         }
     }
 }

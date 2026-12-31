@@ -46,6 +46,11 @@ final class AppModel {
     private var pushRetryAttempts: [String: UInt32] = [:]
     private var pushNextRetryAtMs: [String: UInt64] = [:]
 
+    private var snapshotReloadTask: Task<Void, Never>?
+    private var pendingFullReload = false
+    private var pendingHostReloadIds: Set<String> = []
+    private var pendingFeedReload = false
+
     var appearance: AppAppearance {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
@@ -363,55 +368,117 @@ final class AppModel {
     }
 
     func reloadAllSnapshots() {
-        guard let core else { return }
-
-        let latestHosts = Self.decodeJson(
-            [PairedHostRecordView].self,
-            from: core.pairedHostsJson(),
-            context: "pairedHosts",
-            fallback: []
-        )
-        hosts = latestHosts
-
-        for host in latestHosts {
-            workspacesByHost[host.hostId] = core.workspaces(hostId: host.hostId)
-            providersByHost[host.hostId] = core.providers(hostId: host.hostId)
-            chatsByHost[host.hostId] = core.chats(hostId: host.hostId)
-        }
-
-        feedEntries = Self.decodeJson(
-            [FeedEntryRecord].self,
-            from: core.feedEntriesJson(),
-            context: "feedEntries",
-            fallback: []
-        )
-
-        syncPushRegistrations()
+        guard core != nil else { return }
+        pendingFullReload = true
+        scheduleSnapshotReload()
     }
 
     func reloadHostData(hostId: String) {
-        guard let core else { return }
-        workspacesByHost[hostId] = core.workspaces(hostId: hostId)
-        providersByHost[hostId] = core.providers(hostId: hostId)
-        chatsByHost[hostId] = core.chats(hostId: hostId)
-
-        feedEntries = Self.decodeJson(
-            [FeedEntryRecord].self,
-            from: core.feedEntriesJson(),
-            context: "feedEntries",
-            fallback: []
-        )
+        guard core != nil else { return }
+        pendingHostReloadIds.insert(hostId)
+        pendingFeedReload = true
+        scheduleSnapshotReload()
     }
 
     func reloadFeed() {
-        guard let core else { return }
+        guard core != nil else { return }
+        pendingFeedReload = true
+        scheduleSnapshotReload()
+    }
 
-        feedEntries = Self.decodeJson(
-            [FeedEntryRecord].self,
-            from: core.feedEntriesJson(),
-            context: "feedEntries",
-            fallback: []
-        )
+    private func scheduleSnapshotReload() {
+        guard snapshotReloadTask == nil, let core else { return }
+
+        snapshotReloadTask = Task { [weak self] in
+            while let self {
+                let runFull = self.pendingFullReload
+                let hostIds = self.pendingHostReloadIds
+                let runFeed = self.pendingFeedReload
+
+                guard runFull || !hostIds.isEmpty || runFeed else {
+                    break
+                }
+
+                self.pendingFullReload = false
+                self.pendingHostReloadIds.removeAll(keepingCapacity: true)
+                self.pendingFeedReload = false
+
+                if runFull {
+                    let loaded = await Task.detached(priority: .userInitiated) {
+                        let latestHosts = decodeJsonOrLog(
+                            [PairedHostRecordView].self,
+                            from: core.pairedHostsJson(),
+                            context: "pairedHosts"
+                        ) ?? []
+
+                        var nextWorkspaces: [String: [WorkspaceRecord]] = [:]
+                        var nextProviders: [String: [ProviderRecord]] = [:]
+                        var nextChats: [String: [ChatSummaryRecord]] = [:]
+
+                        for host in latestHosts {
+                            nextWorkspaces[host.hostId] = core.workspaces(hostId: host.hostId)
+                            nextProviders[host.hostId] = core.providers(hostId: host.hostId)
+                            nextChats[host.hostId] = core.chats(hostId: host.hostId)
+                        }
+
+                        let nextFeed = decodeJsonOrLog(
+                            [FeedEntryRecord].self,
+                            from: core.feedEntriesJson(),
+                            context: "feedEntries"
+                        ) ?? []
+
+                        return (latestHosts, nextWorkspaces, nextProviders, nextChats, nextFeed)
+                    }.value
+
+                    if self.hosts != loaded.0 { self.hosts = loaded.0 }
+                    if self.workspacesByHost != loaded.1 { self.workspacesByHost = loaded.1 }
+                    if self.providersByHost != loaded.2 { self.providersByHost = loaded.2 }
+                    if self.chatsByHost != loaded.3 { self.chatsByHost = loaded.3 }
+                    if self.feedEntries != loaded.4 { self.feedEntries = loaded.4 }
+                    self.syncPushRegistrations()
+                } else {
+                    let loaded = await Task.detached(priority: .userInitiated) {
+                        var updatedWorkspaces: [String: [WorkspaceRecord]] = [:]
+                        var updatedProviders: [String: [ProviderRecord]] = [:]
+                        var updatedChats: [String: [ChatSummaryRecord]] = [:]
+
+                        for hostId in hostIds {
+                            updatedWorkspaces[hostId] = core.workspaces(hostId: hostId)
+                            updatedProviders[hostId] = core.providers(hostId: hostId)
+                            updatedChats[hostId] = core.chats(hostId: hostId)
+                        }
+
+                        let nextFeed: [FeedEntryRecord]? = runFeed
+                            ? (decodeJsonOrLog(
+                                [FeedEntryRecord].self,
+                                from: core.feedEntriesJson(),
+                                context: "feedEntries"
+                            ) ?? [])
+                            : nil
+
+                        return (updatedWorkspaces, updatedProviders, updatedChats, nextFeed)
+                    }.value
+
+                    for (hostId, list) in loaded.0 where self.workspacesByHost[hostId] != list {
+                        self.workspacesByHost[hostId] = list
+                    }
+
+                    for (hostId, list) in loaded.1 where self.providersByHost[hostId] != list {
+                        self.providersByHost[hostId] = list
+                    }
+
+                    for (hostId, list) in loaded.2 where self.chatsByHost[hostId] != list {
+                        self.chatsByHost[hostId] = list
+                    }
+
+                    if let nextFeed = loaded.3, self.feedEntries != nextFeed {
+                        self.feedEntries = nextFeed
+                    }
+                }
+            }
+
+            self?.snapshotReloadTask = nil
+        }
     }
 
     func refreshAll() {

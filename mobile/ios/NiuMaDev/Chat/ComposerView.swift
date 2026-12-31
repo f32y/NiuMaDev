@@ -788,20 +788,15 @@ struct ComposerView: View {
                       let prepared = await BlobImageCache.prepareImageForUpload(rawData: raw)
                 else { continue }
 
-                do {
-                    let blob = try await session.uploadImageBlob(
-                        data: prepared.data,
-                        mediaType: prepared.mediaType
-                    )
+                if let blob = try? await session.uploadImageBlob(
+                    data: prepared.data,
+                    mediaType: prepared.mediaType
+                ) {
                     attachments.append(blob)
 
                     if let uiImage = UIImage(data: prepared.data) {
                         attachmentThumbs[blob.blobId] = uiImage
                     }
-                } catch let error as MobileError {
-                    session.bannerError = error.friendlyMessage
-                } catch {
-                    session.bannerError = error.localizedDescription
                 }
             }
         }

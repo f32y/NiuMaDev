@@ -1,7 +1,10 @@
 //! Chat lifecycle, snapshot, attach, fork, and rewind RPC handlers.
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
-use nmd_chat::runtime::{CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindChatRequest};
+use nmd_chat::runtime::{
+    CreateChatRequest, ForkChatRequest, PreStartChatOptions, ResumeChatRequest, RewindChatRequest,
+    load_prestart_chat_options,
+};
 use nmd_protocol::chat::{ChatSnapshot, RewindScope, ViewCursor, ViewSlots};
 use nmd_remote_core::protocol::{RemoteAttachResult, RemoteError, RemoteErrorCode};
 use nmd_storage::mcp::McpServerConfig;
@@ -37,7 +40,7 @@ impl RemoteHostService {
         let active = rt
             .create_chat(CreateChatRequest {
                 workspace_id,
-                provider,
+                provider: provider.clone(),
                 cwd: workspace.root_path,
                 title,
                 mcp_servers,
@@ -46,6 +49,10 @@ impl RemoteHostService {
             })
             .await
             .map_err(chat_err)?;
+
+        let _ = rt
+            .apply_startup_chat_options(&active, &provider, &PreStartChatOptions::default())
+            .await;
 
         let summary = self
             .build_chat_summary(&active.chat_id())
@@ -72,9 +79,13 @@ impl RemoteHostService {
         }
 
         let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
-            && let Some((patches, current_revision, rx)) =
+            && let Some((mut patches, current_revision, rx)) =
                 rt.attach_chat_since(&chat_id, since_rev).await
         {
+            for patch in &mut patches {
+                self.enrich_chat_patch_config_options(patch).await;
+            }
+
             (
                 RemoteAttachResult::Catchup {
                     patches,
@@ -83,10 +94,13 @@ impl RemoteHostService {
                 rx,
             )
         } else {
-            let (snapshot, rx) = rt
+            let (mut snapshot, rx) = rt
                 .attach_chat(&chat_id, Some(limit))
                 .await
                 .map_err(chat_err)?;
+
+            self.enrich_snapshot_config_options(&chat_id, &mut snapshot)
+                .await;
 
             (
                 RemoteAttachResult::Snapshot {
@@ -96,7 +110,7 @@ impl RemoteHostService {
             )
         };
 
-        let forward_handle = spawn_chat_patch_forwarder(channel.clone(), patch_rx);
+        let forward_handle = spawn_chat_patch_forwarder(self.clone(), channel.clone(), patch_rx);
         session.attached_chats.insert(chat_id, forward_handle);
 
         to_json_value(attach_result)
@@ -261,18 +275,27 @@ impl RemoteHostService {
 
     pub(super) async fn resume_chat_for_rpc(&self, chat_id: &ChatId) -> Result<(), RemoteError> {
         let rt = &self.inner.runtime;
+        let was_live = rt.is_chat_live(chat_id);
         let ctx = self.resolve_chat_context(chat_id).await?;
+        let pre_start = load_prestart_chat_options(rt.db(), chat_id).await;
         rt.begin_resume_chat(chat_id);
 
-        rt.resume_chat(ResumeChatRequest {
-            chat_id: chat_id.clone(),
-            provider: ctx.provider,
-            mcp_servers: ctx.mcp_servers,
-            allow_html_file_read: true,
-            bot_context: None,
-        })
-        .await
-        .map_err(chat_err)?;
+        let active = rt
+            .resume_chat(ResumeChatRequest {
+                chat_id: chat_id.clone(),
+                provider: ctx.provider.clone(),
+                mcp_servers: ctx.mcp_servers,
+                allow_html_file_read: true,
+                bot_context: None,
+            })
+            .await
+            .map_err(chat_err)?;
+
+        if !was_live {
+            let _ = rt
+                .apply_startup_chat_options(&active, &ctx.provider, &pre_start)
+                .await;
+        }
 
         Ok(())
     }
@@ -284,7 +307,7 @@ impl RemoteHostService {
         self.resume_chat_for_rpc(chat_id).await
     }
 
-    pub(super) async fn resolve_chat_provider(
+    pub(crate) async fn resolve_chat_provider(
         &self,
         record: &ChatRecord,
     ) -> Result<ProviderConfig, RemoteError> {

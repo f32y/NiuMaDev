@@ -492,21 +492,28 @@ impl ChatSyncEngine {
             ClientConnectionState::Online { .. } => {
                 if self.is_hibernated_preview {
                     if self.replica.is_none() || !self.synced_from_host {
-                        if self.replica.is_none()
-                            && (!self.is_loading || self.error_message.is_some())
-                        {
+                        let needs_loading = self.replica.is_none() && !self.is_loading;
+                        let had_error = self.error_message.take().is_some();
+
+                        if needs_loading {
                             self.is_loading = true;
-                            self.error_message = None;
+                        }
+                        if needs_loading || had_error {
                             effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
                         }
 
                         self.start_cached_view_fetch(&active, effects);
+                    } else if self.error_message.take().is_some() {
+                        effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
                     }
                 } else {
-                    if self.replica.is_none() && (!self.is_loading || self.error_message.is_some())
-                    {
+                    let needs_loading = self.replica.is_none() && !self.is_loading;
+                    let had_error = self.error_message.take().is_some();
+
+                    if needs_loading {
                         self.is_loading = true;
-                        self.error_message = None;
+                    }
+                    if needs_loading || had_error {
                         effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
                     }
 
@@ -516,9 +523,13 @@ impl ChatSyncEngine {
                 }
             }
             ClientConnectionState::Connecting | ClientConnectionState::Reconnecting => {
-                if self.replica.is_none() && (!self.is_loading || self.error_message.is_some()) {
+                let needs_loading = self.replica.is_none() && !self.is_loading;
+                let had_error = self.error_message.take().is_some();
+
+                if needs_loading {
                     self.is_loading = true;
-                    self.error_message = None;
+                }
+                if needs_loading || had_error {
                     effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
                 }
             }
@@ -1227,11 +1238,8 @@ impl ChatSyncEngine {
     }
 
     fn record_attach_error(&mut self, err: SyncRpcError) {
-        if self.replica.is_none()
-            && err.channel_closed
-            && self.conn_state.is_connecting_or_disconnected()
-        {
-            self.is_loading = true;
+        if err.channel_closed && self.conn_state.is_connecting_or_disconnected() {
+            self.is_loading = self.replica.is_none();
             self.error_message = None;
         } else {
             self.is_loading = false;
@@ -1783,5 +1791,59 @@ mod tests {
         });
         assert!(find_rpc_req(&catchup_done).is_none());
         assert_eq!(engine.replica().unwrap().revision(), 4);
+    }
+
+    #[test]
+    fn background_channel_closed_error_is_suppressed_even_when_replica_loaded() {
+        let mut engine = ChatSyncEngine::new(SyncPageConfig {
+            initial_page_size: 25,
+            older_page_size: 40,
+        });
+
+        let _ = engine.step(ChatSyncInput::Open {
+            host_id: DeviceId::from("h1"),
+            chat_id: ChatId::from("c1"),
+            is_hibernated_hint: false,
+            conn_state: online_state(),
+        });
+
+        let cached = make_snapshot("c1", 5, 0, vec![make_item("m0", 1, "hello")], 1);
+        let loaded = engine.step(ChatSyncInput::CacheLoaded {
+            epoch: engine.epoch(),
+            snapshot: Some(Box::new(cached)),
+        });
+        let (attach_req, _) = find_rpc_req(&loaded).expect("attach request issued");
+
+        // App enters background -> host client disconnects and fails in-flight RPC with ChannelClosed.
+        let _ = engine.step(ChatSyncInput::ConnectionStateChanged {
+            state: ClientConnectionState::Disconnected,
+        });
+
+        let _ = engine.step(ChatSyncInput::AttachResponse {
+            req_id: attach_req,
+            result: SyncRpcResult::err(SyncRpcError::channel_closed(
+                "channel closed: application entered background",
+            )),
+        });
+
+        assert!(engine.replica().is_some());
+        assert!(engine.error_message().is_none());
+        assert!(!engine.is_loading());
+
+        // Non-disconnect errors while online are still cleared upon reconnecting/coming online.
+        let online = engine.step(ChatSyncInput::ConnectionStateChanged {
+            state: online_state(),
+        });
+        let (req2, _) = find_rpc_req(&online).expect("re-attach issued");
+        let _ = engine.step(ChatSyncInput::AttachResponse {
+            req_id: req2,
+            result: SyncRpcResult::err(SyncRpcError::new("transient rpc failure")),
+        });
+        assert_eq!(engine.error_message(), Some("transient rpc failure"));
+
+        let _ = engine.step(ChatSyncInput::ConnectionStateChanged {
+            state: ClientConnectionState::Reconnecting,
+        });
+        assert!(engine.error_message().is_none());
     }
 }

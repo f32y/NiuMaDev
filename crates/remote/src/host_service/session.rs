@@ -356,13 +356,16 @@ pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteE
 }
 
 pub(super) fn spawn_chat_patch_forwarder(
+    service: RemoteHostService,
     channel: EncryptedChannel,
     mut patch_rx: broadcast::Receiver<ChatPatch>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match patch_rx.recv().await {
-                Ok(patch) => {
+                Ok(mut patch) => {
+                    service.enrich_chat_patch_config_options(&mut patch).await;
+
                     if !send_remote_event(&channel, RemoteEvent::ChatPatch { patch }).await {
                         break;
                     }

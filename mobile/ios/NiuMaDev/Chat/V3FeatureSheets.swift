@@ -426,9 +426,12 @@ struct BackgroundTaskSheet: View {
 
 struct ArtifactSheet: View {
     let artifact: ArtifactItemPayload
-    let onReview: (ArtifactAction) -> Void
+    let onReview: (ArtifactAction) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+
+    @State private var isSubmitting = false
+    @State private var submitError: String?
 
     var body: some View {
         NavigationStack {
@@ -452,6 +455,20 @@ struct ArtifactSheet: View {
                             .textSelection(.enabled)
                     }
 
+                    if let submitError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Theme.danger)
+                            Text(submitError)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    }
+
                     if let summary = artifact.summary, !summary.isEmpty {
                         MarkdownContentView(text: summary)
                     } else {
@@ -468,16 +485,23 @@ struct ArtifactSheet: View {
                     GlassContainer(spacing: 10) {
                         HStack(spacing: 10) {
                             Button(tr("Dismiss")) {
-                                onReview(.dismiss)
-                                dismiss()
+                                submit(.dismiss)
                             }
                             .buttonStyle(SecondaryButtonStyle())
+                            .disabled(isSubmitting)
 
-                            Button(tr("Approve")) {
-                                onReview(.approve)
-                                dismiss()
+                            Button {
+                                submit(.approve)
+                            } label: {
+                                if isSubmitting {
+                                    ProgressView()
+                                        .tint(Theme.onAccent)
+                                } else {
+                                    Text(tr("Approve"))
+                                }
                             }
                             .buttonStyle(PrimaryButtonStyle())
+                            .disabled(isSubmitting)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -491,8 +515,28 @@ struct ArtifactSheet: View {
                     Button(tr("Done")) {
                         dismiss()
                     }
+                    .disabled(isSubmitting)
                 }
             }
+        }
+    }
+
+    private func submit(_ action: ArtifactAction) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        submitError = nil
+
+        Task {
+            do {
+                try await onReview(action)
+                dismiss()
+            } catch let error as MobileError {
+                submitError = error.friendlyMessage
+            } catch {
+                submitError = error.localizedDescription
+            }
+
+            isSubmitting = false
         }
     }
 }

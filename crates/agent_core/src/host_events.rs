@@ -7,7 +7,7 @@ use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::remote::RemotePushType;
 use tokio::sync::broadcast;
 
-const HOST_EVENT_CAPACITY: usize = 256;
+const HOST_EVENT_CAPACITY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HostAttentionType {

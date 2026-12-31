@@ -2,12 +2,18 @@
 //! providers, workspaces, MCP approvals, and host lifecycle events.
 
 pub use self::providers::ensure_default_providers_in_db;
+pub use self::startup_options::{
+    PreStartChatOptions, StartupModelSource, apply_configured_default_thought_level,
+    find_config_option, find_config_option_value, load_prestart_chat_options,
+    resolve_startup_mode_target, resolve_startup_model_target_with_source,
+};
 pub use crate::client_factory::{AgentClientFactory, ClientIdentity, ClientSpawnRequest};
 
 mod external_sync;
 mod fork;
 mod providers;
 mod sessions;
+mod startup_options;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};

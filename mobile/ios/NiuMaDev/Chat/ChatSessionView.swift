@@ -32,6 +32,8 @@ struct ChatSessionView: View {
     @State private var renameDraft = ""
     @State private var scrollTargetId: String?
     @State private var scrollToBottomToken = 0
+    @State private var scrollTask: Task<Void, Never>?
+    @State private var pendingExternalURL: URL?
     @State private var pendingAutoPrompt: ChatNotificationDirective?
     @State private var awaitingPostConnectRefresh = false
     @State private var autoPromptTimeoutTask: Task<Void, Never>?
@@ -54,19 +56,17 @@ struct ChatSessionView: View {
     var body: some View {
         transcriptArea
             .background(Theme.transcriptBackground)
+            .environment(\.onOpenExternalURL) { url in
+                pendingExternalURL = url
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if session.state.isHibernatedPreview
-                    || derived.hasActivePlan
-                    || (session.bannerError ?? session.state.errorMessage ?? slots.lastError) != nil {
+                if session.state.isHibernatedPreview || derived.hasActivePlan {
                     VStack(spacing: 8) {
                         if session.state.isHibernatedPreview {
                             hibernatedBanner
                         }
                         if derived.hasActivePlan {
                             dockedPlanBar
-                        }
-                        if let err = session.bannerError ?? session.state.errorMessage ?? slots.lastError {
-                            errorBanner(err)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -186,6 +186,8 @@ struct ChatSessionView: View {
             adoptNotificationDirectiveIfNeeded()
         }
         .onDisappear {
+            scrollTask?.cancel()
+            scrollTask = nil
             autoPromptTimeoutTask?.cancel()
             autoPromptTimeoutTask = nil
             pendingSheetPresentTask?.cancel()
@@ -201,6 +203,9 @@ struct ChatSessionView: View {
             tryFulfillPendingAutoPrompt()
         }
         .onChange(of: session.state.isLoading) { _, _ in
+            tryFulfillPendingAutoPrompt()
+        }
+        .onChange(of: session.isHostOnline) { _, _ in
             tryFulfillPendingAutoPrompt()
         }
         .sheet(item: $previewImage) { item in
@@ -232,7 +237,7 @@ struct ChatSessionView: View {
             ArtifactSheet(
                 artifact: artifact,
                 onReview: { action in
-                    session.reviewArtifact(artifactId: artifact.artifactId, action: action)
+                    try await session.reviewArtifact(artifactId: artifact.artifactId, action: action)
                 }
             )
         }
@@ -245,8 +250,10 @@ struct ChatSessionView: View {
         }
         .sheet(item: $activePermission) { prompt in
             ApprovalSheet(prompt: prompt) { optionId in
-                session.respondPermission(requestId: prompt.permissionRequestId, optionId: optionId)
-                activePermission = nil
+                try await session.respondPermission(
+                    requestId: prompt.permissionRequestId,
+                    optionId: optionId
+                )
             }
         }
         .sheet(item: $activeQuestion) { prompt in
@@ -289,6 +296,28 @@ struct ChatSessionView: View {
         .sheet(isPresented: $showingMetrics) {
             TurnMetricsSheet(usage: slots.usage, metrics: slots.turnMetrics)
         }
+        .alert(
+            tr("Open External Link?"),
+            isPresented: Binding(
+                get: { pendingExternalURL != nil },
+                set: { if !$0 { pendingExternalURL = nil } }
+            )
+        ) {
+            Button(tr("Cancel"), role: .cancel) {
+                pendingExternalURL = nil
+            }
+
+            Button(tr("Open")) {
+                if let url = pendingExternalURL, isSafeExternalHttpURL(url) {
+                    UIApplication.shared.open(url)
+                }
+                pendingExternalURL = nil
+            }
+        } message: {
+            if let url = pendingExternalURL {
+                Text(url.host ?? url.absoluteString)
+            }
+        }
         .alert(tr("Rename Session"), isPresented: $showingRenameAlert) {
             TextField(tr("Session Title"), text: $renameDraft)
 
@@ -328,7 +357,9 @@ struct ChatSessionView: View {
             onOpenBackgroundTask: { task in activeBackgroundTask = task },
             onOpenArtifact: { art in activeArtifact = art },
             onReviewArtifact: { artifactId, action in
-                session.reviewArtifact(artifactId: artifactId, action: action)
+                Task {
+                    try? await session.reviewArtifact(artifactId: artifactId, action: action)
+                }
             },
             onOpenHtmlRender: { render in activeHtmlRender = render }
         )
@@ -437,213 +468,167 @@ struct ChatSessionView: View {
         .glassRounded(18, interactive: true)
     }
 
-    private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(Theme.danger)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(Theme.danger)
-                .lineLimit(3)
-            Spacer()
-            Button(tr("Retry")) {
-                session.reload()
-            }
-            .buttonStyle(GlassActionPillStyle(tint: Theme.danger))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .glassRounded(16, tint: Theme.danger.opacity(0.14))
-    }
-
     private var transcriptArea: some View {
-        Group {
-            if session.state.isLoading && session.state.rows.isEmpty {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text(tr("Loading conversation..."))
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if session.state.rows.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.largeTitle)
-                        .foregroundStyle(Theme.tertiary)
-                    Text(tr("Start a conversation"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    ZStack(alignment: .bottom) {
-                        ScrollView {
-                            let firstRowId = session.state.rows.first?.id
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    let firstRowId = session.state.rows.first?.primaryItemId
 
-                            LazyVStack(alignment: .leading, spacing: 14) {
-                                if session.state.hasOlder {
-                                    Button {
-                                        loadOlder(proxy: proxy)
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            if session.isLoadingOlder {
-                                                ProgressView()
-                                                    .controlSize(.mini)
-                                            } else {
-                                                Image(systemName: "clock.arrow.circlepath")
-                                            }
-
-                                            Text(tr("Load earlier messages"))
-                                        }
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(Theme.accent)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .glassCapsule(interactive: true)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .frame(maxWidth: .infinity)
-                                    .disabled(session.isLoadingOlder)
-                                }
-
-                                ForEach(session.state.rows) { row in
-                                    TranscriptRowView(
-                                        row: row,
-                                        hostId: route.hostId,
-                                        core: model.core,
-                                        monospaced: model.monospacedTranscript,
-                                        fontSize: CGFloat(model.transcriptFontSize),
-                                        isFirstRow: row.id == firstRowId,
-                                        callbacks: callbacks
-                                    )
-                                    .id(row.primaryItemId)
-                                }
-
-                                Color.clear
-                                    .frame(height: 1)
-                                    .id("transcript-bottom")
-                            }
-                            .frame(maxWidth: 760, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 16)
-                            .padding(.bottom, 28)
-                        }
-                        .defaultScrollAnchor(.bottom, for: .initialOffset)
-                        .scrollDismissesKeyboard(.interactively)
-                        .onScrollPhaseChange { _, newPhase in
-                            isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
-                        }
-                        .onScrollGeometryChange(for: ScrollEdgeState.self) { geo in
-                            let contentHeight = geo.contentSize.height
-                            let visibleHeight = geo.visibleRect.height
-                            let scrollable = contentHeight > visibleHeight + 24
-                            let distanceFromBottom = contentHeight - geo.visibleRect.maxY
-                            let nearBottom = !scrollable || distanceFromBottom <= 80
-                            let nearTop = scrollable && geo.visibleRect.minY <= 120
-                            return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
-                        } action: { oldValue, newValue in
-                            if newValue.nearBottom {
-                                if !isNearBottom {
-                                    isNearBottom = true
-                                }
-                            } else if isUserScrolling {
-                                if isNearBottom {
-                                    isNearBottom = false
-                                }
-                                hasUserScrolledUp = true
-                            }
-
-                            if !oldValue.nearTop && newValue.nearTop
-                                && hasUserScrolledUp && !newValue.nearBottom {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if session.state.hasOlder {
+                            Button {
                                 loadOlder(proxy: proxy)
-                            }
-                        }
-                        .onAppear {
-                            isNearBottom = true
-                            hasUserScrolledUp = false
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if session.isLoadingOlder {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                    }
 
-                            scrollToBottom(
-                                proxy: proxy,
-                                animated: false,
-                                settleLazyLayout: scrollToBottomToken > 0
+                                    Text(tr("Load earlier messages"))
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .glassCapsule(interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .disabled(session.isLoadingOlder)
+                        }
+
+                        ForEach(session.state.rows, id: \.primaryItemId) { row in
+                            TranscriptRowView(
+                                row: row,
+                                hostId: route.hostId,
+                                core: model.core,
+                                monospaced: model.monospacedTranscript,
+                                fontSize: CGFloat(model.transcriptFontSize),
+                                isFirstRow: row.primaryItemId == firstRowId,
+                                callbacks: callbacks
                             )
                         }
-                        .onChange(of: session.state.revision) { _, _ in
-                            if isNearBottom {
-                                scrollToBottom(proxy: proxy, animated: true)
-                            }
-                        }
-                        .onChange(of: session.state.endIndex) { _, _ in
-                            if isNearBottom {
-                                scrollToBottom(proxy: proxy, animated: true)
-                            }
-                        }
-                        .onChange(of: scrollToBottomToken) { _, _ in
-                            isNearBottom = true
-                            hasUserScrolledUp = false
-                            scrollToBottom(proxy: proxy, animated: true, settleLazyLayout: true)
-                        }
-                        .onChange(of: scrollTargetId) { _, target in
-                            guard let target else { return }
-                            isNearBottom = false
-                            hasUserScrolledUp = true
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(target, anchor: .center)
-                            }
-                            scrollTargetId = nil
-                        }
-
+                    }
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 28)
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
+                }
+                .onScrollGeometryChange(for: ScrollEdgeState.self) { geo in
+                    let contentHeight = geo.contentSize.height
+                    let visibleHeight = geo.visibleRect.height
+                    let scrollable = contentHeight > visibleHeight + 24
+                    let distanceFromBottom = contentHeight - geo.visibleRect.maxY
+                    let nearBottom = !scrollable || distanceFromBottom <= 80
+                    let nearTop = scrollable && geo.visibleRect.minY <= 120
+                    return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
+                } action: { oldValue, newValue in
+                    if newValue.nearBottom {
                         if !isNearBottom {
-                            ScrollToBottomButton {
-                                isNearBottom = true
-                                scrollToBottom(proxy: proxy, animated: true)
+                            isNearBottom = true
+                        }
+                    } else if isUserScrolling {
+                        if isNearBottom {
+                            isNearBottom = false
+                        }
+                        hasUserScrolledUp = true
+                    }
+
+                    if !oldValue.nearTop && newValue.nearTop
+                        && hasUserScrolledUp && !newValue.nearBottom {
+                        loadOlder(proxy: proxy)
+                    }
+                }
+                .onChange(of: session.state.rows.last?.primaryItemId) { _, lastId in
+                    guard lastId != nil, isNearBottom else { return }
+                    scheduleScrollToBottom(proxy: proxy, animated: false)
+                }
+                .onChange(of: session.state.endIndex) { oldValue, newValue in
+                    guard isNearBottom, newValue > 0 else { return }
+                    scheduleScrollToBottom(proxy: proxy, animated: oldValue > 0)
+                }
+                .onChange(of: scrollToBottomToken) { _, _ in
+                    isNearBottom = true
+                    hasUserScrolledUp = false
+                    scheduleScrollToBottom(proxy: proxy, animated: false)
+                }
+                .onChange(of: scrollTargetId) { _, target in
+                    guard let target else { return }
+                    scrollTask?.cancel()
+                    scrollTask = nil
+                    isNearBottom = false
+                    hasUserScrolledUp = true
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                    scrollTargetId = nil
+                }
+                .overlay {
+                    if session.state.rows.isEmpty {
+                        if session.state.isLoading {
+                            VStack(spacing: 12) {
+                                ProgressView()
+                                Text(tr("Loading conversation..."))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
                             }
-                            .padding(.bottom, 12)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            VStack(spacing: 8) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(Theme.tertiary)
+                                Text(tr("Start a conversation"))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
-                    .animation(.snappy(duration: 0.2), value: isNearBottom)
                 }
+
+                Group {
+                    if !isNearBottom && !session.state.rows.isEmpty {
+                        ScrollToBottomButton {
+                            isNearBottom = true
+                            scheduleScrollToBottom(proxy: proxy, animated: true)
+                        }
+                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    }
+                }
+                .animation(.snappy(duration: 0.2), value: isNearBottom)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func scrollToBottom(
-        proxy: ScrollViewProxy,
-        animated: Bool,
-        settleLazyLayout: Bool = false
-    ) {
-        let perform = {
+    private func scheduleScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        guard let targetId = session.state.rows.last?.primaryItemId else { return }
+        scrollTask?.cancel()
+
+        scrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, isNearBottom else { return }
+
             if animated {
                 withAnimation(.easeOut(duration: 0.16)) {
-                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    proxy.scrollTo(targetId, anchor: .bottom)
                 }
             } else {
-                proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                proxy.scrollTo(targetId, anchor: .bottom)
             }
-        }
-        perform()
 
-        if !animated || settleLazyLayout {
-            Task { @MainActor in
-                await Task.yield()
-
-                if isNearBottom {
-                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
-                }
-
-                if settleLazyLayout {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    if isNearBottom {
-                        proxy.scrollTo("transcript-bottom", anchor: .bottom)
-                    }
-                }
-            }
+            scrollTask = nil
         }
     }
 
@@ -846,18 +831,20 @@ struct ChatSessionView: View {
             return
         }
 
+        if awaitingPostConnectRefresh {
+            guard session.isHostOnline && !session.state.isLoading else {
+                return
+            }
+            awaitingPostConnectRefresh = false
+            scheduleAutoPromptTimeout(seconds: 1.5)
+        }
+
         if let target = resolveAutoPromptTarget(for: directive.kind) {
             pendingAutoPrompt = nil
             awaitingPostConnectRefresh = false
             autoPromptTimeoutTask?.cancel()
             autoPromptTimeoutTask = nil
             presentAutoPrompt(target)
-            return
-        }
-
-        if awaitingPostConnectRefresh && !session.state.isLoading && session.isHostOnline {
-            awaitingPostConnectRefresh = false
-            scheduleAutoPromptTimeout(seconds: 1.5)
         }
     }
 
