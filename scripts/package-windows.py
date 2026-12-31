@@ -171,7 +171,8 @@ def main() -> int:
         "sha256": digest,
         "size": size,
     }
-    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8", newline="\n")
+    with meta_path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(meta, indent=2) + "\n")
 
     print(f"Packaged: {zip_path} ({size} bytes, sha256={digest})")
     return 0

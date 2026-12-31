@@ -185,7 +185,8 @@ def main() -> int:
         .replace("@@MIN_MACOS@@", min_macos)
     )
     dest_plist = contents / "Info.plist"
-    dest_plist.write_text(rendered_plist, encoding="utf-8", newline="\n")
+    with dest_plist.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(rendered_plist)
     run_checked(["plutil", "-lint", str(dest_plist)], quiet=True)
 
     (contents / "PkgInfo").write_bytes(b"APPL????")
