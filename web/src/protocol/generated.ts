@@ -174,6 +174,47 @@ export interface BlobRef {
   byteLength: number;
 }
 
+export type BotAutomationRunStatus =
+  | "pending"
+  | "prechecking"
+  | "skipped_precheck"
+  | "running"
+  | "succeeded"
+  | "partial_succeeded"
+  | "failed"
+  | "cancelled"
+  | "skipped_unavailable";
+
+export type BotAutomationSchedule =
+  | { type: "hourly"; minute: number }
+  | { type: "daily"; hour: number; minute: number }
+  | { type: "weekdays"; hour: number; minute: number }
+  | {
+      type: "weekly";
+      day_of_week: number;
+      hour: number;
+      minute: number;
+    }
+  | { type: "cron"; expression: string }
+  | { type: "once"; run_at_ms: number };
+
+export type BotAutomationTriggerType = "scheduled" | "manual" | "catch_up";
+
+export interface BotItemQuestion {
+  ask: string;
+  options?: string[];
+  answeredText?: string;
+  answeredAtMs?: number;
+}
+
+export type BotItemStatus =
+  | "planned"
+  | "working"
+  | "waiting"
+  | "needs_you"
+  | "done"
+  | "canceled";
+
 export interface CachedHostCatalog {
   workspaces: RemoteWorkspaceSummary[];
   providers: RemoteProviderSummary[];
@@ -785,6 +826,61 @@ export type RemoteBlobPutResult =
   | { status: "already_present"; blob: BlobRef }
   | { status: "upload_ready"; transferId: number };
 
+export interface RemoteBotAutomationRunSummary {
+  runId: string;
+  automationId: string;
+  botId: string;
+  triggerType: BotAutomationTriggerType;
+  status: BotAutomationRunStatus;
+  scheduledForMs: number;
+  startedAtMs?: number;
+  finishedAtMs?: number;
+  chatId?: string;
+  summaryText?: string;
+  errorText?: string;
+  createdAtMs: number;
+}
+
+export interface RemoteBotAutomationSummary {
+  automationId: string;
+  botId: string;
+  name: string;
+  prompt?: string;
+  schedule: BotAutomationSchedule;
+  timezone?: string;
+  enabled: boolean;
+  once?: boolean;
+  hasPrecheck?: boolean;
+  hasPipeline?: boolean;
+  nextRunAtMs?: number;
+  lastRunAtMs?: number;
+  updatedAtMs: number;
+}
+
+export interface RemoteBotDetailPayload {
+  bot: RemoteBotSummary;
+  items?: RemoteBotItemSummary[];
+  automations?: RemoteBotAutomationSummary[];
+  recentRuns?: RemoteBotAutomationRunSummary[];
+}
+
+export interface RemoteBotItemSummary {
+  itemId: string;
+  botId: string;
+  number: number;
+  originChatId?: string;
+  title: string;
+  description?: string;
+  doneMeans?: string;
+  status: BotItemStatus;
+  waitNote?: string;
+  question?: BotItemQuestion;
+  version: number;
+  lastActivityAtMs: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface RemoteBotSummary {
   botId: string;
   name: string;
@@ -982,6 +1078,22 @@ export type RemoteCommand =
   | { op: "bot_list" }
   | { op: "bot_open_home_chat"; botId: string }
   | { op: "bot_set_paused"; botId: string; paused: boolean }
+  | { op: "bot_get_detail"; botId: string }
+  | {
+      op: "bot_answer_item";
+      itemId: string;
+      answerText: string;
+      expectedVersion?: number;
+    }
+  | {
+      op: "bot_update_item_status";
+      itemId: string;
+      status: BotItemStatus;
+      expectedVersion?: number;
+    }
+  | { op: "bot_set_automation_enabled"; automationId: string; enabled: boolean }
+  | { op: "bot_run_automation_now"; automationId: string }
+  | { op: "bot_cancel_automation_run"; runId: string }
   | { op: "push_register"; registration: RemotePushRegistration }
   | { op: "push_unregister" };
 

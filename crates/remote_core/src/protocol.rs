@@ -6,11 +6,14 @@ pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, Remo
 use std::collections::BTreeMap;
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, BotId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId,
-    WorkspaceId,
+    BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
+    DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_base::utils::{FieldUpdate, is_false};
-use nmd_protocol::bot::BotSummary;
+use nmd_protocol::bot::{
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
+    BotAutomationTriggerType, BotItemQuestion, BotItemRecord, BotItemStatus, BotSummary,
+};
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
@@ -470,6 +473,157 @@ impl From<&BotSummary> for RemoteBotSummary {
     }
 }
 
+/// Lightweight remote projection of a Bot work item for mobile and web detail sheets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotItemSummary {
+    pub item_id: BotItemId,
+    pub bot_id: BotId,
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_chat_id: Option<ChatId>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub done_means: String,
+    pub status: BotItemStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<BotItemQuestion>,
+    pub version: u64,
+    pub last_activity_at_ms: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl From<&BotItemRecord> for RemoteBotItemSummary {
+    fn from(item: &BotItemRecord) -> Self {
+        Self {
+            item_id: item.id.clone(),
+            bot_id: item.bot_id.clone(),
+            number: item.number,
+            origin_chat_id: item.origin_chat_id.clone(),
+            title: item.title.clone(),
+            description: item.description.clone(),
+            done_means: item.done_means.clone(),
+            status: item.status,
+            wait_note: item.wait_note.clone(),
+            question: item.question.clone(),
+            version: item.version,
+            last_activity_at_ms: item.last_activity_at_ms,
+            created_at_ms: item.created_at_ms,
+            updated_at_ms: item.updated_at_ms,
+        }
+    }
+}
+
+/// Lightweight remote projection of a Bot scheduled automation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotAutomationSummary {
+    pub automation_id: BotAutomationId,
+    pub bot_id: BotId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    pub schedule: BotAutomationSchedule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_precheck: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_pipeline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at_ms: Option<u64>,
+    pub updated_at_ms: u64,
+}
+
+impl From<&BotAutomationRecord> for RemoteBotAutomationSummary {
+    fn from(auto: &BotAutomationRecord) -> Self {
+        Self {
+            automation_id: auto.id.clone(),
+            bot_id: auto.bot_id.clone(),
+            name: auto.name.clone(),
+            prompt: auto.prompt.clone(),
+            schedule: auto.schedule.clone(),
+            timezone: auto.timezone.clone(),
+            enabled: auto.enabled,
+            once: auto.once,
+            has_precheck: auto.precheck.is_some(),
+            has_pipeline: auto.pipeline.is_some(),
+            next_run_at_ms: auto.next_run_at_ms,
+            last_run_at_ms: auto.last_run_at_ms,
+            updated_at_ms: auto.updated_at_ms,
+        }
+    }
+}
+
+/// Lightweight remote projection of one Bot automation execution record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotAutomationRunSummary {
+    pub run_id: BotAutomationRunId,
+    pub automation_id: BotAutomationId,
+    pub bot_id: BotId,
+    pub trigger_type: BotAutomationTriggerType,
+    pub status: BotAutomationRunStatus,
+    pub scheduled_for_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<ChatId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_text: Option<String>,
+    pub created_at_ms: u64,
+}
+
+impl From<&BotAutomationRunRecord> for RemoteBotAutomationRunSummary {
+    fn from(run: &BotAutomationRunRecord) -> Self {
+        Self {
+            run_id: run.id.clone(),
+            automation_id: run.automation_id.clone(),
+            bot_id: run.bot_id.clone(),
+            trigger_type: run.trigger_type,
+            status: run.status,
+            scheduled_for_ms: run.scheduled_for_ms,
+            started_at_ms: run.started_at_ms,
+            finished_at_ms: run.finished_at_ms,
+            chat_id: run.chat_id.clone(),
+            summary_text: run.summary_text.clone(),
+            error_text: run.error_text.clone(),
+            created_at_ms: run.created_at_ms,
+        }
+    }
+}
+
+/// Combined detail snapshot returned by `RemoteCommand::BotGetDetail`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotDetailPayload {
+    pub bot: RemoteBotSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<RemoteBotItemSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automations: Vec<RemoteBotAutomationSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_runs: Vec<RemoteBotAutomationRunSummary>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -863,6 +1017,46 @@ pub enum RemoteCommand {
         bot_id: BotId,
         paused: bool,
     },
+    BotGetDetail {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+    },
+    BotAnswerItem {
+        #[serde(rename = "itemId")]
+        item_id: BotItemId,
+        #[serde(rename = "answerText")]
+        answer_text: String,
+        #[serde(
+            default,
+            rename = "expectedVersion",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_version: Option<u64>,
+    },
+    BotUpdateItemStatus {
+        #[serde(rename = "itemId")]
+        item_id: BotItemId,
+        status: BotItemStatus,
+        #[serde(
+            default,
+            rename = "expectedVersion",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_version: Option<u64>,
+    },
+    BotSetAutomationEnabled {
+        #[serde(rename = "automationId")]
+        automation_id: BotAutomationId,
+        enabled: bool,
+    },
+    BotRunAutomationNow {
+        #[serde(rename = "automationId")]
+        automation_id: BotAutomationId,
+    },
+    BotCancelAutomationRun {
+        #[serde(rename = "runId")]
+        run_id: BotAutomationRunId,
+    },
     PushRegister {
         registration: RemotePushRegistration,
     },
@@ -1080,6 +1274,29 @@ impl RemoteCommand {
             "bot_set_paused" => Ok(Self::BotSetPaused {
                 bot_id: take_req(&mut map, "botId")?,
                 paused: take_req(&mut map, "paused")?,
+            }),
+            "bot_get_detail" => Ok(Self::BotGetDetail {
+                bot_id: take_req(&mut map, "botId")?,
+            }),
+            "bot_answer_item" => Ok(Self::BotAnswerItem {
+                item_id: take_req(&mut map, "itemId")?,
+                answer_text: take_req_string(&mut map, "answerText")?,
+                expected_version: take_opt(&mut map, "expectedVersion")?,
+            }),
+            "bot_update_item_status" => Ok(Self::BotUpdateItemStatus {
+                item_id: take_req(&mut map, "itemId")?,
+                status: take_req(&mut map, "status")?,
+                expected_version: take_opt(&mut map, "expectedVersion")?,
+            }),
+            "bot_set_automation_enabled" => Ok(Self::BotSetAutomationEnabled {
+                automation_id: take_req(&mut map, "automationId")?,
+                enabled: take_req(&mut map, "enabled")?,
+            }),
+            "bot_run_automation_now" => Ok(Self::BotRunAutomationNow {
+                automation_id: take_req(&mut map, "automationId")?,
+            }),
+            "bot_cancel_automation_run" => Ok(Self::BotCancelAutomationRun {
+                run_id: take_req(&mut map, "runId")?,
             }),
             "push_register" => Ok(Self::PushRegister {
                 registration: take_req(&mut map, "registration")?,

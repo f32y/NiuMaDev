@@ -523,6 +523,233 @@ struct BlobRef: Codable, Hashable, Sendable {
     let byteLength: UInt64
 }
 
+enum BotAutomationRunStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case prechecking
+    case skippedPrecheck
+    case running
+    case succeeded
+    case partialSucceeded
+    case failed
+    case cancelled
+    case skippedUnavailable
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "prechecking": self = .prechecking
+        case "skipped_precheck": self = .skippedPrecheck
+        case "running": self = .running
+        case "succeeded": self = .succeeded
+        case "partial_succeeded": self = .partialSucceeded
+        case "failed": self = .failed
+        case "cancelled": self = .cancelled
+        case "skipped_unavailable": self = .skippedUnavailable
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .prechecking: "prechecking"
+        case .skippedPrecheck: "skipped_precheck"
+        case .running: "running"
+        case .succeeded: "succeeded"
+        case .partialSucceeded: "partial_succeeded"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        case .skippedUnavailable: "skipped_unavailable"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum BotAutomationSchedule: Codable, Hashable, Sendable {
+    case hourly(minute: UInt8)
+    case daily(hour: UInt8, minute: UInt8)
+    case weekdays(hour: UInt8, minute: UInt8)
+    case weekly(day_of_week: UInt8, hour: UInt8, minute: UInt8)
+    case cron(expression: String)
+    case once(run_at_ms: UInt64)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case minute
+        case hour
+        case day_of_week
+        case expression
+        case run_at_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+
+        switch type {
+        case "hourly":
+            self = .hourly(
+                minute: try container.decode(UInt8.self, forKey: .minute)
+            )
+        case "daily":
+            self = .daily(
+                hour: try container.decode(UInt8.self, forKey: .hour),
+                minute: try container.decode(UInt8.self, forKey: .minute)
+            )
+        case "weekdays":
+            self = .weekdays(
+                hour: try container.decode(UInt8.self, forKey: .hour),
+                minute: try container.decode(UInt8.self, forKey: .minute)
+            )
+        case "weekly":
+            self = .weekly(
+                day_of_week: try container.decode(UInt8.self, forKey: .day_of_week),
+                hour: try container.decode(UInt8.self, forKey: .hour),
+                minute: try container.decode(UInt8.self, forKey: .minute)
+            )
+        case "cron":
+            self = .cron(
+                expression: try container.decode(String.self, forKey: .expression)
+            )
+        case "once":
+            self = .once(
+                run_at_ms: try container.decode(UInt64.self, forKey: .run_at_ms)
+            )
+        default:
+            self = .unknown(type)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .hourly(let minute):
+            try container.encode("hourly", forKey: .type)
+            try container.encode(minute, forKey: .minute)
+        case .daily(let hour, let minute):
+            try container.encode("daily", forKey: .type)
+            try container.encode(hour, forKey: .hour)
+            try container.encode(minute, forKey: .minute)
+        case .weekdays(let hour, let minute):
+            try container.encode("weekdays", forKey: .type)
+            try container.encode(hour, forKey: .hour)
+            try container.encode(minute, forKey: .minute)
+        case .weekly(let day_of_week, let hour, let minute):
+            try container.encode("weekly", forKey: .type)
+            try container.encode(day_of_week, forKey: .day_of_week)
+            try container.encode(hour, forKey: .hour)
+            try container.encode(minute, forKey: .minute)
+        case .cron(let expression):
+            try container.encode("cron", forKey: .type)
+            try container.encode(expression, forKey: .expression)
+        case .once(let run_at_ms):
+            try container.encode("once", forKey: .type)
+            try container.encode(run_at_ms, forKey: .run_at_ms)
+        case .unknown(let type):
+            try container.encode(type, forKey: .type)
+        }
+    }
+}
+
+enum BotAutomationTriggerType: RawRepresentable, Codable, Hashable, Sendable {
+    case scheduled
+    case manual
+    case catchUp
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "scheduled": self = .scheduled
+        case "manual": self = .manual
+        case "catch_up": self = .catchUp
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .scheduled: "scheduled"
+        case .manual: "manual"
+        case .catchUp: "catch_up"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct BotItemQuestion: Codable, Hashable, Sendable {
+    let ask: String
+    let options: [String]?
+    let answeredText: String?
+    let answeredAtMs: UInt64?
+}
+
+enum BotItemStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case planned
+    case working
+    case waiting
+    case needsYou
+    case done
+    case canceled
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "planned": self = .planned
+        case "working": self = .working
+        case "waiting": self = .waiting
+        case "needs_you": self = .needsYou
+        case "done": self = .done
+        case "canceled": self = .canceled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .planned: "planned"
+        case .working: "working"
+        case .waiting: "waiting"
+        case .needsYou: "needs_you"
+        case .done: "done"
+        case .canceled: "canceled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct CachedHostCatalog: Codable, Hashable, Sendable {
     let workspaces: [RemoteWorkspaceSummary]
     let providers: [RemoteProviderSummary]
@@ -3112,6 +3339,61 @@ enum QuotaWindowType: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+struct RemoteBotAutomationRunSummary: Codable, Hashable, Sendable {
+    let runId: String
+    let automationId: String
+    let botId: String
+    let triggerType: BotAutomationTriggerType
+    let status: BotAutomationRunStatus
+    let scheduledForMs: UInt64
+    let startedAtMs: UInt64?
+    let finishedAtMs: UInt64?
+    let chatId: String?
+    let summaryText: String?
+    let errorText: String?
+    let createdAtMs: UInt64
+}
+
+struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
+    let automationId: String
+    let botId: String
+    let name: String
+    let prompt: String?
+    let schedule: BotAutomationSchedule
+    let timezone: String?
+    let enabled: Bool
+    let once: Bool?
+    let hasPrecheck: Bool?
+    let hasPipeline: Bool?
+    let nextRunAtMs: UInt64?
+    let lastRunAtMs: UInt64?
+    let updatedAtMs: UInt64
+}
+
+struct RemoteBotDetailPayload: Codable, Hashable, Sendable {
+    let bot: RemoteBotSummary
+    let items: [RemoteBotItemSummary]?
+    let automations: [RemoteBotAutomationSummary]?
+    let recentRuns: [RemoteBotAutomationRunSummary]?
+}
+
+struct RemoteBotItemSummary: Codable, Hashable, Sendable {
+    let itemId: String
+    let botId: String
+    let number: UInt64
+    let originChatId: String?
+    let title: String
+    let description: String?
+    let doneMeans: String?
+    let status: BotItemStatus
+    let waitNote: String?
+    let question: BotItemQuestion?
+    let version: UInt64
+    let lastActivityAtMs: UInt64
+    let createdAtMs: UInt64
+    let updatedAtMs: UInt64
+}
+
 struct RemoteBotSummary: Codable, Hashable, Sendable {
     let botId: String
     let name: String
@@ -3276,6 +3558,12 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case botList
     case botOpenHomeChat(botId: String)
     case botSetPaused(botId: String, paused: Bool)
+    case botGetDetail(botId: String)
+    case botAnswerItem(itemId: String, answerText: String, expectedVersion: UInt64?)
+    case botUpdateItemStatus(itemId: String, status: BotItemStatus, expectedVersion: UInt64?)
+    case botSetAutomationEnabled(automationId: String, enabled: Bool)
+    case botRunAutomationNow(automationId: String)
+    case botCancelAutomationRun(runId: String)
     case pushRegister(registration: RemotePushRegistration)
     case pushUnregister
     case unknown(String)
@@ -3318,6 +3606,12 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case renderId
         case botId
         case paused
+        case answerText
+        case expectedVersion
+        case status
+        case automationId
+        case enabled
+        case runId
         case registration
     }
 
@@ -3588,6 +3882,35 @@ enum RemoteCommand: Codable, Hashable, Sendable {
                 botId: try container.decode(String.self, forKey: .botId),
                 paused: try container.decode(Bool.self, forKey: .paused)
             )
+        case "bot_get_detail":
+            self = .botGetDetail(
+                botId: try container.decode(String.self, forKey: .botId)
+            )
+        case "bot_answer_item":
+            self = .botAnswerItem(
+                itemId: try container.decode(String.self, forKey: .itemId),
+                answerText: try container.decode(String.self, forKey: .answerText),
+                expectedVersion: try container.decodeIfPresent(UInt64.self, forKey: .expectedVersion)
+            )
+        case "bot_update_item_status":
+            self = .botUpdateItemStatus(
+                itemId: try container.decode(String.self, forKey: .itemId),
+                status: try container.decode(BotItemStatus.self, forKey: .status),
+                expectedVersion: try container.decodeIfPresent(UInt64.self, forKey: .expectedVersion)
+            )
+        case "bot_set_automation_enabled":
+            self = .botSetAutomationEnabled(
+                automationId: try container.decode(String.self, forKey: .automationId),
+                enabled: try container.decode(Bool.self, forKey: .enabled)
+            )
+        case "bot_run_automation_now":
+            self = .botRunAutomationNow(
+                automationId: try container.decode(String.self, forKey: .automationId)
+            )
+        case "bot_cancel_automation_run":
+            self = .botCancelAutomationRun(
+                runId: try container.decode(String.self, forKey: .runId)
+            )
         case "push_register":
             self = .pushRegister(
                 registration: try container.decode(RemotePushRegistration.self, forKey: .registration)
@@ -3816,6 +4139,29 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode("bot_set_paused", forKey: .op)
             try container.encode(botId, forKey: .botId)
             try container.encode(paused, forKey: .paused)
+        case .botGetDetail(let botId):
+            try container.encode("bot_get_detail", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+        case .botAnswerItem(let itemId, let answerText, let expectedVersion):
+            try container.encode("bot_answer_item", forKey: .op)
+            try container.encode(itemId, forKey: .itemId)
+            try container.encode(answerText, forKey: .answerText)
+            try container.encodeIfPresent(expectedVersion, forKey: .expectedVersion)
+        case .botUpdateItemStatus(let itemId, let status, let expectedVersion):
+            try container.encode("bot_update_item_status", forKey: .op)
+            try container.encode(itemId, forKey: .itemId)
+            try container.encode(status, forKey: .status)
+            try container.encodeIfPresent(expectedVersion, forKey: .expectedVersion)
+        case .botSetAutomationEnabled(let automationId, let enabled):
+            try container.encode("bot_set_automation_enabled", forKey: .op)
+            try container.encode(automationId, forKey: .automationId)
+            try container.encode(enabled, forKey: .enabled)
+        case .botRunAutomationNow(let automationId):
+            try container.encode("bot_run_automation_now", forKey: .op)
+            try container.encode(automationId, forKey: .automationId)
+        case .botCancelAutomationRun(let runId):
+            try container.encode("bot_cancel_automation_run", forKey: .op)
+            try container.encode(runId, forKey: .runId)
         case .pushRegister(let registration):
             try container.encode("push_register", forKey: .op)
             try container.encode(registration, forKey: .registration)

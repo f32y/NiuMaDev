@@ -1095,7 +1095,10 @@ impl AppRuntime {
                 if let (Some(host), Some(bot_service)) =
                     (remote_host.as_ref(), bridge_for_bots.bot_service())
                 {
-                    host.set_bot_service(Some(bot_service));
+                    host.set_bot_services(
+                        Some(bot_service),
+                        bridge_for_bots.automation_scheduler(),
+                    );
                 }
 
                 Ok(remote_host)

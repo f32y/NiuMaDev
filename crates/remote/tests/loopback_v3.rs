@@ -858,3 +858,218 @@ async fn end_to_end_v3_bots_list_open_home_chat_pause_and_hot_toggle() {
     env.host.shutdown();
     bot_service.shutdown().await;
 }
+
+#[tokio::test]
+async fn end_to_end_v3_bot_detail_items_and_automations_rpcs() {
+    use nmd_bot::{
+        AutomationSchedulerConfig, AutomationSchedulerService, BotRuntimeService, BotServiceConfig,
+        CreateBotAutomationRequest, CreateBotInput, CreateBotItemRequest,
+    };
+    use nmd_protocol::bot::{
+        BotActorType, BotAutomationSchedule, BotAutomationTargetMode, BotItemQuestion,
+        BotItemStatus,
+    };
+    use nmd_remote_core::protocol::{
+        RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotDetailPayload,
+        RemoteBotItemSummary,
+    };
+
+    let env = TestRemoteHost::start().await;
+    let regular_chat = env
+        .seed_workspace_and_chat("ws-p2", "P2 Repo", "P2 Chat")
+        .await;
+    let provider_id = regular_chat.provider_id.clone().unwrap();
+
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Bot P2 Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let bot_service = BotRuntimeService::start(BotServiceConfig {
+        db: env.db.clone(),
+        chat_runtime: Arc::clone(&env.runtime),
+        bots_root: env.dir.path().join("bots"),
+    })
+    .await
+    .unwrap();
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig::new(
+        env.db.clone(),
+        Arc::clone(&env.runtime),
+        bot_service.clone(),
+    ))
+    .await
+    .unwrap();
+
+    env.host
+        .set_bot_services(Some(bot_service.clone()), Some(scheduler.clone()));
+
+    let created_bot = bot_service
+        .create_bot(CreateBotInput {
+            name: "Release Bot".to_string(),
+            description: Some("Manages release checks".to_string()),
+            provider_id,
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
+            avatar_emoji: Some("🚀".to_string()),
+            avatar_color: Some("#2f75c3".to_string()),
+        })
+        .await
+        .unwrap();
+    let bot_id = created_bot.bot.id.clone();
+
+    let created_item = bot_service
+        .create_item(CreateBotItemRequest {
+            bot_id: bot_id.clone(),
+            origin_chat_id: None,
+            title: "Approve v3.1 release".to_string(),
+            description: "All CI checks passed".to_string(),
+            done_means: "Release tag published".to_string(),
+            status: BotItemStatus::NeedsYou,
+            wait_note: None,
+            question: Some(BotItemQuestion {
+                ask: "Ready to ship v3.1?".to_string(),
+                options: vec!["Ship it".to_string(), "Hold".to_string()],
+                answered_text: None,
+                answered_at_ms: None,
+            }),
+            links: Vec::new(),
+            actor_type: BotActorType::Bot,
+        })
+        .await
+        .unwrap();
+
+    let created_auto = bot_service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: bot_id.clone(),
+            name: "Morning CI Check".to_string(),
+            prompt: "Summarize overnight CI status".to_string(),
+            schedule: BotAutomationSchedule::Daily { hour: 9, minute: 0 },
+            timezone: Some("UTC".to_string()),
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            pipeline: None,
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x99u8; 32], "Bot P2 iPhone", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "client reached online",
+    )
+    .await;
+
+    // BotGetDetail returns Bot summary, NeedsYou item, and automation in one RPC.
+    let detail: RemoteBotDetailPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotGetDetail {
+                bot_id: bot_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(detail.bot.bot_id, bot_id);
+    assert_eq!(detail.bot.needs_you_count, 1);
+    assert_eq!(detail.items.len(), 1);
+    assert_eq!(detail.items[0].item_id, created_item.id);
+    assert_eq!(detail.items[0].status, BotItemStatus::NeedsYou);
+    assert_eq!(detail.automations.len(), 1);
+    assert_eq!(detail.automations[0].automation_id, created_auto.id);
+    assert!(detail.automations[0].enabled);
+
+    // BotAnswerItem records the owner's answer and clears NeedsYou status.
+    let answered: RemoteBotItemSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotAnswerItem {
+                item_id: created_item.id.clone(),
+                answer_text: "Ship it".to_string(),
+                expected_version: Some(created_item.version),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(answered.status, BotItemStatus::NeedsYou);
+    assert_eq!(
+        answered
+            .question
+            .as_ref()
+            .and_then(|q| q.answered_text.as_deref()),
+        Some("Ship it")
+    );
+
+    // BotUpdateItemStatus marks the item Done.
+    let done_item: RemoteBotItemSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotUpdateItemStatus {
+                item_id: created_item.id.clone(),
+                status: BotItemStatus::Done,
+                expected_version: Some(answered.version),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done_item.status, BotItemStatus::Done);
+
+    // BotSetAutomationEnabled toggles enabled state.
+    let disabled_auto: RemoteBotAutomationSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotSetAutomationEnabled {
+                automation_id: created_auto.id.clone(),
+                enabled: false,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!disabled_auto.enabled);
+
+    // BotRunAutomationNow launches an immediate manual run.
+    let run: RemoteBotAutomationRunSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotRunAutomationNow {
+                automation_id: created_auto.id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(run.automation_id, created_auto.id);
+    assert_eq!(run.bot_id, bot_id);
+
+    drop(client);
+    env.host.shutdown();
+    scheduler.shutdown().await;
+    bot_service.shutdown().await;
+}

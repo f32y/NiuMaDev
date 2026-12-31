@@ -27,6 +27,7 @@ struct ChatSessionView: View {
     @State private var showingOutline = false
     @State private var showingRewindFork = false
     @State private var showingMetrics = false
+    @State private var botDetailInput: BotDetailSheetInput?
     @State private var showingRenameAlert = false
     @State private var showingDeleteConfirm = false
     @State private var renameDraft = ""
@@ -126,7 +127,30 @@ struct ChatSessionView: View {
             }
 
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
+                HStack(spacing: 10) {
+                    if let bot = session.bot {
+                        Button {
+                            botDetailInput = BotDetailSheetInput(
+                                hostId: bot.hostId,
+                                botId: bot.botId,
+                                initialTab: bot.needsYouCount > 0 ? .items : .automations
+                            )
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "list.bullet.clipboard")
+
+                                if bot.needsYouCount > 0 {
+                                    Circle()
+                                        .fill(Theme.attention)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: 4, y: -3)
+                                }
+                            }
+                        }
+                        .accessibilityLabel(tr("Items & Automations"))
+                    }
+
+                    Menu {
                     Button {
                         showingOutline = true
                     } label: {
@@ -227,6 +251,7 @@ struct ChatSessionView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                }
             }
         }
         .onAppear {
@@ -295,6 +320,11 @@ struct ChatSessionView: View {
                 hostId: route.hostId,
                 renderRef: render
             )
+        }
+        .sheet(item: $botDetailInput) { input in
+            BotDetailSheet(model: model, input: input) { targetRoute in
+                model.openChat(hostId: targetRoute.hostId, chatId: targetRoute.chatId)
+            }
         }
         .sheet(item: $activePermission) { prompt in
             ApprovalSheet(prompt: prompt) { optionId in
@@ -823,6 +853,7 @@ struct ChatSessionView: View {
         case question(QuestionPromptPayload)
         case url(UrlPromptPayload)
         case artifact(ArtifactItemPayload)
+        case botNeedsYou(BotRecord)
     }
 
     private var awaitingReviewArtifact: ArtifactItemPayload? {
@@ -852,6 +883,7 @@ struct ChatSessionView: View {
             || showingOutline
             || showingRewindFork
             || showingMetrics
+            || botDetailInput != nil
     }
 
     private func adoptNotificationDirectiveIfNeeded() {
@@ -929,6 +961,9 @@ struct ChatSessionView: View {
             if let url = urls.first {
                 return .url(url)
             }
+            if let bot = session.bot, bot.needsYouCount > 0 {
+                return .botNeedsYou(bot)
+            }
 
             return nil
         case .artifactReviewNeeded:
@@ -949,6 +984,9 @@ struct ChatSessionView: View {
             if let artifact = awaitingReviewArtifact {
                 return .artifact(artifact)
             }
+            if let bot = session.bot, bot.needsYouCount > 0 {
+                return .botNeedsYou(bot)
+            }
 
             return nil
         case .turnFinished, .turnFailed, .unknown:
@@ -966,6 +1004,8 @@ struct ChatSessionView: View {
             activeUrlPrompt?.id == prompt.id
         case .artifact(let artifact):
             activeArtifact?.id == artifact.id
+        case .botNeedsYou(let bot):
+            botDetailInput?.botId == bot.botId && botDetailInput?.hostId == bot.hostId
         }
     }
 
@@ -979,6 +1019,8 @@ struct ChatSessionView: View {
             (slots.pendingUrlElicitations ?? []).contains { $0.id == prompt.id }
         case .artifact(let artifact):
             awaitingReviewArtifact?.id == artifact.id
+        case .botNeedsYou(let bot):
+            model.bot(hostId: bot.hostId, botId: bot.botId)?.needsYouCount ?? 0 > 0
         }
     }
 
@@ -995,6 +1037,7 @@ struct ChatSessionView: View {
         showingOutline = false
         showingRewindFork = false
         showingMetrics = false
+        botDetailInput = nil
     }
 
     private func presentAutoPrompt(_ target: AutoPromptTarget) {
@@ -1027,6 +1070,12 @@ struct ChatSessionView: View {
             activeUrlPrompt = prompt
         case .artifact(let artifact):
             activeArtifact = artifact
+        case .botNeedsYou(let bot):
+            botDetailInput = BotDetailSheetInput(
+                hostId: bot.hostId,
+                botId: bot.botId,
+                initialTab: .items
+            )
         }
     }
 }

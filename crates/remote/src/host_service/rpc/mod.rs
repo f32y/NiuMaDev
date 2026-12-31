@@ -122,6 +122,36 @@ impl RemoteHostService {
             RemoteCommand::BotSetPaused { bot_id, paused } => {
                 self.rpc_bot_set_paused(bot_id, paused).await
             }
+            RemoteCommand::BotGetDetail { bot_id } => self.rpc_bot_get_detail(bot_id).await,
+            RemoteCommand::BotAnswerItem {
+                item_id,
+                answer_text,
+                expected_version,
+            } => {
+                self.rpc_bot_answer_item(item_id, answer_text, expected_version)
+                    .await
+            }
+            RemoteCommand::BotUpdateItemStatus {
+                item_id,
+                status,
+                expected_version,
+            } => {
+                self.rpc_bot_update_item_status(item_id, status, expected_version)
+                    .await
+            }
+            RemoteCommand::BotSetAutomationEnabled {
+                automation_id,
+                enabled,
+            } => {
+                self.rpc_bot_set_automation_enabled(automation_id, enabled)
+                    .await
+            }
+            RemoteCommand::BotRunAutomationNow { automation_id } => {
+                self.rpc_bot_run_automation_now(automation_id).await
+            }
+            RemoteCommand::BotCancelAutomationRun { run_id } => {
+                self.rpc_bot_cancel_automation_run(run_id).await
+            }
 
             RemoteCommand::ChatList { workspace_id } => {
                 let mut chats = self.list_remote_chats().await;

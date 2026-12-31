@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, BotId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId,
-    WorkspaceId,
+    BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
+    DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
+use nmd_protocol::bot::BotItemStatus;
 use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote::{
@@ -483,6 +484,117 @@ impl MobileCore {
         let summary: RemoteBotSummary = decode_json(val)?;
 
         Ok(BotRecord::from_summary(&summary, &host_id))
+    }
+
+    pub fn bot_detail_json(&self, host_id: String, bot_id: String) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotGetDetail {
+                bot_id: BotId::from(bot_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_answer_item_json(
+        &self,
+        host_id: String,
+        item_id: String,
+        answer_text: String,
+        expected_version: Option<u64>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotAnswerItem {
+                item_id: BotItemId::from(item_id),
+                answer_text,
+                expected_version,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_update_item_status_json(
+        &self,
+        host_id: String,
+        item_id: String,
+        status: String,
+        expected_version: Option<u64>,
+    ) -> Result<String, MobileError> {
+        let parsed = BotItemStatus::parse(&status).ok_or_else(|| MobileError::InvalidInput {
+            message: format!("Unsupported bot item status: {status}"),
+        })?;
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotUpdateItemStatus {
+                item_id: BotItemId::from(item_id),
+                status: parsed,
+                expected_version,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_set_automation_enabled_json(
+        &self,
+        host_id: String,
+        automation_id: String,
+        enabled: bool,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotSetAutomationEnabled {
+                automation_id: BotAutomationId::from(automation_id),
+                enabled,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_run_automation_now_json(
+        &self,
+        host_id: String,
+        automation_id: String,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotRunAutomationNow {
+                automation_id: BotAutomationId::from(automation_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_cancel_automation_run(
+        &self,
+        host_id: String,
+        run_id: String,
+    ) -> Result<bool, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::BotCancelAutomationRun {
+                run_id: BotAutomationRunId::from(run_id),
+            },
+        )?;
+
+        decode_json(val)
     }
 
     /// Returns merged Task Feed entries as JSON sorted NeedsYou -> Working -> Unread -> Earlier.

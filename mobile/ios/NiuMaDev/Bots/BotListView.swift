@@ -8,6 +8,7 @@ struct BotListView: View {
 
     @State private var openingBotId: String?
     @State private var busyPauseBotIds: Set<String> = []
+    @State private var detailSheetInput: BotDetailSheetInput?
     @State private var actionError: String?
 
     private var botHosts: [PairedHostRecordView] {
@@ -69,6 +70,13 @@ struct BotListView: View {
                             onTapBot: { bot in
                                 openBot(bot)
                             },
+                            onOpenDetail: { bot, tab in
+                                detailSheetInput = BotDetailSheetInput(
+                                    hostId: bot.hostId,
+                                    botId: bot.botId,
+                                    initialTab: tab
+                                )
+                            },
                             onTogglePause: { bot in
                                 togglePause(bot)
                             }
@@ -103,6 +111,9 @@ struct BotListView: View {
                 }
                 .accessibilityLabel(tr("Pair Computer"))
             }
+        }
+        .sheet(item: $detailSheetInput) { input in
+            BotDetailSheet(model: model, input: input, onOpenChat: onSelectChat)
         }
     }
 
@@ -160,6 +171,7 @@ private struct BotHostSectionView: View {
     let openingBotId: String?
     let busyPauseBotIds: Set<String>
     let onTapBot: (BotRecord) -> Void
+    let onOpenDetail: (BotRecord, BotDetailTab) -> Void
     let onTogglePause: (BotRecord) -> Void
 
     var body: some View {
@@ -212,7 +224,8 @@ private struct BotHostSectionView: View {
                         provider: provider,
                         workspaceName: workspace?.name,
                         isOpening: openingBotId == bot.id,
-                        onTap: { onTapBot(bot) }
+                        onTap: { onTapBot(bot) },
+                        onTapNeedsYou: { onOpenDetail(bot, .items) }
                     )
                     .listRowBackground(Theme.card)
                     .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
@@ -236,6 +249,12 @@ private struct BotHostSectionView: View {
                         }
 
                         if host.status.isOnline {
+                            Button {
+                                onOpenDetail(bot, bot.needsYouCount > 0 ? .items : .automations)
+                            } label: {
+                                Label(tr("Items & Automations"), systemImage: "list.bullet.clipboard")
+                            }
+
                             Button {
                                 onTogglePause(bot)
                             } label: {
@@ -290,6 +309,7 @@ private struct BotRowView: View {
     let workspaceName: String?
     let isOpening: Bool
     let onTap: () -> Void
+    let onTapNeedsYou: () -> Void
 
     private var avatarTint: Color {
         if let hex = bot.avatarColor, let parsed = Color(hexString: hex) {
@@ -381,12 +401,16 @@ private struct BotRowView: View {
                 }
 
                 if bot.needsYouCount > 0 {
-                    Text(bot.needsYouCount > 99 ? "99+" : "\(bot.needsYouCount)")
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(Theme.onAccent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Theme.attention, in: .capsule)
+                    Button(action: onTapNeedsYou) {
+                        Text(bot.needsYouCount > 99 ? "99+" : "\(bot.needsYouCount)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(Theme.onAccent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.attention, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tr("Needs You"))
                 }
 
                 if isOpening {

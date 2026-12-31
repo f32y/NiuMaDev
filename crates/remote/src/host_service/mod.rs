@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use nmd_base::id::{ChatId, DeviceId};
 use nmd_base::now_ms;
-use nmd_bot::BotRuntimeService;
+use nmd_bot::{AutomationSchedulerService, BotRuntimeService};
 use nmd_chat::host_events::HostEvent;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::workspace::ChatType;
@@ -90,6 +90,12 @@ struct ActiveHostTransport {
     bound_lan_wt_addr: Option<SocketAddr>,
 }
 
+#[derive(Clone)]
+struct BoundBotServices {
+    service: BotRuntimeService,
+    scheduler: Option<AutomationSchedulerService>,
+}
+
 struct HostInner {
     runtime: Arc<ChatRuntime>,
     host_key: DeviceKey,
@@ -107,7 +113,7 @@ struct HostInner {
     lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
     _push_dispatcher: PushDispatcher,
-    bot_service_tx: watch::Sender<Option<BotRuntimeService>>,
+    bot_service_tx: watch::Sender<Option<BoundBotServices>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -147,8 +153,7 @@ impl RemoteHostService {
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let (bot_service_tx, mut bot_service_rx) =
-            watch::channel::<Option<BotRuntimeService>>(None);
+        let (bot_service_tx, mut bot_service_rx) = watch::channel::<Option<BoundBotServices>>(None);
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -301,7 +306,10 @@ impl RemoteHostService {
             };
 
             loop {
-                let current_svc = bot_service_rx.borrow_and_update().clone();
+                let current_svc = bot_service_rx
+                    .borrow_and_update()
+                    .as_ref()
+                    .map(|bound| bound.service.clone());
 
                 if let Some(svc) = current_svc {
                     let mut catalog_rx = svc.subscribe_catalog();
@@ -377,11 +385,33 @@ impl RemoteHostService {
 
     /// Binds or clears the running `BotRuntimeService`, broadcasting `BotsChanged` to clients.
     pub fn set_bot_service(&self, service: Option<BotRuntimeService>) {
-        let _ = self.inner.bot_service_tx.send(service);
+        self.set_bot_services(service, None);
+    }
+
+    /// Binds or clears both `BotRuntimeService` and `AutomationSchedulerService`.
+    pub fn set_bot_services(
+        &self,
+        service: Option<BotRuntimeService>,
+        scheduler: Option<AutomationSchedulerService>,
+    ) {
+        let next = service.map(|service| BoundBotServices { service, scheduler });
+        let _ = self.inner.bot_service_tx.send(next);
     }
 
     pub(super) fn bot_service(&self) -> Option<BotRuntimeService> {
-        self.inner.bot_service_tx.borrow().clone()
+        self.inner
+            .bot_service_tx
+            .borrow()
+            .as_ref()
+            .map(|bound| bound.service.clone())
+    }
+
+    pub(super) fn bot_scheduler(&self) -> Option<AutomationSchedulerService> {
+        self.inner
+            .bot_service_tx
+            .borrow()
+            .as_ref()
+            .and_then(|bound| bound.scheduler.clone())
     }
 
     pub fn host_id(&self) -> DeviceId {

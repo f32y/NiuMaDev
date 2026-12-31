@@ -25,6 +25,7 @@ final class AppModel {
     private(set) var chatsByHost: [String: [ChatSummaryRecord]] = [:]
     private(set) var botsByHost: [String: [BotRecord]] = [:]
     private(set) var feedEntries: [FeedEntryRecord] = []
+    private var botIdByChatRoute: [String: String] = [:]
 
     var rootTab: RootTab = .chats
     var selectedRoute: ChatRoute?
@@ -250,8 +251,26 @@ final class AppModel {
         botsByHost[hostId] ?? []
     }
 
+    func bot(hostId: String, botId: String) -> BotRecord? {
+        botsByHost[hostId]?.first { $0.botId == botId }
+    }
+
     func bot(hostId: String, chatId: String) -> BotRecord? {
-        botsByHost[hostId]?.first { $0.homeChatId == chatId }
+        if let homeMatch = botsByHost[hostId]?.first(where: { $0.homeChatId == chatId }) {
+            return homeMatch
+        }
+        if let botId = botIdByChatRoute["\(hostId)/\(chatId)"] {
+            return bot(hostId: hostId, botId: botId)
+        }
+
+        return nil
+    }
+
+    func registerBotChat(hostId: String, chatId: String, botId: String) {
+        let key = "\(hostId)/\(chatId)"
+        if botIdByChatRoute[key] != botId {
+            botIdByChatRoute[key] = botId
+        }
     }
 
     func isWorkspaceExpanded(for key: String) -> Bool {
@@ -704,6 +723,133 @@ final class AppModel {
         }
 
         return updated
+    }
+
+    func fetchBotDetail(hostId: String, botId: String) async throws -> RemoteBotDetailPayload {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botDetailJson(hostId: hostId, botId: botId)
+        }.value
+
+        return try decodeRpcPayload(RemoteBotDetailPayload.self, from: json, context: "botDetail")
+    }
+
+    func answerBotItem(
+        hostId: String,
+        itemId: String,
+        answerText: String,
+        expectedVersion: UInt64?
+    ) async throws -> RemoteBotItemSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botAnswerItemJson(
+                hostId: hostId,
+                itemId: itemId,
+                answerText: answerText,
+                expectedVersion: expectedVersion
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteBotItemSummary.self, from: json, context: "botAnswerItem")
+    }
+
+    func updateBotItemStatus(
+        hostId: String,
+        itemId: String,
+        status: BotItemStatus,
+        expectedVersion: UInt64?
+    ) async throws -> RemoteBotItemSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let statusRaw = status.rawValue
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botUpdateItemStatusJson(
+                hostId: hostId,
+                itemId: itemId,
+                status: statusRaw,
+                expectedVersion: expectedVersion
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteBotItemSummary.self, from: json, context: "botUpdateItemStatus")
+    }
+
+    func setBotAutomationEnabled(
+        hostId: String,
+        automationId: String,
+        enabled: Bool
+    ) async throws -> RemoteBotAutomationSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botSetAutomationEnabledJson(
+                hostId: hostId,
+                automationId: automationId,
+                enabled: enabled
+            )
+        }.value
+
+        return try decodeRpcPayload(
+            RemoteBotAutomationSummary.self,
+            from: json,
+            context: "botSetAutomationEnabled"
+        )
+    }
+
+    func runBotAutomationNow(
+        hostId: String,
+        automationId: String
+    ) async throws -> RemoteBotAutomationRunSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botRunAutomationNowJson(hostId: hostId, automationId: automationId)
+        }.value
+
+        return try decodeRpcPayload(
+            RemoteBotAutomationRunSummary.self,
+            from: json,
+            context: "botRunAutomationNow"
+        )
+    }
+
+    func cancelBotAutomationRun(hostId: String, runId: String) async throws -> Bool {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            try core.botCancelAutomationRun(hostId: hostId, runId: runId)
+        }.value
+    }
+
+    private func decodeRpcPayload<T: Decodable>(
+        _ type: T.Type,
+        from json: String,
+        context: String
+    ) throws -> T {
+        guard let data = json.data(using: .utf8) else {
+            throw MobileError.Internal(message: tr("Invalid response payload."))
+        }
+
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw MobileError.Internal(message: "\(context): \(error.localizedDescription)")
+        }
     }
 
     func quickRespondPermission(
