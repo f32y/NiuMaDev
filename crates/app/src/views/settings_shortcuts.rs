@@ -932,7 +932,7 @@ impl Render for ShortcutsSettingsPanel {
                     this.stop_capture(cx);
                 });
                 store_send.update(cx, |store, cx| {
-                    store.patch_preferences(patch, cx);
+                    store.update_preferences(patch, cx);
                 });
             });
             let control = send_shortcut_control(&bind, "shortcuts-send-key", true, cx);

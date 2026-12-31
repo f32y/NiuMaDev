@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent};
 use crate::render_payload::render_chat_payload_json;
 use crate::replica::{
-    ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, TranscriptStreamKey,
+    ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
 };
 use crate::sync::{
     ClientConnectionState, SyncPageConfig, SyncRpcError, SyncRpcResult,
@@ -556,14 +556,14 @@ impl ChatSyncEngine {
         };
 
         match event {
-            RemoteEvent::ChatPatch { patch } if patch.chat_id == active.chat_id => {
+            RemoteEvent::ChatDelta { delta } if delta.chat_id == active.chat_id => {
                 let outcome = self
                     .replica
                     .as_mut()
-                    .map(|replica| replica.apply_patch(&patch));
+                    .map(|replica| replica.apply_delta(&delta));
 
                 match outcome {
-                    Some(PatchApplyOutcome::Applied) => {
+                    Some(DeltaApplyOutcome::Applied) => {
                         if let Some(replica) = &self.replica {
                             effects.push(ChatSyncEffect::WriteChatCache {
                                 host_id: active.host_id,
@@ -575,12 +575,12 @@ impl ChatSyncEngine {
 
                         effects.push(ChatSyncEffect::EmitRenderState { immediate: false });
                     }
-                    Some(PatchApplyOutcome::RevisionGap { .. }) => {
+                    Some(DeltaApplyOutcome::RevisionGap { .. }) => {
                         if self.in_flight_attach.is_none() && self.conn_state.is_online() {
                             self.start_live_attach(&active, None, effects);
                         }
                     }
-                    Some(PatchApplyOutcome::StaleIgnored) | None => {}
+                    Some(DeltaApplyOutcome::StaleIgnored) | None => {}
                 }
             }
             RemoteEvent::ChatSnapshot { snapshot } if snapshot.chat_id == active.chat_id => {
@@ -691,7 +691,7 @@ impl ChatSyncEngine {
                 self.flush_pending_prompt(&active, effects);
             }
             Ok(RemoteAttachResult::Catchup {
-                patches,
+                deltas,
                 current_revision,
             }) => {
                 let mut needs_full_snapshot = false;
@@ -703,10 +703,10 @@ impl ChatSyncEngine {
                     if !same_replica && replica.revision() != current_revision {
                         needs_full_snapshot = true;
                     } else {
-                        for patch in &patches {
+                        for delta in &deltas {
                             if matches!(
-                                replica.apply_patch(patch),
-                                PatchApplyOutcome::RevisionGap { .. }
+                                replica.apply_delta(delta),
+                                DeltaApplyOutcome::RevisionGap { .. }
                             ) {
                                 needs_full_snapshot = true;
                                 break;
@@ -1252,7 +1252,7 @@ impl ChatSyncEngine {
 mod tests {
     use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, TranscriptItem, ViewCursor, ViewOp, ViewSlotPatch,
+        AssistantMessageItem, ChatDelta, TranscriptItem, ViewCursor, ViewOp, ViewSlotDelta,
         ViewSlots,
     };
 
@@ -1366,7 +1366,7 @@ mod tests {
         let mismatch_effects = engine.step(ChatSyncInput::AttachResponse {
             req_id,
             result: SyncRpcResult::ok(RemoteAttachResult::Catchup {
-                patches: Vec::new(),
+                deltas: Vec::new(),
                 current_revision: 8,
             }),
         });
@@ -1411,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_gap_triggers_singleflight_resync_and_stale_patch_is_noop() {
+    fn delta_gap_triggers_singleflight_resync_and_stale_delta_is_noop() {
         let mut engine = ChatSyncEngine::default();
 
         let _ = engine.step(ChatSyncInput::Open {
@@ -1435,7 +1435,7 @@ mod tests {
         });
 
         // Stale patch produces zero effects.
-        let stale = ChatPatch {
+        let stale = ChatDelta {
             chat_id: ChatId::from("c1"),
             from_revision: 2,
             to_revision: 3,
@@ -1445,23 +1445,23 @@ mod tests {
         assert!(
             engine
                 .step(ChatSyncInput::IncomingEvent {
-                    event: Box::new(RemoteEvent::ChatPatch { patch: stale }),
+                    event: Box::new(RemoteEvent::ChatDelta { delta: stale }),
                 })
                 .is_empty()
         );
 
         // Applied patch emits debounced cache write and coalesced render.
-        let good = ChatPatch {
+        let good = ChatDelta {
             chat_id: ChatId::from("c1"),
             from_revision: 3,
             to_revision: 4,
             ops: vec![ViewOp::ReplaceSlot {
-                slot: ViewSlotPatch::Title("Updated".to_string()),
+                slot: ViewSlotDelta::Title("Updated".to_string()),
             }],
         };
 
         let applied_effs = engine.step(ChatSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::ChatPatch { patch: good }),
+            event: Box::new(RemoteEvent::ChatDelta { delta: good }),
         });
 
         assert!(applied_effs.iter().any(|eff| matches!(
@@ -1478,14 +1478,14 @@ mod tests {
         );
 
         // Burst of two gapped patches triggers only one singleflight attach.
-        let gap1 = ChatPatch {
+        let gap1 = ChatDelta {
             chat_id: ChatId::from("c1"),
             from_revision: 7,
             to_revision: 8,
             ops: Vec::new(),
         };
 
-        let gap2 = ChatPatch {
+        let gap2 = ChatDelta {
             chat_id: ChatId::from("c1"),
             from_revision: 8,
             to_revision: 9,
@@ -1493,10 +1493,10 @@ mod tests {
         };
 
         let eff1 = engine.step(ChatSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::ChatPatch { patch: gap1 }),
+            event: Box::new(RemoteEvent::ChatDelta { delta: gap1 }),
         });
         let eff2 = engine.step(ChatSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::ChatPatch { patch: gap2 }),
+            event: Box::new(RemoteEvent::ChatDelta { delta: gap2 }),
         });
 
         assert!(find_rpc_req(&eff1).is_some());
@@ -1741,13 +1741,13 @@ mod tests {
 
         // Transition to Ready via patch -> IdleHiddenTimeout now detaches!
         let _ = engine.step(ChatSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::ChatPatch {
-                patch: ChatPatch {
+            event: Box::new(RemoteEvent::ChatDelta {
+                delta: ChatDelta {
                     chat_id: ChatId::from("c1"),
                     from_revision: 2,
                     to_revision: 3,
                     ops: vec![ViewOp::ReplaceSlot {
-                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                        slot: ViewSlotDelta::Phase(ChatPhase::Ready),
                     }],
                 },
             }),
@@ -1780,7 +1780,7 @@ mod tests {
         let catchup_done = engine.step(ChatSyncInput::AttachResponse {
             req_id: lag_req,
             result: SyncRpcResult::ok(RemoteAttachResult::Catchup {
-                patches: vec![ChatPatch {
+                deltas: vec![ChatDelta {
                     chat_id: ChatId::from("c1"),
                     from_revision: 3,
                     to_revision: 4,

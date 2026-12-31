@@ -10,7 +10,7 @@ use nmd_i18n::{tr, translate_in_app};
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::remote::{
     DEFAULT_QUIET_HOURS_END_MINUTE, DEFAULT_QUIET_HOURS_START_MINUTE, MINUTES_PER_DAY,
-    MobilePushQuietHours, MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_ALL,
+    MobilePushQuietHours, MobilePushQuietHoursUpdate, QUIET_HOURS_WEEKDAYS_ALL,
     QUIET_HOURS_WEEKDAYS_WEEKENDS, QUIET_HOURS_WEEKDAYS_WORKDAYS, format_time_of_day,
     parse_time_of_day,
 };
@@ -60,15 +60,15 @@ impl QuietTimeSlot {
         }
     }
 
-    fn patch_minute(self, minute: u16) -> MobilePushQuietHoursPatch {
+    fn update_minute(self, minute: u16) -> MobilePushQuietHoursUpdate {
         match self {
-            Self::Start => MobilePushQuietHoursPatch {
+            Self::Start => MobilePushQuietHoursUpdate {
                 start_minute: Some(minute),
-                ..MobilePushQuietHoursPatch::default()
+                ..MobilePushQuietHoursUpdate::default()
             },
-            Self::End => MobilePushQuietHoursPatch {
+            Self::End => MobilePushQuietHoursUpdate {
                 end_minute: Some(minute),
-                ..MobilePushQuietHoursPatch::default()
+                ..MobilePushQuietHoursUpdate::default()
             },
         }
     }
@@ -286,7 +286,7 @@ impl NotificationsSettingsPanel {
         if let Some(minute) = parse_time_of_day(raw) {
             let cleared_invalid = state.clear_invalid();
             state.last_synced = minute;
-            self.patch_quiet_hours(slot.patch_minute(minute), cx);
+            self.update_quiet_hours(slot.update_minute(minute), cx);
 
             if cleared_invalid {
                 cx.notify();
@@ -311,7 +311,7 @@ impl NotificationsSettingsPanel {
             .unwrap_or(current);
 
         if target != current {
-            self.patch_quiet_hours(slot.patch_minute(target), cx);
+            self.update_quiet_hours(slot.update_minute(target), cx);
         } else if was_invalid {
             cx.notify();
         }
@@ -327,10 +327,10 @@ impl NotificationsSettingsPanel {
         let next =
             ((i32::from(current) + delta_minutes).rem_euclid(i32::from(MINUTES_PER_DAY))) as u16;
         self.time_slots[slot.index()].reset_to_saved(next, format_time_of_day, cx);
-        self.patch_quiet_hours(slot.patch_minute(next), cx);
+        self.update_quiet_hours(slot.update_minute(next), cx);
     }
 
-    fn patch_quiet_hours(&self, patch: MobilePushQuietHoursPatch, cx: &mut Context<Self>) {
+    fn update_quiet_hours(&self, patch: MobilePushQuietHoursUpdate, cx: &mut Context<Self>) {
         self.store.update(cx, |store, cx| {
             store.update_prefs(|p| p.notify_mobile_push_quiet_hours = Some(patch), cx);
         });
@@ -438,9 +438,9 @@ impl Render for NotificationsSettingsPanel {
                 "settings-notify-quiet-hours-toggle",
                 |p| p.notify_mobile_push_quiet_hours.enabled,
                 |p, checked| {
-                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursPatch {
+                    p.notify_mobile_push_quiet_hours = Some(MobilePushQuietHoursUpdate {
                         enabled: Some(checked),
-                        ..MobilePushQuietHoursPatch::default()
+                        ..MobilePushQuietHoursUpdate::default()
                     });
                 },
                 "settings.notify_mobile_push_quiet_hours",
@@ -543,10 +543,10 @@ impl Render for NotificationsSettingsPanel {
                         .size(UiSize::Xs)
                         .selected(quiet_hours.weekdays == mask)
                         .on_click(cx.listener(move |this, _event, _window, cx| {
-                            this.patch_quiet_hours(
-                                MobilePushQuietHoursPatch {
+                            this.update_quiet_hours(
+                                MobilePushQuietHoursUpdate {
                                     weekdays: Some(mask),
-                                    ..MobilePushQuietHoursPatch::default()
+                                    ..MobilePushQuietHoursUpdate::default()
                                 },
                                 cx,
                             );
@@ -571,10 +571,10 @@ impl Render for NotificationsSettingsPanel {
                                 .preferences()
                                 .notify_mobile_push_quiet_hours;
 
-                            this.patch_quiet_hours(
-                                MobilePushQuietHoursPatch {
+                            this.update_quiet_hours(
+                                MobilePushQuietHoursUpdate {
                                     weekdays: Some(current.toggled_weekdays(day_idx)),
-                                    ..MobilePushQuietHoursPatch::default()
+                                    ..MobilePushQuietHoursUpdate::default()
                                 },
                                 cx,
                             );

@@ -19,7 +19,7 @@ use nmd_protocol::workspace::ChatType;
 use nmd_storage::records::ChatListFilter;
 
 use crate::app_state::models::{
-    ChatSummary, DesktopUiStatePatch, RightPanelSizing, clamp_right_panel_ratio,
+    ChatSummary, DesktopUiStateUpdate, RightPanelSizing, clamp_right_panel_ratio,
     right_panel_ratio_to_bps,
 };
 use crate::app_state::{AppState, bump};
@@ -110,12 +110,12 @@ impl AppState {
     ) {
         let clamped = clamp_right_panel_ratio(ratio);
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             right_panel_width: width_hint_px
                 .filter(|w| w.is_finite() && *w > 0.0)
                 .map(|w| w.round() as u32),
             right_panel_width_bps: Some(right_panel_ratio_to_bps(clamped)),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
 
         self.set_right_panel_ratio_live(clamped, cx);

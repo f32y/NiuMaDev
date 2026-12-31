@@ -36,7 +36,7 @@ pub struct ParsedDshToolCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct DshToolResultPatch {
+pub struct DshToolResultUpdate {
     pub tool_call_id: String,
     pub status: ToolCallStatus,
     pub output_text: Option<String>,
@@ -287,10 +287,10 @@ fn extract_dsh_value_output(
     }
 }
 
-pub fn extract_dsh_tool_result_patch(
+pub fn extract_dsh_tool_result_update(
     data: &Value,
     tool_name: Option<&str>,
-) -> Option<DshToolResultPatch> {
+) -> Option<DshToolResultUpdate> {
     let record = data.as_object()?;
     let message = record.get("message").and_then(Value::as_object);
     let mut tool_call_id = extract_dsh_tool_result_call_id(data).unwrap_or_default();
@@ -417,7 +417,7 @@ pub fn extract_dsh_tool_result_patch(
         }
     }
 
-    Some(DshToolResultPatch {
+    Some(DshToolResultUpdate {
         tool_call_id,
         status: if is_error {
             ToolCallStatus::Failed

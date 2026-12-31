@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Error;
 use gpui::{App, Context, Window};
 use nmd_app_core::{InteractionSurface, LifecycleRequest, ToastMessage, ToastSpec};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{ChatViewEvent, ClientSlashCommand, MinimapEvent, SideCommandType};
@@ -601,11 +601,11 @@ impl WorkspaceView {
         });
 
         let activity_patch = if activity_cleared && activity_ms.is_none() {
-            FieldPatch::Clear
+            FieldUpdate::Clear
         } else if let Some(ts) = activity_ms {
-            FieldPatch::Set(ts)
+            FieldUpdate::Set(ts)
         } else {
-            FieldPatch::Unchanged
+            FieldUpdate::Unchanged
         };
 
         self.store.update(cx, |store, cx| {

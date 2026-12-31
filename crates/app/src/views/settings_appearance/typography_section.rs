@@ -5,7 +5,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
     Window, div, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_i18n::{ActiveLocale, tr};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
@@ -66,7 +66,7 @@ impl FontSlot {
     }
 
     fn write_pref(self, store: &mut AppState, family: Option<&str>, cx: &mut Context<AppState>) {
-        let patch = FieldPatch::from_option(family.map(str::to_string));
+        let patch = FieldUpdate::from_option(family.map(str::to_string));
 
         store.update_prefs(
             |p| match self {

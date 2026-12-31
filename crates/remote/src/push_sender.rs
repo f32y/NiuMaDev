@@ -432,13 +432,13 @@ mod tests {
         use nmd_chat::host_events::HostAttentionType;
         use nmd_chat::runtime::ChatRuntimeConfig;
         use nmd_protocol::remote::{
-            MobilePushQuietHoursPatch, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteDevicePlatform,
+            MobilePushQuietHoursUpdate, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteDevicePlatform,
             RemotePushEnvironment,
         };
         use nmd_storage::Database;
         use nmd_storage::blob_store::BlobStore;
         use nmd_storage::html_render_store::HtmlRenderStore;
-        use nmd_storage::preferences::AppPreferencesPatch;
+        use nmd_storage::preferences::AppPreferencesUpdate;
         use nmd_storage::records::{StoredRemoteHostConfig, StoredRemotePairedDevice};
         use tempfile::tempdir;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -520,16 +520,16 @@ mod tests {
                     push_types: vec![RemotePushType::TurnFinished],
                 })?;
 
-                db.patch_preferences(
-                    AppPreferencesPatch {
+                db.update_preferences(
+                    AppPreferencesUpdate {
                         notify_mobile_push: Some(true),
-                        notify_mobile_push_quiet_hours: Some(MobilePushQuietHoursPatch {
+                        notify_mobile_push_quiet_hours: Some(MobilePushQuietHoursUpdate {
                             enabled: Some(true),
                             start_minute: Some(22 * 60 + 45),
                             end_minute: Some(7 * 60 + 15),
                             weekdays: Some(QUIET_HOURS_WEEKDAYS_WORKDAYS),
                         }),
-                        ..AppPreferencesPatch::default()
+                        ..AppPreferencesUpdate::default()
                     },
                     2,
                 )?;

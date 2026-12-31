@@ -20,7 +20,7 @@ use crate::antigravity::background_tasks::{
     parse_task_settlement_notifications,
 };
 use crate::shared::session_log::{
-    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, PlannerTailState,
+    DecodeDetail, LogChannel, LogMetaUpdate, LogRecord, LogToolResult, PlannerTailState,
     TokenUsageDto,
 };
 
@@ -194,10 +194,10 @@ pub fn decode_antigravity_record(
 
     let is_subagent = mode == AgLogMode::Subagent;
 
-    let mut meta = LogMetaPatch {
+    let mut meta = LogMetaUpdate {
         model: header.resolve_model(record, is_subagent),
         tokens: is_subagent.then(|| extract_ag_tokens(record)).flatten(),
-        ..LogMetaPatch::default()
+        ..LogMetaUpdate::default()
     };
 
     if is_subagent {
@@ -505,7 +505,7 @@ fn decode_subagent_body(
     detail: DecodeDetail,
     timestamp_ms: Option<u64>,
     state: &mut AgDecodeState,
-    meta: &mut LogMetaPatch,
+    meta: &mut LogMetaUpdate,
     out: &mut Vec<LogRecord>,
 ) {
     let record_type = header.record_type.as_deref().unwrap_or_default();

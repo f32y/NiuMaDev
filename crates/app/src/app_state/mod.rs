@@ -3,7 +3,7 @@
 
 pub use self::models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
-    DesktopUiState, DesktopUiStatePatch, NavHistory, NavTarget, PersistedAppState,
+    DesktopUiState, DesktopUiStateUpdate, NavHistory, NavTarget, PersistedAppState,
     RIGHT_PANEL_DEFAULT_RATIO, ResolvedTabSlot, RightPanelSizing, SIDEBAR_DEFAULT_WIDTH,
     SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_sidebar_width, display_chat_title, display_settings_chat_title, format_relative_time,
@@ -52,7 +52,7 @@ use gpui::{
     WindowAppearance,
 };
 use nmd_app_core::effective_coalesce_ms;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, TranscriptItemId, WorkspaceId};
 use nmd_chat::usage::RefreshTokenUsageOptions;
 use nmd_chat::workspace::sort_mcp_servers;
@@ -68,7 +68,7 @@ use nmd_protocol::theme::ThemeAppearance;
 use nmd_protocol::workspace::{ExternalChatSyncStatus, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::preferences::{
-    AppPreferences, AppPreferencesPatch, LocalePreference, ThemePreference,
+    AppPreferences, AppPreferencesUpdate, LocalePreference, ThemePreference,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{RepoScriptTrustRecord, WorkspaceConfig};
@@ -705,9 +705,9 @@ impl AppState {
         store.sync_stream_coalesce();
 
         if persist_legacy_onboarding {
-            store.persist_desktop_ui(DesktopUiStatePatch {
+            store.persist_desktop_ui(DesktopUiStateUpdate {
                 onboarding_completed: Some(true),
-                ..DesktopUiStatePatch::default()
+                ..DesktopUiStateUpdate::default()
             });
         }
 
@@ -811,9 +811,9 @@ impl AppState {
     pub fn set_onboarding_completed(&mut self, completed: bool, cx: &mut Context<Self>) {
         if self.cfg.onboarding_done != completed {
             self.cfg.onboarding_done = completed;
-            self.persist_desktop_ui(DesktopUiStatePatch {
+            self.persist_desktop_ui(DesktopUiStateUpdate {
                 onboarding_completed: Some(completed),
-                ..DesktopUiStatePatch::default()
+                ..DesktopUiStateUpdate::default()
             });
             self.notify_changed(StateChange::SETTINGS, cx);
         }
@@ -1038,9 +1038,9 @@ impl AppState {
     pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {
         if self.layout.window_bounds != Some(bounds) {
             self.layout.window_bounds = Some(bounds);
-            self.persist_desktop_ui(DesktopUiStatePatch {
-                window_bounds: FieldPatch::Set(bounds),
-                ..DesktopUiStatePatch::default()
+            self.persist_desktop_ui(DesktopUiStateUpdate {
+                window_bounds: FieldUpdate::Set(bounds),
+                ..DesktopUiStateUpdate::default()
             });
         }
     }
@@ -1120,9 +1120,9 @@ impl AppState {
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.layout.sidebar_open = !self.layout.sidebar_open;
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             sidebar_collapsed: Some(!self.layout.sidebar_open),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
         self.notify_changed(StateChange::LAYOUT, cx);
     }
@@ -1141,9 +1141,9 @@ impl AppState {
         let clamped = clamp_sidebar_width(width);
         self.layout.sidebar_width = clamped;
         bump(&mut self.revs.sidebar_width);
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             sidebar_width: Some(clamped.round() as u32),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
         self.notify_if_visible(cx);
     }
@@ -1166,9 +1166,9 @@ impl AppState {
             }
         }
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
         self.notify_changed(StateChange::LAYOUT, cx);
     }
@@ -1718,12 +1718,12 @@ impl AppState {
         }
     }
 
-    fn persist_preferences(&self, patch: AppPreferencesPatch) {
-        self.runtime.patch_app_state(Some(patch), None);
+    fn persist_preferences(&self, patch: AppPreferencesUpdate) {
+        self.runtime.update_app_state(Some(patch), None);
     }
 
-    pub(super) fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
-        self.runtime.patch_app_state(None, Some(patch));
+    pub(super) fn persist_desktop_ui(&self, patch: DesktopUiStateUpdate) {
+        self.runtime.update_app_state(None, Some(patch));
     }
 
     pub(super) fn notify_right_panel_only(&mut self, cx: &mut Context<Self>) {

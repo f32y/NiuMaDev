@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId,
 };
@@ -583,8 +583,8 @@ async fn bot_items_mcp_optimistic_lock_attention_and_answer_wakeup_e2e() {
             description: None,
             done_means: None,
             status: None,
-            wait_note: FieldPatch::Unchanged,
-            question: FieldPatch::Unchanged,
+            wait_note: FieldUpdate::Unchanged,
+            question: FieldUpdate::Unchanged,
             append_links: vec![BotItemLink {
                 link_type: BotItemLinkType::Url,
                 target: "https://example.com".to_string(),
@@ -1608,10 +1608,10 @@ async fn bot_automation_validates_and_sanitizes_pipeline_definitions() {
             name: None,
             prompt: None,
             schedule: None,
-            timezone: FieldPatch::Unchanged,
+            timezone: FieldUpdate::Unchanged,
             target_mode: None,
-            precheck: FieldPatch::Unchanged,
-            pipeline: FieldPatch::Clear,
+            precheck: FieldUpdate::Unchanged,
+            pipeline: FieldUpdate::Clear,
             enabled: None,
             missed_run_grace_ms: None,
         })

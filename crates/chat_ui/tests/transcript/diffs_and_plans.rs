@@ -5,7 +5,7 @@ use nmd_base::id::TranscriptItemId;
 use nmd_chat_ui::ChatViewEvent;
 use nmd_protocol::chat::{
     ChatPhase, PlanStep, PlanStepStatus, TranscriptItem, TurnOutcome, TurnStatusItem, ViewOp,
-    ViewSlotPatch, ViewSlots,
+    ViewSlotDelta, ViewSlots,
 };
 use parking_lot::Mutex;
 
@@ -120,7 +120,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     ];
 
     h.apply_ops(vec![ViewOp::ReplaceSlot {
-        slot: ViewSlotPatch::Plan(completed_plan.clone()),
+        slot: ViewSlotDelta::Plan(completed_plan.clone()),
     }]);
 
     assert!(
@@ -153,7 +153,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
             }))],
         },
         ViewOp::ReplaceSlot {
-            slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            slot: ViewSlotDelta::Phase(ChatPhase::Ready),
         },
     ]);
 

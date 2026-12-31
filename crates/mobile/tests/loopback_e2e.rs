@@ -18,7 +18,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceType};
 use nmd_remote::RemoteHostService;
-use nmd_remote_core::protocol::RemoteHostConfigPatch;
+use nmd_remote_core::protocol::RemoteHostConfigUpdate;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -298,13 +298,13 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
         .unwrap();
 
         let status = host
-            .update_config(RemoteHostConfigPatch {
+            .update_config(RemoteHostConfigUpdate {
                 enabled: Some(true),
                 device_name: Some("Loopback Studio".to_string()),
                 lan_enabled: Some(true),
                 lan_port: Some(47493),
                 lan_announce: Some(false),
-                ..RemoteHostConfigPatch::default()
+                ..RemoteHostConfigUpdate::default()
             })
             .await
             .unwrap();

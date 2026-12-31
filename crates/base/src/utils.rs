@@ -11,15 +11,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Three-state patch value distinguishing an omitted field (`Unchanged`), an explicit clear
 /// (`Clear`, serialized as JSON `null`), and a replacement value (`Set(T)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FieldPatch<T> {
+pub enum FieldUpdate<T> {
     #[default]
     Unchanged,
     Clear,
     Set(T),
 }
 
-impl<T> FieldPatch<T> {
-    /// Converts an `Option<T>` into `FieldPatch::Set(value)` or `FieldPatch::Clear`.
+impl<T> FieldUpdate<T> {
+    /// Converts an `Option<T>` into `FieldUpdate::Set(value)` or `FieldUpdate::Clear`.
     pub fn from_option(value: Option<T>) -> Self {
         match value {
             Some(value) => Self::Set(value),
@@ -27,7 +27,7 @@ impl<T> FieldPatch<T> {
         }
     }
 
-    /// Returns `FieldPatch::Clear` when `clear` is `true`, otherwise `FieldPatch::Unchanged`.
+    /// Returns `FieldUpdate::Clear` when `clear` is `true`, otherwise `FieldUpdate::Unchanged`.
     pub fn clear_if(clear: bool) -> Self {
         if clear { Self::Clear } else { Self::Unchanged }
     }
@@ -51,32 +51,32 @@ impl<T> FieldPatch<T> {
     }
 
     /// Borrows the inner value while preserving the patch state.
-    pub fn as_ref(&self) -> FieldPatch<&T> {
+    pub fn as_ref(&self) -> FieldUpdate<&T> {
         match self {
-            Self::Unchanged => FieldPatch::Unchanged,
-            Self::Clear => FieldPatch::Clear,
-            Self::Set(value) => FieldPatch::Set(value),
+            Self::Unchanged => FieldUpdate::Unchanged,
+            Self::Clear => FieldUpdate::Clear,
+            Self::Set(value) => FieldUpdate::Set(value),
         }
     }
 
     /// Dereferences the inner value while preserving the patch state.
-    pub fn as_deref(&self) -> FieldPatch<&T::Target>
+    pub fn as_deref(&self) -> FieldUpdate<&T::Target>
     where
         T: Deref,
     {
         match self {
-            Self::Unchanged => FieldPatch::Unchanged,
-            Self::Clear => FieldPatch::Clear,
-            Self::Set(value) => FieldPatch::Set(value.deref()),
+            Self::Unchanged => FieldUpdate::Unchanged,
+            Self::Clear => FieldUpdate::Clear,
+            Self::Set(value) => FieldUpdate::Set(value.deref()),
         }
     }
 
     /// Transforms the inner value when `Set`, leaving `Unchanged` and `Clear` untouched.
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> FieldPatch<U> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> FieldUpdate<U> {
         match self {
-            Self::Unchanged => FieldPatch::Unchanged,
-            Self::Clear => FieldPatch::Clear,
-            Self::Set(value) => FieldPatch::Set(f(value)),
+            Self::Unchanged => FieldUpdate::Unchanged,
+            Self::Clear => FieldUpdate::Clear,
+            Self::Set(value) => FieldUpdate::Set(f(value)),
         }
     }
 
@@ -99,7 +99,7 @@ impl<T> FieldPatch<T> {
     }
 }
 
-impl<T: Serialize> Serialize for FieldPatch<T> {
+impl<T: Serialize> Serialize for FieldUpdate<T> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -111,7 +111,7 @@ impl<T: Serialize> Serialize for FieldPatch<T> {
     }
 }
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldPatch<T> {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldUpdate<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -124,7 +124,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldPatch<T> {
 }
 
 #[cfg(feature = "schemars")]
-impl<T: JsonSchema> JsonSchema for FieldPatch<T> {
+impl<T: JsonSchema> JsonSchema for FieldUpdate<T> {
     fn schema_name() -> Cow<'static, str> {
         Option::<T>::schema_name()
     }

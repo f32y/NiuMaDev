@@ -4,7 +4,7 @@ use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
 use nmd_base::utils::{default_true, is_false};
-use nmd_base::{FieldPatch, impl_str_enum};
+use nmd_base::{FieldUpdate, impl_str_enum};
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -146,12 +146,12 @@ pub struct BotRecord {
 pub struct BotUpdate {
     pub name: Option<String>,
     pub provider_id: Option<ProviderId>,
-    pub model_override: FieldPatch<String>,
-    pub thought_level_override: FieldPatch<String>,
-    pub permission_mode: FieldPatch<String>,
-    pub avatar_emoji: FieldPatch<String>,
-    pub avatar_color: FieldPatch<String>,
-    pub home_chat_id: FieldPatch<ChatId>,
+    pub model_override: FieldUpdate<String>,
+    pub thought_level_override: FieldUpdate<String>,
+    pub permission_mode: FieldUpdate<String>,
+    pub avatar_emoji: FieldUpdate<String>,
+    pub avatar_color: FieldUpdate<String>,
+    pub home_chat_id: FieldUpdate<ChatId>,
     pub first_run: Option<bool>,
     pub paused: Option<bool>,
     pub sort_order: Option<i64>,
@@ -339,8 +339,8 @@ pub struct BotItemUpdateInput {
     pub description: Option<String>,
     pub done_means: Option<String>,
     pub status: Option<BotItemStatus>,
-    pub wait_note: FieldPatch<String>,
-    pub question: FieldPatch<BotItemQuestion>,
+    pub wait_note: FieldUpdate<String>,
+    pub question: FieldUpdate<BotItemQuestion>,
     pub append_links: Vec<BotItemLink>,
     pub comment: Option<String>,
     pub actor_type: Option<BotActorType>,
@@ -817,15 +817,15 @@ pub struct BotAutomationUpdate {
     pub name: Option<String>,
     pub prompt: Option<String>,
     pub schedule: Option<BotAutomationSchedule>,
-    pub timezone: FieldPatch<String>,
+    pub timezone: FieldUpdate<String>,
     pub target_mode: Option<BotAutomationTargetMode>,
-    pub precheck: FieldPatch<BotAutomationPrecheck>,
-    pub pipeline: FieldPatch<BotAutomationPipeline>,
+    pub precheck: FieldUpdate<BotAutomationPrecheck>,
+    pub pipeline: FieldUpdate<BotAutomationPipeline>,
     pub enabled: Option<bool>,
     pub once: Option<bool>,
     pub missed_run_grace_ms: Option<u64>,
-    pub next_run_at_ms: FieldPatch<u64>,
-    pub last_run_at_ms: FieldPatch<u64>,
+    pub next_run_at_ms: FieldUpdate<u64>,
+    pub last_run_at_ms: FieldUpdate<u64>,
 }
 
 /// Persisted execution history row for one Bot automation run.
@@ -861,14 +861,14 @@ pub struct BotAutomationRunRecord {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BotAutomationRunUpdate {
     pub status: Option<BotAutomationRunStatus>,
-    pub started_at_ms: FieldPatch<u64>,
-    pub finished_at_ms: FieldPatch<u64>,
-    pub chat_id: FieldPatch<ChatId>,
-    pub precheck: FieldPatch<BotAutomationPrecheckResult>,
+    pub started_at_ms: FieldUpdate<u64>,
+    pub finished_at_ms: FieldUpdate<u64>,
+    pub chat_id: FieldUpdate<ChatId>,
+    pub precheck: FieldUpdate<BotAutomationPrecheckResult>,
     pub item_runs: Option<Vec<BotPipelineItemRun>>,
     pub script_errors: Option<Vec<String>>,
-    pub summary_text: FieldPatch<String>,
-    pub error_text: FieldPatch<String>,
+    pub summary_text: FieldUpdate<String>,
+    pub error_text: FieldUpdate<String>,
 }
 
 /// Persisted audit record for a `MEMORY.md` change supporting one-click Undo.

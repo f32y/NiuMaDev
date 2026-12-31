@@ -1,7 +1,7 @@
 //! Bot work item request models, state-transition validation, `NeedsYou` attention builders,
 //! and owner-answer wake-up formatting.
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::{BotId, BotItemId, ChatId};
 use nmd_chat::host_events::{HostAttentionEvent, HostAttentionType};
@@ -48,8 +48,8 @@ pub struct UpdateBotItemRequest {
     pub description: Option<String>,
     pub done_means: Option<String>,
     pub status: Option<BotItemStatus>,
-    pub wait_note: FieldPatch<String>,
-    pub question: FieldPatch<BotItemQuestion>,
+    pub wait_note: FieldUpdate<String>,
+    pub question: FieldUpdate<BotItemQuestion>,
     pub append_links: Vec<BotItemLink>,
     pub comment: Option<String>,
     pub actor_type: BotActorType,
@@ -137,23 +137,23 @@ pub fn validate_item_create(
 pub fn validate_item_update(
     current: &BotItemRecord,
     next_status: Option<BotItemStatus>,
-    question_patch: FieldPatch<BotItemQuestion>,
-) -> BotResult<FieldPatch<BotItemQuestion>> {
+    question_patch: FieldUpdate<BotItemQuestion>,
+) -> BotResult<FieldUpdate<BotItemQuestion>> {
     let sanitized_patch = match question_patch {
-        FieldPatch::Unchanged => FieldPatch::Unchanged,
-        FieldPatch::Clear => FieldPatch::Clear,
-        FieldPatch::Set(question) => FieldPatch::Set(sanitize_item_question(question)?),
+        FieldUpdate::Unchanged => FieldUpdate::Unchanged,
+        FieldUpdate::Clear => FieldUpdate::Clear,
+        FieldUpdate::Set(question) => FieldUpdate::Set(sanitize_item_question(question)?),
     };
 
     let effective_status = next_status.unwrap_or(current.status);
 
     let has_effective_question = match &sanitized_patch {
-        FieldPatch::Unchanged => current
+        FieldUpdate::Unchanged => current
             .question
             .as_ref()
             .is_some_and(|q| !q.ask.trim().is_empty()),
-        FieldPatch::Clear => false,
-        FieldPatch::Set(_) => true,
+        FieldUpdate::Clear => false,
+        FieldUpdate::Set(_) => true,
     };
 
     if effective_status == BotItemStatus::NeedsYou && !has_effective_question {

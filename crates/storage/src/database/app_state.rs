@@ -12,7 +12,7 @@ use crate::database::query_helpers::parse_json_logged;
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::mcp::PersistedMcpApprovals;
-use crate::preferences::{AppPreferences, AppPreferencesPatch, create_default_preferences};
+use crate::preferences::{AppPreferences, AppPreferencesUpdate, create_default_preferences};
 
 pub const PREFERENCES_STATE_KEY: &str = "preferences";
 pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";
@@ -329,16 +329,16 @@ impl DbWrite<'_> {
         self.set_app_state_json(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
     }
 
-    pub fn patch_preferences(
+    pub fn update_preferences(
         &mut self,
-        patch: AppPreferencesPatch,
+        patch: AppPreferencesUpdate,
         updated_at_ms: u64,
     ) -> Result<AppPreferences, StorageError> {
         self.update_app_state_json(
             PREFERENCES_STATE_KEY,
             create_default_preferences(),
             updated_at_ms,
-            |preferences| preferences.apply_patch(patch),
+            |preferences| preferences.apply_update(patch),
         )
     }
 

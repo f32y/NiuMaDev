@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, HashSet};
 
 use nmd_base::id::{ProviderId, ThemeId};
 use nmd_base::utils::default_true;
-use nmd_base::{FieldPatch, define_patch};
+use nmd_base::{FieldUpdate, define_update};
 use nmd_protocol::quota::QuotaDisplayMode;
-use nmd_protocol::remote::{MobilePushQuietHours, MobilePushQuietHoursPatch};
+use nmd_protocol::remote::{MobilePushQuietHours, MobilePushQuietHoursUpdate};
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, ChatWidthPreference,
     FrameRateLimit, TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX,
     TRANSCRIPT_FONT_SIZE_MIN, UpdateChannel, normalize_font_family_preference,
 };
-use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
+use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesUpdate};
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::McpSharedIdleShutdown;
@@ -293,10 +293,10 @@ fn default_transcript_font_size() -> f32 {
     TRANSCRIPT_FONT_SIZE_DEFAULT
 }
 
-define_patch! {
+define_update! {
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
-    pub struct AppPreferencesPatch for AppPreferences {
+    pub struct AppPreferencesUpdate for AppPreferences {
         pub locale: opt LocalePreference,
         pub theme: opt ThemePreference,
         pub theme_contrast: opt ThemeContrastPreference,
@@ -344,18 +344,18 @@ define_patch! {
         pub notify_on_turn_complete: opt bool,
         pub notify_show_output_preview: opt bool,
         pub notify_mobile_push: opt bool,
-        pub notify_mobile_push_quiet_hours: nested MobilePushQuietHoursPatch,
+        pub notify_mobile_push_quiet_hours: nested MobilePushQuietHoursUpdate,
         pub auto_check_updates: opt bool,
         pub update_channel: opt UpdateChannel,
         pub keybindings: opt BTreeMap<String, Option<String>>,
         pub quota_display_mode: opt QuotaDisplayMode,
         pub mcp_shared_idle_shutdown: opt McpSharedIdleShutdown,
-        pub terminal: nested TerminalPreferencesPatch,
+        pub terminal: nested TerminalPreferencesUpdate,
     }
 }
 
-impl AppPreferencesPatch {
+impl AppPreferencesUpdate {
     pub fn apply_to(self, target: &mut AppPreferences) {
-        target.apply_patch(self);
+        target.apply_update(self);
     }
 }

@@ -185,7 +185,7 @@ export class RemoteClientManager {
 
   async updateHostEndpoints(
     hostId: string,
-    patch: {
+    update: {
       manualLanAddresses?: string[];
       lanWssUrls?: string[];
       networkPreference?: NetworkPreference | undefined;
@@ -193,10 +193,10 @@ export class RemoteClientManager {
   ): Promise<PairedHostRecord | undefined> {
     const updated = await webVault.updateHost(hostId, (rec) => ({
       ...rec,
-      manualLanAddresses: patch.manualLanAddresses ?? rec.manualLanAddresses,
-      lanWssUrls: patch.lanWssUrls ?? rec.lanWssUrls,
+      manualLanAddresses: update.manualLanAddresses ?? rec.manualLanAddresses,
+      lanWssUrls: update.lanWssUrls ?? rec.lanWssUrls,
       networkPreference:
-        "networkPreference" in patch ? patch.networkPreference : rec.networkPreference,
+        "networkPreference" in update ? update.networkPreference : rec.networkPreference,
     }));
 
     notifyHostsChanged();

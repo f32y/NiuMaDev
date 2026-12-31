@@ -3,17 +3,17 @@ pub use nmd_chat_core::history::{
 };
 
 use nmd_base::id::{ChatId, SubagentId};
-use nmd_chat_core::history::{PatchApplyResult, TranscriptWindow};
-use nmd_protocol::chat::{ChatPatch, ChatSnapshot, TranscriptItem, ViewCursor, ViewSlots};
+use nmd_chat_core::history::{DeltaApplyResult, TranscriptWindow};
+use nmd_protocol::chat::{ChatDelta, ChatSnapshot, TranscriptItem, ViewCursor, ViewSlots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PatchApplyOutcome {
+pub enum DeltaApplyOutcome {
     Applied,
     StaleIgnored,
     RevisionGap { expected: u64, got: u64 },
 }
 
-/// Client-side state replica maintaining a windowed transcript updated by incremental `ChatPatch`es.
+/// Client-side state replica maintaining a windowed transcript updated by incremental `ChatDelta`es.
 #[derive(Clone, Debug)]
 pub struct ChatViewReplica {
     window: TranscriptWindow,
@@ -80,14 +80,14 @@ impl ChatViewReplica {
     }
 
     /// Applies an incremental patch, returning `RevisionGap` when the client must resync.
-    pub fn apply_patch(&mut self, patch: &ChatPatch) -> PatchApplyOutcome {
-        match self.window.apply_patch(patch) {
-            PatchApplyResult::Applied(_) => PatchApplyOutcome::Applied,
-            PatchApplyResult::StaleIgnored | PatchApplyResult::ChatMismatch => {
-                PatchApplyOutcome::StaleIgnored
+    pub fn apply_delta(&mut self, patch: &ChatDelta) -> DeltaApplyOutcome {
+        match self.window.apply_delta(patch) {
+            DeltaApplyResult::Applied(_) => DeltaApplyOutcome::Applied,
+            DeltaApplyResult::StaleIgnored | DeltaApplyResult::ChatMismatch => {
+                DeltaApplyOutcome::StaleIgnored
             }
-            PatchApplyResult::RevisionGap { expected, got } => {
-                PatchApplyOutcome::RevisionGap { expected, got }
+            DeltaApplyResult::RevisionGap { expected, got } => {
+                DeltaApplyOutcome::RevisionGap { expected, got }
             }
         }
     }
@@ -124,7 +124,7 @@ impl ChatViewReplica {
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
-    use nmd_protocol::chat::{AssistantMessageItem, ChatPhase, ViewOp, ViewSlotPatch};
+    use nmd_protocol::chat::{AssistantMessageItem, ChatPhase, ViewOp, ViewSlotDelta};
 
     use super::*;
 
@@ -155,15 +155,15 @@ mod tests {
         };
         let mut replica = ChatViewReplica::from_snapshot(initial);
 
-        let stale = ChatPatch {
+        let stale = ChatDelta {
             chat_id: ChatId::from("c-1"),
             from_revision: 4,
             to_revision: 5,
             ops: Vec::new(),
         };
-        assert_eq!(replica.apply_patch(&stale), PatchApplyOutcome::StaleIgnored);
+        assert_eq!(replica.apply_delta(&stale), DeltaApplyOutcome::StaleIgnored);
 
-        let gap = ChatPatch {
+        let gap = ChatDelta {
             chat_id: ChatId::from("c-1"),
             from_revision: 6,
             to_revision: 7,
@@ -171,14 +171,14 @@ mod tests {
         };
 
         assert_eq!(
-            replica.apply_patch(&gap),
-            PatchApplyOutcome::RevisionGap {
+            replica.apply_delta(&gap),
+            DeltaApplyOutcome::RevisionGap {
                 expected: 5,
                 got: 6
             }
         );
 
-        let patch = ChatPatch {
+        let patch = ChatDelta {
             chat_id: ChatId::from("c-1"),
             from_revision: 5,
             to_revision: 6,
@@ -192,7 +192,7 @@ mod tests {
                     streaming: false,
                 },
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    slot: ViewSlotDelta::Phase(ChatPhase::Ready),
                 },
                 ViewOp::SpliceItems {
                     from_index: 3,
@@ -202,7 +202,7 @@ mod tests {
             ],
         };
 
-        assert_eq!(replica.apply_patch(&patch), PatchApplyOutcome::Applied);
+        assert_eq!(replica.apply_delta(&patch), DeltaApplyOutcome::Applied);
         assert_eq!(replica.revision(), 6);
         assert_eq!(replica.items().len(), 2);
         assert_eq!(replica.cursor().total_items, 4);

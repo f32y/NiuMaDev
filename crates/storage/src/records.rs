@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BotId, ChatId, DeviceId, ExternalChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
     TranscriptItemId, WorkspaceId,
@@ -246,28 +246,28 @@ impl ChatRecord {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ChatRecordPatch {
-    pub provider_id: FieldPatch<ProviderId>,
+pub struct ChatRecordUpdate {
+    pub provider_id: FieldUpdate<ProviderId>,
     pub title: Option<String>,
-    pub custom_title: FieldPatch<String>,
+    pub custom_title: FieldUpdate<String>,
     pub lifecycle: Option<ChatLifecycle>,
     pub hibernated: Option<bool>,
     pub pinned: Option<bool>,
     pub chat_type: Option<ChatType>,
-    pub parent_chat_id: FieldPatch<ChatId>,
-    pub forked_from_turn: FieldPatch<u32>,
-    pub forked_from_item_id: FieldPatch<TranscriptItemId>,
-    pub pending_handoff_text: FieldPatch<String>,
+    pub parent_chat_id: FieldUpdate<ChatId>,
+    pub forked_from_turn: FieldUpdate<u32>,
+    pub forked_from_item_id: FieldUpdate<TranscriptItemId>,
+    pub pending_handoff_text: FieldUpdate<String>,
     pub tab_order: Option<i64>,
-    pub last_mode_id: FieldPatch<String>,
-    pub last_model_id: FieldPatch<String>,
-    pub last_thought_level: FieldPatch<String>,
-    pub usage: FieldPatch<ContextUsage>,
+    pub last_mode_id: FieldUpdate<String>,
+    pub last_model_id: FieldUpdate<String>,
+    pub last_thought_level: FieldUpdate<String>,
+    pub usage: FieldUpdate<ContextUsage>,
     pub plan: Option<Vec<PlanStep>>,
     pub backend_meta: Option<ChatBackendMeta>,
     pub updated_at_ms: Option<u64>,
-    pub last_activity_at_ms: FieldPatch<u64>,
-    pub archived_at_ms: FieldPatch<u64>,
+    pub last_activity_at_ms: FieldUpdate<u64>,
+    pub archived_at_ms: FieldUpdate<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

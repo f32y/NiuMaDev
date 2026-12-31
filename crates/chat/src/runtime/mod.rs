@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use gpui_tokio::spawn_blocking;
 use nmd_agent_core::harness::HarnessRegistry;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, WorkspaceId,
 };
@@ -33,7 +33,7 @@ use nmd_platform::path::resolve_home_dir;
 use nmd_platform::timezone::resolve_local_timezone;
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
-    ArtifactStatus, BlobRef, ChatBackendMeta, ChatPatch, ChatSnapshot, ConversationOutline,
+    ArtifactStatus, BlobRef, ChatBackendMeta, ChatDelta, ChatSnapshot, ConversationOutline,
     FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, RewindScope, StoredComposerDraft,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
@@ -48,7 +48,7 @@ use nmd_storage::mcp::{
 };
 use nmd_storage::provider::{ProviderConfig, ProviderModelSettings};
 use nmd_storage::records::{
-    ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage, WorkspaceConfig,
+    ChatListFilter, ChatRecord, ChatRecordUpdate, TranscriptPage, WorkspaceConfig,
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{Database, DbRead, DbWrite, StorageError, TranscriptStorageTarget};
@@ -1286,20 +1286,20 @@ impl ChatRuntime {
         active.full_items_if_complete().await
     }
 
-    pub async fn chat_patches_since(
+    pub async fn chat_deltas_since(
         &self,
         chat_id: &ChatId,
         from_revision: u64,
-    ) -> Option<Vec<ChatPatch>> {
+    ) -> Option<Vec<ChatDelta>> {
         let active = self.get_active_chat(chat_id)?;
-        active.patches_since(from_revision).await
+        active.deltas_since(from_revision).await
     }
 
     pub async fn attach_chat_since(
         &self,
         chat_id: &ChatId,
         from_revision: u64,
-    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+    ) -> Option<(Vec<ChatDelta>, u64, broadcast::Receiver<ChatDelta>)> {
         let active = self.get_active_chat(chat_id)?;
         active.attach_since(from_revision).await
     }
@@ -1451,12 +1451,12 @@ impl ChatRuntime {
         let _ = self.db.flush().await;
         let (chat_id_write, empty_check_id) = (chat_id.clone(), check_empty_chat_id.cloned());
 
-        let patch = ChatRecordPatch {
+        let patch = ChatRecordUpdate {
             lifecycle: Some(ChatLifecycle::Open),
             hibernated: Some(false),
-            archived_at_ms: FieldPatch::Clear,
+            archived_at_ms: FieldUpdate::Clear,
             updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            ..ChatRecordUpdate::default()
         };
 
         let (updated, source_empty) = self
@@ -1490,10 +1490,10 @@ impl ChatRuntime {
             .write(move |db| {
                 db.update_chat(
                     &chat_id_write,
-                    &ChatRecordPatch {
+                    &ChatRecordUpdate {
                         lifecycle: Some(lifecycle),
                         updated_at_ms: Some(now),
-                        ..ChatRecordPatch::default()
+                        ..ChatRecordUpdate::default()
                     },
                 )
             })

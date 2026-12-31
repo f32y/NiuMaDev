@@ -639,7 +639,7 @@
     },
     {
       "mode": "catchup",
-      "patches": [
+      "deltas": [
         {
           "sessionId": "chat-golden-1",
           "fromRevision": 7,
@@ -1667,8 +1667,8 @@
       }
     },
     {
-      "type": "chat_patch",
-      "patch": {
+      "type": "chat_delta",
+      "delta": {
         "sessionId": "chat-golden-1",
         "fromRevision": 7,
         "toRevision": 8,
@@ -1739,10 +1739,10 @@
       "chatId": "chat-old"
     },
     {
-      "type": "subagent_patch",
+      "type": "subagent_delta",
       "chatId": "chat-golden-1",
       "subagentId": "sub-1",
-      "patch": {
+      "delta": {
         "sessionId": "chat-golden-1",
         "fromRevision": 7,
         "toRevision": 8,

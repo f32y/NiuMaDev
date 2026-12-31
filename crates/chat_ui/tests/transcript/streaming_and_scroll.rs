@@ -1,6 +1,6 @@
 use gpui::TestAppContext;
 use nmd_chat_ui::PreparedRow;
-use nmd_protocol::chat::{ChatPhase, ViewOp, ViewSlotPatch};
+use nmd_protocol::chat::{ChatPhase, ViewOp, ViewSlotDelta};
 
 use super::common::{ChatViewHarness, user_item};
 
@@ -33,7 +33,7 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
 
     // Intermediate Ready slot from attach_client does not drop the pending status while waiting.
     h.apply_ops(vec![ViewOp::ReplaceSlot {
-        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+        slot: ViewSlotDelta::Phase(ChatPhase::Ready),
     }]);
 
     assert_eq!(h.read(|pane| pane.row_count()), 2);
@@ -46,7 +46,7 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
             items: vec![user_item("real-u1", 1, "Hello immediately", 1000)],
         },
         ViewOp::ReplaceSlot {
-            slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            slot: ViewSlotDelta::Phase(ChatPhase::Prompting),
         },
     ]);
 
@@ -69,7 +69,7 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
 
     // Finish turn 1 before verifying rollback on a failed turn 2 prompt.
     h.apply_ops(vec![ViewOp::ReplaceSlot {
-        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+        slot: ViewSlotDelta::Phase(ChatPhase::Ready),
     }]);
 
     // Rollback on another failed prompt removes it cleanly.

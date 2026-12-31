@@ -1155,7 +1155,7 @@ mod subagent_tests {
 
         use super::super::events::handle_session_event;
         use crate::dsh::normalize::{
-            extract_dsh_tool_result_patch, normalize_dsh_job_view, normalize_dsh_tool_call,
+            extract_dsh_tool_result_update, normalize_dsh_job_view, normalize_dsh_tool_call,
         };
 
         // 1. `normalize_dsh_job_view` extracts command, cwd, exit_code, output preview, and file.
@@ -1241,8 +1241,8 @@ mod subagent_tests {
             } if update.output_text.as_deref() == Some("live stdout from job-7")
         ));
 
-        // 3. `extract_dsh_tool_result_patch` handles `{ output: { type: "text", value } }` and error text.
-        let patch = extract_dsh_tool_result_patch(
+        // 3. `extract_dsh_tool_result_update` handles `{ output: { type: "text", value } }` and error text.
+        let patch = extract_dsh_tool_result_update(
             &json!({
                 "message": {
                     "toolCallId": "call-alt",

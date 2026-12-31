@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use nmd_chat_core::{
     InitialTranscriptWindow, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
     TruncateResult, is_legacy_focus_tool_name, normalize_update_focus_tool,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeType, SubagentItem,
+    AssistantMessageItem, BlobRef, ChatDelta, ChatSnapshot, NoticeItem, NoticeType, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType,
     TranscriptItem, UserMessageItem, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
@@ -41,7 +41,7 @@ pub struct ReducerOutcome {
     pub schedule_coalesced_flush: bool,
     pub checkpoint_needed: bool,
     pub latest_assistant_text: Option<String>,
-    pub current_operation: FieldPatch<SubagentOperation>,
+    pub current_operation: FieldUpdate<SubagentOperation>,
     pub tool_started: bool,
 }
 
@@ -141,7 +141,7 @@ impl TranscriptReducer {
         self.publisher.page_before(before_seq, page_size)
     }
 
-    pub fn flush(&mut self) -> Option<ChatPatch> {
+    pub fn flush(&mut self) -> Option<ChatDelta> {
         self.publisher.flush()
     }
 
@@ -661,7 +661,7 @@ impl TranscriptReducer {
                 };
 
                 if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
+                    outcome.current_operation = FieldUpdate::Set(SubagentOperation {
                         tool_name: op_name,
                         summary: summary_hint,
                     });
@@ -688,13 +688,13 @@ impl TranscriptReducer {
                 }
 
                 if is_terminal {
-                    outcome.current_operation = FieldPatch::Clear;
+                    outcome.current_operation = FieldUpdate::Clear;
                     outcome.flush_immediately = true;
                     outcome.checkpoint_needed = true;
                 } else {
                     let summary_hint = (!tool_title.trim().is_empty() && tool_title != tool_name)
                         .then_some(tool_title);
-                    outcome.current_operation = FieldPatch::Set(SubagentOperation {
+                    outcome.current_operation = FieldUpdate::Set(SubagentOperation {
                         tool_name,
                         summary: summary_hint,
                     });

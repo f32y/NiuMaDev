@@ -1,6 +1,6 @@
 //! Shared live chat stream lifecycle controller for `WorkspaceView` and `SideChatPane`.
 //!
-//! Owns initial snapshot loading, empty-snapshot preservation, batched `ChatPatch`
+//! Owns initial snapshot loading, empty-snapshot preservation, batched `ChatDelta`
 //! pumping, and incremental lag/gap recovery inside a single drop-cancelling GPUI task.
 
 use std::cell::Cell;
@@ -320,7 +320,7 @@ impl ChatStreamAttachment {
                 match recv_broadcast_batch(&mut patches_rx, None).await {
                     BroadcastBatch::Items { items, lagged } => {
                         let Ok(summary) =
-                            pane_weak.update(cx, |pane, cx| pane.apply_patches_batch(&items, cx))
+                            pane_weak.update(cx, |pane, cx| pane.apply_deltas_batch(&items, cx))
                         else {
                             break;
                         };
@@ -358,7 +358,7 @@ impl ChatStreamAttachment {
                     RecoveredChatStream::Patches(missed) => {
                         if pane_weak
                             .update(cx, |pane, cx| {
-                                pane.apply_patches_batch(&missed, cx);
+                                pane.apply_deltas_batch(&missed, cx);
                             })
                             .is_err()
                         {

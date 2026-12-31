@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, ChatId};
 use nmd_base::time::now_ms;
@@ -547,13 +547,13 @@ impl SchedulerActor {
                 Some(run.item_runs)
             };
 
-            self.patch_run(
+            self.update_run(
                 run.id,
                 BotAutomationRunUpdate {
                     status: Some(BotAutomationRunStatus::Failed),
-                    finished_at_ms: FieldPatch::Set(now),
+                    finished_at_ms: FieldUpdate::Set(now),
                     item_runs: item_runs_patch,
-                    error_text: FieldPatch::Set("Interrupted by host restart".to_string()),
+                    error_text: FieldUpdate::Set("Interrupted by host restart".to_string()),
                     ..BotAutomationRunUpdate::default()
                 },
             )
@@ -768,10 +768,10 @@ impl SchedulerActor {
 
         let now = self.clock.now_ms();
 
-        self.patch_automation(
+        self.update_automation(
             automation.id.clone(),
             BotAutomationUpdate {
-                last_run_at_ms: FieldPatch::Set(now),
+                last_run_at_ms: FieldUpdate::Set(now),
                 ..BotAutomationUpdate::default()
             },
             now,
@@ -927,7 +927,7 @@ impl SchedulerActor {
         let patch = if automation.once || automation.schedule.is_once() {
             BotAutomationUpdate {
                 enabled: Some(false),
-                next_run_at_ms: FieldPatch::Clear,
+                next_run_at_ms: FieldUpdate::Clear,
                 ..BotAutomationUpdate::default()
             }
         } else {
@@ -939,12 +939,12 @@ impl SchedulerActor {
             )?;
 
             BotAutomationUpdate {
-                next_run_at_ms: FieldPatch::from_option(next_run),
+                next_run_at_ms: FieldUpdate::from_option(next_run),
                 ..BotAutomationUpdate::default()
             }
         };
 
-        self.patch_automation(automation.id.clone(), patch, now)
+        self.update_automation(automation.id.clone(), patch, now)
             .await
     }
 
@@ -956,8 +956,8 @@ impl SchedulerActor {
         let patch = if automation.once || automation.schedule.is_once() {
             BotAutomationUpdate {
                 enabled: Some(false),
-                next_run_at_ms: FieldPatch::Clear,
-                last_run_at_ms: FieldPatch::Set(now),
+                next_run_at_ms: FieldUpdate::Clear,
+                last_run_at_ms: FieldUpdate::Set(now),
                 ..BotAutomationUpdate::default()
             }
         } else {
@@ -969,17 +969,17 @@ impl SchedulerActor {
             )?;
 
             BotAutomationUpdate {
-                next_run_at_ms: FieldPatch::from_option(next_run),
-                last_run_at_ms: FieldPatch::Set(now),
+                next_run_at_ms: FieldUpdate::from_option(next_run),
+                last_run_at_ms: FieldUpdate::Set(now),
                 ..BotAutomationUpdate::default()
             }
         };
 
-        self.patch_automation(automation.id.clone(), patch, now)
+        self.update_automation(automation.id.clone(), patch, now)
             .await
     }
 
-    async fn patch_automation(
+    async fn update_automation(
         &self,
         automation_id: BotAutomationId,
         patch: BotAutomationUpdate,
@@ -1158,7 +1158,7 @@ impl SchedulerActor {
             }
             WorkerResult::SkippedPrecheck => {
                 let mut patch = BotAutomationRunUpdate {
-                    precheck: FieldPatch::from_option(outcome.precheck),
+                    precheck: FieldUpdate::from_option(outcome.precheck),
                     ..BotAutomationRunUpdate::default()
                 };
 
@@ -1169,17 +1169,17 @@ impl SchedulerActor {
                 {
                     self.active_script_lanes.remove(&outcome.automation_id);
                     patch.status = Some(BotAutomationRunStatus::SkippedPrecheck);
-                    patch.finished_at_ms = FieldPatch::Set(now);
-                    self.patch_run(outcome.run_id, patch).await;
+                    patch.finished_at_ms = FieldUpdate::Set(now);
+                    self.update_run(outcome.run_id, patch).await;
                     let _ = self.bot_service.refresh_snapshots().await;
                 }
             }
             WorkerResult::Dispatched(chat_id) => {
                 let mut patch = BotAutomationRunUpdate {
-                    precheck: FieldPatch::from_option(outcome.precheck),
+                    precheck: FieldUpdate::from_option(outcome.precheck),
                     ..BotAutomationRunUpdate::default()
                 };
-                let mut should_patch = !matches!(patch.precheck, FieldPatch::Unchanged);
+                let mut should_patch = !matches!(patch.precheck, FieldUpdate::Unchanged);
 
                 // If `HostEvent::TurnSettled` already settled this run before `WorkerOutcome`
                 // arrived, keep the terminal status intact and only persist any precheck output.
@@ -1189,18 +1189,18 @@ impl SchedulerActor {
                 {
                     in_flight.chat_id = Some(chat_id.clone());
                     patch.status = Some(BotAutomationRunStatus::Running);
-                    patch.chat_id = FieldPatch::Set(chat_id);
+                    patch.chat_id = FieldUpdate::Set(chat_id);
                     should_patch = true;
                 }
 
                 if should_patch {
-                    self.patch_run(outcome.run_id, patch).await;
+                    self.update_run(outcome.run_id, patch).await;
                     let _ = self.bot_service.refresh_snapshots().await;
                 }
             }
             WorkerResult::Failed(error) => {
                 let mut patch = BotAutomationRunUpdate {
-                    precheck: FieldPatch::from_option(outcome.precheck),
+                    precheck: FieldUpdate::from_option(outcome.precheck),
                     ..BotAutomationRunUpdate::default()
                 };
 
@@ -1211,9 +1211,9 @@ impl SchedulerActor {
                 {
                     self.active_script_lanes.remove(&outcome.automation_id);
                     patch.status = Some(BotAutomationRunStatus::Failed);
-                    patch.finished_at_ms = FieldPatch::Set(now);
-                    patch.error_text = FieldPatch::Set(error);
-                    self.patch_run(outcome.run_id, patch).await;
+                    patch.finished_at_ms = FieldUpdate::Set(now);
+                    patch.error_text = FieldUpdate::Set(error);
+                    self.update_run(outcome.run_id, patch).await;
                     let _ = self.bot_service.refresh_snapshots().await;
                 }
             }
@@ -1248,14 +1248,14 @@ impl SchedulerActor {
                     );
                 }
 
-                self.patch_run(
+                self.update_run(
                     run_id,
                     BotAutomationRunUpdate {
                         status: Some(BotAutomationRunStatus::SkippedPrecheck),
-                        finished_at_ms: FieldPatch::Set(now),
-                        precheck: FieldPatch::from_option(precheck_result),
+                        finished_at_ms: FieldUpdate::Set(now),
+                        precheck: FieldUpdate::from_option(precheck_result),
                         script_errors: (!script_errors.is_empty()).then_some(script_errors),
-                        summary_text: FieldPatch::from_option(reason),
+                        summary_text: FieldUpdate::from_option(reason),
                         ..BotAutomationRunUpdate::default()
                     },
                 )
@@ -1277,14 +1277,14 @@ impl SchedulerActor {
                     );
                 }
 
-                self.patch_run(
+                self.update_run(
                     run_id,
                     BotAutomationRunUpdate {
                         status: Some(BotAutomationRunStatus::Failed),
-                        finished_at_ms: FieldPatch::Set(now),
-                        precheck: FieldPatch::from_option(precheck_result),
+                        finished_at_ms: FieldUpdate::Set(now),
+                        precheck: FieldUpdate::from_option(precheck_result),
                         script_errors: (!script_errors.is_empty()).then_some(script_errors),
-                        error_text: FieldPatch::Set(message),
+                        error_text: FieldUpdate::Set(message),
                         ..BotAutomationRunUpdate::default()
                     },
                 )
@@ -1329,14 +1329,14 @@ impl SchedulerActor {
                     .collect();
 
                 if fresh_items.is_empty() {
-                    self.patch_run(
+                    self.update_run(
                         run_id,
                         BotAutomationRunUpdate {
                             status: Some(BotAutomationRunStatus::SkippedPrecheck),
-                            finished_at_ms: FieldPatch::Set(now),
-                            precheck: FieldPatch::from_option(precheck_result),
+                            finished_at_ms: FieldUpdate::Set(now),
+                            precheck: FieldUpdate::from_option(precheck_result),
                             script_errors: (!script_errors.is_empty()).then_some(script_errors),
-                            summary_text: FieldPatch::Set(format!(
+                            summary_text: FieldUpdate::Set(format!(
                                 "Skipped {total_dispatched} item(s) already in progress"
                             )),
                             ..BotAutomationRunUpdate::default()
@@ -1381,13 +1381,13 @@ impl SchedulerActor {
             Err(err) => {
                 let now = self.clock.now_ms();
 
-                self.patch_run(
+                self.update_run(
                     run_id,
                     BotAutomationRunUpdate {
                         status: Some(BotAutomationRunStatus::Failed),
-                        finished_at_ms: FieldPatch::Set(now),
-                        precheck: FieldPatch::from_option(precheck_result),
-                        error_text: FieldPatch::Set(err.to_string()),
+                        finished_at_ms: FieldUpdate::Set(now),
+                        precheck: FieldUpdate::from_option(precheck_result),
+                        error_text: FieldUpdate::Set(err.to_string()),
                         ..BotAutomationRunUpdate::default()
                     },
                 )
@@ -1421,11 +1421,11 @@ impl SchedulerActor {
             },
         );
 
-        self.patch_run(
+        self.update_run(
             run_id.clone(),
             BotAutomationRunUpdate {
                 status: Some(BotAutomationRunStatus::Running),
-                precheck: FieldPatch::from_option(precheck_result),
+                precheck: FieldUpdate::from_option(precheck_result),
                 item_runs: Some(initial_item_runs),
                 script_errors: (!script_errors.is_empty()).then_some(script_errors.clone()),
                 ..BotAutomationRunUpdate::default()
@@ -1471,7 +1471,7 @@ impl SchedulerActor {
                 };
 
                 if let Some(items) = updated_items {
-                    self.patch_run(
+                    self.update_run(
                         run_id,
                         BotAutomationRunUpdate {
                             item_runs: Some(items),
@@ -1503,7 +1503,7 @@ impl SchedulerActor {
                 };
 
                 if let Some(items) = updated_items {
-                    self.patch_run(
+                    self.update_run(
                         run_id,
                         BotAutomationRunUpdate {
                             item_runs: Some(items),
@@ -1537,15 +1537,15 @@ impl SchedulerActor {
 
                 let now = self.clock.now_ms();
 
-                self.patch_run(
+                self.update_run(
                     run_id,
                     BotAutomationRunUpdate {
                         status: Some(status),
-                        finished_at_ms: FieldPatch::Set(now),
-                        chat_id: FieldPatch::from_option(chat_id),
+                        finished_at_ms: FieldUpdate::Set(now),
+                        chat_id: FieldUpdate::from_option(chat_id),
                         item_runs: final_item_runs,
-                        summary_text: FieldPatch::from_option(summary_text),
-                        error_text: FieldPatch::from_option(error_text),
+                        summary_text: FieldUpdate::from_option(summary_text),
+                        error_text: FieldUpdate::from_option(error_text),
                         ..BotAutomationRunUpdate::default()
                     },
                 )
@@ -1641,14 +1641,14 @@ impl SchedulerActor {
         let error_text = (status == BotAutomationRunStatus::Failed)
             .then(|| "Automation turn failed".to_string());
 
-        self.patch_run(
+        self.update_run(
             in_flight.run_id,
             BotAutomationRunUpdate {
                 status: Some(status),
-                finished_at_ms: FieldPatch::Set(now),
-                chat_id: FieldPatch::Set(chat_id),
-                summary_text: FieldPatch::from_option(summary_text),
-                error_text: FieldPatch::from_option(error_text),
+                finished_at_ms: FieldUpdate::Set(now),
+                chat_id: FieldUpdate::Set(chat_id),
+                summary_text: FieldUpdate::from_option(summary_text),
+                error_text: FieldUpdate::from_option(error_text),
                 ..BotAutomationRunUpdate::default()
             },
         )
@@ -1657,7 +1657,7 @@ impl SchedulerActor {
         let _ = self.bot_service.refresh_snapshots().await;
     }
 
-    async fn patch_run(&self, run_id: BotAutomationRunId, patch: BotAutomationRunUpdate) {
+    async fn update_run(&self, run_id: BotAutomationRunId, patch: BotAutomationRunUpdate) {
         let run_id_log = run_id.clone();
 
         if let Err(error) = self
@@ -1665,10 +1665,10 @@ impl SchedulerActor {
             .write(move |db| {
                 let mut patch = patch;
 
-                if let FieldPatch::Set(ref chat_id) = patch.chat_id
+                if let FieldUpdate::Set(ref chat_id) = patch.chat_id
                     && db.read().get_chat(chat_id)?.is_none()
                 {
-                    patch.chat_id = FieldPatch::Unchanged;
+                    patch.chat_id = FieldUpdate::Unchanged;
                 }
 
                 db.update_bot_automation_run(&run_id, patch)

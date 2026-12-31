@@ -14,7 +14,7 @@ use nmd_chat::error::ChatError;
 use nmd_protocol::chat::{PermissionDecision, QuestionDecision, StoredComposerDraft, UrlDecision};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote_core::protocol::{
-    PromptSubmitIntent, RemoteCommand, RemoteError, RemoteErrorCode, RemoteHostConfigPatch,
+    PromptSubmitIntent, RemoteCommand, RemoteError, RemoteErrorCode, RemoteHostConfigUpdate,
     RemoteResponseResult, UrlElicitationAction,
 };
 use serde::Serialize;
@@ -80,9 +80,9 @@ impl RemoteHostService {
             RemoteCommand::HostInfo => to_json_value(self.build_host_info().await),
             RemoteCommand::HostRename { name } => {
                 let status = self
-                    .update_config(RemoteHostConfigPatch {
+                    .update_config(RemoteHostConfigUpdate {
                         device_name: Some(name),
-                        ..RemoteHostConfigPatch::default()
+                        ..RemoteHostConfigUpdate::default()
                     })
                     .await
                     .map_err(|err| {

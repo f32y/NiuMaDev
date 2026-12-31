@@ -9,13 +9,13 @@ use gpui::{AnyWindowHandle, AppContext, Context, SharedString};
 use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_chat_core::{
-    PagePrependRequest, PatchApplyResult, PrependOutcome, PrependRejectReason, SlotKind,
-    WindowItemEdit, WindowPatchDelta,
+    DeltaApplyResult, PagePrependRequest, PrependOutcome, PrependRejectReason, SlotKind,
+    WindowDelta, WindowItemEdit,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
+    AssistantMessageItem, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, ChatTurnMetrics,
     FileReference, QueuedPromptItem, ToolCallStatus, ToolCallType, TranscriptItem, UserMessageItem,
-    ViewOp, ViewSlotPatch, derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
+    ViewOp, ViewSlotDelta, derive_last_chat_activity_at_ms, transcript_item_activity_at_ms,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::StreamFadeItemState;
@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 
 use crate::cache_util::release_owner_media_pins;
 use crate::chat_view::{
-    ChatView, ChatViewEvent, InFlightAssistantParse, MessageActionTarget, PatchApplySummary,
+    ChatView, ChatViewEvent, DeltaApplySummary, InFlightAssistantParse, MessageActionTarget,
     PendingAssistantParse, PreparsedHistoryPage, defer_weak_update, now_ms,
 };
 use crate::grouper::{
@@ -51,8 +51,8 @@ fn owned_queued_answer_ids(queue: &[QueuedPromptItem]) -> SmallVec<[String; 4]> 
         .collect()
 }
 
-struct PatchBatchEffects {
-    summary: PatchApplySummary,
+struct DeltaBatchEffects {
+    summary: DeltaApplySummary,
     turn_settled: bool,
     media_may_have_changed: bool,
     user_message_arrived: bool,
@@ -69,10 +69,10 @@ struct PatchBatchEffects {
     fade_duration_ms: u64,
 }
 
-impl PatchBatchEffects {
+impl DeltaBatchEffects {
     fn new(tail_streaming_only: bool, fade_now: Instant, fade_duration_ms: u64) -> Self {
         Self {
-            summary: PatchApplySummary::default(),
+            summary: DeltaApplySummary::default(),
             turn_settled: false,
             media_may_have_changed: false,
             user_message_arrived: false,
@@ -1083,7 +1083,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn capture_pre_delete_snapshot(&self, patch: &ChatPatch) -> PreDeleteSnapshot {
+    fn capture_pre_delete_snapshot(&self, patch: &ChatDelta) -> PreDeleteSnapshot {
         let mut splice_count = 0usize;
         let mut single_delete = None;
 
@@ -1169,7 +1169,7 @@ impl ChatView {
         pre_delete: PreDeleteSnapshot,
         removed_count: usize,
         inserted_count: usize,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) -> (bool, bool) {
         match pre_delete {
             PreDeleteSnapshot::None => (false, false),
@@ -1238,7 +1238,7 @@ impl ChatView {
     fn record_inserted_item_effects(
         &mut self,
         idx: usize,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) -> (bool, bool) {
         let mut user_arrived = false;
         let mut touched_turn = false;
@@ -1332,7 +1332,7 @@ impl ChatView {
     fn process_inserted_item_range(
         &mut self,
         range: Range<usize>,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) -> (bool, bool) {
         let mut user_arrived = false;
         let mut touched_turn = false;
@@ -1346,7 +1346,7 @@ impl ChatView {
         (user_arrived, touched_turn)
     }
 
-    fn consume_reset_all_edit(&mut self, effects: &mut PatchBatchEffects) {
+    fn consume_reset_all_edit(&mut self, effects: &mut DeltaBatchEffects) {
         effects.batch_tail_streaming_only = false;
         effects.summary.items_changed = true;
         effects.items_truncated = true;
@@ -1414,7 +1414,7 @@ impl ChatView {
         &mut self,
         changed_slots: &[SlotKind],
         prev_queued: Option<&[String]>,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) {
         for &kind in changed_slots {
             match kind {
@@ -1486,10 +1486,10 @@ impl ChatView {
         }
     }
 
-    fn reconcile_multi_splice_patch(
+    fn reconcile_multi_splice_delta(
         &mut self,
         pre_delete: PreDeleteSnapshot,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) {
         if let PreDeleteSnapshot::Fallback { pre_assistant_ids } = pre_delete {
             self.invalidate_absent_assistant_ids(&pre_assistant_ids);
@@ -1512,9 +1512,9 @@ impl ChatView {
 
     fn consume_item_edits(
         &mut self,
-        delta: &WindowPatchDelta,
+        delta: &WindowDelta,
         pre_delete: PreDeleteSnapshot,
-        effects: &mut PatchBatchEffects,
+        effects: &mut DeltaBatchEffects,
     ) {
         if delta
             .item_edits
@@ -1679,21 +1679,21 @@ impl ChatView {
 
         if splice_edit_count > 1 {
             let pre = pre_delete_slot.take().unwrap_or(PreDeleteSnapshot::None);
-            self.reconcile_multi_splice_patch(pre, effects);
+            self.reconcile_multi_splice_delta(pre, effects);
         }
     }
 
-    /// Applies a coalesced batch of `ChatPatch` messages in a single frame with at most one `cx.notify()`.
-    pub fn apply_patches_batch(
+    /// Applies a coalesced batch of `ChatDelta` messages in a single frame with at most one `cx.notify()`.
+    pub fn apply_deltas_batch(
         &mut self,
-        patches: &[ChatPatch],
+        patches: &[ChatDelta],
         cx: &mut Context<Self>,
-    ) -> PatchApplySummary {
+    ) -> DeltaApplySummary {
         let fade_now = cx.background_executor().now();
         let fade_duration_ms = self.stream.fade_duration_ms(cx);
         self.stream.prune_expired_fades(fade_now);
 
-        let mut effects = PatchBatchEffects::new(
+        let mut effects = DeltaBatchEffects::new(
             !self.stream.deferred_rows_dirty || self.stream.tail_streaming_delta_only,
             fade_now,
             fade_duration_ms,
@@ -1710,7 +1710,7 @@ impl ChatView {
                     matches!(
                         op,
                         ViewOp::ReplaceSlot {
-                            slot: ViewSlotPatch::QueuedPrompts(_)
+                            slot: ViewSlotDelta::QueuedPrompts(_)
                         }
                     )
                 }))
@@ -1732,10 +1732,10 @@ impl ChatView {
                 PreDeleteSnapshot::None
             };
 
-            let delta = match self.transcript.window.apply_patch(patch) {
-                PatchApplyResult::Applied(delta) => delta,
-                PatchApplyResult::ChatMismatch | PatchApplyResult::StaleIgnored => continue,
-                PatchApplyResult::RevisionGap { .. } => {
+            let delta = match self.transcript.window.apply_delta(patch) {
+                DeltaApplyResult::Applied(delta) => delta,
+                DeltaApplyResult::ChatMismatch | DeltaApplyResult::StaleIgnored => continue,
+                DeltaApplyResult::RevisionGap { .. } => {
                     effects.summary.revision_gap = true;
                     break;
                 }
@@ -1748,11 +1748,11 @@ impl ChatView {
             for op in &patch.ops {
                 if let ViewOp::ReplaceSlot { slot } = op {
                     match slot {
-                        ViewSlotPatch::Phase(_) => {
+                        ViewSlotDelta::Phase(_) => {
                             self.transcript.optimistic_previous_phase = None;
                         }
-                        ViewSlotPatch::ActiveTurnStartedAtMs(Some(ts))
-                        | ViewSlotPatch::LastModelActivityAtMs(Some(ts)) => {
+                        ViewSlotDelta::ActiveTurnStartedAtMs(Some(ts))
+                        | ViewSlotDelta::LastModelActivityAtMs(Some(ts)) => {
                             effects.bump_activity(*ts);
                         }
                         _ => {}
@@ -1764,14 +1764,14 @@ impl ChatView {
             self.consume_item_edits(&delta, pre_delete, &mut effects);
         }
 
-        self.finalize_patch_batch(effects, cx)
+        self.finalize_delta_batch(effects, cx)
     }
 
-    fn finalize_patch_batch(
+    fn finalize_delta_batch(
         &mut self,
-        effects: PatchBatchEffects,
+        effects: DeltaBatchEffects,
         cx: &mut Context<Self>,
-    ) -> PatchApplySummary {
+    ) -> DeltaApplySummary {
         let summary = effects.summary;
 
         if effects.media_may_have_changed {
@@ -2220,7 +2220,7 @@ mod tests {
     };
     use nmd_i18n::{ResolvedLocale, UiLocale};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, UserMessageItem,
+        AssistantMessageItem, ChatDelta, ChatPhase, ChatSnapshot, TranscriptItem, UserMessageItem,
         ViewCursor, ViewOp, ViewSlots,
     };
     use nmd_protocol::state::ChatWidthPreference;
@@ -2266,8 +2266,8 @@ mod tests {
         }
     }
 
-    fn patch_ops(chat_id: &ChatId, from: u64, to: u64, ops: Vec<ViewOp>) -> ChatPatch {
-        ChatPatch {
+    fn delta_ops(chat_id: &ChatId, from: u64, to: u64, ops: Vec<ViewOp>) -> ChatDelta {
+        ChatDelta {
             chat_id: chat_id.clone(),
             from_revision: from,
             to_revision: to,
@@ -2346,8 +2346,8 @@ mod tests {
 
         // 1. Streaming parse superseded immediately by SetStreaming(false) must not overwrite.
         view.update(cx, |view, cx| {
-            view.apply_patches_batch(
-                &[patch_ops(
+            view.apply_deltas_batch(
+                &[delta_ops(
                     &chat_id,
                     1,
                     2,
@@ -2356,8 +2356,8 @@ mod tests {
                 cx,
             );
 
-            view.apply_patches_batch(
-                &[patch_ops(
+            view.apply_deltas_batch(
+                &[delta_ops(
                     &chat_id,
                     2,
                     3,
@@ -2387,7 +2387,7 @@ mod tests {
                 (4, 5, "Replaced second", 2_100),
             ] {
                 let op = splice_replace(assistant_item("a1", text, ts));
-                view.apply_patches_batch(&[patch_ops(&chat_id, from, to, vec![op])], cx);
+                view.apply_deltas_batch(&[delta_ops(&chat_id, from, to, vec![op])], cx);
             }
         });
 
@@ -2415,8 +2415,8 @@ mod tests {
         advance_ms(cx, 20);
 
         view.update(cx, |view, cx| {
-            view.apply_patches_batch(
-                &[patch_ops(
+            view.apply_deltas_batch(
+                &[delta_ops(
                     &chat_id,
                     5,
                     6,
@@ -2685,7 +2685,7 @@ mod tests {
             }
 
             // Splice strictly before window start shifts first_seq and user_seq_by_id.
-            let shift_patch = patch_ops(
+            let shift_patch = delta_ops(
                 &chat_id,
                 1,
                 2,
@@ -2695,7 +2695,7 @@ mod tests {
                     items: Vec::new(),
                 }],
             );
-            let summary = view.apply_patches_batch(&[shift_patch], cx);
+            let summary = view.apply_deltas_batch(&[shift_patch], cx);
 
             assert!(!summary.revision_gap);
             assert_eq!(view.cursor().start_index, 0);

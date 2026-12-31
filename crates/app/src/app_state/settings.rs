@@ -28,7 +28,7 @@ use nmd_storage::mcp::{McpServerConfig, normalize_mcp_server};
 #[cfg(test)]
 use nmd_storage::preferences::LocalePreference;
 use nmd_storage::preferences::{
-    AppPreferencesPatch, StatusBarItemId, ThemePreference, clamp_chat_font_size,
+    AppPreferencesUpdate, StatusBarItemId, ThemePreference, clamp_chat_font_size,
     clamp_transcript_font_size, normalize_status_bar_items,
 };
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
@@ -52,9 +52,9 @@ fn trim_non_empty(values: Vec<String>) -> Vec<String> {
 impl AppState {
     /// Applies a partial preferences patch, persists it, runs affected UI/runtime side effects,
     /// and notifies only when the effective preferences value changed.
-    pub fn patch_preferences(
+    pub fn update_preferences(
         &mut self,
-        patch: AppPreferencesPatch,
+        patch: AppPreferencesUpdate,
         cx: &mut Context<Self>,
     ) -> bool {
         let prev = self.cfg.prefs.clone();
@@ -173,15 +173,15 @@ impl AppState {
         true
     }
 
-    /// Convenience helper for patching one or more fields on `AppPreferencesPatch`.
+    /// Convenience helper for patching one or more fields on `AppPreferencesUpdate`.
     pub fn update_prefs(
         &mut self,
-        mutate: impl FnOnce(&mut AppPreferencesPatch),
+        mutate: impl FnOnce(&mut AppPreferencesUpdate),
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut patch = AppPreferencesPatch::default();
+        let mut patch = AppPreferencesUpdate::default();
         mutate(&mut patch);
-        self.patch_preferences(patch, cx)
+        self.update_preferences(patch, cx)
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
@@ -359,7 +359,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> bool {
         self.cfg.custom_themes = outcome.themes;
-        let mut patch = AppPreferencesPatch::default();
+        let mut patch = AppPreferencesUpdate::default();
         let fallback = ThemeId::from(DEFAULT_THEME_ID);
 
         if &self.cfg.prefs.light_theme_id == theme_id {
@@ -370,7 +370,7 @@ impl AppState {
             patch.dark_theme_id = Some(fallback);
         }
 
-        if !self.patch_preferences(patch, cx) {
+        if !self.update_preferences(patch, cx) {
             self.apply_theme(cx);
             self.notify_changed(StateChange::SETTINGS, cx);
         }

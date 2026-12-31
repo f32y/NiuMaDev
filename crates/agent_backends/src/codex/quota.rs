@@ -9,7 +9,7 @@ use nmd_agent_core::json_serde::{
     default_on_error, lenient_bool, lenient_opt_f64, lenient_opt_u32, lenient_timestamp_ms,
     non_empty_trimmed, parse_value_ref,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::provider::HarnessType;
@@ -410,10 +410,10 @@ pub(crate) fn normalize_codex_live_quota_update(
     let plan_type = snap.plan_type.clone().or(account_plan);
 
     let extra_usage = match snap.credits.take() {
-        None => FieldPatch::Unchanged,
+        None => FieldUpdate::Unchanged,
         Some(credits) => match credits.and_then(RawCodexCredits::into_extra_usage) {
-            Some(usage) => FieldPatch::Set(usage),
-            None => FieldPatch::Clear,
+            Some(usage) => FieldUpdate::Set(usage),
+            None => FieldUpdate::Clear,
         },
     };
 

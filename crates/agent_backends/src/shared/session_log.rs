@@ -58,7 +58,7 @@ pub enum PlannerTailState {
 
 /// Metadata updates extracted from a single session log line.
 #[derive(Clone, Debug, Default)]
-pub struct LogMetaPatch {
+pub struct LogMetaUpdate {
     pub external_id: Option<String>,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
@@ -89,7 +89,7 @@ pub struct LogToolResult {
 #[derive(Clone, Debug)]
 pub enum LogRecord {
     Timestamp(u64),
-    Meta(Box<LogMetaPatch>),
+    Meta(Box<LogMetaUpdate>),
     UserMessage {
         channel: LogChannel,
         text: String,
@@ -269,7 +269,7 @@ impl SessionMetaAcc {
         self.updated_at_ms = Some(self.updated_at_ms.map_or(ts, |prev| prev.max(ts)));
     }
 
-    pub fn observe_meta(&mut self, meta: &LogMetaPatch) -> bool {
+    pub fn observe_meta(&mut self, meta: &LogMetaUpdate) -> bool {
         if meta.excluded {
             self.excluded = true;
             return false;

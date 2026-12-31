@@ -8,8 +8,8 @@ use nmd_chat::provider_ops::{
     apply_provider_model_curation_with_ops, build_prestart_config_options_with_ops,
 };
 use nmd_protocol::chat::{
-    ArtifactStatus, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, PlanStepStatus,
-    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, classify_chat_feed_bucket,
+    ArtifactStatus, ChatConfigOption, ChatDelta, ChatPhase, ChatSnapshot, PlanStepStatus,
+    ViewCursor, ViewOp, ViewSlotDelta, ViewSlots, classify_chat_feed_bucket,
     derive_view_slots_activity, question_prompt_title,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
@@ -448,12 +448,12 @@ impl RemoteHostService {
         snapshot.slots.config_options = self.curate_chat_config_options(chat_id, raw).await;
     }
 
-    pub(super) async fn enrich_chat_patch_config_options(&self, patch: &mut ChatPatch) {
+    pub(super) async fn enrich_chat_delta_config_options(&self, patch: &mut ChatDelta) {
         let chat_id = patch.chat_id.clone();
 
         for op in &mut patch.ops {
             if let ViewOp::ReplaceSlot {
-                slot: ViewSlotPatch::ConfigOptions(options),
+                slot: ViewSlotDelta::ConfigOptions(options),
             } = op
             {
                 let raw = mem::take(options);

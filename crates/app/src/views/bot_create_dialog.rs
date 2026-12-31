@@ -6,7 +6,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use nmd_app_core::{ToastMessage, ToastSpec};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BotId, ProviderId};
 use nmd_bot::CreateBotInput;
 use nmd_i18n::{UiLocale, tr};
@@ -324,9 +324,9 @@ impl BotFormDialog {
             let patch = BotUpdate {
                 name: Some(name),
                 provider_id: Some(provider_id),
-                model_override: FieldPatch::from_option(model),
-                thought_level_override: FieldPatch::from_option(thought),
-                avatar_emoji: FieldPatch::from_option(emoji),
+                model_override: FieldUpdate::from_option(model),
+                thought_level_override: FieldUpdate::from_option(thought),
+                avatar_emoji: FieldUpdate::from_option(emoji),
                 ..BotUpdate::default()
             };
 

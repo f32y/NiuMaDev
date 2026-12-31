@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
 use nmd_protocol::provider::ProviderType;
@@ -15,7 +15,7 @@ use crate::database::query_helpers::{
 use crate::database::search::delete_search_docs_for_chat;
 use crate::database::{DbRead, DbWrite, i64_to_u64, now_ms, u64_to_i64};
 use crate::error::StorageError;
-use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
+use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordUpdate};
 
 const CHAT_SELECT_COLUMNS: &str = "chat_id, workspace_id, provider_id, provider_kind,
   external_chat_id, cwd, title, custom_title, lifecycle, hibernated, pinned,
@@ -316,35 +316,35 @@ impl DbWrite<'_> {
     pub fn update_chat(
         &mut self,
         chat_id: &ChatId,
-        patch: &ChatRecordPatch,
+        patch: &ChatRecordUpdate,
     ) -> Result<Option<ChatRecord>, StorageError> {
         let mut builder = UpdateBuilder::new();
 
         builder
-            .patch_text("provider_id", &patch.provider_id)
+            .update_text("provider_id", &patch.provider_id)
             .set_opt_text("title", patch.title.as_deref())
-            .patch_text("custom_title", &patch.custom_title)
+            .update_text("custom_title", &patch.custom_title)
             .set_opt_mapped_text("lifecycle", patch.lifecycle, ChatLifecycle::as_str)
             .set_opt_bool("hibernated", patch.hibernated)
             .set_opt_bool("pinned", patch.pinned)
             .set_opt_mapped_text("chat_kind", patch.chat_type, ChatType::as_str)
-            .patch_text("parent_chat_id", &patch.parent_chat_id)
-            .patch_u32("forked_from_turn", patch.forked_from_turn)
-            .patch_text("forked_from_item_id", &patch.forked_from_item_id)
-            .patch_text("pending_handoff_text", &patch.pending_handoff_text)
+            .update_text("parent_chat_id", &patch.parent_chat_id)
+            .update_u32("forked_from_turn", patch.forked_from_turn)
+            .update_text("forked_from_item_id", &patch.forked_from_item_id)
+            .update_text("pending_handoff_text", &patch.pending_handoff_text)
             .set_opt_i64("tab_order", patch.tab_order)
-            .patch_text("last_mode_id", &patch.last_mode_id)
-            .patch_text("last_model_id", &patch.last_model_id)
-            .patch_text("last_thought_level", &patch.last_thought_level);
+            .update_text("last_mode_id", &patch.last_mode_id)
+            .update_text("last_model_id", &patch.last_model_id)
+            .update_text("last_thought_level", &patch.last_thought_level);
 
         match patch.usage {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => {
+            FieldUpdate::Unchanged => {}
+            FieldUpdate::Clear => {
                 builder
                     .set("usage_used_tokens", SqlValue::Null)
                     .set("usage_window_tokens", SqlValue::Null);
             }
-            FieldPatch::Set(usage) => {
+            FieldUpdate::Set(usage) => {
                 builder
                     .set(
                         "usage_used_tokens",
@@ -370,8 +370,8 @@ impl DbWrite<'_> {
         builder
             .set_opt_json("backend_meta_json", patch.backend_meta.as_ref())?
             .set_opt_u64("updated_at_ms", patch.updated_at_ms)
-            .patch_u64("last_activity_at_ms", patch.last_activity_at_ms)
-            .patch_u64("archived_at_ms", patch.archived_at_ms);
+            .update_u64("last_activity_at_ms", patch.last_activity_at_ms)
+            .update_u64("archived_at_ms", patch.archived_at_ms);
 
         if builder.is_empty() {
             return self.read().get_chat(chat_id);
@@ -436,12 +436,12 @@ impl DbWrite<'_> {
     ) -> Result<Option<ChatRecord>, StorageError> {
         self.update_chat(
             chat_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 lifecycle: Some(ChatLifecycle::Closed),
                 hibernated: Some(false),
-                archived_at_ms: FieldPatch::Clear,
+                archived_at_ms: FieldUpdate::Clear,
                 updated_at_ms: Some(closed_at_ms),
-                ..ChatRecordPatch::default()
+                ..ChatRecordUpdate::default()
             },
         )
     }
@@ -453,11 +453,11 @@ impl DbWrite<'_> {
     ) -> Result<Option<ChatRecord>, StorageError> {
         self.update_chat(
             chat_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 lifecycle: Some(ChatLifecycle::Open),
-                archived_at_ms: FieldPatch::Clear,
+                archived_at_ms: FieldUpdate::Clear,
                 updated_at_ms: Some(updated_at_ms),
-                ..ChatRecordPatch::default()
+                ..ChatRecordUpdate::default()
             },
         )
     }
@@ -470,10 +470,10 @@ impl DbWrite<'_> {
     ) -> Result<Option<ChatRecord>, StorageError> {
         self.update_chat(
             chat_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 pinned: Some(pinned),
                 updated_at_ms: Some(updated_at_ms),
-                ..ChatRecordPatch::default()
+                ..ChatRecordUpdate::default()
             },
         )
     }
@@ -485,13 +485,13 @@ impl DbWrite<'_> {
     ) -> Result<Option<ChatRecord>, StorageError> {
         self.update_chat(
             chat_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 lifecycle: Some(ChatLifecycle::Archived),
                 hibernated: Some(false),
                 pinned: Some(false),
-                archived_at_ms: FieldPatch::Set(archived_at_ms),
+                archived_at_ms: FieldUpdate::Set(archived_at_ms),
                 updated_at_ms: Some(archived_at_ms),
-                ..ChatRecordPatch::default()
+                ..ChatRecordUpdate::default()
             },
         )
     }

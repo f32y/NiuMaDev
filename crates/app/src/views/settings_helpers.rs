@@ -10,8 +10,8 @@ use gpui::{
     AnyElement, App, Context, Entity, Pixels, SharedString, Subscription, Task, Window, px,
 };
 use nmd_i18n::{UiLocale, tr, translate_in_app};
-use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesPatch};
-use nmd_storage::preferences::{AppPreferences, AppPreferencesPatch, SendShortcut};
+use nmd_protocol::terminal::{TerminalPreferences, TerminalPreferencesUpdate};
+use nmd_storage::preferences::{AppPreferences, AppPreferencesUpdate, SendShortcut};
 use nmd_ui::{
     Disableable, OVERLAY_PRIORITY_DIALOG_SELECT, SegmentedControl, Select, SelectAlign,
     SelectOption, SettingRow, StepperSpec, StepperValue, Theme, ToggleSwitch, ValueStepper,
@@ -100,7 +100,7 @@ pub(super) fn toggle_setting_row(
     apply_row_opts(SettingRow::new(title).control(toggle), opts)
 }
 
-type PatchDispatcher<P> = Rc<dyn Fn(P, &mut Window, &mut App)>;
+type UpdateDispatcher<P> = Rc<dyn Fn(P, &mut Window, &mut App)>;
 
 pub(super) type SelectOpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
@@ -144,7 +144,7 @@ pub(super) struct TogglePrefSpec<S, P> {
     pub(super) set: fn(&mut P, bool),
 }
 
-pub(super) const AUTO_PRE_TRUST_PREF: TogglePrefSpec<AppPreferences, AppPreferencesPatch> =
+pub(super) const AUTO_PRE_TRUST_PREF: TogglePrefSpec<AppPreferences, AppPreferencesUpdate> =
     TogglePrefSpec {
         title_key: "settings.auto_pre_trust",
         desc_key: Some("settings.auto_pre_trust_desc"),
@@ -154,7 +154,7 @@ pub(super) const AUTO_PRE_TRUST_PREF: TogglePrefSpec<AppPreferences, AppPreferen
 
 pub(super) const MONITOR_EXTERNAL_SESSIONS_PREF: TogglePrefSpec<
     AppPreferences,
-    AppPreferencesPatch,
+    AppPreferencesUpdate,
 > = TogglePrefSpec {
     title_key: "settings.monitor_external_session_changes",
     desc_key: Some("settings.monitor_external_session_changes_desc"),
@@ -180,7 +180,7 @@ fn apply_row_opts(mut row: SettingRow, opts: RowOpts) -> SettingRow {
 }
 
 fn dispatch_field<P: Default, T>(
-    dispatch: &PatchDispatcher<P>,
+    dispatch: &UpdateDispatcher<P>,
     set_field: fn(&mut P, T),
     value: T,
     window: &mut Window,
@@ -194,23 +194,23 @@ fn dispatch_field<P: Default, T>(
 /// Declarative row builder binding settings controls to a snapshot `S` and patch dispatcher `P`.
 pub(super) struct PrefsBinder<'a, S, P> {
     snapshot: &'a S,
-    dispatch: PatchDispatcher<P>,
+    dispatch: UpdateDispatcher<P>,
 }
 
-impl<'a> PrefsBinder<'a, AppPreferences, AppPreferencesPatch> {
+impl<'a> PrefsBinder<'a, AppPreferences, AppPreferencesUpdate> {
     pub(super) fn app(store: &Entity<AppState>, prefs: &'a AppPreferences) -> Self {
         let store = store.clone();
         Self::custom(prefs, move |patch, _, cx| {
-            store.update(cx, |s, cx| s.patch_preferences(patch, cx));
+            store.update(cx, |s, cx| s.update_preferences(patch, cx));
         })
     }
 }
 
-impl<'a> PrefsBinder<'a, TerminalPreferences, TerminalPreferencesPatch> {
+impl<'a> PrefsBinder<'a, TerminalPreferences, TerminalPreferencesUpdate> {
     pub(super) fn terminal(store: &Entity<AppState>, prefs: &'a TerminalPreferences) -> Self {
         let store = store.clone();
         Self::custom(prefs, move |patch, _, cx| {
-            store.update(cx, |s, cx| s.patch_terminal_preferences(patch, cx));
+            store.update(cx, |s, cx| s.update_terminal_preferences(patch, cx));
         })
     }
 }
@@ -375,7 +375,7 @@ impl<'a, S, P: Default + 'static> PrefsBinder<'a, S, P> {
 
 /// Shared send-message shortcut `SegmentedControl` reused across `General` and `Shortcuts`.
 pub(super) fn send_shortcut_control(
-    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesPatch>,
+    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesUpdate>,
     id: &'static str,
     compact: bool,
     cx: &App,
@@ -396,7 +396,7 @@ pub(super) fn send_shortcut_control(
 
 /// Shared send-message shortcut preference row reused across `General` and `Shortcuts`.
 pub(super) fn send_shortcut_row(
-    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesPatch>,
+    bind: &PrefsBinder<'_, AppPreferences, AppPreferencesUpdate>,
     id: &'static str,
     cx: &App,
 ) -> SettingRow {
@@ -678,12 +678,12 @@ where
 }
 
 /// Patches terminal preferences through `AppState` with a single field-mutation closure.
-pub(super) fn patch_terminal_prefs(
+pub(super) fn update_terminal_prefs(
     store: &Entity<AppState>,
     cx: &mut App,
-    configure: impl FnOnce(&mut TerminalPreferencesPatch),
+    configure: impl FnOnce(&mut TerminalPreferencesUpdate),
 ) {
-    let mut patch = TerminalPreferencesPatch::default();
+    let mut patch = TerminalPreferencesUpdate::default();
     configure(&mut patch);
-    store.update(cx, |store, cx| store.patch_terminal_preferences(patch, cx));
+    store.update(cx, |store, cx| store.update_terminal_preferences(patch, cx));
 }

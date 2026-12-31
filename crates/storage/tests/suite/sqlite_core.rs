@@ -22,7 +22,7 @@ use nmd_storage::mcp::{
 use nmd_storage::preferences::{LocalePreference, ThemePreference, create_default_preferences};
 use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::{
-    ChatDeleteOptions, ChatListFilter, ChatRecordPatch, ExternalChatCacheRecord,
+    ChatDeleteOptions, ChatListFilter, ChatRecordUpdate, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
     StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert, TerminalPlacement,
     TerminalRecord,
@@ -596,9 +596,9 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         let updated = db
             .update_chat(
                 &forked.chat_id,
-                &ChatRecordPatch {
+                &ChatRecordUpdate {
                     title: Some("Renamed Fork".to_string()),
-                    ..ChatRecordPatch::default()
+                    ..ChatRecordUpdate::default()
                 },
             )?
             .unwrap();

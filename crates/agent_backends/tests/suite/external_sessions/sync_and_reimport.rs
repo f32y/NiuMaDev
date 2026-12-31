@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::{fs, slice};
 
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_chat::external_sessions::{
     DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, import_external_chat,
     scan_external_chats_on_disk,
@@ -11,7 +11,7 @@ use nmd_protocol::provider::HarnessType;
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
-use nmd_storage::records::ChatRecordPatch;
+use nmd_storage::records::ChatRecordUpdate;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -103,9 +103,9 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     db.write(move |db| {
         db.update_chat(
             &first_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 lifecycle: Some(ChatLifecycle::Archived),
-                archived_at_ms: FieldPatch::Set(now_ms()),
+                archived_at_ms: FieldUpdate::Set(now_ms()),
                 ..Default::default()
             },
         )
@@ -136,7 +136,7 @@ async fn reimporting_closed_or_archived_chat_restores_without_duplicating() {
     db.write(move |db| {
         db.update_chat(
             &first_id,
-            &ChatRecordPatch {
+            &ChatRecordUpdate {
                 lifecycle: Some(ChatLifecycle::Open),
                 ..Default::default()
             },

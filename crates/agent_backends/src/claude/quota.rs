@@ -17,7 +17,7 @@ use nmd_agent_core::json_serde::{
 use nmd_agent_core::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use nmd_agent_core::provider_env::set_env_key;
 use nmd_agent_core::stdio_transport::{StdioLineTransport, StdioTransportConfig};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::slugify_ascii;
 use nmd_base::id::ProviderId;
 use nmd_platform::login_env::LoginShellEnv;
@@ -616,7 +616,7 @@ pub(crate) fn normalize_claude_live_quota_update(
     Some(NormalizedQuotaUpdate {
         harness_type: HarnessType::Claude,
         windows: vec![window],
-        extra_usage: FieldPatch::Unchanged,
+        extra_usage: FieldUpdate::Unchanged,
         plan_type,
         email,
         require_display_data: false,

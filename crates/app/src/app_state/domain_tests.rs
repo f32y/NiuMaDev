@@ -14,7 +14,7 @@ use nmd_protocol::bot::{
 };
 use nmd_protocol::chat::TurnOutcome;
 use nmd_protocol::workspace::WorkspaceType;
-use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::preferences::AppPreferencesUpdate;
 use nmd_storage::records::WorkspaceConfig;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -86,11 +86,11 @@ impl NotificationTestRig {
             store.set_window_active(true, cx);
 
             if enable_notifications {
-                store.patch_preferences(
-                    AppPreferencesPatch {
+                store.update_preferences(
+                    AppPreferencesUpdate {
                         notify_on_approval: Some(true),
                         notify_on_turn_complete: Some(true),
-                        ..AppPreferencesPatch::default()
+                        ..AppPreferencesUpdate::default()
                     },
                     cx,
                 );
@@ -529,10 +529,10 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
 
     // Enable Bots dynamically at runtime.
     store.update(cx, |store, cx| {
-        assert!(store.patch_preferences(
-            AppPreferencesPatch {
+        assert!(store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(true),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         ));
@@ -604,10 +604,10 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
     // Disable Bots dynamically at runtime: services stop, in-memory Bot state clears,
     // and selection falls back to the normal workspace chat.
     store.update(cx, |store, cx| {
-        assert!(store.patch_preferences(
-            AppPreferencesPatch {
+        assert!(store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(false),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         ));
@@ -635,10 +635,10 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
 
     // Re-enable Bots: persisted Bot & Bot chat are restored without data loss.
     store.update(cx, |store, cx| {
-        assert!(store.patch_preferences(
-            AppPreferencesPatch {
+        assert!(store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(true),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         ));
@@ -725,10 +725,10 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
     .expect("seed automation run");
 
     store.update(cx, |store, cx| {
-        assert!(store.patch_preferences(
-            AppPreferencesPatch {
+        assert!(store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(false),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         ));
@@ -745,10 +745,10 @@ async fn bots_disabled_by_default_and_hot_toggle_starts_stops_and_preserves_data
     assert!(runtime.bot_service().is_none());
 
     store.update(cx, |store, cx| {
-        assert!(store.patch_preferences(
-            AppPreferencesPatch {
+        assert!(store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(true),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         ));

@@ -13,7 +13,7 @@ use nmd_base::id::ChatId;
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::{ResolvedLocale, UiLocale};
 use nmd_protocol::chat::{
-    ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewCursor, ViewOp, ViewSlots,
+    ChatDelta, ChatPhase, ChatSnapshot, TranscriptItem, ViewCursor, ViewOp, ViewSlots,
 };
 use nmd_protocol::state::ChatWidthPreference;
 use parking_lot::Mutex;
@@ -35,7 +35,7 @@ pub(super) fn selector_str(selector: &str) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ChatPatchSummary {
+pub(super) struct ChatDeltaSummary {
     pub(super) items_changed: bool,
     pub(super) phase_changed: bool,
     pub(super) composer_slots_changed: bool,
@@ -137,15 +137,15 @@ impl<'a> ChatViewHarness<'a> {
         self.visual_cx.run_until_parked();
     }
 
-    pub(super) fn apply_ops(&mut self, ops: Vec<ViewOp>) -> ChatPatchSummary {
+    pub(super) fn apply_ops(&mut self, ops: Vec<ViewOp>) -> ChatDeltaSummary {
         let to_revision = self.next_rev;
         let from_revision = to_revision.saturating_sub(1);
         self.next_rev += 1;
         let chat_id = self.chat_id.clone();
 
         let summary = self.pane.update(self.visual_cx, |pane, cx| {
-            pane.apply_patches_batch(
-                &[ChatPatch {
+            pane.apply_deltas_batch(
+                &[ChatDelta {
                     chat_id,
                     from_revision,
                     to_revision,
@@ -157,7 +157,7 @@ impl<'a> ChatViewHarness<'a> {
 
         self.visual_cx.run_until_parked();
 
-        ChatPatchSummary {
+        ChatDeltaSummary {
             items_changed: summary.items_changed,
             phase_changed: summary.phase_changed,
             composer_slots_changed: summary.composer_slots_changed,

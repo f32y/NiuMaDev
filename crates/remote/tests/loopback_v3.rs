@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::WorkspaceId;
 use nmd_chat::harness::MockHarness;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
@@ -19,7 +19,7 @@ use nmd_remote::{
 };
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostConfigPatch,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostConfigUpdate,
     RemoteHostHello, RemoteHostInfo, RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::{
@@ -209,13 +209,13 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
 
     let status = env
         .host
-        .update_config(RemoteHostConfigPatch {
+        .update_config(RemoteHostConfigUpdate {
             enabled: Some(true),
             device_name: Some("Loopback Mac".to_string()),
             lan_enabled: Some(true),
             lan_port: Some(47491),
             lan_announce: Some(false),
-            ..RemoteHostConfigPatch::default()
+            ..RemoteHostConfigUpdate::default()
         })
         .await
         .unwrap();
@@ -336,12 +336,12 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
 
     let status = env
         .host
-        .update_config(RemoteHostConfigPatch {
+        .update_config(RemoteHostConfigUpdate {
             enabled: Some(true),
             device_name: Some("WT Host".to_string()),
             lan_enabled: Some(true),
             lan_port: Some(47471),
-            ..RemoteHostConfigPatch::default()
+            ..RemoteHostConfigUpdate::default()
         })
         .await
         .unwrap();
@@ -503,13 +503,13 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
 
     let status = env
         .host
-        .update_config(RemoteHostConfigPatch {
+        .update_config(RemoteHostConfigUpdate {
             enabled: Some(true),
             device_name: Some("Rebind Mac".to_string()),
             lan_enabled: Some(true),
             lan_port: Some(port_a),
             lan_announce: Some(false),
-            ..RemoteHostConfigPatch::default()
+            ..RemoteHostConfigUpdate::default()
         })
         .await
         .unwrap();
@@ -525,10 +525,10 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     for i in 0..5 {
         let updated = env
             .host
-            .update_config(RemoteHostConfigPatch {
+            .update_config(RemoteHostConfigUpdate {
                 device_name: Some(format!("Rebind Mac {i}")),
-                web_app_url: FieldPatch::Set(format!("https://example.test/{i}")),
-                ..RemoteHostConfigPatch::default()
+                web_app_url: FieldUpdate::Set(format!("https://example.test/{i}")),
+                ..RemoteHostConfigUpdate::default()
             })
             .await
             .unwrap();
@@ -540,9 +540,9 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     for _ in 0..5 {
         for enabled in [false, true] {
             env.host
-                .update_config(RemoteHostConfigPatch {
+                .update_config(RemoteHostConfigUpdate {
                     lan_enabled: Some(enabled),
-                    ..RemoteHostConfigPatch::default()
+                    ..RemoteHostConfigUpdate::default()
                 })
                 .await
                 .unwrap();
@@ -554,9 +554,9 @@ async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port(
     // Switching ports and immediately switching back must rebind port_a cleanly.
     for port in [port_b, port_a] {
         env.host
-            .update_config(RemoteHostConfigPatch {
+            .update_config(RemoteHostConfigUpdate {
                 lan_port: Some(port),
-                ..RemoteHostConfigPatch::default()
+                ..RemoteHostConfigUpdate::default()
             })
             .await
             .unwrap();
@@ -599,15 +599,15 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
     let env = TestRemoteHost::start().await;
 
     env.host
-        .update_config(RemoteHostConfigPatch {
+        .update_config(RemoteHostConfigUpdate {
             enabled: Some(true),
             device_name: Some("Dual Relay Host".to_string()),
             lan_enabled: Some(false),
             lan_announce: Some(false),
-            relay_url: FieldPatch::Set(primary_url.clone()),
-            relay_fallback_url: FieldPatch::Set(fallback_url.clone()),
-            relay_access_key: FieldPatch::Set(ACCESS_KEY.to_string()),
-            ..RemoteHostConfigPatch::default()
+            relay_url: FieldUpdate::Set(primary_url.clone()),
+            relay_fallback_url: FieldUpdate::Set(fallback_url.clone()),
+            relay_access_key: FieldUpdate::Set(ACCESS_KEY.to_string()),
+            ..RemoteHostConfigUpdate::default()
         })
         .await
         .unwrap();

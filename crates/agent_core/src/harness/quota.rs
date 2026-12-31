@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::HarnessType;
 use nmd_protocol::quota::{ProviderQuotaSnapshot, QuotaExtraUsage, QuotaWindow};
@@ -43,7 +43,7 @@ pub struct QuotaProbeOutcome {
 pub struct NormalizedQuotaUpdate {
     pub harness_type: HarnessType,
     pub windows: Vec<QuotaWindow>,
-    pub extra_usage: FieldPatch<QuotaExtraUsage>,
+    pub extra_usage: FieldUpdate<QuotaExtraUsage>,
     pub plan_type: Option<String>,
     pub email: Option<String>,
     pub require_display_data: bool,

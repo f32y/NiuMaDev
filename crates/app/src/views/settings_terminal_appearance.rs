@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
@@ -36,7 +36,7 @@ use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
     PrefsBinder, SETTINGS_SELECT_PRIORITY, SelectOpenChangeHandler, observe_section_revisions,
-    patch_terminal_prefs, settings_group,
+    settings_group, update_terminal_prefs,
 };
 use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::view_helpers::{copy_to_clipboard_toast, pick_single_path};
@@ -355,8 +355,8 @@ impl TerminalAppearanceSection {
                 FontSelectEvent::Select(family) => {
                     this.font_preview_override = None;
                     let next = family.as_ref().map(ToString::to_string);
-                    patch_terminal_prefs(&this.store, cx, |p| {
-                        p.font_family = FieldPatch::from_option(next);
+                    update_terminal_prefs(&this.store, cx, |p| {
+                        p.font_family = FieldUpdate::from_option(next);
                     });
                 }
                 FontSelectEvent::PreviewChanged(preview) => {

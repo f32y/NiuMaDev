@@ -13,7 +13,7 @@ use nmd_storage::records::{ChatRecord, TranscriptSliceFilter};
 use serde_json::{Value, json};
 
 use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
-use crate::host_service::session::spawn_chat_patch_forwarder;
+use crate::host_service::session::spawn_chat_delta_forwarder;
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
 use crate::ws_channel::EncryptedChannel;
 
@@ -78,17 +78,17 @@ impl RemoteHostService {
             prev.abort();
         }
 
-        let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
-            && let Some((mut patches, current_revision, rx)) =
+        let (attach_result, delta_rx) = if let Some(since_rev) = since_revision
+            && let Some((mut deltas, current_revision, rx)) =
                 rt.attach_chat_since(&chat_id, since_rev).await
         {
-            for patch in &mut patches {
-                self.enrich_chat_patch_config_options(patch).await;
+            for delta in &mut deltas {
+                self.enrich_chat_delta_config_options(delta).await;
             }
 
             (
                 RemoteAttachResult::Catchup {
-                    patches,
+                    deltas,
                     current_revision,
                 },
                 rx,
@@ -110,7 +110,7 @@ impl RemoteHostService {
             )
         };
 
-        let forward_handle = spawn_chat_patch_forwarder(self.clone(), channel.clone(), patch_rx);
+        let forward_handle = spawn_chat_delta_forwarder(self.clone(), channel.clone(), delta_rx);
         session.attached_chats.insert(chat_id, forward_handle);
 
         to_json_value(attach_result)

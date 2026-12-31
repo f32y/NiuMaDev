@@ -15,7 +15,7 @@ use gpui::{
     Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId};
 use nmd_bot::{UpdateBotAutomationRequest, describe_schedule};
 use nmd_chat_ui::format_exact_timestamp;
@@ -439,10 +439,10 @@ impl BotAutomationsTab {
             name: None,
             prompt: None,
             schedule: None,
-            timezone: FieldPatch::Unchanged,
+            timezone: FieldUpdate::Unchanged,
             target_mode: None,
-            precheck: FieldPatch::Unchanged,
-            pipeline: FieldPatch::Unchanged,
+            precheck: FieldUpdate::Unchanged,
+            pipeline: FieldUpdate::Unchanged,
             enabled: Some(enabled),
             missed_run_grace_ms: None,
         };

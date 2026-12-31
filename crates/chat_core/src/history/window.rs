@@ -1,5 +1,5 @@
 use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
-use nmd_protocol::chat::{ChatSnapshot, TranscriptItem, ViewCursor, ViewSlotPatch, ViewSlots};
+use nmd_protocol::chat::{ChatSnapshot, TranscriptItem, ViewCursor, ViewSlotDelta, ViewSlots};
 
 /// Identifies either a chat's primary transcript stream or one of its subagent streams.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -502,9 +502,9 @@ impl TranscriptWindow {
         self.bump_epoch();
     }
 
-    pub fn apply_slot_patch(&mut self, patch: &ViewSlotPatch) -> bool {
+    pub fn apply_slot_delta(&mut self, patch: &ViewSlotDelta) -> bool {
         self.slots
-            .apply_patch(patch, self.collapse_empty_slot_lists)
+            .apply_delta(patch, self.collapse_empty_slot_lists)
     }
 
     pub fn bump_revision(&mut self) -> u64 {

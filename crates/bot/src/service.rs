@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, TranscriptItemId,
     WorkspaceId,
@@ -124,10 +124,10 @@ pub struct UpdateBotAutomationRequest {
     pub name: Option<String>,
     pub prompt: Option<String>,
     pub schedule: Option<BotAutomationSchedule>,
-    pub timezone: FieldPatch<String>,
+    pub timezone: FieldUpdate<String>,
     pub target_mode: Option<BotAutomationTargetMode>,
-    pub precheck: FieldPatch<BotAutomationPrecheck>,
-    pub pipeline: FieldPatch<BotAutomationPipeline>,
+    pub precheck: FieldUpdate<BotAutomationPrecheck>,
+    pub pipeline: FieldUpdate<BotAutomationPipeline>,
     pub enabled: Option<bool>,
     pub missed_run_grace_ms: Option<u64>,
 }
@@ -376,7 +376,7 @@ impl BotRuntimeService {
                 .update_bot(
                     request.bot.id,
                     BotUpdate {
-                        home_chat_id: FieldPatch::Set(record.chat_id.clone()),
+                        home_chat_id: FieldUpdate::Set(record.chat_id.clone()),
                         ..BotUpdate::default()
                     },
                 )
@@ -1396,15 +1396,15 @@ impl BotActor {
             .transpose()?;
 
         let pipeline_patch = match request.pipeline {
-            FieldPatch::Unchanged => FieldPatch::Unchanged,
-            FieldPatch::Clear => FieldPatch::Clear,
-            FieldPatch::Set(pipe) => FieldPatch::from_option(sanitize_pipeline(Some(pipe))?),
+            FieldUpdate::Unchanged => FieldUpdate::Unchanged,
+            FieldUpdate::Clear => FieldUpdate::Clear,
+            FieldUpdate::Set(pipe) => FieldUpdate::from_option(sanitize_pipeline(Some(pipe))?),
         };
 
         let has_effective_pipeline = match &pipeline_patch {
-            FieldPatch::Unchanged => existing.pipeline.is_some(),
-            FieldPatch::Clear => false,
-            FieldPatch::Set(_) => true,
+            FieldUpdate::Unchanged => existing.pipeline.is_some(),
+            FieldUpdate::Clear => false,
+            FieldUpdate::Set(_) => true,
         };
 
         let next_prompt = match request.prompt.as_deref() {
@@ -1422,43 +1422,43 @@ impl BotActor {
         };
 
         let tz_patch = match request.timezone {
-            FieldPatch::Unchanged => FieldPatch::Unchanged,
-            FieldPatch::Clear => FieldPatch::Clear,
-            FieldPatch::Set(raw) => FieldPatch::from_option(trim_non_empty(Some(raw))),
+            FieldUpdate::Unchanged => FieldUpdate::Unchanged,
+            FieldUpdate::Clear => FieldUpdate::Clear,
+            FieldUpdate::Set(raw) => FieldUpdate::from_option(trim_non_empty(Some(raw))),
         };
 
         let effective_tz = match &tz_patch {
-            FieldPatch::Unchanged => existing.timezone.as_deref(),
-            FieldPatch::Clear => None,
-            FieldPatch::Set(tz) => Some(tz.as_str()),
+            FieldUpdate::Unchanged => existing.timezone.as_deref(),
+            FieldUpdate::Clear => None,
+            FieldUpdate::Set(tz) => Some(tz.as_str()),
         };
 
         let effective_schedule = request.schedule.as_ref().unwrap_or(&existing.schedule);
         validate_schedule(effective_schedule, effective_tz)?;
 
         let precheck_patch = match request.precheck {
-            FieldPatch::Unchanged => FieldPatch::Unchanged,
-            FieldPatch::Clear => FieldPatch::Clear,
-            FieldPatch::Set(pre) => FieldPatch::from_option(sanitize_precheck(Some(pre))?),
+            FieldUpdate::Unchanged => FieldUpdate::Unchanged,
+            FieldUpdate::Clear => FieldUpdate::Clear,
+            FieldUpdate::Set(pre) => FieldUpdate::from_option(sanitize_precheck(Some(pre))?),
         };
 
         let effective_enabled = request.enabled.unwrap_or(existing.enabled);
         let schedule_or_tz_changed =
-            request.schedule.is_some() || !matches!(tz_patch, FieldPatch::Unchanged);
+            request.schedule.is_some() || !matches!(tz_patch, FieldUpdate::Unchanged);
         let enabled_changed = request.enabled.is_some_and(|val| val != existing.enabled);
         let now = now_ms();
 
         let next_run_patch = if !effective_enabled {
-            FieldPatch::Clear
+            FieldUpdate::Clear
         } else if schedule_or_tz_changed || enabled_changed || existing.next_run_at_ms.is_none() {
-            FieldPatch::from_option(compute_next_run_at_ms(
+            FieldUpdate::from_option(compute_next_run_at_ms(
                 &existing.id,
                 effective_schedule,
                 effective_tz,
                 now,
             )?)
         } else {
-            FieldPatch::Unchanged
+            FieldUpdate::Unchanged
         };
 
         let once_patch = request.schedule.as_ref().map(|sched| sched.is_once());
@@ -1475,7 +1475,7 @@ impl BotActor {
             once: once_patch,
             missed_run_grace_ms: request.missed_run_grace_ms,
             next_run_at_ms: next_run_patch,
-            last_run_at_ms: FieldPatch::Unchanged,
+            last_run_at_ms: FieldUpdate::Unchanged,
         };
 
         let id_write = request.automation_id;

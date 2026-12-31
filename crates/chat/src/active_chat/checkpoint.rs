@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::mem::size_of;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ChatId;
 use nmd_chat_core::PersistencePlan;
 use nmd_protocol::chat::{
     BackgroundTask, ChatTurnMetrics, ContextUsage, PlanStep, TranscriptItem, TurnCheckpointRecord,
-    ViewSlotPatch,
+    ViewSlotDelta,
 };
-use nmd_storage::records::ChatRecordPatch;
+use nmd_storage::records::ChatRecordUpdate;
 use nmd_storage::{DbWrite, TranscriptStorageTarget};
 use tokio::sync::oneshot;
 
@@ -37,7 +37,7 @@ impl SessionSupervisor {
 
         if self.publisher.slots().title != effective {
             self.publisher
-                .replace_slot(ViewSlotPatch::Title(effective.clone()));
+                .replace_slot(ViewSlotDelta::Title(effective.clone()));
             self.summary_dirty = true;
             self.publisher.flush();
         }
@@ -329,7 +329,7 @@ impl SessionSupervisor {
         size_of::<ChatHandle>()
             + size_of::<SessionSupervisor>()
             + items_bytes
-            + self.publisher.patch_log_bytes()
+            + self.publisher.delta_log_bytes()
             + bg_tasks_bytes
             + slots_plan_bytes
             + strings
@@ -343,7 +343,7 @@ pub(super) fn apply_metrics_update(
 ) {
     if let MetricsUpdate::EmitNow(metrics) = update {
         sup.publisher
-            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            .replace_slot(ViewSlotDelta::TurnMetrics(metrics));
         *flush_immediately = true;
     }
 }
@@ -389,18 +389,18 @@ fn apply_checkpoint_write(
     let has_external_file = allow_external_sync
         && stamp_external_import_watermark(&mut next_meta, external_disk_watermark, checkpoint_now);
 
-    let patch = ChatRecordPatch {
+    let patch = ChatRecordUpdate {
         title: (!auto_title.is_empty()).then_some(auto_title),
-        usage: FieldPatch::from_option(usage),
+        usage: FieldUpdate::from_option(usage),
         plan: Some(plan),
         backend_meta: (next_meta != existing_meta).then_some(next_meta),
         updated_at_ms: has_activity_changes.then_some(checkpoint_now),
         last_activity_at_ms: if has_activity_changes {
-            FieldPatch::Set(checkpoint_now)
+            FieldUpdate::Set(checkpoint_now)
         } else {
-            FieldPatch::Unchanged
+            FieldUpdate::Unchanged
         },
-        ..ChatRecordPatch::default()
+        ..ChatRecordUpdate::default()
     };
     let _ = db.update_chat(chat_id, &patch);
 

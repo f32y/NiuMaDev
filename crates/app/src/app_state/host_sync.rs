@@ -24,7 +24,7 @@ use crate::app_state::models::{
     ActiveSurface, ChatSummary, chat_tab_order_key, display_chat_title, partition_pinned_first,
 };
 use crate::app_state::right_panel::{AuxTabId, SideChatEntry};
-use crate::app_state::{AppState, ChatTeardown, DesktopUiStatePatch, StateChange, UnreadClear};
+use crate::app_state::{AppState, ChatTeardown, DesktopUiStateUpdate, StateChange, UnreadClear};
 #[cfg(not(test))]
 use crate::notifications::submit_os_notification;
 use crate::notifications::{
@@ -500,10 +500,10 @@ impl AppState {
         }
 
         if sidebar_layout_changed {
-            self.persist_desktop_ui(DesktopUiStatePatch {
+            self.persist_desktop_ui(DesktopUiStateUpdate {
                 collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
                 workspace_tab_order: Some(self.layout.tab_order.clone()),
-                ..DesktopUiStatePatch::default()
+                ..DesktopUiStateUpdate::default()
             });
         }
 
@@ -647,10 +647,10 @@ impl AppState {
                     }
 
                     if persist_sidebar {
-                        self.persist_desktop_ui(DesktopUiStatePatch {
+                        self.persist_desktop_ui(DesktopUiStateUpdate {
                             collapsed_workspace_ids: Some(self.layout.collapsed_ws.clone()),
                             workspace_tab_order: Some(self.layout.tab_order.clone()),
-                            ..DesktopUiStatePatch::default()
+                            ..DesktopUiStateUpdate::default()
                         });
                     }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactStatus, ArtifactType, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
-    BackgroundTaskItem, TranscriptItem, ViewSlotPatch,
+    BackgroundTaskItem, TranscriptItem, ViewSlotDelta,
 };
 
 use crate::active_chat::BackgroundTaskSlot;
@@ -56,7 +56,7 @@ impl SessionSupervisor {
             .filter_map(|slot| slot.task.clone())
             .collect();
         self.publisher
-            .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+            .replace_slot(ViewSlotDelta::BackgroundTasks(list));
         self.summary_dirty = true;
     }
 
@@ -321,7 +321,7 @@ pub(super) fn upsert_artifact(sup: &mut SessionSupervisor, data: ArtifactUpsertD
         }
 
         sup.publisher
-            .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
+            .replace_slot(ViewSlotDelta::LatestPlanArtifact(Some(item)));
         sup.summary_dirty = true;
     }
 }
@@ -401,7 +401,7 @@ pub(super) fn settle_pending_artifact_reviews(
         }
 
         sup.publisher
-            .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+            .replace_slot(ViewSlotDelta::LatestPlanArtifact(Some(updated)));
         sup.summary_dirty = true;
     }
 }

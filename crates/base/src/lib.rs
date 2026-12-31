@@ -5,7 +5,7 @@ pub use self::heap_size::HeapSize;
 pub use self::shell::{format_shell_args, parse_shell_args, parse_shell_args_for_platform};
 pub use self::time::now_ms;
 pub use self::url::is_loopback_host;
-pub use self::utils::FieldPatch;
+pub use self::utils::FieldUpdate;
 
 pub mod error;
 pub mod format;

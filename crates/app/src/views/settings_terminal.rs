@@ -9,7 +9,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::TerminalProfileId;
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr};
 use nmd_protocol::terminal::{
@@ -34,7 +34,7 @@ use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
-    PrefsBinder, observe_settings_section, patch_terminal_prefs, settings_group, value_select,
+    PrefsBinder, observe_settings_section, settings_group, update_terminal_prefs, value_select,
 };
 use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::view_helpers::pick_path_into_input;
@@ -388,8 +388,8 @@ impl TerminalSettingsPanel {
         let Some(profile_id) = self.selected_profile_id.clone() else {
             return;
         };
-        patch_terminal_prefs(&self.store, cx, |p| {
-            p.default_profile_id = FieldPatch::Set(profile_id);
+        update_terminal_prefs(&self.store, cx, |p| {
+            p.default_profile_id = FieldUpdate::Set(profile_id);
         });
     }
 

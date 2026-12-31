@@ -16,7 +16,7 @@ use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::runtime::AgentClientFactory;
 use nmd_chat_ui::{ChatView, ImageLightboxView, PreparedRow};
 use nmd_i18n::{ResolvedLocale, UiLocale};
-use nmd_protocol::chat::{ChatBackendMeta, ChatPatch, ChatPhase, ViewOp};
+use nmd_protocol::chat::{ChatBackendMeta, ChatDelta, ChatPhase, ViewOp};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::error::StorageError;
@@ -843,7 +843,7 @@ impl<'a> AppTestHarness<'a> {
         );
     }
 
-    pub(super) fn apply_chat_patch(
+    pub(super) fn apply_chat_delta(
         &mut self,
         chat_id: &ChatId,
         from_revision: u64,
@@ -853,8 +853,8 @@ impl<'a> AppTestHarness<'a> {
         let chat = self.active_chat_view();
 
         chat.update(self.visual_cx, |pane, cx| {
-            pane.apply_patches_batch(
-                &[ChatPatch {
+            pane.apply_deltas_batch(
+                &[ChatDelta {
                     chat_id: chat_id.clone(),
                     from_revision,
                     to_revision,

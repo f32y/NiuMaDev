@@ -1,7 +1,7 @@
 //! Shared SQLite row decoding (`RowCursor`), dynamic `UPDATE` builder (`UpdateBuilder`),
 //! tolerant JSON decoding, and incremental backfill cursor persistence (`BackfillCursor`).
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use rusqlite::types::{FromSql, Type, Value as SqlValue};
 use rusqlite::{
     Connection, Error as SqlError, OptionalExtension, Params, Result as SqliteResult, Row, params,
@@ -325,33 +325,41 @@ impl UpdateBuilder {
         self
     }
 
-    fn patch_value<T>(
+    fn update_value<T>(
         &mut self,
         column: &'static str,
-        patch: &FieldPatch<T>,
+        patch: &FieldUpdate<T>,
         map: impl FnOnce(&T) -> SqlValue,
     ) -> &mut Self {
         match patch {
-            FieldPatch::Unchanged => self,
-            FieldPatch::Clear => self.set(column, SqlValue::Null),
-            FieldPatch::Set(value) => self.set(column, map(value)),
+            FieldUpdate::Unchanged => self,
+            FieldUpdate::Clear => self.set(column, SqlValue::Null),
+            FieldUpdate::Set(value) => self.set(column, map(value)),
         }
     }
 
-    pub(super) fn patch_text<T: AsRef<str>>(
+    pub(super) fn update_text<T: AsRef<str>>(
         &mut self,
         column: &'static str,
-        patch: &FieldPatch<T>,
+        patch: &FieldUpdate<T>,
     ) -> &mut Self {
-        self.patch_value(column, patch, |v| SqlValue::Text(v.as_ref().to_string()))
+        self.update_value(column, patch, |v| SqlValue::Text(v.as_ref().to_string()))
     }
 
-    pub(super) fn patch_u32(&mut self, column: &'static str, patch: FieldPatch<u32>) -> &mut Self {
-        self.patch_value(column, &patch, |v| SqlValue::Integer(i64::from(*v)))
+    pub(super) fn update_u32(
+        &mut self,
+        column: &'static str,
+        patch: FieldUpdate<u32>,
+    ) -> &mut Self {
+        self.update_value(column, &patch, |v| SqlValue::Integer(i64::from(*v)))
     }
 
-    pub(super) fn patch_u64(&mut self, column: &'static str, patch: FieldPatch<u64>) -> &mut Self {
-        self.patch_value(column, &patch, |v| SqlValue::Integer(u64_to_i64(*v)))
+    pub(super) fn update_u64(
+        &mut self,
+        column: &'static str,
+        patch: FieldUpdate<u64>,
+    ) -> &mut Self {
+        self.update_value(column, &patch, |v| SqlValue::Integer(u64_to_i64(*v)))
     }
 
     pub(super) fn set_opt_json<T: Serialize>(

@@ -8,7 +8,7 @@ use nmd_base::id::{
     BotId, ChatId, ExternalChatId, ProviderId, TerminalId, TerminalProfileId, TranscriptItemId,
     WorkspaceId,
 };
-use nmd_base::{FieldPatch, define_patch};
+use nmd_base::{FieldUpdate, define_update};
 use nmd_protocol::bot::{BotSessionMeta, BotSessionMode};
 use nmd_protocol::chat::{
     ChatBackendMeta, ChatFeedBucket, ChatPhase, PermissionDecision, StoredComposerDraft,
@@ -1208,10 +1208,10 @@ impl Default for DesktopUiState {
     }
 }
 
-define_patch! {
+define_update! {
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
-    pub struct DesktopUiStatePatch for DesktopUiState {
+    pub struct DesktopUiStateUpdate for DesktopUiState {
         pub sidebar_collapsed: opt bool,
         pub sidebar_width: opt u32 => |value: u32| {
             value.clamp(PERSISTED_SIDEBAR_MIN_WIDTH, PERSISTED_SIDEBAR_MAX_WIDTH)

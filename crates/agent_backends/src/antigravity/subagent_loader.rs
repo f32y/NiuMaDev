@@ -11,7 +11,7 @@ use nmd_agent_core::agent_client::{
 use nmd_agent_core::jsonl::{for_each_jsonl_line, for_each_jsonl_tail_line, parse_jsonl_bytes};
 use nmd_agent_core::time::{now_ms, parse_timestamp_ms};
 use nmd_agent_core::utils::{extract_str_any, extract_str_ref_any};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::SubagentId;
 use nmd_protocol::chat::SubagentStatus;
@@ -666,7 +666,7 @@ fn parse_antigravity_descriptor(
             .with_started_at(started_at_ms)
             .with_settled_at(settled_at_ms)
             .with_tokens(obj.get("tokens").and_then(Value::as_u64))
-            .with_operation(FieldPatch::clear_if(is_terminal))
+            .with_operation(FieldUpdate::clear_if(is_terminal))
             .with_last_message(last_message)
             .with_error(error)
             .with_can_stop(false)
@@ -763,7 +763,7 @@ fn enrich_delta_from_subagent_log(roots: &[PathBuf], subagent_id: &str, delta: &
 
     if delta.status.is_some_and(SubagentStatus::is_terminal) && delta.settled_at_ms.is_none() {
         delta.settled_at_ms = last_ts;
-        delta.current_operation = FieldPatch::Clear;
+        delta.current_operation = FieldUpdate::Clear;
     }
 }
 

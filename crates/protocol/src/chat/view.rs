@@ -115,7 +115,7 @@ impl ViewSlots {
     ///
     /// When `collapse_empty_lists` is `true`, empty optional list slots normalize to `None` so
     /// remote JSON snapshots omit empty arrays.
-    pub fn apply_patch(&mut self, patch: &ViewSlotPatch, collapse_empty_lists: bool) -> bool {
+    pub fn apply_delta(&mut self, patch: &ViewSlotDelta, collapse_empty_lists: bool) -> bool {
         fn set_if_changed<T: PartialEq>(target: &mut T, next: T) -> bool {
             if *target == next {
                 return false;
@@ -133,67 +133,67 @@ impl ViewSlots {
         }
 
         match patch {
-            ViewSlotPatch::Phase(value) => set_if_changed(&mut self.phase, *value),
-            ViewSlotPatch::Title(value) => set_if_changed(&mut self.title, value.clone()),
-            ViewSlotPatch::ConfigOptions(value) => {
+            ViewSlotDelta::Phase(value) => set_if_changed(&mut self.phase, *value),
+            ViewSlotDelta::Title(value) => set_if_changed(&mut self.title, value.clone()),
+            ViewSlotDelta::ConfigOptions(value) => {
                 set_if_changed(&mut self.config_options, value.clone())
             }
-            ViewSlotPatch::Commands(value) => set_if_changed(&mut self.commands, value.clone()),
-            ViewSlotPatch::Plan(value) => set_if_changed(&mut self.plan, value.clone()),
-            ViewSlotPatch::TurnFocus(value) => set_if_changed(&mut self.turn_focus, value.clone()),
-            ViewSlotPatch::PendingPermissions(value) => {
+            ViewSlotDelta::Commands(value) => set_if_changed(&mut self.commands, value.clone()),
+            ViewSlotDelta::Plan(value) => set_if_changed(&mut self.plan, value.clone()),
+            ViewSlotDelta::TurnFocus(value) => set_if_changed(&mut self.turn_focus, value.clone()),
+            ViewSlotDelta::PendingPermissions(value) => {
                 set_if_changed(&mut self.pending_permissions, value.clone())
             }
-            ViewSlotPatch::PendingQuestions(value) => set_if_changed(
+            ViewSlotDelta::PendingQuestions(value) => set_if_changed(
                 &mut self.pending_questions,
                 opt_list(value, collapse_empty_lists),
             ),
-            ViewSlotPatch::PendingUrlElicitations(value) => set_if_changed(
+            ViewSlotDelta::PendingUrlElicitations(value) => set_if_changed(
                 &mut self.pending_url_elicitations,
                 opt_list(value, collapse_empty_lists),
             ),
-            ViewSlotPatch::Usage(value) => set_if_changed(&mut self.usage, *value),
-            ViewSlotPatch::ContextComposition(value) => {
+            ViewSlotDelta::Usage(value) => set_if_changed(&mut self.usage, *value),
+            ViewSlotDelta::ContextComposition(value) => {
                 set_if_changed(&mut self.context_composition, value.clone())
             }
-            ViewSlotPatch::SessionStats(value) => set_if_changed(&mut self.session_stats, *value),
-            ViewSlotPatch::TurnMetrics(value) => {
+            ViewSlotDelta::SessionStats(value) => set_if_changed(&mut self.session_stats, *value),
+            ViewSlotDelta::TurnMetrics(value) => {
                 set_if_changed(&mut self.turn_metrics, value.clone())
             }
-            ViewSlotPatch::LastError(value) => set_if_changed(&mut self.last_error, value.clone()),
-            ViewSlotPatch::SupportsImages(value) => {
+            ViewSlotDelta::LastError(value) => set_if_changed(&mut self.last_error, value.clone()),
+            ViewSlotDelta::SupportsImages(value) => {
                 set_if_changed(&mut self.supports_images, Some(*value))
             }
-            ViewSlotPatch::QueuedPrompts(value) => set_if_changed(
+            ViewSlotDelta::QueuedPrompts(value) => set_if_changed(
                 &mut self.queued_prompts,
                 opt_list(value, collapse_empty_lists),
             ),
-            ViewSlotPatch::QueuePausedReason(value) => {
+            ViewSlotDelta::QueuePausedReason(value) => {
                 set_if_changed(&mut self.queue_paused_reason, *value)
             }
-            ViewSlotPatch::SteeringMode(value) => {
+            ViewSlotDelta::SteeringMode(value) => {
                 set_if_changed(&mut self.steering_mode, Some(*value))
             }
-            ViewSlotPatch::ActiveTurnStartedAtMs(value) => {
+            ViewSlotDelta::ActiveTurnStartedAtMs(value) => {
                 set_if_changed(&mut self.active_turn_started_at_ms, *value)
             }
-            ViewSlotPatch::LastModelActivityAtMs(value) => {
+            ViewSlotDelta::LastModelActivityAtMs(value) => {
                 set_if_changed(&mut self.last_model_activity_at_ms, *value)
             }
-            ViewSlotPatch::Subagents(value) => {
+            ViewSlotDelta::Subagents(value) => {
                 set_if_changed(&mut self.subagents, opt_list(value, collapse_empty_lists))
             }
-            ViewSlotPatch::BackgroundTasks(value) => set_if_changed(
+            ViewSlotDelta::BackgroundTasks(value) => set_if_changed(
                 &mut self.background_tasks,
                 opt_list(value, collapse_empty_lists),
             ),
-            ViewSlotPatch::LatestPlanArtifact(value) => {
+            ViewSlotDelta::LatestPlanArtifact(value) => {
                 set_if_changed(&mut self.latest_plan_artifact, value.clone())
             }
-            ViewSlotPatch::CanBackgroundTools(value) => {
+            ViewSlotDelta::CanBackgroundTools(value) => {
                 set_if_changed(&mut self.can_background_tools, Some(*value))
             }
-            ViewSlotPatch::RewindCapabilities(value) => {
+            ViewSlotDelta::RewindCapabilities(value) => {
                 set_if_changed(&mut self.rewind_capabilities, Some(*value))
             }
         }
@@ -280,7 +280,7 @@ pub struct ChatSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(tag = "key", content = "value", rename_all = "camelCase")]
-pub enum ViewSlotPatch {
+pub enum ViewSlotDelta {
     Phase(ChatPhase),
     Title(String),
     ConfigOptions(Vec<ChatConfigOption>),
@@ -308,7 +308,7 @@ pub enum ViewSlotPatch {
     RewindCapabilities(RewindCapabilities),
 }
 
-impl ViewSlotPatch {
+impl ViewSlotDelta {
     #[inline(never)]
     fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
         let key = take_tag(&mut map, "key")?;
@@ -380,7 +380,7 @@ impl ViewSlotPatch {
     }
 }
 
-impl<'de> Deserialize<'de> for ViewSlotPatch {
+impl<'de> Deserialize<'de> for ViewSlotDelta {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -410,7 +410,7 @@ pub enum ViewOp {
         items: Vec<TranscriptItem>,
     },
     ReplaceSlot {
-        slot: ViewSlotPatch,
+        slot: ViewSlotDelta,
     },
 }
 
@@ -461,7 +461,7 @@ impl<'de> Deserialize<'de> for ViewOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct ChatPatch {
+pub struct ChatDelta {
     #[serde(rename = "sessionId")]
     pub chat_id: ChatId,
     pub from_revision: u64,

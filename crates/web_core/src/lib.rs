@@ -14,7 +14,7 @@ use nmd_chat_core::question_form::{OTHER_OPTION_SENTINEL, QuestionFormState};
 use nmd_html_render::{HTML_RENDER_DOCUMENT_CSP, inject_csp_meta_into_html};
 use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::chat::{
-    ChatPatch, ChatSnapshot, QuestionField, is_client_mcp_approval_option_id,
+    ChatDelta, ChatSnapshot, QuestionField, is_client_mcp_approval_option_id,
 };
 use nmd_remote_core::protocol::{
     RemoteClientHello, RemoteFeedEntry, RemoteHostHello, RemotePushEnvironment, RemotePushPayload,
@@ -26,10 +26,10 @@ use nmd_remote_core::sync::{
     SubagentSyncEngine, SubagentSyncInput, SyncPageConfig, ordered_relay_urls,
 };
 use nmd_remote_core::{
-    ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeviceKey, DialErrorKind,
-    EncryptedFrameCodec, FrameType, PagePrependRequest, PairedHostEndpoints, PairingUri,
-    PatchApplyOutcome, PrependOutcome, PushRegistrationPlanInput, TranscriptStreamKey,
-    TransportConstants, allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
+    ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeltaApplyOutcome, DeviceKey,
+    DialErrorKind, EncryptedFrameCodec, FrameType, PagePrependRequest, PairedHostEndpoints,
+    PairingUri, PrependOutcome, PushRegistrationPlanInput, TranscriptStreamKey, TransportConstants,
+    allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
     compute_push_registration_fingerprint, decode_public_key_b64, dial_error_priority,
     encode_public_key_b64, format_grouped_device_id, merge_host_hello_endpoints, open_push_payload,
     render_chat_payload_json, seal_push_payload,
@@ -608,16 +608,16 @@ impl WasmChatReplica {
             .rebind_subagent(&SubagentId::from(from), SubagentId::from(to))
     }
 
-    /// Applies an incremental `ChatPatch` JSON and returns `"applied"`, `"stale"`, or `"gap"`.
-    #[wasm_bindgen(js_name = applyPatchJson)]
-    pub fn apply_patch_json(&mut self, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ChatPatch = serde_json::from_str(patch_json)
+    /// Applies an incremental `ChatDelta` JSON and returns `"applied"`, `"stale"`, or `"gap"`.
+    #[wasm_bindgen(js_name = applyDeltaJson)]
+    pub fn apply_delta_json(&mut self, patch_json: &str) -> Result<String, JsValue> {
+        let patch: ChatDelta = serde_json::from_str(patch_json)
             .map_err(|err| js_err(format!("invalid patch: {err}")))?;
 
-        let status = match self.replica.apply_patch(&patch) {
-            PatchApplyOutcome::Applied => "applied",
-            PatchApplyOutcome::StaleIgnored => "stale",
-            PatchApplyOutcome::RevisionGap { .. } => "gap",
+        let status = match self.replica.apply_delta(&patch) {
+            DeltaApplyOutcome::Applied => "applied",
+            DeltaApplyOutcome::StaleIgnored => "stale",
+            DeltaApplyOutcome::RevisionGap { .. } => "gap",
         };
 
         Ok(status.to_string())

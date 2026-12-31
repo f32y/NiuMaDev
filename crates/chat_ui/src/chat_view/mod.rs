@@ -1,9 +1,9 @@
 //! Virtualized conversation transcript pane backed by a single GPUI `ListState`.
 
 mod callbacks;
+mod delta_sync;
 mod disclosures;
 mod find_controller;
-mod patch_sync;
 mod row_renderer;
 mod selection_controller;
 
@@ -195,9 +195,9 @@ pub enum MessageActionTarget {
     AgentTurn(u32),
 }
 
-/// Summary returned after applying a batch of `ChatPatch` updates.
+/// Summary returned after applying a batch of `ChatDelta` updates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PatchApplySummary {
+pub struct DeltaApplySummary {
     pub items_changed: bool,
     pub phase_changed: bool,
     pub title_changed: bool,

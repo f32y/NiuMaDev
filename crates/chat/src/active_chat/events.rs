@@ -8,7 +8,7 @@ use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{
     AssistantMessageItem, AsyncQuestionAttachment, BackgroundTaskStatus, BlobRef, ChatPhase,
     NoticeItem, NoticeLevel, NoticeType, PermissionOptionType, QueuePauseReason, SubagentStatus,
-    TranscriptItem, TurnOutcome, ViewSlotPatch,
+    TranscriptItem, TurnOutcome, ViewSlotDelta,
 };
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::mcp::normalize_mcp_server_key;
@@ -436,7 +436,7 @@ fn apply_session_meta_event(
     match event {
         ClientEvent::PlanUpdated(steps) => {
             sup.turn.turn_plan_updated = !steps.is_empty();
-            sup.publisher.replace_slot(ViewSlotPatch::Plan(steps));
+            sup.publisher.replace_slot(ViewSlotDelta::Plan(steps));
             sup.summary_dirty = true;
             effects.flush_immediately = true;
         }
@@ -445,7 +445,7 @@ fn apply_session_meta_event(
                 .map(|raw| raw.trim().to_string())
                 .filter(|text| !text.is_empty());
             sup.publisher
-                .replace_slot(ViewSlotPatch::TurnFocus(normalized));
+                .replace_slot(ViewSlotDelta::TurnFocus(normalized));
             effects.flush_immediately = true;
         }
         ClientEvent::ArtifactUpserted(artifact) => {
@@ -455,7 +455,7 @@ fn apply_session_meta_event(
         }
         ClientEvent::CommandsUpdated(commands) => {
             sup.publisher
-                .replace_slot(ViewSlotPatch::Commands(commands));
+                .replace_slot(ViewSlotDelta::Commands(commands));
             effects.flush_immediately = true;
         }
         ClientEvent::ConfigOptionsUpdated(options) => {
@@ -482,7 +482,7 @@ fn apply_session_meta_event(
 
                 if sup.config.custom_title.is_none() && sup.publisher.slots().title != normalized {
                     sup.publisher
-                        .replace_slot(ViewSlotPatch::Title(normalized.clone()));
+                        .replace_slot(ViewSlotDelta::Title(normalized.clone()));
                     sup.summary_dirty = true;
                     effects.flush_immediately = true;
                 }
@@ -493,17 +493,17 @@ fn apply_session_meta_event(
         ClientEvent::SessionInfoUpdated { title: None, .. } => {}
         ClientEvent::UsageUpdated(usage) => {
             sup.publisher
-                .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                .replace_slot(ViewSlotDelta::Usage(Some(usage)));
             effects.schedule_coalesced_flush = true;
         }
         ClientEvent::ContextCompositionUpdated(composition) => {
             sup.publisher
-                .replace_slot(ViewSlotPatch::ContextComposition(composition));
+                .replace_slot(ViewSlotDelta::ContextComposition(composition));
             effects.schedule_coalesced_flush = true;
         }
         ClientEvent::SessionStatsUpdated(stats) => {
             sup.publisher
-                .replace_slot(ViewSlotPatch::SessionStats(Some(stats)));
+                .replace_slot(ViewSlotDelta::SessionStats(Some(stats)));
             effects.schedule_coalesced_flush = true;
         }
         ClientEvent::TurnUsageMetrics(sample) => {
@@ -870,7 +870,7 @@ impl SessionSupervisor {
                 self.publisher.finish_streaming_blocks();
                 let disconnect_turn = self.publisher.turn_counter().max(1);
                 self.publisher
-                    .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
+                    .replace_slot(ViewSlotDelta::LastError(Some(reason.clone())));
 
                 self.publisher
                     .push_item(TranscriptItem::Notice(Box::new(NoticeItem {

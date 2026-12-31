@@ -6,8 +6,8 @@ use nmd_base::id::ProviderId;
 use nmd_chat::agent_client::{PromptOutcome, PromptStopReason};
 use nmd_chat::test_support::{ScriptedAgentClient, TurnScript, fn_client_factory};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPatch, ChatPhase, ConfigSelectOption, FileReference, FileReferenceType,
-    SlashCommand, ViewOp, ViewSlotPatch, ViewSlots,
+    ChatConfigOption, ChatDelta, ChatPhase, ConfigSelectOption, FileReference, FileReferenceType,
+    SlashCommand, ViewOp, ViewSlotDelta, ViewSlots,
 };
 use nmd_protocol::fixtures::select_config_option;
 use nmd_protocol::provider::ProviderType;
@@ -56,13 +56,13 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     // Inject slash commands into ChatView slots to exercise `/` completion immediately.
     chat_view.update(h.visual_cx, |pane, cx| {
-        pane.apply_patches_batch(
-            &[ChatPatch {
+        pane.apply_deltas_batch(
+            &[ChatDelta {
                 chat_id: chat.chat_id.clone(),
                 from_revision: 0,
                 to_revision: 1,
                 ops: vec![ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Commands(vec![
+                    slot: ViewSlotDelta::Commands(vec![
                         SlashCommand::command("review", "Review current changes"),
                         SlashCommand::command("compact", "Summarize conversation context"),
                     ]),

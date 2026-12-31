@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nmd_agent_core::harness::HarnessRegistry;
 use nmd_agent_core::provider_env::config_options_have_native_full_access;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
@@ -40,7 +40,7 @@ use nmd_chat_core::{
 };
 use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTask, BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ArtifactStatus, BackgroundTask, BlobRef, ChatConfigOption, ChatDelta, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, RewindScope, SlashCommand, SubagentStopOutcome,
     SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, TurnOutcome, ViewCursor, ViewSlots,
     derive_last_model_activity_at_ms,
@@ -197,7 +197,7 @@ pub struct AttachClientPayload {
     pub client: SharedAgentClient,
     pub events_rx: mpsc::UnboundedReceiver<ClientEvent>,
     pub provider_sync: Option<ProviderSyncPayload>,
-    pub pending_handoff: FieldPatch<String>,
+    pub pending_handoff: FieldUpdate<String>,
     pub external_sync_monitoring: Option<bool>,
     pub allow_local_watermark_sync: Option<bool>,
     pub auto_allow_mcp_in_auto_mode: Option<bool>,
@@ -849,7 +849,7 @@ impl ChatHandle {
     pub async fn attach(
         &self,
         page_size: Option<usize>,
-    ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
+    ) -> (ChatSnapshot, broadcast::Receiver<ChatDelta>) {
         self.request_cmd(|reply| SessionCmd::Attach { page_size, reply })
             .await
             .unwrap_or_else(|| {
@@ -863,7 +863,7 @@ impl ChatHandle {
     pub(crate) async fn try_attach(
         &self,
         page_size: Option<usize>,
-    ) -> Option<(ChatSnapshot, broadcast::Receiver<ChatPatch>)> {
+    ) -> Option<(ChatSnapshot, broadcast::Receiver<ChatDelta>)> {
         self.request_cmd(|reply| SessionCmd::TryAttach { page_size, reply })
             .await
             .flatten()
@@ -890,7 +890,7 @@ impl ChatHandle {
     pub async fn attach_since(
         &self,
         from_revision: u64,
-    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+    ) -> Option<(Vec<ChatDelta>, u64, broadcast::Receiver<ChatDelta>)> {
         self.request_cmd(|reply| SessionCmd::AttachSince {
             from_revision,
             reply,
@@ -923,7 +923,7 @@ impl ChatHandle {
             .flatten()
     }
 
-    pub async fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
+    pub async fn deltas_since(&self, from_revision: u64) -> Option<Vec<ChatDelta>> {
         self.request_cmd(|reply| SessionCmd::PatchesSince {
             from_revision,
             reply,
@@ -966,7 +966,7 @@ impl ChatHandle {
             .unwrap_or_default()
     }
 
-    pub async fn flush_now(&self) -> Option<ChatPatch> {
+    pub async fn flush_now(&self) -> Option<ChatDelta> {
         self.request_cmd(|reply| SessionCmd::FlushNow { reply })
             .await
             .flatten()
@@ -1012,7 +1012,7 @@ impl ChatHandle {
             client,
             events_rx,
             provider_sync: None,
-            pending_handoff: FieldPatch::Unchanged,
+            pending_handoff: FieldUpdate::Unchanged,
             external_sync_monitoring: None,
             allow_local_watermark_sync: None,
             auto_allow_mcp_in_auto_mode: None,

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BackgroundTaskId, ChatId, ExternalChatId, SubagentId};
 use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatSnapshot, SubagentStatus, SubagentStopOutcome,
@@ -724,7 +724,7 @@ impl SessionSupervisor {
                 delta.status = Some(SubagentStatus::Stopped);
                 delta.settled_at_ms = Some(now);
                 delta.can_stop = Some(false);
-                delta.current_operation = FieldPatch::Clear;
+                delta.current_operation = FieldUpdate::Clear;
 
                 let summary = self.subagent.subagents.upsert(
                     delta,

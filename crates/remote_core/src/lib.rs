@@ -41,7 +41,7 @@ pub use crate::render_payload::{
     normalize_view_slots, render_chat_payload_json, render_subagent_payload_json,
 };
 pub use crate::replica::{
-    ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, PrependRejectReason,
+    ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, PrependRejectReason,
     TranscriptStreamKey,
 };
 pub use crate::session_codec::{

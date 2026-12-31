@@ -1,7 +1,7 @@
 //! Unit and integration tests for `AppRuntime` startup option reconciliation and SQLite migration.
 
 use gpui::TestAppContext;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat::active_chat::ActiveChat;
 use nmd_chat::agent_client::SharedAgentClient;
@@ -17,7 +17,7 @@ use nmd_protocol::chat::{
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_storage::provider::{CustomModelEntry, HarnessOptions, ProviderModelSettings};
-use nmd_storage::records::ChatRecordPatch;
+use nmd_storage::records::ChatRecordUpdate;
 use tempfile::TempDir;
 
 use super::session_startup::*;
@@ -438,9 +438,9 @@ async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tol
     h.db.write(move |db| {
         db.update_chat(
             &resumed_id,
-            &ChatRecordPatch {
-                last_model_id: FieldPatch::Set("retired-model".to_string()),
-                ..ChatRecordPatch::default()
+            &ChatRecordUpdate {
+                last_model_id: FieldUpdate::Set("retired-model".to_string()),
+                ..ChatRecordUpdate::default()
             },
         )
     })

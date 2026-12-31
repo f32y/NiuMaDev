@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BotId, BotItemId, ChatId};
 use nmd_protocol::bot::{
     BotActorType, BotItemCreateInput, BotItemEventRecord, BotItemEventType, BotItemLink,
@@ -156,7 +156,7 @@ fn apply_bot_item_update(
     }
 
     let new_question = match &input.question {
-        FieldPatch::Set(question) => Some(question.clone()),
+        FieldUpdate::Set(question) => Some(question.clone()),
         _ => None,
     };
 

@@ -4,16 +4,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BotId, ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_chat_core::InitialTranscriptWindow;
 use nmd_protocol::bot::BotSessionMode;
-use nmd_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots};
+use nmd_protocol::chat::{ChatDelta, ChatPhase, ChatSnapshot, TranscriptItem, ViewSlots};
 use nmd_protocol::workspace::{ChatLifecycle, ExternalChatSyncState, WorkspaceType};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch};
+use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordUpdate};
 use nmd_storage::{CoalesceKey, TranscriptStorageTarget};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tracing::warn;
@@ -744,11 +744,11 @@ impl ChatRuntime {
             dormant.set_tokio_handle(handle);
 
             let pending_handoff = if used_native_fork {
-                FieldPatch::Clear
+                FieldUpdate::Clear
             } else if let Some(digest) = imported_handoff_fallback {
-                FieldPatch::Set(digest)
+                FieldUpdate::Set(digest)
             } else {
-                FieldPatch::Unchanged
+                FieldUpdate::Unchanged
             };
 
             dormant
@@ -840,7 +840,7 @@ impl ChatRuntime {
         &self,
         chat_id: &ChatId,
         page_size: Option<usize>,
-    ) -> Result<(ChatSnapshot, broadcast::Receiver<ChatPatch>), ChatError> {
+    ) -> Result<(ChatSnapshot, broadcast::Receiver<ChatDelta>), ChatError> {
         if let Some(active) = self.get_active_chat(chat_id)
             && let Some(attached) = active.try_attach(page_size).await
         {
@@ -1045,9 +1045,9 @@ impl ChatRuntime {
                 if db
                     .update_chat(
                         &chat_id_write,
-                        &ChatRecordPatch {
+                        &ChatRecordUpdate {
                             hibernated: Some(hibernated),
-                            ..ChatRecordPatch::default()
+                            ..ChatRecordUpdate::default()
                         },
                     )?
                     .is_some()

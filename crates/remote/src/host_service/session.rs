@@ -7,7 +7,7 @@ use std::time::Duration;
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatPatch, SubagentStreamEvent};
+use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatDelta, SubagentStreamEvent};
 use nmd_remote_core::protocol::{
     RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
 };
@@ -355,18 +355,18 @@ pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteE
     channel.send_control_async(&msg).await.is_ok()
 }
 
-pub(super) fn spawn_chat_patch_forwarder(
+pub(super) fn spawn_chat_delta_forwarder(
     service: RemoteHostService,
     channel: EncryptedChannel,
-    mut patch_rx: broadcast::Receiver<ChatPatch>,
+    mut delta_rx: broadcast::Receiver<ChatDelta>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            match patch_rx.recv().await {
-                Ok(mut patch) => {
-                    service.enrich_chat_patch_config_options(&mut patch).await;
+            match delta_rx.recv().await {
+                Ok(mut delta) => {
+                    service.enrich_chat_delta_config_options(&mut delta).await;
 
-                    if !send_remote_event(&channel, RemoteEvent::ChatPatch { patch }).await {
+                    if !send_remote_event(&channel, RemoteEvent::ChatDelta { delta }).await {
                         break;
                     }
                 }
@@ -389,13 +389,13 @@ pub(super) fn spawn_subagent_forwarder(
 
         loop {
             let event = match rx.recv().await {
-                Ok(SubagentStreamEvent::Patch { subagent_id, patch })
+                Ok(SubagentStreamEvent::Delta { subagent_id, delta })
                     if subagent_id == active_id =>
                 {
-                    RemoteEvent::SubagentPatch {
+                    RemoteEvent::SubagentDelta {
                         chat_id: chat_id.clone(),
                         subagent_id,
-                        patch,
+                        delta,
                     }
                 }
                 Ok(SubagentStreamEvent::SummaryUpdated(summary))

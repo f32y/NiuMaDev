@@ -172,7 +172,7 @@ interface AppStoreState {
   renameHost: (hostId: string, name: string) => Promise<void>;
   updateHostEndpoints: (
     hostId: string,
-    patch: {
+    update: {
       manualLanAddresses?: string[];
       lanWssUrls?: string[];
       networkPreference?: NetworkPreference | undefined;
@@ -989,7 +989,7 @@ async function executeCatalogEffects(
         const updateFeed = eff.feedChanged || eff.hostsChanged;
         if (updateHostData || updateFeed) {
           set((s) => {
-            const patch: Partial<AppStoreState> = {};
+            const nextState: Partial<AppStoreState> = {};
             if (updateHostData && eff.hostId) {
               const updated = readCatalogHostData(eff.hostId);
               const nextData = { ...s.hostData };
@@ -998,12 +998,12 @@ async function executeCatalogEffects(
               } else {
                 delete nextData[eff.hostId];
               }
-              patch.hostData = nextData;
+              nextState.hostData = nextData;
             }
             if (updateFeed) {
-              patch.mergedFeed = computeMergedFeed(s.hosts);
+              nextState.mergedFeed = computeMergedFeed(s.hosts);
             }
-            return patch;
+            return nextState;
           });
         }
         if (eff.feedChanged) {
@@ -1878,8 +1878,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  updateHostEndpoints: async (hostId, patch) => {
-    const updated = await remoteManager.updateHostEndpoints(hostId, patch);
+  updateHostEndpoints: async (hostId, update) => {
+    const updated = await remoteManager.updateHostEndpoints(hostId, update);
     if (!updated) return;
 
     set((s) => ({
@@ -2330,7 +2330,7 @@ function handleRemoteEvent(
     }
 
     case "chat_snapshot":
-    case "chat_patch": {
+    case "chat_delta": {
       const sel = get().selectedChat;
       if (sel && sel.hostId === hostId) {
         const effects = stepChatSync({ kind: "incoming_event", event });
@@ -2339,7 +2339,7 @@ function handleRemoteEvent(
       break;
     }
 
-    case "subagent_patch":
+    case "subagent_delta":
     case "subagent_summary_updated":
     case "subagent_rebound": {
       const drawer = get().subagentDrawer;

@@ -14,7 +14,7 @@ use nmd_agent_core::harness::{
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
 use nmd_agent_core::provider_env::provider_has_custom_endpoint_with_ops;
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::quota::{
@@ -696,9 +696,9 @@ impl QuotaActor {
         }
 
         let extra_override = match update.extra_usage {
-            FieldPatch::Unchanged => None,
-            FieldPatch::Clear => Some(None),
-            FieldPatch::Set(extra) => Some(Some(extra)),
+            FieldUpdate::Unchanged => None,
+            FieldUpdate::Clear => Some(None),
+            FieldUpdate::Set(extra) => Some(Some(extra)),
         };
 
         self.commit_live_update(

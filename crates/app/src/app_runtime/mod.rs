@@ -28,7 +28,7 @@ use std::{fs, result};
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext, AsyncApp, BackgroundExecutor, Global};
 use gpui_tokio::{JoinError, Tokio, run_blocking};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BlobId, ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_bot::{AutomationSchedulerService, BotRuntimeService};
@@ -47,7 +47,7 @@ use nmd_chat_ui::{PreparsedChatSnapshot, PreparsedHistoryItems};
 use nmd_platform::dirs;
 use nmd_platform::memory::{MemorySnapshot, read_process_memory};
 use nmd_protocol::chat::{
-    ChatConfigOption, ChatPatch, ChatSnapshot, ConversationOutline, FileReference,
+    ChatConfigOption, ChatDelta, ChatSnapshot, ConversationOutline, FileReference,
     StoredComposerDraft, SubagentSummary, TranscriptItem,
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
@@ -57,7 +57,7 @@ use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::mcp::{McpServerConfig, PersistedMcpApprovals};
-use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::preferences::AppPreferencesUpdate;
 use nmd_storage::provider::{ProviderConfig, ProviderEnvVar};
 use nmd_storage::records::{
     ChatListFilter, ChatRecord, RepoScriptTrustRecord, StorageStats, TerminalRecord,
@@ -78,7 +78,7 @@ use tracing::warn;
 
 use crate::app_identity::{APP_KEYRING_IDENTITY, APP_NAME, APP_VERSION};
 use crate::app_state::{
-    DESKTOP_UI_STATE_KEY, DesktopUiState, DesktopUiStatePatch, PersistedAppState,
+    DESKTOP_UI_STATE_KEY, DesktopUiState, DesktopUiStateUpdate, PersistedAppState,
 };
 use crate::memory_diagnostics::{
     MainThreadMemoryInput, TabMemorySnapshot, sample_tab_memory_blocking,
@@ -118,12 +118,12 @@ impl PromptActionError {
 /// Result of attaching a conversation view to the `ChatRuntime` broadcast stream.
 pub struct AttachedChat {
     pub prepared_snapshot: PreparsedChatSnapshot,
-    pub patches_rx: broadcast::Receiver<ChatPatch>,
+    pub patches_rx: broadcast::Receiver<ChatDelta>,
 }
 
 /// Result of asynchronously recovering a lagged or gapped chat stream off the UI thread.
 pub enum RecoveredChatStream {
-    Patches(Vec<ChatPatch>),
+    Patches(Vec<ChatDelta>),
     Snapshot(Box<AttachedChat>),
 }
 
@@ -350,15 +350,15 @@ fn load_persisted_app_state(db: &DbRead<'_>) -> Result<PersistedAppState, Storag
     })
 }
 
-fn patch_persisted_app_state(
+fn update_persisted_app_state(
     db: &mut DbWrite<'_>,
-    preferences_patch: Option<AppPreferencesPatch>,
-    desktop_ui_patch: Option<DesktopUiStatePatch>,
+    preferences_patch: Option<AppPreferencesUpdate>,
+    desktop_ui_patch: Option<DesktopUiStateUpdate>,
     updated_at_ms: u64,
 ) -> Result<(), StorageError> {
     db.transaction(|tx| {
         if let Some(patch) = preferences_patch {
-            let _ = tx.patch_preferences(patch, updated_at_ms)?;
+            let _ = tx.update_preferences(patch, updated_at_ms)?;
         }
 
         if let Some(patch) = desktop_ui_patch {
@@ -366,7 +366,7 @@ fn patch_persisted_app_state(
                 DESKTOP_UI_STATE_KEY,
                 DesktopUiState::default(),
                 updated_at_ms,
-                |ui| ui.apply_patch(patch),
+                |ui| ui.apply_update(patch),
             )?;
         }
 
@@ -377,11 +377,11 @@ fn patch_persisted_app_state(
 fn clear_if_removed<Id: Eq + Hash>(
     current: &Option<Id>,
     removed: &HashSet<&Id>,
-    slot: &mut FieldPatch<Id>,
+    slot: &mut FieldUpdate<Id>,
     changed: &mut bool,
 ) {
     if current.as_ref().is_some_and(|id| removed.contains(id)) {
-        *slot = FieldPatch::Clear;
+        *slot = FieldUpdate::Clear;
         *changed = true;
     }
 }
@@ -397,7 +397,7 @@ fn cleanup_temporary_workspaces_in_db(
         let removed_ws: HashSet<&WorkspaceId> = purge.workspace_ids.iter().collect();
         let removed_chats: HashSet<&ChatId> = purge.chat_ids.iter().collect();
         let removed_terms: HashSet<&TerminalId> = purge.terminal_ids.iter().collect();
-        let mut patch = DesktopUiStatePatch::default();
+        let mut patch = DesktopUiStateUpdate::default();
         let mut changed = false;
 
         clear_if_removed(
@@ -446,7 +446,7 @@ fn cleanup_temporary_workspaces_in_db(
         }
 
         if changed {
-            let _ = patch_persisted_app_state(db, None, Some(patch), now_ms());
+            let _ = update_persisted_app_state(db, None, Some(patch), now_ms());
         }
     }
 
@@ -1402,10 +1402,10 @@ impl AppRuntime {
         Ok(purge)
     }
 
-    pub fn patch_app_state(
+    pub fn update_app_state(
         &self,
-        preferences_patch: Option<AppPreferencesPatch>,
-        desktop_ui_patch: Option<DesktopUiStatePatch>,
+        preferences_patch: Option<AppPreferencesUpdate>,
+        desktop_ui_patch: Option<DesktopUiStateUpdate>,
     ) {
         if let Some(enabled) = preferences_patch
             .as_ref()
@@ -1418,7 +1418,7 @@ impl AppRuntime {
 
         let now = now_ms();
         self.db_write_detached(move |db| {
-            patch_persisted_app_state(db, preferences_patch, desktop_ui_patch, now)
+            update_persisted_app_state(db, preferences_patch, desktop_ui_patch, now)
         });
     }
 

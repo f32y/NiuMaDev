@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BotAutomationId, ChatId};
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat::mcp::{BotMcpContext, BuiltinMcpGrant, BuiltinToolProvider};
@@ -487,21 +487,21 @@ impl BotMcpToolProvider {
 
         let append_links = parse_links(parsed.links)?;
 
-        let wait_note = parsed.wait_note.map_or(FieldPatch::Unchanged, |opt| {
-            FieldPatch::from_option(trim_non_empty(opt))
+        let wait_note = parsed.wait_note.map_or(FieldUpdate::Unchanged, |opt| {
+            FieldUpdate::from_option(trim_non_empty(opt))
         });
 
         let question = if parsed.clear_question {
-            FieldPatch::Clear
+            FieldUpdate::Clear
         } else if let Some(ask) = parsed.ask {
-            FieldPatch::Set(BotItemQuestion {
+            FieldUpdate::Set(BotItemQuestion {
                 ask,
                 options: parsed.options,
                 answered_text: None,
                 answered_at_ms: None,
             })
         } else {
-            FieldPatch::Unchanged
+            FieldUpdate::Unchanged
         };
 
         let item = self
@@ -676,7 +676,7 @@ impl BotMcpToolProvider {
 
         let timezone = parsed
             .timezone
-            .map_or(FieldPatch::Unchanged, FieldPatch::from_option);
+            .map_or(FieldUpdate::Unchanged, FieldUpdate::from_option);
 
         let target_mode = parsed
             .target_mode
@@ -685,13 +685,13 @@ impl BotMcpToolProvider {
             .transpose()?;
 
         let precheck = match parsed.precheck {
-            None => FieldPatch::Unchanged,
-            Some(raw) => FieldPatch::from_option(parse_precheck_value(&raw)?),
+            None => FieldUpdate::Unchanged,
+            Some(raw) => FieldUpdate::from_option(parse_precheck_value(&raw)?),
         };
 
         let pipeline = parsed
             .pipeline
-            .map_or(FieldPatch::Unchanged, FieldPatch::from_option);
+            .map_or(FieldUpdate::Unchanged, FieldUpdate::from_option);
 
         let automation = self
             .service

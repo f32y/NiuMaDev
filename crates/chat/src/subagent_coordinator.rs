@@ -9,7 +9,7 @@ use nmd_chat_core::{InitialTranscriptWindow, PersistencePlan, TranscriptStreamKe
 use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
-    ViewSlotPatch, ViewSlots,
+    ViewSlotDelta, ViewSlots,
 };
 use nmd_storage::records::StoredSubagentRecord;
 use nmd_storage::{DbRead, DbWrite, StorageError, TranscriptStorageTarget};
@@ -431,10 +431,10 @@ impl SubagentCoordinator {
 
                 sync_stream_slots(stream, &entry.summary);
 
-                if let Some(patch) = stream.reducer.flush() {
-                    let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+                if let Some(delta) = stream.reducer.flush() {
+                    let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                         subagent_id: id.clone(),
-                        patch,
+                        delta,
                     });
                 }
             }
@@ -520,7 +520,7 @@ impl SubagentCoordinator {
     }
 
     /// Applies one live `TranscriptEvent` inside a subagent stream, synchronizing its summary
-    /// preview (`last_message`, `current_operation`, `tool_count`) and broadcasting `ChatPatch`.
+    /// preview (`last_message`, `current_operation`, `tool_count`) and broadcasting `ChatDelta`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_transcript_event(
         &mut self,
@@ -602,10 +602,10 @@ impl SubagentCoordinator {
             }
         }
 
-        if let Some(patch) = emitted_patch {
-            let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+        if let Some(delta) = emitted_patch {
+            let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                 subagent_id: subagent_id.clone(),
-                patch,
+                delta,
             });
         }
 
@@ -811,10 +811,10 @@ impl SubagentCoordinator {
                 .reducer
                 .rebind_subagent_card(from, to, &merged_summary, now);
 
-            if let Some(patch) = parent_stream.reducer.flush() {
-                let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+            if let Some(delta) = parent_stream.reducer.flush() {
+                let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                     subagent_id: pid,
-                    patch,
+                    delta,
                 });
             }
         } else {
@@ -1016,10 +1016,10 @@ impl SubagentCoordinator {
             }
         }
 
-        if let Some(patch) = emitted_patch {
-            let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+        if let Some(delta) = emitted_patch {
+            let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                 subagent_id: subagent_id.clone(),
-                patch,
+                delta,
             });
         }
 
@@ -1120,10 +1120,10 @@ impl SubagentCoordinator {
             settled_summaries.push(entry.summary.clone());
         }
 
-        for (subagent_id, patch) in patches_to_broadcast {
+        for (subagent_id, delta) in patches_to_broadcast {
             let _ = self
                 .events_tx
-                .send(SubagentStreamEvent::Patch { subagent_id, patch });
+                .send(SubagentStreamEvent::Delta { subagent_id, delta });
         }
 
         if !settled_summaries.is_empty() {
@@ -1322,10 +1322,10 @@ impl SubagentCoordinator {
                     .reducer
                     .push_item(TranscriptItem::UserMessage(Box::new(item)));
 
-                if let Some(patch) = stream.reducer.flush() {
-                    let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+                if let Some(delta) = stream.reducer.flush() {
+                    let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                         subagent_id: subagent_id.clone(),
-                        patch,
+                        delta,
                     });
                 }
             }
@@ -1522,10 +1522,10 @@ impl SubagentCoordinator {
         {
             parent_stream.reducer.upsert_subagent_card(summary, now);
 
-            if let Some(patch) = parent_stream.reducer.flush() {
-                let _ = self.events_tx.send(SubagentStreamEvent::Patch {
+            if let Some(delta) = parent_stream.reducer.flush() {
+                let _ = self.events_tx.send(SubagentStreamEvent::Delta {
                     subagent_id: parent_id,
-                    patch,
+                    delta,
                 });
             }
 
@@ -1539,7 +1539,7 @@ impl SubagentCoordinator {
         let list = self.ordered_summaries();
         main_reducer
             .publisher_mut()
-            .replace_slot(ViewSlotPatch::Subagents(list));
+            .replace_slot(ViewSlotDelta::Subagents(list));
     }
 }
 
@@ -1872,14 +1872,14 @@ fn subagent_view_slots(summary: &SubagentSummary) -> ViewSlots {
 
 fn sync_stream_slots(stream: &mut SubagentHotStream, summary: &SubagentSummary) {
     let publisher = stream.reducer.publisher_mut();
-    publisher.replace_slot(ViewSlotPatch::Phase(subagent_status_to_phase(
+    publisher.replace_slot(ViewSlotDelta::Phase(subagent_status_to_phase(
         summary.status,
     )));
-    publisher.replace_slot(ViewSlotPatch::Title(summary.label.clone()));
-    publisher.replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(
+    publisher.replace_slot(ViewSlotDelta::Title(summary.label.clone()));
+    publisher.replace_slot(ViewSlotDelta::ActiveTurnStartedAtMs(
         summary.status.is_active().then_some(summary.started_at_ms),
     ));
-    publisher.replace_slot(ViewSlotPatch::LastError(summary.error.clone()));
+    publisher.replace_slot(ViewSlotDelta::LastError(summary.error.clone()));
 }
 
 fn subagent_status_to_phase(status: SubagentStatus) -> ChatPhase {

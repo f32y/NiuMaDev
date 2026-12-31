@@ -11,9 +11,9 @@ pub use self::grouper::{
     tool_display_presentation, tool_preview_label, tool_verb_label,
 };
 pub use self::history::{
-    InitialTranscriptWindow, PagePrependRequest, PatchApplyResult, PersistencePlan,
+    DeltaApplyResult, InitialTranscriptWindow, PagePrependRequest, PersistencePlan,
     PersistenceTracker, PrependOutcome, PrependRejectReason, SlotKind, TranscriptStreamKey,
-    TranscriptWindow, TruncateResult, WindowItemEdit, WindowPatchDelta,
+    TranscriptWindow, TruncateResult, WindowDelta, WindowItemEdit,
 };
 pub use self::interactions::{
     ASYNC_QUESTION_REQUEST_ID_PREFIX, ASYNC_QUESTION_TOOL_NAME, AnsweredAsyncQuestionIndex,

@@ -5,13 +5,13 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use gpui_tokio::run_blocking;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::DeviceId;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_platform::dirs::current_os_tag;
 use nmd_remote_core::protocol::{
     REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
-    RemoteDevicePlatform, RemoteEvent, RemoteHostConfigPatch, RemoteHostStatus,
+    RemoteDevicePlatform, RemoteEvent, RemoteHostConfigUpdate, RemoteHostStatus,
     RemotePairedDeviceSummary, RemoteRelayConfigSummary, RemoteRelayHint,
 };
 use nmd_remote_core::{DeviceKey, decode_public_key_b64};
@@ -149,7 +149,7 @@ impl RemoteHostService {
     /// Applies a partial host configuration update from desktop Settings and reconciles listeners.
     pub async fn update_config(
         &self,
-        patch: RemoteHostConfigPatch,
+        patch: RemoteHostConfigUpdate,
     ) -> Result<RemoteHostStatus, RemoteTransportError> {
         let mut cfg = self.load_stored_config().await;
         let mut renamed_to: Option<String> = None;
@@ -193,31 +193,31 @@ impl RemoteHostService {
         }
 
         match patch.web_app_url {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => cfg.web_app_url = None,
-            FieldPatch::Set(raw) => {
+            FieldUpdate::Unchanged => {}
+            FieldUpdate::Clear => cfg.web_app_url = None,
+            FieldUpdate::Set(raw) => {
                 let normalized = raw.trim().trim_end_matches('/').to_string();
                 cfg.web_app_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
 
         match patch.relay_url {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => {
+            FieldUpdate::Unchanged => {}
+            FieldUpdate::Clear => {
                 cfg.relay_url = None;
             }
-            FieldPatch::Set(raw) => {
+            FieldUpdate::Set(raw) => {
                 let normalized = raw.trim().to_string();
                 cfg.relay_url = (!normalized.is_empty()).then_some(normalized);
             }
         }
 
         match patch.relay_fallback_url {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => {
+            FieldUpdate::Unchanged => {}
+            FieldUpdate::Clear => {
                 cfg.relay_fallback_url = None;
             }
-            FieldPatch::Set(raw) => {
+            FieldUpdate::Set(raw) => {
                 let normalized = raw.trim().to_string();
                 cfg.relay_fallback_url = (!normalized.is_empty()).then_some(normalized);
             }
@@ -235,9 +235,9 @@ impl RemoteHostService {
         }
 
         match patch.relay_access_key {
-            FieldPatch::Unchanged => {}
-            FieldPatch::Clear => cfg.relay_access_key_enc = None,
-            FieldPatch::Set(raw) => {
+            FieldUpdate::Unchanged => {}
+            FieldUpdate::Clear => cfg.relay_access_key_enc = None,
+            FieldUpdate::Set(raw) => {
                 let plain = raw.trim();
 
                 cfg.relay_access_key_enc = if plain.is_empty() {

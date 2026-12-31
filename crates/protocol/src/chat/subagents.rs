@@ -7,7 +7,7 @@ use nmd_base::utils::default_true;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::chat::view::{ChatPatch, ChatSnapshot};
+use crate::chat::view::{ChatDelta, ChatSnapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
@@ -137,9 +137,9 @@ pub struct SubagentViewSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SubagentStreamEvent {
-    Patch {
+    Delta {
         subagent_id: SubagentId,
-        patch: ChatPatch,
+        delta: ChatDelta,
     },
     SummaryUpdated(Box<SubagentSummary>),
     Rebound {

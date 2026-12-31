@@ -8,7 +8,7 @@ use nmd_chat_core::{
     build_conversation_outline_entries, push_prompt_history_dedup_with_replies,
 };
 use nmd_protocol::chat::{
-    ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewOp, ViewSlotPatch, ViewSlots,
+    ChatDelta, ChatSnapshot, ConversationOutline, TranscriptItem, ViewOp, ViewSlotDelta, ViewSlots,
 };
 use tokio::sync::broadcast;
 
@@ -30,7 +30,7 @@ pub struct ViewPublisherConfig {
 }
 
 impl ViewPublisherConfig {
-    /// Configuration for streams that never serve `patches_since` replay or direct broadcast
+    /// Configuration for streams that never serve `deltas_since` replay or direct broadcast
     /// subscribers (such as subagent hot streams and archive replay reducers).
     pub const fn unbuffered() -> Self {
         Self {
@@ -55,20 +55,20 @@ impl Default for ViewPublisherConfig {
     }
 }
 
-struct LoggedPatch {
-    patch: ChatPatch,
+struct LoggedDelta {
+    patch: ChatDelta,
     estimated_bytes: usize,
 }
 
-/// Coalesces high-frequency transcript mutations and slot transitions into bounded `ChatPatch`es.
+/// Coalesces high-frequency transcript mutations and slot transitions into bounded `ChatDelta`es.
 pub struct ViewPublisher {
     config: ViewPublisherConfig,
     window: TranscriptWindow,
     persistence: PersistenceTracker,
     pending_ops: Vec<ViewOp>,
-    patch_log: VecDeque<LoggedPatch>,
-    patch_log_bytes: usize,
-    sender: Option<broadcast::Sender<ChatPatch>>,
+    patch_log: VecDeque<LoggedDelta>,
+    delta_log_bytes: usize,
+    sender: Option<broadcast::Sender<ChatDelta>>,
 }
 
 impl ViewPublisher {
@@ -100,7 +100,7 @@ impl ViewPublisher {
             persistence,
             pending_ops: Vec::new(),
             patch_log: VecDeque::new(),
-            patch_log_bytes: 0,
+            delta_log_bytes: 0,
             sender: None,
         }
     }
@@ -231,8 +231,8 @@ impl ViewPublisher {
         self.window.prepend_page(req)
     }
 
-    pub fn patch_log_bytes(&self) -> usize {
-        self.patch_log_bytes
+    pub fn delta_log_bytes(&self) -> usize {
+        self.delta_log_bytes
     }
 
     pub fn receiver_count(&self) -> usize {
@@ -241,7 +241,7 @@ impl ViewPublisher {
             .map_or(0, broadcast::Sender::receiver_count)
     }
 
-    pub fn subscribe(&mut self) -> broadcast::Receiver<ChatPatch> {
+    pub fn subscribe(&mut self) -> broadcast::Receiver<ChatDelta> {
         if self.config.broadcast_capacity == 0 {
             return broadcast::channel(1).1;
         }
@@ -294,7 +294,7 @@ impl ViewPublisher {
         }
     }
 
-    pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
+    pub fn deltas_since(&self, from_revision: u64) -> Option<Vec<ChatDelta>> {
         let current_revision = self.window.revision();
 
         if from_revision == current_revision {
@@ -440,14 +440,14 @@ impl ViewPublisher {
         }
     }
 
-    pub fn replace_slot(&mut self, slot: ViewSlotPatch) {
-        if !self.window.apply_slot_patch(&slot) {
+    pub fn replace_slot(&mut self, slot: ViewSlotDelta) {
+        if !self.window.apply_slot_delta(&slot) {
             return;
         }
         self.enqueue_op(ViewOp::ReplaceSlot { slot });
     }
 
-    pub fn flush(&mut self) -> Option<ChatPatch> {
+    pub fn flush(&mut self) -> Option<ChatDelta> {
         if self.pending_ops.is_empty() {
             return None;
         }
@@ -456,7 +456,7 @@ impl ViewPublisher {
         let from_revision = self.window.revision();
         let to_revision = self.window.bump_revision();
 
-        let patch = ChatPatch {
+        let patch = ChatDelta {
             chat_id: self.window.chat_id().clone(),
             from_revision,
             to_revision,
@@ -464,8 +464,8 @@ impl ViewPublisher {
         };
 
         if self.config.max_patch_log > 0 && self.config.max_patch_log_bytes > 0 {
-            let estimated_bytes = estimate_patch_bytes(&patch);
-            self.record_patch(patch.clone(), estimated_bytes);
+            let estimated_bytes = estimate_delta_bytes(&patch);
+            self.record_delta(patch.clone(), estimated_bytes);
         }
 
         if let Some(sender) = &self.sender {
@@ -543,25 +543,25 @@ impl ViewPublisher {
         }
     }
 
-    fn record_patch(&mut self, patch: ChatPatch, estimated_bytes: usize) {
-        self.patch_log_bytes = self.patch_log_bytes.saturating_add(estimated_bytes);
-        self.patch_log.push_back(LoggedPatch {
+    fn record_delta(&mut self, patch: ChatDelta, estimated_bytes: usize) {
+        self.delta_log_bytes = self.delta_log_bytes.saturating_add(estimated_bytes);
+        self.patch_log.push_back(LoggedDelta {
             patch,
             estimated_bytes,
         });
 
         while self.patch_log.len() > self.config.max_patch_log
-            || (self.patch_log_bytes > self.config.max_patch_log_bytes && self.patch_log.len() > 1)
+            || (self.delta_log_bytes > self.config.max_patch_log_bytes && self.patch_log.len() > 1)
         {
             let Some(evicted) = self.patch_log.pop_front() else {
                 break;
             };
-            self.patch_log_bytes = self.patch_log_bytes.saturating_sub(evicted.estimated_bytes);
+            self.delta_log_bytes = self.delta_log_bytes.saturating_sub(evicted.estimated_bytes);
         }
     }
 }
 
-fn estimate_patch_bytes(patch: &ChatPatch) -> usize {
+fn estimate_delta_bytes(patch: &ChatDelta) -> usize {
     let mut total = 96;
 
     for op in &patch.ops {
@@ -581,35 +581,35 @@ fn estimate_patch_bytes(patch: &ChatPatch) -> usize {
     total
 }
 
-fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
+fn estimate_slot_bytes(slot: &ViewSlotDelta) -> usize {
     match slot {
-        ViewSlotPatch::Title(value) => value.len(),
-        ViewSlotPatch::TurnFocus(value) => value.as_deref().map_or(0, str::len),
-        ViewSlotPatch::LastError(value) => value.as_deref().map_or(0, str::len),
-        ViewSlotPatch::Plan(steps) => steps.iter().map(|s| 48 + s.content.len()).sum(),
-        ViewSlotPatch::Commands(cmds) => cmds
+        ViewSlotDelta::Title(value) => value.len(),
+        ViewSlotDelta::TurnFocus(value) => value.as_deref().map_or(0, str::len),
+        ViewSlotDelta::LastError(value) => value.as_deref().map_or(0, str::len),
+        ViewSlotDelta::Plan(steps) => steps.iter().map(|s| 48 + s.content.len()).sum(),
+        ViewSlotDelta::Commands(cmds) => cmds
             .iter()
             .map(|c| 48 + c.name.len() + c.description.len())
             .sum(),
-        ViewSlotPatch::ConfigOptions(opts) => opts.len() * 192,
-        ViewSlotPatch::PendingPermissions(reqs) => reqs.len() * 256,
-        ViewSlotPatch::PendingQuestions(reqs) => reqs.len() * 320,
-        ViewSlotPatch::PendingUrlElicitations(reqs) => reqs.len() * 256,
-        ViewSlotPatch::QueuedPrompts(items) => items.iter().map(|q| 96 + q.text.len()).sum(),
-        ViewSlotPatch::Subagents(items) => items.len() * 192,
-        ViewSlotPatch::BackgroundTasks(items) => items.len() * 192,
-        ViewSlotPatch::LatestPlanArtifact(Some(item)) => {
+        ViewSlotDelta::ConfigOptions(opts) => opts.len() * 192,
+        ViewSlotDelta::PendingPermissions(reqs) => reqs.len() * 256,
+        ViewSlotDelta::PendingQuestions(reqs) => reqs.len() * 320,
+        ViewSlotDelta::PendingUrlElicitations(reqs) => reqs.len() * 256,
+        ViewSlotDelta::QueuedPrompts(items) => items.iter().map(|q| 96 + q.text.len()).sum(),
+        ViewSlotDelta::Subagents(items) => items.len() * 192,
+        ViewSlotDelta::BackgroundTasks(items) => items.len() * 192,
+        ViewSlotDelta::LatestPlanArtifact(Some(item)) => {
             192 + item.title.len() + item.summary.as_deref().map_or(0, str::len)
         }
-        ViewSlotPatch::ContextComposition(Some(composition)) => {
+        ViewSlotDelta::ContextComposition(Some(composition)) => {
             64 + composition
                 .segments
                 .iter()
                 .map(|seg| 32 + seg.label.len() + seg.color.as_deref().map_or(0, str::len))
                 .sum::<usize>()
         }
-        ViewSlotPatch::SessionStats(_) => 64,
-        ViewSlotPatch::TurnMetrics(_) => 128,
+        ViewSlotDelta::SessionStats(_) => 64,
+        ViewSlotDelta::TurnMetrics(_) => 128,
         _ => 32,
     }
 }
@@ -860,8 +860,8 @@ mod tests {
 
         publisher.append_text(0, &item_id, "b");
         publisher.append_text(0, &item_id, "c");
-        publisher.replace_slot(ViewSlotPatch::Title("Draft 1".to_string()));
-        publisher.replace_slot(ViewSlotPatch::Title("Draft 2".to_string()));
+        publisher.replace_slot(ViewSlotDelta::Title("Draft 1".to_string()));
+        publisher.replace_slot(ViewSlotDelta::Title("Draft 2".to_string()));
         let patch1 = publisher.flush().expect("first coalesced patch");
 
         // Two AppendText deltas must coalesce into one "bc", and two Title slots into "Draft 2".
@@ -879,7 +879,7 @@ mod tests {
             .iter()
             .filter_map(|op| match op {
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Title(title),
+                    slot: ViewSlotDelta::Title(title),
                 } => Some(title.as_str()),
                 _ => None,
             })
@@ -905,11 +905,11 @@ mod tests {
         }
 
         assert!(
-            publisher.patch_log_bytes() <= 256,
+            publisher.delta_log_bytes() <= 256,
             "patch log bytes must stay within budget"
         );
         assert!(
-            publisher.patches_since(1).is_none(),
+            publisher.deltas_since(1).is_none(),
             "evicted revision must return None to trigger snapshot resync"
         );
     }
@@ -923,8 +923,8 @@ mod tests {
         );
         unbuffered.push_item(user_item("u1", 1, "hello"));
         assert!(unbuffered.flush().is_some());
-        assert_eq!(unbuffered.patch_log_bytes(), 0);
-        assert!(unbuffered.patches_since(0).is_none());
+        assert_eq!(unbuffered.delta_log_bytes(), 0);
+        assert!(unbuffered.deltas_since(0).is_none());
 
         let mut buffered = ViewPublisher::new_for_chat(
             ChatId::from("chat-shared"),

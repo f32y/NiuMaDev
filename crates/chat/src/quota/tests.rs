@@ -11,7 +11,7 @@ use nmd_agent_core::harness::{
     QuotaProbeContext, QuotaProbeEnv, QuotaProbeOutcome,
 };
 use nmd_agent_core::host_events::{HostEvent, HostEventBus};
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ProviderId;
 use nmd_protocol::provider::{ProviderApiProtocol, ProviderType};
 use nmd_protocol::quota::{
@@ -249,7 +249,7 @@ async fn quota_service_handles_ttl_force_error_retention_and_live_updates() {
                 resets_at_ms: None,
                 window_duration_mins: Some(300),
             }],
-            extra_usage: FieldPatch::Unchanged,
+            extra_usage: FieldUpdate::Unchanged,
             plan_type: None,
             email: None,
             require_display_data: false,

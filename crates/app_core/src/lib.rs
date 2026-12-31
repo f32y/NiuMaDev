@@ -32,7 +32,7 @@ pub use self::right_panel::{AuxTab, AuxTabId, AuxTabType, ChatRightPanelState, S
 pub use self::shell_models::{
     ActiveSurface, BackgroundViewLru, ChatActivitySummary, ChatSummary, DESKTOP_UI_STATE_KEY,
     DesktopAttentionDecision, DesktopAttentionInput, DesktopAttentionTrigger,
-    DesktopNotificationKind, DesktopUiState, DesktopUiStatePatch, FallbackActiveTarget,
+    DesktopNotificationKind, DesktopUiState, DesktopUiStateUpdate, FallbackActiveTarget,
     FeedBadgeCounts, HIDDEN_PUBLISHER_COALESCE_MS, MAIN_COLUMN_MIN_WIDTH,
     MAX_CACHED_BACKGROUND_VIEWS, MAX_NAV_HISTORY, NavHistory, NavTarget, PersistedAppState,
     RIGHT_PANEL_DEFAULT_RATIO, RIGHT_PANEL_DEFAULT_WIDTH, RIGHT_PANEL_MAX_RATIO,

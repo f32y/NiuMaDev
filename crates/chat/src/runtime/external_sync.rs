@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui_tokio::spawn_blocking;
 use nmd_agent_core::harness::MODEL_DISCOVERY_TIMEOUT;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BackgroundTaskId, ChatId, ProviderId};
 use nmd_platform::login_env::LoginShellEnv;
 use nmd_protocol::chat::{BackgroundTask, BackgroundTaskOutputSnapshot};
@@ -14,7 +14,7 @@ use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::ExternalChatSyncStatus;
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_storage::records::{ChatRecord, ChatRecordUpdate};
 use tokio::time::timeout;
 
 use crate::background_task_output::load_background_task_output_with_registry;
@@ -337,13 +337,13 @@ impl ChatRuntime {
 
                     tx.update_chat(
                         &chat_id_write,
-                        &ChatRecordPatch {
+                        &ChatRecordUpdate {
                             backend_meta: Some(next_record.backend_meta.clone()),
                             updated_at_ms: Some(next_record.updated_at_ms),
-                            last_activity_at_ms: FieldPatch::from_option(
+                            last_activity_at_ms: FieldUpdate::from_option(
                                 next_record.last_activity_at_ms,
                             ),
-                            ..ChatRecordPatch::default()
+                            ..ChatRecordUpdate::default()
                         },
                     )?;
 

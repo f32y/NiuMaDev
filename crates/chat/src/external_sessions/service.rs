@@ -17,7 +17,7 @@ use nmd_agent_core::harness::{
 };
 use nmd_agent_core::jsonl::{FileWatermark, read_file_watermark};
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::collapse_whitespace_truncated;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
@@ -29,7 +29,7 @@ use nmd_protocol::workspace::{
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{
-    ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord, WorkspaceConfig,
+    ChatListFilter, ChatRecord, ChatRecordUpdate, ExternalChatCacheRecord, WorkspaceConfig,
 };
 use nmd_storage::{Database, DbRead, DbWrite, StorageError};
 use uuid::Uuid;
@@ -652,15 +652,15 @@ pub fn commit_prepared_external_chat(
 
         tx.update_chat(
             &existing.chat_id,
-            &ChatRecordPatch {
-                provider_id: FieldPatch::from_option(existing.provider_id.clone()),
+            &ChatRecordUpdate {
+                provider_id: FieldUpdate::from_option(existing.provider_id.clone()),
                 lifecycle: Some(next_lifecycle),
                 hibernated: (next_lifecycle != ChatLifecycle::Open).then_some(false),
-                archived_at_ms: FieldPatch::Clear,
+                archived_at_ms: FieldUpdate::Clear,
                 backend_meta: Some(existing.backend_meta.clone()),
                 updated_at_ms: Some(existing.updated_at_ms),
-                last_activity_at_ms: FieldPatch::from_option(existing.last_activity_at_ms),
-                ..ChatRecordPatch::default()
+                last_activity_at_ms: FieldUpdate::from_option(existing.last_activity_at_ms),
+                ..ChatRecordUpdate::default()
             },
         )?;
 

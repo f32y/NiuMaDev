@@ -7,7 +7,7 @@ use gpui::{App, Context, Task};
 use nmd_app_core::{
     EmptyChatDisposition, EmptyChatDispositionInput, resolve_empty_chat_disposition,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat::agent_client::normalize_chat_title;
 use nmd_chat_ui::release_chat_html_previews;
@@ -19,7 +19,7 @@ use nmd_storage::records::{ChatRecord, TerminalPlacement};
 
 use crate::app_runtime::now_ms;
 use crate::app_state::models::{
-    ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStatePatch, FallbackActiveTarget,
+    ActiveSurface, ChatActivitySummary, ChatSummary, DesktopUiStateUpdate, FallbackActiveTarget,
     WorkspaceTabRef, apply_workspace_tab_order, chat_tab_order_key,
     count_hibernatable_workspace_tabs, resolve_fallback_active_target,
 };
@@ -74,10 +74,10 @@ impl AppState {
     }
 
     pub(super) fn persist_active_selection(&self, layout: PersistLayout) {
-        self.persist_desktop_ui(DesktopUiStatePatch {
-            active_workspace_id: FieldPatch::from_option(self.sel.workspace_id.clone()),
-            active_chat_id: FieldPatch::from_option(self.sel.chat_id.clone()),
-            active_terminal_id: FieldPatch::from_option(self.sel.terminal_id.clone()),
+        self.persist_desktop_ui(DesktopUiStateUpdate {
+            active_workspace_id: FieldUpdate::from_option(self.sel.workspace_id.clone()),
+            active_chat_id: FieldUpdate::from_option(self.sel.chat_id.clone()),
+            active_terminal_id: FieldUpdate::from_option(self.sel.terminal_id.clone()),
             collapsed_workspace_ids: matches!(layout, PersistLayout::WithSidebar)
                 .then(|| self.layout.collapsed_ws.clone()),
             workspace_tab_order: matches!(
@@ -85,7 +85,7 @@ impl AppState {
                 PersistLayout::WithTabOrder | PersistLayout::WithSidebar
             )
             .then(|| self.layout.tab_order.clone()),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
     }
 
@@ -811,9 +811,9 @@ impl AppState {
     }
 
     fn persist_tab_order_and_notify_layout(&mut self, cx: &mut Context<Self>) {
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             workspace_tab_order: Some(self.layout.tab_order.clone()),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
         self.notify_changed(StateChange::LAYOUT, cx);
     }
@@ -1627,7 +1627,7 @@ impl AppState {
         &mut self,
         chat_id: &ChatId,
         activity: ChatActivitySummary,
-        last_activity_patch: FieldPatch<u64>,
+        last_activity_patch: FieldUpdate<u64>,
         phase_update: Option<(ChatPhase, Option<&str>)>,
         title_update: Option<&str>,
         cx: &mut Context<Self>,
@@ -1635,9 +1635,9 @@ impl AppState {
         let mut changed = self.apply_chat_activity_mut(chat_id, activity);
 
         match last_activity_patch {
-            FieldPatch::Set(ts) => changed |= self.apply_chat_updated_at_mut(chat_id, ts),
-            FieldPatch::Clear => changed |= self.apply_clear_chat_last_activity_mut(chat_id),
-            FieldPatch::Unchanged => {}
+            FieldUpdate::Set(ts) => changed |= self.apply_chat_updated_at_mut(chat_id, ts),
+            FieldUpdate::Clear => changed |= self.apply_clear_chat_last_activity_mut(chat_id),
+            FieldUpdate::Unchanged => {}
         }
 
         if let Some((phase, approval_label)) = phase_update {

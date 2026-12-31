@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use nmd_base::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
 };
-use nmd_base::utils::{FieldPatch, is_false};
+use nmd_base::utils::{FieldUpdate, is_false};
 use nmd_protocol::chat::{
-    BackgroundTaskOutputDelta, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference,
+    BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
     PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
 };
 use nmd_protocol::json_de::{
@@ -224,7 +224,7 @@ pub struct RemoteHostStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteHostConfigPatch {
+pub struct RemoteHostConfigUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,14 +237,14 @@ pub struct RemoteHostConfigPatch {
     pub lan_announce: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_wss_urls: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub web_app_url: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub relay_url: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub relay_fallback_url: FieldPatch<String>,
-    #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-    pub relay_access_key: FieldPatch<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+    pub web_app_url: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+    pub relay_url: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+    pub relay_fallback_url: FieldUpdate<String>,
+    #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+    pub relay_access_key: FieldUpdate<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1034,7 +1034,7 @@ pub enum RemoteAttachResult {
         snapshot: Box<ChatSnapshot>,
     },
     Catchup {
-        patches: Vec<ChatPatch>,
+        deltas: Vec<ChatDelta>,
         #[serde(rename = "currentRevision")]
         current_revision: u64,
     },
@@ -1050,7 +1050,7 @@ impl RemoteAttachResult {
                 snapshot: Box::new(take_req(&mut map, "snapshot")?),
             }),
             "catchup" => Ok(Self::Catchup {
-                patches: take_req(&mut map, "patches")?,
+                deltas: take_req(&mut map, "deltas")?,
                 current_revision: take_req(&mut map, "currentRevision")?,
             }),
             other => Err(unknown_variant(other, &["snapshot", "catchup"])),
@@ -1143,8 +1143,8 @@ pub enum RemoteEvent {
     ChatSnapshot {
         snapshot: Box<ChatSnapshot>,
     },
-    ChatPatch {
-        patch: ChatPatch,
+    ChatDelta {
+        delta: ChatDelta,
     },
     ChatSummaryChanged {
         summary: Box<RemoteChatSummary>,
@@ -1153,12 +1153,12 @@ pub enum RemoteEvent {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
     },
-    SubagentPatch {
+    SubagentDelta {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
         #[serde(rename = "subagentId")]
         subagent_id: SubagentId,
-        patch: ChatPatch,
+        delta: ChatDelta,
     },
     SubagentSummaryUpdated {
         #[serde(rename = "chatId")]
@@ -1207,8 +1207,8 @@ impl RemoteEvent {
             "chat_snapshot" => Ok(Self::ChatSnapshot {
                 snapshot: Box::new(take_req(&mut map, "snapshot")?),
             }),
-            "chat_patch" => Ok(Self::ChatPatch {
-                patch: take_req(&mut map, "patch")?,
+            "chat_delta" => Ok(Self::ChatDelta {
+                delta: take_req(&mut map, "delta")?,
             }),
             "chat_summary_changed" => Ok(Self::ChatSummaryChanged {
                 summary: Box::new(take_req(&mut map, "summary")?),
@@ -1216,10 +1216,10 @@ impl RemoteEvent {
             "chat_deleted" => Ok(Self::ChatDeleted {
                 chat_id: take_req(&mut map, "chatId")?,
             }),
-            "subagent_patch" => Ok(Self::SubagentPatch {
+            "subagent_delta" => Ok(Self::SubagentDelta {
                 chat_id: take_req(&mut map, "chatId")?,
                 subagent_id: take_req(&mut map, "subagentId")?,
-                patch: take_req(&mut map, "patch")?,
+                delta: take_req(&mut map, "delta")?,
             }),
             "subagent_summary_updated" => Ok(Self::SubagentSummaryUpdated {
                 chat_id: take_req(&mut map, "chatId")?,
@@ -1348,7 +1348,7 @@ mod tests {
         use nmd_base::id::TranscriptItemId;
         use nmd_protocol::chat::{
             ArtifactItem, ArtifactStatus, ArtifactType, ChatPhase, NoticeItem, NoticeLevel,
-            NoticeType, TranscriptItem, ViewOp, ViewSlotPatch,
+            NoticeType, TranscriptItem, ViewOp, ViewSlotDelta,
         };
 
         let samples: Vec<RemoteControlMessage> = vec![
@@ -1381,17 +1381,17 @@ mod tests {
                 },
             },
             RemoteControlMessage::Event {
-                event: Box::new(RemoteEvent::ChatPatch {
-                    patch: ChatPatch {
+                event: Box::new(RemoteEvent::ChatDelta {
+                    delta: ChatDelta {
                         chat_id: ChatId::from("c-1"),
                         from_revision: 1,
                         to_revision: 2,
                         ops: vec![
                             ViewOp::ReplaceSlot {
-                                slot: ViewSlotPatch::Phase(ChatPhase::default()),
+                                slot: ViewSlotDelta::Phase(ChatPhase::default()),
                             },
                             ViewOp::ReplaceSlot {
-                                slot: ViewSlotPatch::LastError(None),
+                                slot: ViewSlotDelta::LastError(None),
                             },
                             ViewOp::SpliceItems {
                                 from_index: 0,

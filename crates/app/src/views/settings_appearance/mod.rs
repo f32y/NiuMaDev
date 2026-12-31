@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::ThemeId;
 use nmd_chat_ui::{ActiveDiffTheme, CURATED_CODE_THEMES, DiffPalette, DiffThemeColors};
 use nmd_i18n::{ActiveLocale, ResolvedLocale, tr, translate_in_app};
@@ -228,7 +228,7 @@ impl AppearanceSettingsPanel {
         if raw.is_empty() {
             self.custom_accent_open = false;
             self.store.update(cx, |store, cx| {
-                store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
+                store.update_prefs(|p| p.accent_color = FieldUpdate::Clear, cx);
             });
             cx.notify();
             return;
@@ -245,7 +245,7 @@ impl AppearanceSettingsPanel {
 
         self.custom_accent_open = false;
         self.store.update(cx, |store, cx| {
-            store.update_prefs(|p| p.accent_color = FieldPatch::Set(normalized), cx);
+            store.update_prefs(|p| p.accent_color = FieldUpdate::Set(normalized), cx);
         });
         cx.notify();
     }
@@ -483,13 +483,13 @@ impl AppearanceSettingsPanel {
             if index == 0 {
                 this.custom_accent_open = false;
                 this.store.update(cx, |store, cx| {
-                    store.update_prefs(|p| p.accent_color = FieldPatch::Clear, cx);
+                    store.update_prefs(|p| p.accent_color = FieldUpdate::Clear, cx);
                 });
             } else if let Some(&(hex, _)) = ACCENT_PRESETS.get(index - 1) {
                 this.custom_accent_open = false;
 
                 this.store.update(cx, |store, cx| {
-                    store.update_prefs(|p| p.accent_color = FieldPatch::Set(hex.to_string()), cx);
+                    store.update_prefs(|p| p.accent_color = FieldUpdate::Set(hex.to_string()), cx);
                 });
             } else {
                 this.custom_accent_open = true;

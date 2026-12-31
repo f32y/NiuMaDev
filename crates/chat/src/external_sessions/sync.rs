@@ -4,7 +4,7 @@ use gpui_tokio::spawn_blocking;
 use nmd_agent_core::time::now_ms;
 use nmd_base::id::ChatId;
 use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
-use nmd_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_storage::records::{ChatRecord, ChatRecordUpdate};
 use nmd_storage::{Database, StorageError};
 
 use crate::external_sessions::jsonl::read_file_watermark;
@@ -212,9 +212,9 @@ async fn refresh_chat_sync_watermark_inner(
 
             db.update_chat(
                 &chat_id_write,
-                &ChatRecordPatch {
+                &ChatRecordUpdate {
                     backend_meta: Some(fresh.backend_meta),
-                    ..ChatRecordPatch::default()
+                    ..ChatRecordUpdate::default()
                 },
             )?;
 
@@ -274,9 +274,9 @@ pub async fn dismiss_chat_external_sync(
 
             db.update_chat(
                 &chat_id_write,
-                &ChatRecordPatch {
+                &ChatRecordUpdate {
                     backend_meta: Some(fresh.backend_meta.clone()),
-                    ..ChatRecordPatch::default()
+                    ..ChatRecordUpdate::default()
                 },
             )?;
 

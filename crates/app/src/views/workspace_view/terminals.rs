@@ -13,7 +13,7 @@ use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_i18n::tr;
 use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
-    TerminalPreferencesPatch,
+    TerminalPreferencesUpdate,
 };
 use nmd_storage::records::WorkspaceConfig;
 use nmd_terminal::{
@@ -662,10 +662,10 @@ impl WorkspaceView {
                 };
 
                 self.store.update(cx, |s, cx| {
-                    s.patch_terminal_preferences(
-                        TerminalPreferencesPatch {
+                    s.update_terminal_preferences(
+                        TerminalPreferencesUpdate {
                             font_size: Some(next),
-                            ..TerminalPreferencesPatch::default()
+                            ..TerminalPreferencesUpdate::default()
                         },
                         cx,
                     );

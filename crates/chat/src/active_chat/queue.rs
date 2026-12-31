@@ -9,7 +9,7 @@ use nmd_base::id::{ExternalChatId, TranscriptItemId};
 use nmd_protocol::chat::{
     ArtifactStatus, AsyncQuestionAnswer, BackgroundTaskStatus, BlobRef, ChatPhase, FileReference,
     NoticeItem, NoticeLevel, NoticeType, QueuePauseReason, QueuedPromptItem, SubagentStatus,
-    TranscriptItem, TurnOutcome, UserMessageItem, ViewSlotPatch, derive_last_model_activity_at_ms,
+    TranscriptItem, TurnOutcome, UserMessageItem, ViewSlotDelta, derive_last_model_activity_at_ms,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -80,7 +80,7 @@ fn begin_cancel_for_steer(
     sup.cancel_blocking_pending_interactions();
     sup.turn.pending_steer = Some(item);
     sup.publisher
-        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+        .replace_slot(ViewSlotDelta::Phase(ChatPhase::Cancelling));
     sup.summary_dirty = true;
 
     if sync_queue {
@@ -198,10 +198,10 @@ impl SessionSupervisor {
         self.turn.reactive_activity_epoch = self.turn.reactive_activity_epoch.saturating_add(1);
 
         if !self.publisher.slots().plan.is_empty() {
-            self.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+            self.publisher.replace_slot(ViewSlotDelta::Plan(Vec::new()));
         }
         if self.publisher.slots().turn_focus.is_some() {
-            self.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
+            self.publisher.replace_slot(ViewSlotDelta::TurnFocus(None));
         }
 
         let turn = self.publisher.next_turn();
@@ -245,14 +245,14 @@ impl SessionSupervisor {
             self.turn.metrics_tracker.begin_turn(turn, started_at_ms)
         {
             self.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                .replace_slot(ViewSlotDelta::TurnMetrics(metrics));
         }
 
         self.publisher
-            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
+            .replace_slot(ViewSlotDelta::ActiveTurnStartedAtMs(Some(started_at_ms)));
         self.publisher
-            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
-        self.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            .replace_slot(ViewSlotDelta::Phase(ChatPhase::Prompting));
+        self.publisher.replace_slot(ViewSlotDelta::LastError(None));
         self.summary_dirty = true;
 
         if let Some(source) = async_question {
@@ -406,7 +406,7 @@ impl SessionSupervisor {
         {
             if let Some(usage) = outcome.usage {
                 self.publisher
-                    .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                    .replace_slot(ViewSlotDelta::Usage(Some(usage)));
             }
 
             self.turn.waiting_for_background_work = true;
@@ -415,9 +415,9 @@ impl SessionSupervisor {
 
             let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
             self.publisher
-                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+                .replace_slot(ViewSlotDelta::LastModelActivityAtMs(next_model_activity));
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                .replace_slot(ViewSlotDelta::Phase(ChatPhase::Prompting));
             self.summary_dirty = true;
             self.publisher.flush();
             self.start_background_poller();
@@ -433,7 +433,7 @@ impl SessionSupervisor {
             Ok(outcome) => {
                 if let Some(usage) = outcome.usage {
                     self.publisher
-                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                        .replace_slot(ViewSlotDelta::Usage(Some(usage)));
                 }
 
                 if matches!(outcome.stop_reason, PromptStopReason::Cancelled) || was_cancelling {
@@ -457,7 +457,7 @@ impl SessionSupervisor {
 
                 let error_message = error.user_message();
                 self.publisher
-                    .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
+                    .replace_slot(ViewSlotDelta::LastError(Some(error_message.clone())));
 
                 let duplicate_assistant_seq = self.publisher.items().last().and_then(|last| {
                     if let TranscriptItem::AssistantMessage(msg) = last
@@ -634,7 +634,7 @@ impl SessionSupervisor {
             });
         } else {
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+                .replace_slot(ViewSlotDelta::Phase(ChatPhase::Cancelling));
             self.summary_dirty = true;
             self.publisher.flush();
             self.commit_state_change(true);
@@ -1370,7 +1370,7 @@ impl SessionSupervisor {
                 && self.turn.active_turn_started_at_ms.is_some()
             {
                 self.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                    .replace_slot(ViewSlotDelta::Phase(ChatPhase::Prompting));
                 self.summary_dirty = true;
             }
 

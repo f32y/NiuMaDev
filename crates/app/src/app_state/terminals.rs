@@ -6,17 +6,17 @@ use anyhow::{Context as _, Result};
 use gpui::{App, AppContext, Context};
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::terminal::{
-    TerminalPreferencesPatch, TerminalProfile, normalize_terminal_custom_title,
+    TerminalPreferencesUpdate, TerminalProfile, normalize_terminal_custom_title,
 };
 use nmd_storage::CoalesceKey;
-use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::preferences::AppPreferencesUpdate;
 use nmd_storage::records::{TerminalPlacement, TerminalRecord};
 use nmd_terminal::resolve_effective_default_profile;
 use uuid::Uuid;
 
 use crate::app_runtime::now_ms;
 use crate::app_state::models::{
-    ActiveSurface, DesktopUiStatePatch, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
+    ActiveSurface, DesktopUiStateUpdate, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     clamp_terminal_drawer_height, terminal_tab_order_key,
 };
 use crate::app_state::{ActiveTarget, AppState, PersistLayout, StateChange, UnreadClear, bump};
@@ -514,9 +514,9 @@ impl AppState {
         self.layout.drawer_height = clamped;
         bump(&mut self.revs.drawer_height);
 
-        self.persist_desktop_ui(DesktopUiStatePatch {
+        self.persist_desktop_ui(DesktopUiStateUpdate {
             terminal_drawer_height: Some(clamped),
-            ..DesktopUiStatePatch::default()
+            ..DesktopUiStateUpdate::default()
         });
 
         if changed {
@@ -692,15 +692,15 @@ impl AppState {
         }));
     }
 
-    pub fn patch_terminal_preferences(
+    pub fn update_terminal_preferences(
         &mut self,
-        patch: TerminalPreferencesPatch,
+        patch: TerminalPreferencesUpdate,
         cx: &mut Context<Self>,
     ) {
-        self.patch_preferences(
-            AppPreferencesPatch {
+        self.update_preferences(
+            AppPreferencesUpdate {
                 terminal: Some(patch),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         );

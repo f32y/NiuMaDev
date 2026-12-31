@@ -11,11 +11,11 @@ use nmd_protocol::bot::{
     BotAutomationsSnapshot, BotCatalogSnapshot, BotPipelineSummaryConfig, BotPipelineTarget,
     BotRecord, BotSessionMeta, BotSessionMode, BotSummary, BotSummaryMode,
 };
-use nmd_protocol::chat::{ChatBackendMeta, ChatPatch, ChatPhase, ViewOp};
+use nmd_protocol::chat::{ChatBackendMeta, ChatDelta, ChatPhase, ViewOp};
 use nmd_protocol::fixtures::{ChatSnapshotBuilder, assistant_msg_at, user_msg_at};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::WorkspaceType;
-use nmd_storage::preferences::AppPreferencesPatch;
+use nmd_storage::preferences::AppPreferencesUpdate;
 use nmd_storage::records::WorkspaceConfig;
 use serde_json::json;
 
@@ -70,8 +70,8 @@ async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
 
     for rev in 2..=6 {
         chat_view.update(h.visual_cx, |pane, cx| {
-            pane.apply_patches_batch(
-                &[ChatPatch {
+            pane.apply_deltas_batch(
+                &[ChatDelta {
                     chat_id: chat.chat_id.clone(),
                     from_revision: rev - 1,
                     to_revision: rev,
@@ -125,10 +125,10 @@ async fn sidebar_hides_bots_section_by_default_and_toggles_with_preference(
     );
 
     h.store().update(h.visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
+        store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(true),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         );
@@ -142,10 +142,10 @@ async fn sidebar_hides_bots_section_by_default_and_toggles_with_preference(
     );
 
     h.store().update(h.visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
+        store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(false),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         );
@@ -170,10 +170,10 @@ async fn sidebar_bot_row_opens_bot_page_without_subitems_and_bot_dialogs_render_
     let run_chat_id = ChatId::from("chat-bot-run-1");
 
     h.store().update(h.visual_cx, |store, cx| {
-        store.patch_preferences(
-            AppPreferencesPatch {
+        store.update_preferences(
+            AppPreferencesUpdate {
                 bots_enabled: Some(true),
-                ..AppPreferencesPatch::default()
+                ..AppPreferencesUpdate::default()
             },
             cx,
         );

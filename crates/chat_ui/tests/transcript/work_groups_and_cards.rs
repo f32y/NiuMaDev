@@ -128,7 +128,7 @@ async fn html_previews_do_not_load_webview_until_manual_click_and_release_on_clo
 }
 
 #[gpui::test]
-async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_on_patch(
+async fn failed_generic_tools_expand_and_background_task_output_cache_refreshes_on_delta(
     cx: &mut TestAppContext,
 ) {
     use std::cell::RefCell;

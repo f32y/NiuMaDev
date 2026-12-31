@@ -1,9 +1,9 @@
 use nmd_base::id::TranscriptItemId;
-use nmd_protocol::chat::{ChatPatch, TranscriptItem, ViewOp, ViewSlotPatch};
+use nmd_protocol::chat::{ChatDelta, TranscriptItem, ViewOp, ViewSlotDelta};
 
 use crate::history::window::TranscriptWindow;
 
-/// Identifies which [`nmd_protocol::chat::ViewSlots`] field changed in a [`WindowPatchDelta`].
+/// Identifies which [`nmd_protocol::chat::ViewSlots`] field changed in a [`WindowDelta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SlotKind {
     Phase,
@@ -34,33 +34,33 @@ pub enum SlotKind {
 }
 
 impl SlotKind {
-    pub fn from_patch(patch: &ViewSlotPatch) -> Self {
+    pub fn from_delta(patch: &ViewSlotDelta) -> Self {
         match patch {
-            ViewSlotPatch::Phase(_) => Self::Phase,
-            ViewSlotPatch::Title(_) => Self::Title,
-            ViewSlotPatch::ConfigOptions(_) => Self::ConfigOptions,
-            ViewSlotPatch::Commands(_) => Self::Commands,
-            ViewSlotPatch::Plan(_) => Self::Plan,
-            ViewSlotPatch::TurnFocus(_) => Self::TurnFocus,
-            ViewSlotPatch::PendingPermissions(_) => Self::PendingPermissions,
-            ViewSlotPatch::PendingQuestions(_) => Self::PendingQuestions,
-            ViewSlotPatch::PendingUrlElicitations(_) => Self::PendingUrlElicitations,
-            ViewSlotPatch::Usage(_) => Self::Usage,
-            ViewSlotPatch::ContextComposition(_) => Self::ContextComposition,
-            ViewSlotPatch::SessionStats(_) => Self::SessionStats,
-            ViewSlotPatch::TurnMetrics(_) => Self::TurnMetrics,
-            ViewSlotPatch::LastError(_) => Self::LastError,
-            ViewSlotPatch::SupportsImages(_) => Self::SupportsImages,
-            ViewSlotPatch::QueuedPrompts(_) => Self::QueuedPrompts,
-            ViewSlotPatch::QueuePausedReason(_) => Self::QueuePausedReason,
-            ViewSlotPatch::SteeringMode(_) => Self::SteeringMode,
-            ViewSlotPatch::ActiveTurnStartedAtMs(_) => Self::ActiveTurnStartedAtMs,
-            ViewSlotPatch::LastModelActivityAtMs(_) => Self::LastModelActivityAtMs,
-            ViewSlotPatch::Subagents(_) => Self::Subagents,
-            ViewSlotPatch::BackgroundTasks(_) => Self::BackgroundTasks,
-            ViewSlotPatch::LatestPlanArtifact(_) => Self::LatestPlanArtifact,
-            ViewSlotPatch::CanBackgroundTools(_) => Self::CanBackgroundTools,
-            ViewSlotPatch::RewindCapabilities(_) => Self::RewindCapabilities,
+            ViewSlotDelta::Phase(_) => Self::Phase,
+            ViewSlotDelta::Title(_) => Self::Title,
+            ViewSlotDelta::ConfigOptions(_) => Self::ConfigOptions,
+            ViewSlotDelta::Commands(_) => Self::Commands,
+            ViewSlotDelta::Plan(_) => Self::Plan,
+            ViewSlotDelta::TurnFocus(_) => Self::TurnFocus,
+            ViewSlotDelta::PendingPermissions(_) => Self::PendingPermissions,
+            ViewSlotDelta::PendingQuestions(_) => Self::PendingQuestions,
+            ViewSlotDelta::PendingUrlElicitations(_) => Self::PendingUrlElicitations,
+            ViewSlotDelta::Usage(_) => Self::Usage,
+            ViewSlotDelta::ContextComposition(_) => Self::ContextComposition,
+            ViewSlotDelta::SessionStats(_) => Self::SessionStats,
+            ViewSlotDelta::TurnMetrics(_) => Self::TurnMetrics,
+            ViewSlotDelta::LastError(_) => Self::LastError,
+            ViewSlotDelta::SupportsImages(_) => Self::SupportsImages,
+            ViewSlotDelta::QueuedPrompts(_) => Self::QueuedPrompts,
+            ViewSlotDelta::QueuePausedReason(_) => Self::QueuePausedReason,
+            ViewSlotDelta::SteeringMode(_) => Self::SteeringMode,
+            ViewSlotDelta::ActiveTurnStartedAtMs(_) => Self::ActiveTurnStartedAtMs,
+            ViewSlotDelta::LastModelActivityAtMs(_) => Self::LastModelActivityAtMs,
+            ViewSlotDelta::Subagents(_) => Self::Subagents,
+            ViewSlotDelta::BackgroundTasks(_) => Self::BackgroundTasks,
+            ViewSlotDelta::LatestPlanArtifact(_) => Self::LatestPlanArtifact,
+            ViewSlotDelta::CanBackgroundTools(_) => Self::CanBackgroundTools,
+            ViewSlotDelta::RewindCapabilities(_) => Self::RewindCapabilities,
         }
     }
 }
@@ -86,15 +86,15 @@ pub enum WindowItemEdit {
     },
 }
 
-/// Summary of mutations performed by [`TranscriptWindow::apply_patch`].
+/// Summary of mutations performed by [`TranscriptWindow::apply_delta`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WindowPatchDelta {
+pub struct WindowDelta {
     pub item_edits: Vec<WindowItemEdit>,
     pub changed_slots: Vec<SlotKind>,
     pub epoch_bumped: bool,
 }
 
-impl WindowPatchDelta {
+impl WindowDelta {
     pub fn is_empty(&self) -> bool {
         self.item_edits.is_empty() && self.changed_slots.is_empty() && !self.epoch_bumped
     }
@@ -108,16 +108,16 @@ impl WindowPatchDelta {
     }
 }
 
-/// Result of applying a [`ChatPatch`] to a [`TranscriptWindow`].
+/// Result of applying a [`ChatDelta`] to a [`TranscriptWindow`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PatchApplyResult {
-    Applied(WindowPatchDelta),
+pub enum DeltaApplyResult {
+    Applied(WindowDelta),
     ChatMismatch,
     StaleIgnored,
     RevisionGap { expected: u64, got: u64 },
 }
 
-impl PatchApplyResult {
+impl DeltaApplyResult {
     pub fn is_applied(&self) -> bool {
         matches!(self, Self::Applied(_))
     }
@@ -125,21 +125,21 @@ impl PatchApplyResult {
 
 impl TranscriptWindow {
     /// Applies `patch` to this window, validating chat identity and revision ordering.
-    pub fn apply_patch(&mut self, patch: &ChatPatch) -> PatchApplyResult {
+    pub fn apply_delta(&mut self, patch: &ChatDelta) -> DeltaApplyResult {
         if patch.chat_id != *self.stream.chat_id() {
-            return PatchApplyResult::ChatMismatch;
+            return DeltaApplyResult::ChatMismatch;
         }
         if patch.to_revision <= self.revision {
-            return PatchApplyResult::StaleIgnored;
+            return DeltaApplyResult::StaleIgnored;
         }
         if patch.from_revision != self.revision {
-            return PatchApplyResult::RevisionGap {
+            return DeltaApplyResult::RevisionGap {
                 expected: self.revision,
                 got: patch.from_revision,
             };
         }
 
-        let mut delta = WindowPatchDelta::default();
+        let mut delta = WindowDelta::default();
 
         for op in &patch.ops {
             self.apply_op(op, &mut delta);
@@ -147,10 +147,10 @@ impl TranscriptWindow {
 
         self.revision = patch.to_revision;
 
-        PatchApplyResult::Applied(delta)
+        DeltaApplyResult::Applied(delta)
     }
 
-    fn apply_op(&mut self, op: &ViewOp, delta: &mut WindowPatchDelta) {
+    fn apply_op(&mut self, op: &ViewOp, delta: &mut WindowDelta) {
         match op {
             ViewOp::AppendText {
                 item_id,
@@ -178,8 +178,8 @@ impl TranscriptWindow {
                 self.apply_splice(*from_index, *delete_count, items, delta);
             }
             ViewOp::ReplaceSlot { slot } => {
-                if self.slots.apply_patch(slot, self.collapse_empty_slot_lists) {
-                    let kind = SlotKind::from_patch(slot);
+                if self.slots.apply_delta(slot, self.collapse_empty_slot_lists) {
+                    let kind = SlotKind::from_delta(slot);
                     if !delta.changed_slots.contains(&kind) {
                         delta.changed_slots.push(kind);
                     }
@@ -249,7 +249,7 @@ impl TranscriptWindow {
         from_index: usize,
         delete_count: usize,
         inserted: &[TranscriptItem],
-        delta: &mut WindowPatchDelta,
+        delta: &mut WindowDelta,
     ) {
         let old_total = self.total_items;
         let clamped_from = from_index.min(old_total);
@@ -340,11 +340,11 @@ impl TranscriptWindow {
 mod tests {
     use nmd_base::id::{ChatId, TranscriptItemId};
     use nmd_protocol::chat::{
-        AssistantMessageItem, ChatPatch, ChatPhase, ThoughtItem, TranscriptItem, ViewOp,
-        ViewSlotPatch, ViewSlots,
+        AssistantMessageItem, ChatDelta, ChatPhase, ThoughtItem, TranscriptItem, ViewOp,
+        ViewSlotDelta, ViewSlots,
     };
 
-    use super::{PatchApplyResult, SlotKind, WindowItemEdit};
+    use super::{DeltaApplyResult, SlotKind, WindowItemEdit};
     use crate::history::{InitialTranscriptWindow, TranscriptStreamKey, TranscriptWindow};
 
     fn assistant(id: &str, text: &str, streaming: bool) -> TranscriptItem {
@@ -369,8 +369,8 @@ mod tests {
         }))
     }
 
-    fn make_patch(chat_id: &ChatId, from: u64, to: u64, ops: Vec<ViewOp>) -> ChatPatch {
-        ChatPatch {
+    fn make_delta(chat_id: &ChatId, from: u64, to: u64, ops: Vec<ViewOp>) -> ChatDelta {
+        ChatDelta {
             chat_id: chat_id.clone(),
             from_revision: from,
             to_revision: to,
@@ -398,20 +398,20 @@ mod tests {
         window.bump_revision();
         assert_eq!(window.revision(), 2);
 
-        let wrong_chat = make_patch(&ChatId::from("other"), 2, 3, Vec::new());
+        let wrong_chat = make_delta(&ChatId::from("other"), 2, 3, Vec::new());
         assert_eq!(
-            window.apply_patch(&wrong_chat),
-            PatchApplyResult::ChatMismatch
+            window.apply_delta(&wrong_chat),
+            DeltaApplyResult::ChatMismatch
         );
 
-        let stale = make_patch(&chat_id, 1, 2, Vec::new());
-        assert_eq!(window.apply_patch(&stale), PatchApplyResult::StaleIgnored);
+        let stale = make_delta(&chat_id, 1, 2, Vec::new());
+        assert_eq!(window.apply_delta(&stale), DeltaApplyResult::StaleIgnored);
 
-        let gap = make_patch(&chat_id, 3, 4, Vec::new());
+        let gap = make_delta(&chat_id, 3, 4, Vec::new());
 
         assert_eq!(
-            window.apply_patch(&gap),
-            PatchApplyResult::RevisionGap {
+            window.apply_delta(&gap),
+            DeltaApplyResult::RevisionGap {
                 expected: 2,
                 got: 3,
             }
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn applies_streaming_ops_and_slot_patches() {
+    fn applies_streaming_ops_and_slot_deltas() {
         let chat_id = ChatId::from("chat-stream");
 
         let mut window = TranscriptWindow::from_initial(
@@ -433,7 +433,7 @@ mod tests {
             true,
         );
 
-        let patch = make_patch(
+        let patch = make_delta(
             &chat_id,
             0,
             1,
@@ -455,18 +455,18 @@ mod tests {
                     streaming: false,
                 },
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    slot: ViewSlotDelta::Phase(ChatPhase::Ready),
                 },
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Title("Summary".to_string()),
+                    slot: ViewSlotDelta::Title("Summary".to_string()),
                 },
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::QueuedPrompts(Vec::new()),
+                    slot: ViewSlotDelta::QueuedPrompts(Vec::new()),
                 },
             ],
         );
 
-        let PatchApplyResult::Applied(delta) = window.apply_patch(&patch) else {
+        let DeltaApplyResult::Applied(delta) = window.apply_delta(&patch) else {
             panic!("expected applied patch");
         };
 
@@ -523,7 +523,7 @@ mod tests {
             false,
         );
 
-        let p1 = make_patch(
+        let p1 = make_delta(
             &chat_id,
             0,
             1,
@@ -534,7 +534,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d1) = w1.apply_patch(&p1) else {
+        let DeltaApplyResult::Applied(d1) = w1.apply_delta(&p1) else {
             panic!("expected applied");
         };
 
@@ -561,7 +561,7 @@ mod tests {
             false,
         );
 
-        let p2 = make_patch(
+        let p2 = make_delta(
             &chat_id,
             0,
             1,
@@ -576,7 +576,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d2) = w2.apply_patch(&p2) else {
+        let DeltaApplyResult::Applied(d2) = w2.apply_delta(&p2) else {
             panic!("expected applied");
         };
 
@@ -599,7 +599,7 @@ mod tests {
             false,
         );
 
-        let p3 = make_patch(
+        let p3 = make_delta(
             &chat_id,
             0,
             1,
@@ -610,7 +610,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d3) = w3.apply_patch(&p3) else {
+        let DeltaApplyResult::Applied(d3) = w3.apply_delta(&p3) else {
             panic!("expected applied");
         };
 
@@ -640,7 +640,7 @@ mod tests {
             false,
         );
 
-        let p4 = make_patch(
+        let p4 = make_delta(
             &chat_id,
             0,
             1,
@@ -655,7 +655,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d4) = w4.apply_patch(&p4) else {
+        let DeltaApplyResult::Applied(d4) = w4.apply_delta(&p4) else {
             panic!("expected applied");
         };
 
@@ -690,7 +690,7 @@ mod tests {
             false,
         );
 
-        let p4b = make_patch(
+        let p4b = make_delta(
             &chat_id,
             0,
             1,
@@ -701,7 +701,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d4b) = w4b.apply_patch(&p4b) else {
+        let DeltaApplyResult::Applied(d4b) = w4b.apply_delta(&p4b) else {
             panic!("expected applied");
         };
 
@@ -719,7 +719,7 @@ mod tests {
             false,
         );
 
-        let p5a = make_patch(
+        let p5a = make_delta(
             &chat_id,
             0,
             1,
@@ -730,7 +730,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d5a) = w5.apply_patch(&p5a) else {
+        let DeltaApplyResult::Applied(d5a) = w5.apply_delta(&p5a) else {
             panic!("expected applied");
         };
 
@@ -747,7 +747,7 @@ mod tests {
 
         assert_window_invariants(&w5);
 
-        let p5b = make_patch(
+        let p5b = make_delta(
             &chat_id,
             1,
             2,
@@ -758,7 +758,7 @@ mod tests {
             }],
         );
 
-        let PatchApplyResult::Applied(d5b) = w5.apply_patch(&p5b) else {
+        let DeltaApplyResult::Applied(d5b) = w5.apply_delta(&p5b) else {
             panic!("expected applied");
         };
 

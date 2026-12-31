@@ -10,7 +10,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BotId, BotItemId};
 use nmd_bot::{BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
 use nmd_i18n::tr;
@@ -676,8 +676,8 @@ impl BotItemsTab {
             description: None,
             done_means: None,
             status: Some(status),
-            wait_note: FieldPatch::Unchanged,
-            question: FieldPatch::Unchanged,
+            wait_note: FieldUpdate::Unchanged,
+            question: FieldUpdate::Unchanged,
             append_links: Vec::new(),
             comment: None,
             actor_type: BotActorType::Owner,

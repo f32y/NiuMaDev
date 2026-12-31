@@ -1,7 +1,7 @@
 //! Minimal remote device and push-notification classification enums shared across storage,
 //! chat runtime events, and the v3 remote control protocol.
 
-use nmd_base::{define_patch, impl_str_enum};
+use nmd_base::{define_update, impl_str_enum};
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -243,10 +243,10 @@ impl MobilePushQuietHours {
     }
 }
 
-define_patch! {
+define_update! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
-    pub struct MobilePushQuietHoursPatch for MobilePushQuietHours
+    pub struct MobilePushQuietHoursUpdate for MobilePushQuietHours
     => |this| {
         *this = this.normalized();
     } {

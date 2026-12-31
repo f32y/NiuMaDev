@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_agent_core::harness::HarnessRegistry;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
@@ -21,17 +21,17 @@ use nmd_chat_core::{
 };
 use nmd_protocol::chat::{
     ArtifactStatus, AssistantMessageItem, AsyncQuestionAnswer, BackgroundTask,
-    BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatDelta, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, PlanStep, QueuePauseReason, QueuedPromptItem, RewindScope,
     SlashCommand, SubagentStatus, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
-    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, ViewSlotPatch,
+    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, ViewSlotDelta,
     derive_last_model_activity_at_ms, settle_turn_plan_steps,
 };
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::mcp::McpServerConfig;
-use nmd_storage::records::ChatRecordPatch;
+use nmd_storage::records::ChatRecordUpdate;
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -76,7 +76,7 @@ use crate::thought_level_memory::{ModelThoughtLevelMemory, SessionThoughtLevelTr
 use crate::time::now_ms;
 use crate::transcript_reducer::TranscriptReducer;
 
-pub(super) type AttachSinceResult = (Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>);
+pub(super) type AttachSinceResult = (Vec<ChatDelta>, u64, broadcast::Receiver<ChatDelta>);
 
 pub(super) struct ConnectionState {
     pub(super) provider_id: ProviderId,
@@ -269,11 +269,11 @@ pub(super) struct AsyncQuestionSourceOwned {
 pub(super) enum SessionCmd {
     Attach {
         page_size: Option<usize>,
-        reply: oneshot::Sender<(ChatSnapshot, broadcast::Receiver<ChatPatch>)>,
+        reply: oneshot::Sender<(ChatSnapshot, broadcast::Receiver<ChatDelta>)>,
     },
     TryAttach {
         page_size: Option<usize>,
-        reply: oneshot::Sender<Option<(ChatSnapshot, broadcast::Receiver<ChatPatch>)>>,
+        reply: oneshot::Sender<Option<(ChatSnapshot, broadcast::Receiver<ChatDelta>)>>,
     },
     TryCloseIfIdleDormant {
         min_idle_ms: u64,
@@ -290,7 +290,7 @@ pub(super) enum SessionCmd {
     },
     PatchesSince {
         from_revision: u64,
-        reply: oneshot::Sender<Option<Vec<ChatPatch>>>,
+        reply: oneshot::Sender<Option<Vec<ChatDelta>>>,
     },
     Outline {
         reply: oneshot::Sender<ConversationOutline>,
@@ -311,7 +311,7 @@ pub(super) enum SessionCmd {
         reply: oneshot::Sender<Option<Vec<TranscriptItem>>>,
     },
     FlushNow {
-        reply: oneshot::Sender<Option<ChatPatch>>,
+        reply: oneshot::Sender<Option<ChatDelta>>,
     },
     #[cfg(test)]
     DrainEvents {
@@ -824,7 +824,7 @@ impl SessionSupervisor {
                 let result = if self.conn.closed || self.conn.tearing_down {
                     None
                 } else {
-                    self.publisher.patches_since(from_revision).map(|patches| {
+                    self.publisher.deltas_since(from_revision).map(|patches| {
                         self.last_attached_ms.store(now_ms(), Ordering::Release);
                         let current_revision = self.publisher.revision();
                         let rx = self.publisher.subscribe();
@@ -841,7 +841,7 @@ impl SessionSupervisor {
                 from_revision,
                 reply,
             } => {
-                let _ = reply.send(self.publisher.patches_since(from_revision));
+                let _ = reply.send(self.publisher.deltas_since(from_revision));
             }
             SessionCmd::Outline { reply } => {
                 let _ = reply.send(self.publisher.outline());
@@ -1536,8 +1536,8 @@ impl SessionSupervisor {
     fn handle_mark_phase_error(&mut self, phase: ChatPhase, message: String) {
         let prev_phase = self.publisher.slots().phase;
         self.publisher
-            .replace_slot(ViewSlotPatch::LastError(Some(message.clone())));
-        self.publisher.replace_slot(ViewSlotPatch::Phase(phase));
+            .replace_slot(ViewSlotDelta::LastError(Some(message.clone())));
+        self.publisher.replace_slot(ViewSlotDelta::Phase(phase));
         self.summary_dirty = true;
 
         if phase == ChatPhase::Error && prev_phase != ChatPhase::Error {
@@ -1584,7 +1584,7 @@ impl SessionSupervisor {
             )));
 
         self.publisher
-            .replace_slot(ViewSlotPatch::LastModelActivityAtMs(Some(now)));
+            .replace_slot(ViewSlotDelta::LastModelActivityAtMs(Some(now)));
         self.summary_dirty = true;
         self.publisher.flush();
         self.commit_state_change(true);
@@ -1633,7 +1633,7 @@ impl SessionSupervisor {
         self.config.thought_level_tracker = tracker;
 
         self.publisher
-            .replace_slot(ViewSlotPatch::RewindCapabilities(
+            .replace_slot(ViewSlotDelta::RewindCapabilities(
                 self.harnesses
                     .get(provider_kind)
                     .map(|harness| harness.capabilities().rewind)
@@ -1668,15 +1668,15 @@ impl SessionSupervisor {
         }
 
         match pending_handoff {
-            FieldPatch::Set(text) => {
+            FieldUpdate::Set(text) => {
                 self.turn.pending_handoff_text = Some(text);
                 self.turn.handoff_in_flight = None;
             }
-            FieldPatch::Clear => {
+            FieldUpdate::Clear => {
                 self.turn.pending_handoff_text = None;
                 self.turn.handoff_in_flight = None;
             }
-            FieldPatch::Unchanged => {}
+            FieldUpdate::Unchanged => {}
         }
 
         if let Some(enabled) = external_sync_monitoring {
@@ -1696,15 +1696,15 @@ impl SessionSupervisor {
         self.conn.closed = false;
 
         self.publisher
-            .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
+            .replace_slot(ViewSlotDelta::SupportsImages(capabilities.supports_images));
         self.publisher
-            .replace_slot(ViewSlotPatch::RewindCapabilities(
+            .replace_slot(ViewSlotDelta::RewindCapabilities(
                 capabilities.rewind_capabilities(),
             ));
 
         if let Some(steering) = capabilities.steering_mode {
             self.publisher
-                .replace_slot(ViewSlotPatch::SteeringMode(steering));
+                .replace_slot(ViewSlotDelta::SteeringMode(steering));
         }
 
         if !config_options.is_empty() {
@@ -1713,7 +1713,7 @@ impl SessionSupervisor {
 
         if !commands.is_empty() {
             self.publisher
-                .replace_slot(ViewSlotPatch::Commands(commands));
+                .replace_slot(ViewSlotDelta::Commands(commands));
         }
 
         if let Some(enabled) = auto_allow_mcp_in_auto_mode {
@@ -1732,8 +1732,8 @@ impl SessionSupervisor {
         }
 
         self.publisher
-            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-        self.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            .replace_slot(ViewSlotDelta::Phase(ChatPhase::Ready));
+        self.publisher.replace_slot(ViewSlotDelta::LastError(None));
         self.summary_dirty = true;
         self.client_rx = Some(events_rx);
         self.publisher.flush();
@@ -1751,7 +1751,7 @@ impl SessionSupervisor {
 
         if !commands.is_empty() {
             self.publisher
-                .replace_slot(ViewSlotPatch::Commands(commands));
+                .replace_slot(ViewSlotDelta::Commands(commands));
         }
 
         self.publisher.flush();
@@ -1792,7 +1792,7 @@ impl SessionSupervisor {
             }
 
             self.publisher
-                .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+                .replace_slot(ViewSlotDelta::LatestPlanArtifact(Some(updated)));
             self.summary_dirty = true;
             changed = true;
         }
@@ -1897,7 +1897,7 @@ impl SessionSupervisor {
 
         if let Cow::Owned(steps) = settled {
             self.publisher
-                .replace_slot(ViewSlotPatch::Plan(steps.clone()));
+                .replace_slot(ViewSlotDelta::Plan(steps.clone()));
             self.summary_dirty = true;
             Some(steps)
         } else {
@@ -2012,18 +2012,18 @@ impl SessionSupervisor {
         let (perms, questions, urls, has_waiting) = self.interaction.interactions.slot_snapshots();
 
         self.publisher
-            .replace_slot(ViewSlotPatch::PendingPermissions(perms));
+            .replace_slot(ViewSlotDelta::PendingPermissions(perms));
         self.publisher
-            .replace_slot(ViewSlotPatch::PendingQuestions(questions));
+            .replace_slot(ViewSlotDelta::PendingQuestions(questions));
         self.publisher
-            .replace_slot(ViewSlotPatch::PendingUrlElicitations(urls));
+            .replace_slot(ViewSlotDelta::PendingUrlElicitations(urls));
 
         if has_waiting && self.publisher.slots().phase == ChatPhase::Prompting {
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::AwaitingPermission));
+                .replace_slot(ViewSlotDelta::Phase(ChatPhase::AwaitingPermission));
         } else if !has_waiting && self.publisher.slots().phase == ChatPhase::AwaitingPermission {
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                .replace_slot(ViewSlotDelta::Phase(ChatPhase::Prompting));
         }
 
         self.summary_dirty = true;
@@ -2031,9 +2031,9 @@ impl SessionSupervisor {
 
     pub(super) fn sync_queue_slots(&mut self) {
         self.publisher
-            .replace_slot(ViewSlotPatch::QueuedPrompts(self.queue.snapshot()));
+            .replace_slot(ViewSlotDelta::QueuedPrompts(self.queue.snapshot()));
         self.publisher
-            .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
+            .replace_slot(ViewSlotDelta::QueuePausedReason(self.queue.paused_reason()));
     }
 
     pub(super) fn is_ready_for_turn(&self) -> bool {
@@ -2158,8 +2158,8 @@ impl SessionSupervisor {
 
         self.turn.active_turn_started_at_ms = None;
         self.publisher
-            .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-        self.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
+            .replace_slot(ViewSlotDelta::ActiveTurnStartedAtMs(None));
+        self.publisher.replace_slot(ViewSlotDelta::TurnFocus(None));
 
         if policy.push_turn_status {
             let duration_ms = policy.ended_at_ms.saturating_sub(started_at_ms);
@@ -2180,7 +2180,7 @@ impl SessionSupervisor {
 
             let next_model_activity = derive_last_model_activity_at_ms(self.publisher.items());
             self.publisher
-                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+                .replace_slot(ViewSlotDelta::LastModelActivityAtMs(next_model_activity));
         } else {
             self.turn.turn_plan_updated = false;
         }
@@ -2191,12 +2191,12 @@ impl SessionSupervisor {
             .settle_turn(outcome, policy.ended_at_ms)
         {
             self.publisher
-                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                .replace_slot(ViewSlotDelta::TurnMetrics(metrics));
         }
 
         if let Some(target_phase) = policy.target_phase {
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(target_phase));
+                .replace_slot(ViewSlotDelta::Phase(target_phase));
             self.summary_dirty = true;
         }
 
@@ -2296,9 +2296,9 @@ impl SessionSupervisor {
 
                 if clear_handoff {
                     let chat_id_patch = chat_id.clone();
-                    let patch = ChatRecordPatch {
-                        pending_handoff_text: FieldPatch::Clear,
-                        ..ChatRecordPatch::default()
+                    let patch = ChatRecordUpdate {
+                        pending_handoff_text: FieldUpdate::Clear,
+                        ..ChatRecordUpdate::default()
                     };
                     let _ = db
                         .write(move |db| db.update_chat(&chat_id_patch, &patch))
@@ -2422,9 +2422,9 @@ impl SessionSupervisor {
             self.turn.waiting_for_background_work = true;
             self.turn.active_turn_started_at_ms = Some(now);
             self.publisher
-                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
+                .replace_slot(ViewSlotDelta::ActiveTurnStartedAtMs(Some(now)));
             self.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                .replace_slot(ViewSlotDelta::Phase(ChatPhase::Prompting));
             self.summary_dirty = true;
             *flush_immediately = true;
         }

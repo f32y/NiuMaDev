@@ -12,12 +12,12 @@ use gpui::{
     fill, hsla, point, px, size,
 };
 use gpui_tokio::Tokio;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::DeviceId;
 use nmd_i18n::tr;
 use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
-    RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigPatch, RemoteHostStatus,
+    RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigUpdate, RemoteHostStatus,
     RemoteRelayStatus,
 };
 use nmd_ui::{
@@ -238,7 +238,7 @@ impl RemoteSettingsPanel {
         self.status = next;
     }
 
-    fn apply_patch(&mut self, patch: RemoteHostConfigPatch, cx: &mut Context<Self>) {
+    fn apply_update(&mut self, patch: RemoteHostConfigUpdate, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -278,20 +278,20 @@ impl RemoteSettingsPanel {
         .detach();
     }
 
-    fn patch_remote(
+    fn update_remote(
         &mut self,
-        configure: impl FnOnce(&mut RemoteHostConfigPatch),
+        configure: impl FnOnce(&mut RemoteHostConfigUpdate),
         cx: &mut Context<Self>,
     ) {
-        let mut patch = RemoteHostConfigPatch::default();
+        let mut patch = RemoteHostConfigUpdate::default();
         configure(&mut patch);
-        self.apply_patch(patch, cx);
+        self.apply_update(patch, cx);
     }
 
     fn save_device_name(&mut self, cx: &mut Context<Self>) {
         let name = self.device_name_input.read(cx).text().trim().to_string();
         if !name.is_empty() {
-            self.patch_remote(|p| p.device_name = Some(name), cx);
+            self.update_remote(|p| p.device_name = Some(name), cx);
         }
     }
 
@@ -304,7 +304,7 @@ impl RemoteSettingsPanel {
             return;
         };
 
-        self.patch_remote(|p| p.lan_port = Some(port.get()), cx);
+        self.update_remote(|p| p.lan_port = Some(port.get()), cx);
     }
 
     fn save_lan_wss_urls(&mut self, cx: &mut Context<Self>) {
@@ -317,13 +317,13 @@ impl RemoteSettingsPanel {
             .filter(|entry| !entry.is_empty())
             .map(ToString::to_string)
             .collect();
-        self.patch_remote(|p| p.lan_wss_urls = Some(urls), cx);
+        self.update_remote(|p| p.lan_wss_urls = Some(urls), cx);
     }
 
     fn save_web_app_url(&mut self, cx: &mut Context<Self>) {
         let raw = self.web_app_url_input.read(cx).text().trim().to_string();
-        self.patch_remote(
-            |p| p.web_app_url = FieldPatch::from_option((!raw.is_empty()).then_some(raw)),
+        self.update_remote(
+            |p| p.web_app_url = FieldUpdate::from_option((!raw.is_empty()).then_some(raw)),
             cx,
         );
     }
@@ -340,16 +340,16 @@ impl RemoteSettingsPanel {
 
         let key = self.relay_key_input.read(cx).text().trim().to_string();
 
-        self.patch_remote(
+        self.update_remote(
             |p| {
-                p.relay_url = FieldPatch::from_option((!url.is_empty()).then_some(url));
+                p.relay_url = FieldUpdate::from_option((!url.is_empty()).then_some(url));
                 p.relay_fallback_url =
-                    FieldPatch::from_option((!fallback_url.is_empty()).then_some(fallback_url));
+                    FieldUpdate::from_option((!fallback_url.is_empty()).then_some(fallback_url));
 
                 p.relay_access_key = if key.is_empty() {
-                    FieldPatch::Unchanged
+                    FieldUpdate::Unchanged
                 } else {
-                    FieldPatch::Set(key)
+                    FieldUpdate::Set(key)
                 };
             },
             cx,
@@ -456,7 +456,7 @@ impl Render for RemoteSettingsPanel {
         let panel_weak = cx.entity().downgrade();
 
         let bind = PrefsBinder::custom(&status, move |patch, _window, cx| {
-            let _ = panel_weak.update(cx, |this, cx| this.apply_patch(patch, cx));
+            let _ = panel_weak.update(cx, |this, cx| this.apply_update(patch, cx));
         });
 
         // 1. Host group
@@ -584,12 +584,12 @@ impl Render for RemoteSettingsPanel {
                             .disabled(self.busy)
                             .on_click(cx.listener(
                                 |this, _event, _window, cx| {
-                                    this.apply_patch(
-                                        RemoteHostConfigPatch {
-                                            relay_url: FieldPatch::Clear,
-                                            relay_fallback_url: FieldPatch::Clear,
-                                            relay_access_key: FieldPatch::Clear,
-                                            ..RemoteHostConfigPatch::default()
+                                    this.apply_update(
+                                        RemoteHostConfigUpdate {
+                                            relay_url: FieldUpdate::Clear,
+                                            relay_fallback_url: FieldUpdate::Clear,
+                                            relay_access_key: FieldUpdate::Clear,
+                                            ..RemoteHostConfigUpdate::default()
                                         },
                                         cx,
                                     );

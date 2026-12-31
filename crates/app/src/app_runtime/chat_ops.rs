@@ -677,7 +677,7 @@ impl AppRuntime {
         );
 
         call_tokio(cx, "recover chat stream task failed", async move {
-            if let Some(missed) = runtime.chat_patches_since(&chat_id, from_revision).await
+            if let Some(missed) = runtime.chat_deltas_since(&chat_id, from_revision).await
                 && !missed.is_empty()
             {
                 return Ok(RecoveredChatStream::Patches(missed));

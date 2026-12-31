@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId};
 use nmd_protocol::bot::BotSessionMeta;
 use nmd_protocol::chat::{ChatBackendMeta, PendingNativeFork, TranscriptItem};
 use nmd_protocol::provider::ProviderType;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_storage::provider::ProviderConfig;
-use nmd_storage::records::{ChatDeleteOptions, ChatRecord, ChatRecordPatch, TranscriptSliceFilter};
+use nmd_storage::records::{
+    ChatDeleteOptions, ChatRecord, ChatRecordUpdate, TranscriptSliceFilter,
+};
 use nmd_storage::{DbWrite, StorageError, TranscriptStorageTarget};
 use uuid::Uuid;
 
@@ -180,13 +182,13 @@ impl ChatRuntime {
         let updated = self
             .db
             .write(move |db| {
-                let patch = ChatRecordPatch {
+                let patch = ChatRecordUpdate {
                     chat_type: Some(ChatType::Main),
                     lifecycle: Some(ChatLifecycle::Open),
                     hibernated: Some(false),
-                    archived_at_ms: FieldPatch::Clear,
+                    archived_at_ms: FieldUpdate::Clear,
                     updated_at_ms: Some(now),
-                    ..ChatRecordPatch::default()
+                    ..ChatRecordUpdate::default()
                 };
 
                 db.update_chat(&chat_id_write, &patch)

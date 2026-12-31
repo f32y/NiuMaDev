@@ -14,7 +14,7 @@ use tokio::time::{sleep, timeout};
 
 use super::super::*;
 use super::{
-    ActiveChatHarness, immediate_reply_client, recv_phase_patch, user_msg_item, wait_phase,
+    ActiveChatHarness, immediate_reply_client, recv_phase_delta, user_msg_item, wait_phase,
 };
 use crate::agent_client::{
     BoxFuture, InlineImageSource, PromptOutcome, PromptStopReason, ToolCallNormalizedMeta,
@@ -42,7 +42,7 @@ async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
             .submit_prompt(prompt.clone(), Vec::new(), Vec::new())
             .await
             .expect("submit prompt");
-        recv_phase_patch(&mut patches, ChatPhase::Ready).await;
+        recv_phase_delta(&mut patches, ChatPhase::Ready).await;
 
         let (snapshot, _) = active.attach(Some(256)).await;
         let expected_len = (turn as usize) * 3;
@@ -158,7 +158,7 @@ async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_inva
         .submit_prompt("Capture a screenshot".to_string(), Vec::new(), Vec::new())
         .await
         .expect("submit prompt");
-    recv_phase_patch(&mut patches, ChatPhase::Ready).await;
+    recv_phase_delta(&mut patches, ChatPhase::Ready).await;
 
     let (snapshot, _) = active.attach(Some(32)).await;
 
@@ -497,7 +497,7 @@ async fn partial_window_checkpoint_and_failure_preserve_older_rows_and_status_co
         .submit_prompt("turn 6".to_string(), Vec::new(), Vec::new())
         .await
         .expect("submit turn 6");
-    recv_phase_patch(&mut patches, ChatPhase::Ready).await;
+    recv_phase_delta(&mut patches, ChatPhase::Ready).await;
 
     assert_eq!(active.transcript_item_count(), 13);
 

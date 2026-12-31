@@ -8,13 +8,13 @@ use nmd_agent_core::provider_env::{
     config_options_have_native_full_access, ensure_full_access_mode_choice_with_option,
     provider_has_custom_endpoint_with_ops,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{ChatId, ExternalChatId, ProviderId};
-use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ConfigSelectOption, ViewSlotPatch};
+use nmd_protocol::chat::{ChatConfigOption, ChatPhase, ConfigSelectOption, ViewSlotDelta};
 use nmd_protocol::provider::ProviderType;
 use nmd_storage::Database;
 use nmd_storage::provider::ModelThoughtLevelsPolicy;
-use nmd_storage::records::ChatRecordPatch;
+use nmd_storage::records::ChatRecordUpdate;
 use tokio::sync::oneshot;
 
 use crate::active_chat::supervisor::{InternalEvent, PendingConfigCmd, SessionSupervisor};
@@ -151,7 +151,7 @@ impl SessionSupervisor {
         );
 
         self.publisher
-            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+            .replace_slot(ViewSlotDelta::ConfigOptions(options));
     }
 
     pub(super) fn apply_mode_changed(&mut self, mode_id: String) {
@@ -188,7 +188,7 @@ impl SessionSupervisor {
 
         self.config.last_mode_id = Some(effective_mode);
         self.publisher
-            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+            .replace_slot(ViewSlotDelta::ConfigOptions(options));
     }
 
     fn apply_config_options_update(
@@ -211,7 +211,7 @@ impl SessionSupervisor {
         {
             opt.current_value = option_val.to_string();
             self.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
+                .replace_slot(ViewSlotDelta::ConfigOptions(local_options));
             return true;
         }
 
@@ -445,7 +445,7 @@ impl SessionSupervisor {
 
         if updated {
             self.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(options));
+                .replace_slot(ViewSlotDelta::ConfigOptions(options));
             self.publisher.flush();
             self.commit_state_change(true);
         }
@@ -453,12 +453,12 @@ impl SessionSupervisor {
         self.config.config_in_flight = false;
         self.pump_pending_config_or_turn();
 
-        let patch = ChatRecordPatch {
-            last_mode_id: FieldPatch::Set(mode_id),
+        let patch = ChatRecordUpdate {
+            last_mode_id: FieldUpdate::Set(mode_id),
             updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            ..ChatRecordUpdate::default()
         };
-        self.spawn_persist_config_patch_and_reply(Some(patch), reply);
+        self.spawn_persist_config_update_and_reply(Some(patch), reply);
     }
 
     pub(super) async fn handle_set_config_option_step1_done(
@@ -510,12 +510,12 @@ impl SessionSupervisor {
             self.config.config_in_flight = false;
             self.pump_pending_config_or_turn();
 
-            let patch = ChatRecordPatch {
-                last_thought_level: FieldPatch::Set(value),
+            let patch = ChatRecordUpdate {
+                last_thought_level: FieldUpdate::Set(value),
                 updated_at_ms: Some(now_ms()),
-                ..ChatRecordPatch::default()
+                ..ChatRecordUpdate::default()
             };
-            self.spawn_persist_config_patch_and_reply(Some(patch), reply);
+            self.spawn_persist_config_update_and_reply(Some(patch), reply);
 
             return;
         }
@@ -572,13 +572,13 @@ impl SessionSupervisor {
         self.config.config_in_flight = false;
         self.pump_pending_config_or_turn();
 
-        let patch = is_model_change.then(|| ChatRecordPatch {
-            last_model_id: FieldPatch::Set(value),
+        let patch = is_model_change.then(|| ChatRecordUpdate {
+            last_model_id: FieldUpdate::Set(value),
             updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            ..ChatRecordUpdate::default()
         });
 
-        self.spawn_persist_config_patch_and_reply(patch, reply);
+        self.spawn_persist_config_update_and_reply(patch, reply);
     }
 
     pub(super) async fn handle_set_config_option_thought_sync_done(
@@ -626,17 +626,17 @@ impl SessionSupervisor {
         self.config.config_in_flight = false;
         self.pump_pending_config_or_turn();
 
-        let mut patch = ChatRecordPatch {
-            last_model_id: FieldPatch::Set(model_slug),
+        let mut patch = ChatRecordUpdate {
+            last_model_id: FieldUpdate::Set(model_slug),
             updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            ..ChatRecordUpdate::default()
         };
 
         if let Some(thought) = synced_thought_value {
-            patch.last_thought_level = FieldPatch::Set(thought);
+            patch.last_thought_level = FieldUpdate::Set(thought);
         }
 
-        self.spawn_persist_config_patch_and_reply(Some(patch), reply);
+        self.spawn_persist_config_update_and_reply(Some(patch), reply);
     }
 
     pub(super) fn pump_pending_config_or_turn(&mut self) {
@@ -683,10 +683,10 @@ impl SessionSupervisor {
         let db = self.db.clone();
         let chat_id = self.chat_id.clone();
 
-        let patch = ChatRecordPatch {
-            last_thought_level: FieldPatch::Set(value),
+        let patch = ChatRecordUpdate {
+            last_thought_level: FieldUpdate::Set(value),
             updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            ..ChatRecordUpdate::default()
         };
 
         tokio::spawn(async move {
@@ -695,9 +695,9 @@ impl SessionSupervisor {
         });
     }
 
-    fn spawn_persist_config_patch_and_reply(
+    fn spawn_persist_config_update_and_reply(
         &mut self,
-        patch: Option<ChatRecordPatch>,
+        patch: Option<ChatRecordUpdate>,
         reply: oneshot::Sender<Result<(), ChatError>>,
     ) {
         let should_sync_watermark = self.should_sync_external_watermark();

@@ -21,7 +21,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::workspace::{ChatLifecycle, WorkspaceType};
 use nmd_remote::RemoteHostService;
-use nmd_remote_core::protocol::RemoteHostConfigPatch;
+use nmd_remote_core::protocol::RemoteHostConfigUpdate;
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -265,13 +265,13 @@ async fn main() {
     .await
     .expect("start remote host");
 
-    host.update_config(RemoteHostConfigPatch {
+    host.update_config(RemoteHostConfigUpdate {
         enabled: Some(true),
         device_name: Some("Studio Mac (Sim)".to_string()),
         lan_enabled: Some(true),
         lan_port: Some(port),
         lan_announce: Some(false),
-        ..RemoteHostConfigPatch::default()
+        ..RemoteHostConfigUpdate::default()
     })
     .await
     .expect("configure remote host");

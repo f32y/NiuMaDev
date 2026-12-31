@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{RemoteCommand, RemoteEvent};
 use crate::render_payload::render_subagent_payload_json;
 use crate::replica::{
-    ChatViewReplica, PagePrependRequest, PatchApplyOutcome, PrependOutcome, TranscriptStreamKey,
+    ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
 };
 use crate::sync::{
     ClientConnectionState, SyncPageConfig, SyncRpcError, SyncRpcResult,
@@ -463,26 +463,26 @@ impl SubagentSyncEngine {
         };
 
         match event {
-            RemoteEvent::SubagentPatch {
+            RemoteEvent::SubagentDelta {
                 chat_id,
                 subagent_id,
-                patch,
+                delta,
             } if chat_id == active.chat_id && subagent_id == active.subagent_id => {
                 let outcome = self
                     .replica
                     .as_mut()
-                    .map(|replica| replica.apply_patch(&patch));
+                    .map(|replica| replica.apply_delta(&delta));
 
                 match outcome {
-                    Some(PatchApplyOutcome::Applied) => {
+                    Some(DeltaApplyOutcome::Applied) => {
                         effects.push(SubagentSyncEffect::EmitRenderState);
                     }
-                    Some(PatchApplyOutcome::RevisionGap { .. }) => {
+                    Some(DeltaApplyOutcome::RevisionGap { .. }) => {
                         if self.in_flight_attach.is_none() && self.conn_state.is_online() {
                             self.start_attach(&active, effects);
                         }
                     }
-                    Some(PatchApplyOutcome::StaleIgnored) | None => {}
+                    Some(DeltaApplyOutcome::StaleIgnored) | None => {}
                 }
             }
             RemoteEvent::SubagentSummaryUpdated { chat_id, summary }
@@ -859,7 +859,7 @@ mod tests {
     use nmd_base::id::TranscriptItemId;
     use nmd_protocol::chat::{
         AssistantMessageItem, BackgroundTask, BackgroundTaskOutputChunk, BackgroundTaskOutputDelta,
-        BackgroundTaskStatus, BackgroundTaskType, ChatPatch, SubagentStatus, TranscriptItem,
+        BackgroundTaskStatus, BackgroundTaskType, ChatDelta, SubagentStatus, TranscriptItem,
         ViewCursor, ViewSlots,
     };
 
@@ -959,10 +959,10 @@ mod tests {
 
         // Two gapped patches trigger only one resync attach.
         let g1 = engine.step(SubagentSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::SubagentPatch {
+            event: Box::new(RemoteEvent::SubagentDelta {
                 chat_id: ChatId::from("c1"),
                 subagent_id: SubagentId::from("sub-prov"),
-                patch: ChatPatch {
+                delta: ChatDelta {
                     chat_id: ChatId::from("c1"),
                     from_revision: 5,
                     to_revision: 6,
@@ -972,10 +972,10 @@ mod tests {
         });
 
         let g2 = engine.step(SubagentSyncInput::IncomingEvent {
-            event: Box::new(RemoteEvent::SubagentPatch {
+            event: Box::new(RemoteEvent::SubagentDelta {
                 chat_id: ChatId::from("c1"),
                 subagent_id: SubagentId::from("sub-prov"),
-                patch: ChatPatch {
+                delta: ChatDelta {
                     chat_id: ChatId::from("c1"),
                     from_revision: 6,
                     to_revision: 7,

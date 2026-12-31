@@ -14,7 +14,7 @@ use crate::codex::normalize::{
     format_codex_async_question_fields_text, parse_codex_async_question_fields,
 };
 use crate::shared::session_log::{
-    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult,
+    DecodeDetail, LogChannel, LogMetaUpdate, LogRecord, LogToolResult,
 };
 
 #[derive(Default, Deserialize)]
@@ -149,12 +149,12 @@ pub fn decode_codex_record(record: &Value, detail: DecodeDetail, out: &mut Vec<L
             };
 
             let patch = if dto.is_excluded() {
-                LogMetaPatch {
+                LogMetaUpdate {
                     excluded: true,
-                    ..LogMetaPatch::default()
+                    ..LogMetaUpdate::default()
                 }
             } else {
-                LogMetaPatch {
+                LogMetaUpdate {
                     external_id: dto.id,
                     cwd: dto.cwd,
                     meta_title: dto
@@ -165,7 +165,7 @@ pub fn decode_codex_record(record: &Value, detail: DecodeDetail, out: &mut Vec<L
                         .get("git")
                         .and_then(Value::as_object)
                         .and_then(|git| extract_str_any(git, &["branch"])),
-                    ..LogMetaPatch::default()
+                    ..LogMetaUpdate::default()
                 }
             };
 
@@ -176,9 +176,9 @@ pub fn decode_codex_record(record: &Value, detail: DecodeDetail, out: &mut Vec<L
                 .as_object()
                 .and_then(|obj| extract_str_any(obj, &["model"]))
             {
-                out.push(LogRecord::Meta(Box::new(LogMetaPatch {
+                out.push(LogRecord::Meta(Box::new(LogMetaUpdate {
                     model: Some(model),
-                    ..LogMetaPatch::default()
+                    ..LogMetaUpdate::default()
                 })));
             }
         }

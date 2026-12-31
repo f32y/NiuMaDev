@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext, Context, Div, Entity, Focusable, FontWeight, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_ascii_ellipsis;
 use nmd_base::id::{BotAutomationId, BotId, ProviderId};
 use nmd_bot::{
@@ -1005,10 +1005,10 @@ impl BotAutomationFormDialog {
                 name: Some(name),
                 prompt: Some(prompt),
                 schedule: Some(schedule),
-                timezone: FieldPatch::Unchanged,
+                timezone: FieldUpdate::Unchanged,
                 target_mode: Some(target_mode),
-                precheck: FieldPatch::from_option(precheck),
-                pipeline: FieldPatch::from_option(pipeline),
+                precheck: FieldUpdate::from_option(precheck),
+                pipeline: FieldUpdate::from_option(pipeline),
                 enabled: None,
                 missed_run_grace_ms: None,
             };

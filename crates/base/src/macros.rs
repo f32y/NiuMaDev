@@ -89,16 +89,16 @@ macro_rules! impl_str_enum {
     };
 }
 
-/// Generates a serde-friendly partial patch struct together with `Target::apply_patch(&mut self, patch)`.
+/// Generates a serde-friendly partial patch struct together with `Target::apply_update(&mut self, patch)`.
 ///
 /// Field specs:
 /// - `pub field: opt T`: `Option<T>`, assigns directly when `Some`.
 /// - `pub field: opt T => expr`: `Option<T>`, applies transform `expr` when `Some`.
-/// - `pub field: nested NestedPatch`: `Option<NestedPatch>`, forwards to `self.field.apply_patch(v)`.
-/// - `pub field: field T`: `FieldPatch<T>`, forwards to `patch.field.apply_to(&mut self.field)`.
-/// - `pub field: field T => expr`: `FieldPatch<T>`, forwards to `patch.field.apply_map(&mut self.field, expr)`.
+/// - `pub field: nested NestedPatch`: `Option<NestedPatch>`, forwards to `self.field.apply_update(v)`.
+/// - `pub field: field T`: `FieldUpdate<T>`, forwards to `patch.field.apply_to(&mut self.field)`.
+/// - `pub field: field T => expr`: `FieldUpdate<T>`, forwards to `patch.field.apply_map(&mut self.field, expr)`.
 #[macro_export]
-macro_rules! define_patch {
+macro_rules! define_update {
     (
         $(#[$meta:meta])*
         $vis:vis struct $patch:ident for $target:ty
@@ -107,7 +107,7 @@ macro_rules! define_patch {
             $($body:tt)*
         }
     ) => {
-        $crate::define_patch!(@munch_struct
+        $crate::define_update!(@munch_struct
             meta: [$(#[$meta])*],
             vis: [$vis],
             patch: [$patch],
@@ -116,8 +116,8 @@ macro_rules! define_patch {
         );
 
         impl $target {
-            pub fn apply_patch(&mut self, patch: $patch) {
-                $crate::define_patch!(@munch_apply self, patch, $($body)*);
+            pub fn apply_update(&mut self, patch: $patch) {
+                $crate::define_update!(@munch_apply self, patch, $($body)*);
                 $(
                     let $this = self;
                     $post
@@ -150,7 +150,7 @@ macro_rules! define_patch {
             $($rest:tt)*
         ]
     ) => {
-        $crate::define_patch!(@munch_struct
+        $crate::define_update!(@munch_struct
             meta: [$($meta)*],
             vis: [$vis],
             patch: [$patch],
@@ -175,7 +175,7 @@ macro_rules! define_patch {
             $($rest:tt)*
         ]
     ) => {
-        $crate::define_patch!(@munch_struct
+        $crate::define_update!(@munch_struct
             meta: [$($meta)*],
             vis: [$vis],
             patch: [$patch],
@@ -200,15 +200,15 @@ macro_rules! define_patch {
             $($rest:tt)*
         ]
     ) => {
-        $crate::define_patch!(@munch_struct
+        $crate::define_update!(@munch_struct
             meta: [$($meta)*],
             vis: [$vis],
             patch: [$patch],
             fields: [
                 $($acc)*
                 $(#[$fmeta])*
-                #[serde(default, skip_serializing_if = "FieldPatch::is_unchanged")]
-                $fvis $name: FieldPatch<$ty>,
+                #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+                $fvis $name: FieldUpdate<$ty>,
             ],
             rest: [$($rest)*]
         );
@@ -224,7 +224,7 @@ macro_rules! define_patch {
         if let Some(value) = $patch.$name {
             $self.$name = value;
         }
-        $crate::define_patch!(@munch_apply $self, $patch, $($rest)*);
+        $crate::define_update!(@munch_apply $self, $patch, $($rest)*);
     };
 
     (@munch_apply $self:ident, $patch:ident,
@@ -235,7 +235,7 @@ macro_rules! define_patch {
         if let Some(value) = $patch.$name {
             $self.$name = ($map)(value);
         }
-        $crate::define_patch!(@munch_apply $self, $patch, $($rest)*);
+        $crate::define_update!(@munch_apply $self, $patch, $($rest)*);
     };
 
     (@munch_apply $self:ident, $patch:ident,
@@ -244,9 +244,9 @@ macro_rules! define_patch {
         $($rest:tt)*
     ) => {
         if let Some(value) = $patch.$name {
-            $self.$name.apply_patch(value);
+            $self.$name.apply_update(value);
         }
-        $crate::define_patch!(@munch_apply $self, $patch, $($rest)*);
+        $crate::define_update!(@munch_apply $self, $patch, $($rest)*);
     };
 
     (@munch_apply $self:ident, $patch:ident,
@@ -255,7 +255,7 @@ macro_rules! define_patch {
         $($rest:tt)*
     ) => {
         $patch.$name.apply_to(&mut $self.$name);
-        $crate::define_patch!(@munch_apply $self, $patch, $($rest)*);
+        $crate::define_update!(@munch_apply $self, $patch, $($rest)*);
     };
 
     (@munch_apply $self:ident, $patch:ident,
@@ -264,6 +264,6 @@ macro_rules! define_patch {
         $($rest:tt)*
     ) => {
         $patch.$name.apply_map(&mut $self.$name, $map);
-        $crate::define_patch!(@munch_apply $self, $patch, $($rest)*);
+        $crate::define_update!(@munch_apply $self, $patch, $($rest)*);
     };
 }

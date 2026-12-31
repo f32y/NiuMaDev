@@ -14,7 +14,7 @@ use nmd_protocol::chat::{
     BackgroundTaskStatus, BackgroundTaskType, ChatBackendMeta, McpPermissionTarget,
     PermissionOption, PermissionOptionType, PermissionPrompt, QuestionField, QuestionFieldType,
     QuestionPrompt, QuestionPromptDeliveryMode, QuestionPromptSource, ToolCallType,
-    UserMessageItem, ViewOp, ViewSlotPatch,
+    UserMessageItem, ViewOp, ViewSlotDelta,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, WorkspaceType};
 use nmd_storage::records::WorkspaceConfig;
@@ -360,8 +360,8 @@ pub(super) async fn wait_phase(active: &ActiveChat, target: ChatPhase) {
     );
 }
 
-pub(super) async fn recv_phase_patch(
-    patches: &mut broadcast::Receiver<ChatPatch>,
+pub(super) async fn recv_phase_delta(
+    patches: &mut broadcast::Receiver<ChatDelta>,
     target: ChatPhase,
 ) {
     loop {
@@ -371,7 +371,7 @@ pub(super) async fn recv_phase_patch(
             matches!(
                 op,
                 ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Phase(phase),
+                    slot: ViewSlotDelta::Phase(phase),
                 } if *phase == target
             )
         }) {

@@ -1,4 +1,4 @@
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId, WorkspaceId,
 };
@@ -138,7 +138,7 @@ fn bot_home_workspace_is_isolated_from_standard_workspace_views_and_cascades_on_
         tx.update_bot(
             &bot.id,
             BotUpdate {
-                home_chat_id: FieldPatch::Set(ChatId::from("chat-bot")),
+                home_chat_id: FieldUpdate::Set(ChatId::from("chat-bot")),
                 name: Some("Scout Prime".to_string()),
                 ..BotUpdate::default()
             },
@@ -262,7 +262,7 @@ fn bot_items_enforce_per_bot_numbering_optimistic_locking_and_question_answering
             BotItemUpdateInput {
                 expected_version: Some(1),
                 status: Some(BotItemStatus::NeedsYou),
-                question: FieldPatch::Set(BotItemQuestion {
+                question: FieldUpdate::Set(BotItemQuestion {
                     ask: "Should we disable retry?".to_string(),
                     options: vec!["Yes".to_string(), "Keep retry".to_string()],
                     answered_text: None,
@@ -427,8 +427,8 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
             &BotAutomationRunId::from("run-5"),
             BotAutomationRunUpdate {
                 status: Some(BotAutomationRunStatus::SkippedPrecheck),
-                finished_at_ms: FieldPatch::Set(5_100),
-                precheck: FieldPatch::Set(BotAutomationPrecheckResult {
+                finished_at_ms: FieldUpdate::Set(5_100),
+                precheck: FieldUpdate::Set(BotAutomationPrecheckResult {
                     command: "echo ok".to_string(),
                     exit_code: Some(1),
                     timed_out: false,
@@ -451,7 +451,7 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
         let updated_auto = tx.update_bot_automation(
             &due_auto.id,
             BotAutomationUpdate {
-                pipeline: FieldPatch::Set(BotAutomationPipeline {
+                pipeline: FieldUpdate::Set(BotAutomationPipeline {
                     workspace_id: None,
                     cwd: Some("F:/Temp/DumpAnalysis".to_string()),
                     max_concurrent_items: 1,
@@ -472,8 +472,8 @@ fn bot_automations_due_queries_runs_pruning_and_memory_history_retention() {
                         alert_on_script_error: true,
                     },
                 }),
-                next_run_at_ms: FieldPatch::Set(9_000),
-                last_run_at_ms: FieldPatch::Set(5_100),
+                next_run_at_ms: FieldUpdate::Set(9_000),
+                last_run_at_ms: FieldUpdate::Set(5_100),
                 ..BotAutomationUpdate::default()
             },
             5_100,

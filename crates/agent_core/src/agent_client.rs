@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::{fmt, iter};
 
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::id::{BackgroundTaskId, ExternalChatId, ProviderId, SubagentId, ToolCallId};
 use nmd_platform::ProcessTracker;
 use nmd_protocol::chat::{
@@ -506,7 +506,7 @@ pub struct SubagentDelta {
     pub tool_count: Option<u32>,
 
     /// `Unchanged` preserves the existing operation; `Clear` removes it; `Set(op)` replaces it.
-    pub current_operation: FieldPatch<SubagentOperation>,
+    pub current_operation: FieldUpdate<SubagentOperation>,
 
     pub last_message: Option<String>,
     pub error: Option<String>,
@@ -580,7 +580,7 @@ impl SubagentDelta {
         self
     }
 
-    pub fn with_operation(mut self, operation: FieldPatch<SubagentOperation>) -> Self {
+    pub fn with_operation(mut self, operation: FieldUpdate<SubagentOperation>) -> Self {
         self.current_operation = operation;
         self
     }
@@ -590,7 +590,7 @@ impl SubagentDelta {
         tool_name: impl Into<String>,
         summary: Option<String>,
     ) -> Self {
-        self.current_operation = FieldPatch::Set(SubagentOperation {
+        self.current_operation = FieldUpdate::Set(SubagentOperation {
             tool_name: tool_name.into(),
             summary,
         });
@@ -598,7 +598,7 @@ impl SubagentDelta {
     }
 
     pub fn clear_operation(mut self) -> Self {
-        self.current_operation = FieldPatch::Clear;
+        self.current_operation = FieldUpdate::Clear;
         self
     }
 
@@ -642,7 +642,7 @@ impl SubagentDelta {
     pub fn settle(mut self, status: SubagentStatus, settled_at_ms: u64) -> Self {
         self.status = Some(status);
         self.settled_at_ms = Some(settled_at_ms);
-        self.current_operation = FieldPatch::Clear;
+        self.current_operation = FieldUpdate::Clear;
         self.can_stop = Some(false);
         self
     }

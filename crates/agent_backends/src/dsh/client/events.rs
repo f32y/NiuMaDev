@@ -16,7 +16,7 @@ use nmd_agent_core::json_serde::{
     parse_value_ref,
 };
 use nmd_agent_core::time::now_ms;
-use nmd_base::FieldPatch;
+use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_plain;
 use nmd_base::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use nmd_protocol::chat::{
@@ -39,7 +39,7 @@ use crate::dsh::normalize::{
     build_dsh_config_options, build_dsh_user_question_outcome,
     extract_assistant_stream_record_updates, extract_dsh_assistant_event_usage_metrics,
     extract_dsh_job_output, extract_dsh_session_title, extract_dsh_tool_result_call_id,
-    extract_dsh_tool_result_patch, is_dsh_auth_error, map_dsh_job_task_type,
+    extract_dsh_tool_result_update, is_dsh_auth_error, map_dsh_job_task_type,
     normalize_dsh_context_composition, normalize_dsh_context_pressure, normalize_dsh_job_view,
     normalize_dsh_session_stats, normalize_dsh_todos_to_plan, normalize_dsh_token_usage,
     normalize_dsh_tool_call, normalize_dsh_waterfall_request, resolve_effective_dsh_mode_id,
@@ -195,7 +195,7 @@ pub(super) fn spawn_server_message_pump(
                                 parent_subagent_id,
                                 status: Some(mapped),
                                 settled_at_ms: is_terminal.then(now_ms),
-                                current_operation: FieldPatch::clear_if(is_terminal),
+                                current_operation: FieldUpdate::clear_if(is_terminal),
                                 can_stop: Some(mapped.is_active()),
                                 has_transcript: Some(true),
                                 ..SubagentDelta::default()
@@ -272,7 +272,7 @@ pub(super) fn spawn_server_message_pump(
                             parent_subagent_id,
                             status: Some(SubagentStatus::Failed),
                             settled_at_ms: Some(now_ms()),
-                            current_operation: FieldPatch::Clear,
+                            current_operation: FieldUpdate::Clear,
                             error: Some(message),
                             can_stop: Some(false),
                             has_transcript: Some(true),
@@ -988,7 +988,7 @@ pub(super) fn dsh_tool_result_event(
 ) -> Option<TranscriptEvent> {
     let data_val = data?;
     let cached_name = extract_dsh_tool_result_call_id(data_val).and_then(|cid| lookup_name(&cid));
-    let patch = extract_dsh_tool_result_patch(data_val, cached_name.as_deref())?;
+    let patch = extract_dsh_tool_result_update(data_val, cached_name.as_deref())?;
 
     Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
         tool_call_id: ToolCallId::from(patch.tool_call_id),

@@ -18,7 +18,7 @@ use crate::claude::normalize::{
     extract_claude_tool_output, format_claude_tool_title, is_claude_subagent_tool_name,
 };
 use crate::shared::session_log::{
-    DecodeDetail, LogChannel, LogMetaPatch, LogRecord, LogToolResult, TokenUsageDto,
+    DecodeDetail, LogChannel, LogMetaUpdate, LogRecord, LogToolResult, TokenUsageDto,
     build_session_log_tool_meta,
 };
 
@@ -143,10 +143,10 @@ pub fn decode_claude_record(
         out.push(LogRecord::Timestamp(ts));
     }
 
-    let mut meta = LogMetaPatch {
+    let mut meta = LogMetaUpdate {
         cwd: header.cwd,
         git_branch: header.git_branch,
-        ..LogMetaPatch::default()
+        ..LogMetaUpdate::default()
     };
 
     match header.record_type.as_deref().unwrap_or_default() {
@@ -223,7 +223,7 @@ pub fn extract_usage_total_tokens(usage: Option<&Value>) -> Option<u64> {
     js::parse_value_ref::<TokenUsageDto>(usage?)?.resolve(true)
 }
 
-fn emit_meta_if_present(meta: &mut LogMetaPatch, out: &mut Vec<LogRecord>) {
+fn emit_meta_if_present(meta: &mut LogMetaUpdate, out: &mut Vec<LogRecord>) {
     if meta.cwd.is_some()
         || meta.git_branch.is_some()
         || meta.model.is_some()

@@ -224,16 +224,16 @@ export type ChatConfigOptionCategory = "mode" | "model" | "thought_level" | "oth
 
 export type ChatConfigOptionType = "select" | "boolean";
 
-export type ChatFeedBucket = "needs_you" | "working" | "unread" | "earlier";
-
-export type ChatLifecycle = "open" | "closed" | "archived";
-
-export interface ChatPatch {
+export interface ChatDelta {
   sessionId: string;
   fromRevision: number;
   toRevision: number;
   ops: ViewOp[];
 }
+
+export type ChatFeedBucket = "needs_you" | "working" | "unread" | "earlier";
+
+export type ChatLifecycle = "open" | "closed" | "archived";
 
 export type ChatPhase =
   | "idle"
@@ -770,7 +770,7 @@ export type QuotaWindowType = "session" | "weekly" | "monthly" | "other";
 
 export type RemoteAttachResult =
   | { mode: "snapshot"; snapshot: ChatSnapshot }
-  | { mode: "catchup"; patches: ChatPatch[]; currentRevision: number };
+  | { mode: "catchup"; deltas: ChatDelta[]; currentRevision: number };
 
 export interface RemoteBinaryTransferMeta {
   transferId: number;
@@ -1002,14 +1002,14 @@ export type RemoteEvent =
   | { type: "provider_status"; status: ProviderStatusSnapshot }
   | { type: "provider_quotas"; quotas: ProviderQuotaSnapshot[] }
   | { type: "chat_snapshot"; snapshot: ChatSnapshot }
-  | { type: "chat_patch"; patch: ChatPatch }
+  | { type: "chat_delta"; delta: ChatDelta }
   | { type: "chat_summary_changed"; summary: RemoteChatSummary }
   | { type: "chat_deleted"; chatId: string }
   | {
-      type: "subagent_patch";
+      type: "subagent_delta";
       chatId: string;
       subagentId: string;
-      patch: ChatPatch;
+      delta: ChatDelta;
     }
   | { type: "subagent_summary_updated"; chatId: string; summary: SubagentSummary }
   | {
@@ -1429,9 +1429,9 @@ export type ViewOp =
       deleteCount: number;
       items: TranscriptItem[];
     }
-  | { op: "replace_slot"; slot: ViewSlotPatch };
+  | { op: "replace_slot"; slot: ViewSlotDelta };
 
-export type ViewSlotPatch =
+export type ViewSlotDelta =
   | { key: "phase"; value: ChatPhase }
   | { key: "title"; value: string }
   | { key: "configOptions"; value: ChatConfigOption[] }

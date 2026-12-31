@@ -208,9 +208,9 @@ impl SubagentSheet {
                         summary_changed = true;
                     }
                 }
-                SubagentStreamEvent::Patch { subagent_id, patch } => {
+                SubagentStreamEvent::Delta { subagent_id, delta } => {
                     if subagent_id == self.active_subagent_id {
-                        patches.push(patch);
+                        patches.push(delta);
                     }
                 }
             }
@@ -219,7 +219,7 @@ impl SubagentSheet {
         if !patches.is_empty() {
             let apply_summary = self
                 .chat_view
-                .update(cx, |view, cx| view.apply_patches_batch(&patches, cx));
+                .update(cx, |view, cx| view.apply_deltas_batch(&patches, cx));
 
             if apply_summary.revision_gap {
                 let target = self.active_subagent_id.clone();

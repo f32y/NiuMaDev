@@ -7,7 +7,7 @@ use nmd_base::id::{ChatId, ExternalChatId};
 use nmd_chat_core::{PagePrependRequest, PersistencePlan};
 use nmd_protocol::chat::{
     ArtifactStatus, ChatPhase, RewindScope, RewoundPromptDraft, TranscriptItem,
-    TurnCheckpointRecord, ViewSlotPatch, derive_last_model_activity_at_ms,
+    TurnCheckpointRecord, ViewSlotDelta, derive_last_model_activity_at_ms,
 };
 use nmd_storage::TranscriptStorageTarget;
 use nmd_storage::mcp::McpServerConfig;
@@ -720,8 +720,8 @@ fn finish_rewind_core_mutation(
         .retain(|&turn, _| turn < target_turn);
     sup.sync_background_tasks_slot();
     sup.turn.turn_plan_updated = false;
-    sup.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
-    sup.publisher.replace_slot(ViewSlotPatch::TurnFocus(None));
+    sup.publisher.replace_slot(ViewSlotDelta::Plan(Vec::new()));
+    sup.publisher.replace_slot(ViewSlotDelta::TurnFocus(None));
 
     let remaining_plan_artifact = latest_plan_artifact_from_items(sup.publisher.items());
     sup.checkpoint.last_notified_review_artifact = remaining_plan_artifact
@@ -730,29 +730,29 @@ fn finish_rewind_core_mutation(
         .map(|art| art.artifact_id.clone());
 
     sup.publisher
-        .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
-    sup.publisher.replace_slot(ViewSlotPatch::Usage(None));
+        .replace_slot(ViewSlotDelta::LatestPlanArtifact(remaining_plan_artifact));
+    sup.publisher.replace_slot(ViewSlotDelta::Usage(None));
     sup.publisher
-        .replace_slot(ViewSlotPatch::ContextComposition(None));
+        .replace_slot(ViewSlotDelta::ContextComposition(None));
     sup.publisher
-        .replace_slot(ViewSlotPatch::SessionStats(None));
-    sup.publisher.replace_slot(ViewSlotPatch::LastError(None));
+        .replace_slot(ViewSlotDelta::SessionStats(None));
+    sup.publisher.replace_slot(ViewSlotDelta::LastError(None));
     sup.publisher
-        .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+        .replace_slot(ViewSlotDelta::ActiveTurnStartedAtMs(None));
 
     let derived_activity = derive_last_model_activity_at_ms(sup.publisher.items());
     sup.publisher
-        .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
+        .replace_slot(ViewSlotDelta::LastModelActivityAtMs(derived_activity));
 
     if sup.publisher.total_items() == 0
         && let MetricsUpdate::EmitNow(metrics) = sup.turn.metrics_tracker.clear_settled_metrics()
     {
         sup.publisher
-            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            .replace_slot(ViewSlotDelta::TurnMetrics(metrics));
     }
 
     sup.publisher
-        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+        .replace_slot(ViewSlotDelta::Phase(ChatPhase::Ready));
     sup.summary_dirty = true;
 
     if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
@@ -769,7 +769,7 @@ fn finish_rewind_core_mutation(
         && !commands.is_empty()
     {
         sup.publisher
-            .replace_slot(ViewSlotPatch::Commands(commands));
+            .replace_slot(ViewSlotDelta::Commands(commands));
     }
 
     sup.cancel_flush();

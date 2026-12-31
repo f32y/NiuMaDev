@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::TerminalProfileId;
 use nmd_base::utils::default_true;
-use nmd_base::{FieldPatch, define_patch};
+use nmd_base::{FieldUpdate, define_update};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::json_de::{deserialize_with_map, take_req, take_req_string};
@@ -317,10 +317,10 @@ impl Default for TerminalPreferences {
     }
 }
 
-define_patch! {
+define_update! {
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
-    pub struct TerminalPreferencesPatch for TerminalPreferences {
+    pub struct TerminalPreferencesUpdate for TerminalPreferences {
         pub profiles: opt Vec<TerminalProfile>,
         pub default_profile_id: field TerminalProfileId,
         pub font_family: field String => |value: String| {
@@ -486,7 +486,7 @@ pub fn validate_terminal_profile_fields<'a>(
 pub fn upsert_terminal_profile(
     prefs: &TerminalPreferences,
     profile: TerminalProfile,
-) -> TerminalPreferencesPatch {
+) -> TerminalPreferencesUpdate {
     let mut profiles = prefs.profiles.clone();
 
     if let Some(slot) = profiles
@@ -498,16 +498,16 @@ pub fn upsert_terminal_profile(
         profiles.push(profile);
     }
 
-    TerminalPreferencesPatch {
+    TerminalPreferencesUpdate {
         profiles: Some(profiles),
-        ..TerminalPreferencesPatch::default()
+        ..TerminalPreferencesUpdate::default()
     }
 }
 
 pub fn delete_terminal_profile(
     prefs: &TerminalPreferences,
     profile_id: &TerminalProfileId,
-) -> Option<TerminalPreferencesPatch> {
+) -> Option<TerminalPreferencesUpdate> {
     let mut profiles = prefs.profiles.clone();
     let before = profiles.len();
     profiles.retain(|p| &p.id != profile_id);
@@ -517,10 +517,10 @@ pub fn delete_terminal_profile(
         return None;
     }
 
-    Some(TerminalPreferencesPatch {
+    Some(TerminalPreferencesUpdate {
         profiles: (profiles.len() != before).then_some(profiles),
-        default_profile_id: FieldPatch::clear_if(clearing_default),
-        ..TerminalPreferencesPatch::default()
+        default_profile_id: FieldUpdate::clear_if(clearing_default),
+        ..TerminalPreferencesUpdate::default()
     })
 }
 
@@ -528,7 +528,7 @@ pub fn duplicate_terminal_profile(
     prefs: &TerminalPreferences,
     source: &TerminalProfile,
     new_id: TerminalProfileId,
-) -> (TerminalProfile, TerminalPreferencesPatch) {
+) -> (TerminalProfile, TerminalPreferencesUpdate) {
     let mut cloned = source.clone();
     cloned.id = new_id;
     cloned.source = TerminalProfileSource::Custom;
@@ -540,14 +540,14 @@ pub fn duplicate_terminal_profile(
 pub fn reset_detected_terminal_profile(
     prefs: &TerminalPreferences,
     profile_id: &TerminalProfileId,
-) -> Option<TerminalPreferencesPatch> {
+) -> Option<TerminalPreferencesUpdate> {
     let mut profiles = prefs.profiles.clone();
     let before = profiles.len();
     profiles.retain(|p| &p.id != profile_id);
 
-    (profiles.len() != before).then_some(TerminalPreferencesPatch {
+    (profiles.len() != before).then_some(TerminalPreferencesUpdate {
         profiles: Some(profiles),
-        ..TerminalPreferencesPatch::default()
+        ..TerminalPreferencesUpdate::default()
     })
 }
 
@@ -555,7 +555,7 @@ pub fn upsert_terminal_color_scheme(
     prefs: &TerminalPreferences,
     scheme: TerminalColorScheme,
     activate_if_new: bool,
-) -> TerminalPreferencesPatch {
+) -> TerminalPreferencesUpdate {
     let mut schemes = prefs.color_schemes.clone();
 
     let existed = if let Some(slot) = schemes.iter_mut().find(|existing| existing.id == scheme.id) {
@@ -575,18 +575,18 @@ pub fn upsert_terminal_color_scheme(
         (None, None)
     };
 
-    TerminalPreferencesPatch {
+    TerminalPreferencesUpdate {
         color_schemes: Some(schemes),
         light_scheme_id,
         dark_scheme_id,
-        ..TerminalPreferencesPatch::default()
+        ..TerminalPreferencesUpdate::default()
     }
 }
 
 pub fn import_terminal_color_schemes(
     prefs: &TerminalPreferences,
     imported: Vec<TerminalColorScheme>,
-) -> TerminalPreferencesPatch {
+) -> TerminalPreferencesUpdate {
     let mut schemes = prefs.color_schemes.clone();
     let mut last_light = None;
     let mut last_dark = None;
@@ -604,18 +604,18 @@ pub fn import_terminal_color_schemes(
         }
     }
 
-    TerminalPreferencesPatch {
+    TerminalPreferencesUpdate {
         color_schemes: Some(schemes),
         light_scheme_id: last_light,
         dark_scheme_id: last_dark,
-        ..TerminalPreferencesPatch::default()
+        ..TerminalPreferencesUpdate::default()
     }
 }
 
 pub fn delete_terminal_color_scheme(
     prefs: &TerminalPreferences,
     scheme_id: &str,
-) -> Option<TerminalPreferencesPatch> {
+) -> Option<TerminalPreferencesUpdate> {
     let mut schemes = prefs.color_schemes.clone();
     let before = schemes.len();
     schemes.retain(|scheme| scheme.id != scheme_id);
@@ -643,12 +643,12 @@ pub fn delete_terminal_color_scheme(
         return None;
     }
 
-    Some(TerminalPreferencesPatch {
+    Some(TerminalPreferencesUpdate {
         color_schemes: Some(schemes),
         light_scheme_id,
         dark_scheme_id,
         profiles: profiles_changed.then_some(profiles),
-        ..TerminalPreferencesPatch::default()
+        ..TerminalPreferencesUpdate::default()
     })
 }
 
