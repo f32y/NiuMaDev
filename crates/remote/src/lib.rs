@@ -2,11 +2,14 @@
 
 #[cfg(feature = "client")]
 pub use crate::client::{
-    ClientHostEvent, ClientIdentityMeta, FileTransferSummary, HostConnectionState,
-    MutualPairingOutcome, NetworkPreference, RemoteHostClient, pair_mutual_with_uri, pair_with_uri,
+    ClientHostEvent, ClientIdentityMeta, DirectPairTarget, FileTransferSummary,
+    HostConnectionState, MutualPairingOutcome, NetworkPreference, RemoteHostClient,
+    pair_direct_mutual, pair_mutual_with_uri, pair_with_uri,
 };
 #[cfg(any(feature = "client", feature = "host"))]
 pub use crate::discovery_browser::{DiscoveredLanHost, LanBrowser};
+#[cfg(feature = "host")]
+pub use crate::discovery_relay::{RelayOnlineHost, fetch_relay_online_hosts};
 pub use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
 pub use crate::host_service::{
@@ -38,6 +41,8 @@ pub mod client;
 pub mod discovery;
 #[cfg(any(feature = "client", feature = "host"))]
 pub mod discovery_browser;
+#[cfg(feature = "host")]
+pub mod discovery_relay;
 pub mod error;
 #[cfg(feature = "host")]
 pub mod host_service;

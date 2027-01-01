@@ -11,9 +11,12 @@ pub mod state;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use http::header::{
@@ -468,7 +471,10 @@ fn handle_host_control_upgrade(
         }
     }
 
-    let registered = ctx.hub.register_control(&host_id);
+    let host_name = parse_host_name_header(req.headers());
+    let host_platform = parse_host_platform_header(req.headers());
+
+    let registered = ctx.hub.register_control(&host_id, host_name, host_platform);
     let on_upgrade = upgrade_on(req);
     let mut shutdown_rx = ctx.shutdown_tx.subscribe();
 
@@ -1019,6 +1025,39 @@ fn parse_client_path(path: &str) -> Option<&str> {
 fn parse_host_control_path(path: &str) -> Option<&str> {
     let host_id = path.strip_prefix("/v3/host/")?;
     (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
+}
+
+fn parse_host_name_header(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("x-host-name")?.to_str().ok()?.trim();
+
+    if raw.is_empty() || raw.len() > 256 {
+        return None;
+    }
+
+    let decoded = URL_SAFE_NO_PAD.decode(raw).ok()?;
+
+    if decoded.is_empty() || decoded.len() > 192 {
+        return None;
+    }
+
+    let text = from_utf8(&decoded).ok()?.trim();
+
+    if text.is_empty() {
+        return None;
+    }
+
+    Some(text.chars().take(64).collect())
+}
+
+fn parse_host_platform_header(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("x-host-platform")?.to_str().ok()?.trim();
+
+    match raw.to_ascii_lowercase().as_str() {
+        "macos" | "windows" | "linux" | "ios" | "android" | "web" | "other" => {
+            Some(raw.to_ascii_lowercase())
+        }
+        _ => None,
+    }
 }
 
 fn parse_host_accept_path(path: &str) -> Option<(&str, &str)> {

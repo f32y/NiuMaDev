@@ -28,6 +28,7 @@ struct TriggerSummary {
     visible: bool,
     targeting_remote: bool,
     has_active: bool,
+    discovered_count: usize,
 }
 
 pub(super) struct SidebarRemotePeersButton {
@@ -217,6 +218,30 @@ impl SidebarRemotePeersButton {
 
         frame = frame.child(switcher_col);
 
+        if !snap.discovered_peers.is_empty() {
+            let count = snap.discovered_peers.len();
+
+            let label = if count == 1 {
+                "1 online computer available to pair".to_string()
+            } else {
+                format!("{count} online computers available to pair")
+            };
+
+            frame = frame.child(Divider::horizontal()).child(
+                h_between_gap(8.0)
+                    .w_full()
+                    .child(text_el(11.5, theme.fg_muted, label).flex_min_w_0())
+                    .child(
+                        Button::new("remote-pair-discovered-shortcut", "Pair")
+                            .size(UiSize::Xs)
+                            .primary()
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                this.open_remote_settings(cx);
+                            })),
+                    ),
+            );
+        }
+
         // Active inbound connections & one-click Kill Switch
         if !snap.inbound.connected_devices.is_empty() {
             let names: Vec<&str> = snap
@@ -327,12 +352,14 @@ fn compute_trigger_summary(rp: &RemotePeersStore) -> TriggerSummary {
     let snap = rp.snapshot();
     let has_online_peer = snap.peers.iter().any(|p| p.connection_state.is_online());
     let has_inbound = !snap.inbound.connected_devices.is_empty();
+    let discovered_count = snap.discovered_peers.len();
     let targeting_remote = matches!(rp.active_target(), HostTarget::Remote(_));
-    let visible = !snap.peers.is_empty() || has_inbound || targeting_remote;
+    let visible = !snap.peers.is_empty() || has_inbound || discovered_count > 0 || targeting_remote;
 
     TriggerSummary {
         visible,
         targeting_remote,
         has_active: has_online_peer || has_inbound,
+        discovered_count,
     }
 }

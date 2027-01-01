@@ -6,12 +6,14 @@ pub const PREFACE_LEN: usize = 7;
 
 const PROLOGUE_CHANNEL: &[u8] = b"NiuMaDev remote v3";
 const PROLOGUE_PAIRING: &[u8] = b"NiuMaDev pair v3";
+const PROLOGUE_DIRECT_PAIRING: &[u8] = b"NiuMaDev direct-pair v3";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PrefaceType {
     Channel = 0x01,
     Pairing = 0x02,
+    DirectPairing = 0x03,
     Rejected = 0xff,
 }
 
@@ -20,6 +22,7 @@ impl PrefaceType {
         match byte {
             0x01 => Ok(Self::Channel),
             0x02 => Ok(Self::Pairing),
+            0x03 => Ok(Self::DirectPairing),
             0xff => Ok(Self::Rejected),
             _ => Err(RemoteCoreError::Malformed("unknown preface kind")),
         }
@@ -48,6 +51,15 @@ impl Preface {
         let major = REMOTE_PROTOCOL_MAJOR as u8;
         Self {
             ty: PrefaceType::Pairing,
+            major,
+            min_major: major,
+        }
+    }
+
+    pub fn direct_pairing_offer() -> Self {
+        let major = REMOTE_PROTOCOL_MAJOR as u8;
+        Self {
+            ty: PrefaceType::DirectPairing,
             major,
             min_major: major,
         }
@@ -130,6 +142,7 @@ pub fn build_noise_prologue(
     let label = match ty {
         PrefaceType::Channel => PROLOGUE_CHANNEL,
         PrefaceType::Pairing => PROLOGUE_PAIRING,
+        PrefaceType::DirectPairing => PROLOGUE_DIRECT_PAIRING,
         PrefaceType::Rejected => {
             return Err(RemoteCoreError::Malformed(
                 "cannot build prologue for rejected preface",

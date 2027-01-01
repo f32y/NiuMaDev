@@ -25,9 +25,9 @@ use nmd_remote_core::protocol::{
     REMOTE_CAP_DUPLEX_V1, REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1,
     REMOTE_CAP_MUX_V1, REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta,
     RemoteBlobPutResult, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteFileTransferDirection,
-    RemoteFileTransferOpenResult, RemoteHostHello, RemoteHostOffer, RemotePairingMode,
-    RemoteRelayHint, RemoteResponseResult,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteDirectPairOutcome, RemoteEvent,
+    RemoteFileTransferDirection, RemoteFileTransferOpenResult, RemoteHostHello, RemoteHostOffer,
+    RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
     ConnectionRetryPolicy, DialFailureKind, ordered_relay_urls,
@@ -35,12 +35,13 @@ use nmd_remote_core::sync::connection::{
 use nmd_remote_core::transport_policy::{
     DialErrorKind, EARLY_BINARY_BUFFER_CAP, HANDSHAKE_TIMEOUT_MS, LAN_DIAL_TIMEOUT_MS,
     LAN_HEAD_START_MS, RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
-    RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, WsCloseKind, allocate_monotonic_hello_ms,
-    classify_ws_close_code, dial_error_priority,
+    RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, WS_CLOSE_PAIRING_FAILED, WsCloseKind,
+    allocate_monotonic_hello_ms, classify_ws_close_code, dial_error_priority,
 };
 use nmd_remote_core::{
-    DeviceKey, NoiseTransport, PairingUri, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_OK,
-    StreamFlowController,
+    DeviceKey, NoiseHandshake, NoiseTransport, PairingUri, Preface, PrefaceType,
+    STREAM_CLOSE_CANCELLED, STREAM_CLOSE_OK, StreamFlowController, build_noise_prologue,
+    derive_device_id,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -336,6 +337,227 @@ pub async fn pair_mutual_with_uri(
         host_hello,
         mutual_accepted,
     })
+}
+
+/// Reachability endpoints for one-click direct mutual pairing with a discovered online computer.
+#[derive(Clone, Debug)]
+pub struct DirectPairTarget {
+    pub host_id: DeviceId,
+    pub lan_addresses: Vec<String>,
+    pub relay: Option<RemoteRelayHint>,
+}
+
+/// Performs a zero-link `Noise_XX` direct mutual pairing handshake against an online computer
+/// discovered via Relay `GET /v3/hosts` or LAN mDNS.
+///
+/// The derived 6-digit SAS code is sent over `sas_tx` immediately after the Noise_XX handshake
+/// completes so the initiator UI can display it while waiting for the remote computer's user to
+/// approve the matching SAS prompt.
+pub async fn pair_direct_mutual(
+    device_key: &DeviceKey,
+    identity: &ClientIdentityMeta,
+    host_offer: RemoteHostOffer,
+    target: &DirectPairTarget,
+    sas_tx: Option<oneshot::Sender<String>>,
+) -> Result<MutualPairingOutcome, RemoteTransportError> {
+    let mut ws = dial_direct_pair_socket(target).await?;
+    let handshake_step_timeout = Duration::from_millis(HANDSHAKE_TIMEOUT_MS);
+
+    // 1. Negotiate PrefaceType::DirectPairing.
+    let offer = Preface::direct_pairing_offer();
+    let offer_bytes = offer.encode();
+    ws.send(Message::Binary(offer_bytes.to_vec().into()))
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    let answer_raw = read_direct_pair_binary(&mut ws, handshake_step_timeout, false).await?;
+    let answer = Preface::decode(&answer_raw)?;
+
+    if answer.ty == PrefaceType::Rejected {
+        return Err(RemoteTransportError::VersionMismatch {
+            host_major: answer.major,
+        });
+    }
+
+    if answer.ty != PrefaceType::DirectPairing {
+        return Err(RemoteTransportError::ChannelClosed(
+            "unexpected preface answer for direct pairing".into(),
+        ));
+    }
+
+    let answer_bytes = answer.encode();
+    let prologue = build_noise_prologue(PrefaceType::DirectPairing, &offer_bytes, &answer_bytes)?;
+
+    // 2. Noise_XX 3-message handshake (1.5 RTT) with strict target DeviceId binding.
+    let mut handshake = NoiseHandshake::initiator_xx(device_key, &prologue)?;
+
+    let msg1 = handshake.write_message(&[])?;
+    ws.send(Message::Binary(msg1.into()))
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    let msg2 = read_direct_pair_binary(&mut ws, handshake_step_timeout, true).await?;
+    let _ = handshake.read_message(&msg2)?;
+
+    let host_pub = handshake.remote_static_public()?;
+    let derived_host_id = derive_device_id(&host_pub);
+
+    if derived_host_id != target.host_id {
+        let _ = ws.close(None).await;
+        return Err(RemoteTransportError::PairingRejected(
+            "remote computer identity did not match expected host ID".into(),
+        ));
+    }
+
+    let now = now_ms();
+    let hello_ms = allocate_monotonic_hello_ms(0, now);
+    let client_hello = identity.to_client_hello(hello_ms, Some(host_offer), false);
+    let hello_json = serde_json::to_vec(&client_hello)
+        .map_err(|err| RemoteTransportError::Config(err.to_string()))?;
+
+    let msg3 = handshake.write_message(&hello_json)?;
+    ws.send(Message::Binary(msg3.into()))
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    let sas_code = handshake.pairing_sas_code();
+
+    if let Some(tx) = sas_tx {
+        let _ = tx.send(sas_code);
+    }
+
+    let mut transport = handshake.into_transport()?;
+
+    // 3. Await the encrypted approval outcome from the remote computer (65s timeout).
+    let outcome_ct =
+        read_direct_pair_binary(&mut ws, MUTUAL_PAIRING_HANDSHAKE_TIMEOUT, true).await?;
+    let outcome_raw = transport.decrypt(&outcome_ct)?;
+
+    let outcome: RemoteDirectPairOutcome = serde_json::from_slice(&outcome_raw).map_err(|err| {
+        RemoteTransportError::ChannelClosed(format!("invalid pairing reply: {err}"))
+    })?;
+
+    let _ = ws.close(None).await;
+
+    if !outcome.accepted {
+        return Err(RemoteTransportError::PairingRejected(
+            outcome
+                .reason
+                .unwrap_or_else(|| "pairing rejected by remote computer".to_string()),
+        ));
+    }
+
+    let Some(host_hello) = outcome.host_hello else {
+        return Err(RemoteTransportError::ChannelClosed(
+            "remote computer accepted pairing without host metadata".into(),
+        ));
+    };
+
+    if host_hello.host_id != target.host_id {
+        return Err(RemoteTransportError::PairingRejected(
+            "remote host metadata ID mismatch".into(),
+        ));
+    }
+
+    let mutual_accepted = host_hello.mutual_accepted;
+    let outbound_host = PairedHostRecord::from_pairing(&host_pub, &host_hello, now, hello_ms);
+
+    Ok(MutualPairingOutcome {
+        outbound_host,
+        host_public_key: host_pub,
+        host_hello,
+        mutual_accepted,
+    })
+}
+
+async fn dial_direct_pair_socket(
+    target: &DirectPairTarget,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, RemoteTransportError> {
+    let mut last_err = None;
+
+    // Dial sequentially (LAN first, then Relay) so at most one DirectPairing handshake reaches
+    // the remote host's single-flight approval modal.
+    for addr in &target.lan_addresses {
+        let ws_url = format!("ws://{addr}/v3");
+        let started = Instant::now();
+
+        match connect_ws_with_timeout(&ws_url, LAN_DIAL_TIMEOUT, false, &ws_url, started).await {
+            Ok(ws) => return Ok(ws),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    if let Some(relay) = target.relay.as_ref() {
+        for relay_url in ordered_relay_urls(relay, None) {
+            match dial_relay_raw_ws(&target.host_id, &relay_url, &relay.access_key).await {
+                Ok(ws) => return Ok(ws),
+                Err(err) => last_err = Some(err),
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        RemoteTransportError::Config("no LAN or Relay address available for direct pairing".into())
+    }))
+}
+
+async fn read_direct_pair_binary(
+    ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    wait: Duration,
+    after_preface: bool,
+) -> Result<Vec<u8>, RemoteTransportError> {
+    timeout(wait, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Binary(bytes))) => return Ok(bytes.to_vec()),
+                Some(Ok(Message::Ping(payload))) => {
+                    let _ = ws.send(Message::Pong(payload)).await;
+                }
+                Some(Ok(Message::Pong(_))) | Some(Ok(Message::Text(_))) => {}
+                Some(Ok(Message::Close(frame))) => {
+                    if let Some(cf) = frame {
+                        let code: u16 = cf.code.into();
+                        let reason = cf.reason.to_string();
+
+                        if code == WS_CLOSE_PAIRING_FAILED {
+                            return Err(RemoteTransportError::PairingRejected(
+                                if reason.is_empty() {
+                                    "pairing rejected".to_string()
+                                } else {
+                                    reason
+                                },
+                            ));
+                        }
+
+                        if classify_ws_close_code(code) == WsCloseKind::HostOffline {
+                            return Err(RemoteTransportError::HostOffline);
+                        }
+                    }
+
+                    return Err(if after_preface {
+                        RemoteTransportError::ClosedAfterPreface
+                    } else {
+                        RemoteTransportError::ChannelClosed(
+                            "connection closed during direct pairing".into(),
+                        )
+                    });
+                }
+                Some(Err(err)) => return Err(RemoteTransportError::WebSocket(err.to_string())),
+                None => {
+                    return Err(if after_preface {
+                        RemoteTransportError::ClosedAfterPreface
+                    } else {
+                        RemoteTransportError::ChannelClosed(
+                            "connection closed during direct pairing".into(),
+                        )
+                    });
+                }
+                Some(Ok(Message::Frame(_))) => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| RemoteTransportError::HandshakeTimeout)?
 }
 
 /// Persistent client actor managing one paired desktop host.
@@ -1910,12 +2132,11 @@ async fn dial_lan_and_handshake(
     Ok(stream)
 }
 
-async fn dial_relay_and_handshake(
+async fn dial_relay_raw_ws(
     host_id: &DeviceId,
     relay_url: &str,
     access_key: &str,
-    params: &HandshakeParams,
-) -> Result<HandshakenStream, RemoteTransportError> {
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, RemoteTransportError> {
     let started = Instant::now();
     let ws_origin = to_ws_origin(relay_url)?;
     let url = format!("{ws_origin}/v3/client/{}", host_id.as_str());
@@ -1985,6 +2206,18 @@ async fn dial_relay_and_handshake(
         );
         RemoteTransportError::HostOffline
     })??;
+
+    Ok(ws)
+}
+
+async fn dial_relay_and_handshake(
+    host_id: &DeviceId,
+    relay_url: &str,
+    access_key: &str,
+    params: &HandshakeParams,
+) -> Result<HandshakenStream, RemoteTransportError> {
+    let started = Instant::now();
+    let ws = dial_relay_raw_ws(host_id, relay_url, access_key).await?;
 
     debug!(
         host = %host_id.as_str(),

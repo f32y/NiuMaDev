@@ -170,6 +170,8 @@ pub enum ControlSignal {
 struct ControlHandle {
     id: u64,
     connected_at_ms: u64,
+    name: Option<String>,
+    platform: Option<String>,
     tx: mpsc::Sender<ControlSignal>,
 }
 
@@ -178,6 +180,10 @@ struct ControlHandle {
 #[serde(rename_all = "camelCase")]
 pub struct OnlineHostEntry {
     pub host_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub connected_at_ms: u64,
 }
 
@@ -213,7 +219,12 @@ impl Default for RelayHub {
 }
 
 impl RelayHub {
-    pub fn register_control(&self, host_id: &str) -> RegisteredControl {
+    pub fn register_control(
+        &self,
+        host_id: &str,
+        name: Option<String>,
+        platform: Option<String>,
+    ) -> RegisteredControl {
         let control_id = self.next_control_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(64);
 
@@ -226,6 +237,8 @@ impl RelayHub {
             room.control.replace(ControlHandle {
                 id: control_id,
                 connected_at_ms,
+                name,
+                platform,
                 tx,
             })
         };
@@ -267,6 +280,8 @@ impl RelayHub {
                     if bindings.verify_owner(host_id, owner) {
                         Some(OnlineHostEntry {
                             host_id: host_id.clone(),
+                            name: ctrl.name.clone(),
+                            platform: ctrl.platform.clone(),
                             connected_at_ms: ctrl.connected_at_ms,
                         })
                     } else {

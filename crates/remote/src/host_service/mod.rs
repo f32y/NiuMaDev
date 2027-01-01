@@ -8,7 +8,7 @@ mod rpc;
 mod session;
 mod transport;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -24,7 +24,7 @@ use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
     RemoteBinaryTransferMeta, RemoteBotSummary, RemoteCommand, RemoteConnectionPath,
     RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
-    RemoteRelayStatus, RemoteResponseResult,
+    RemoteRelayHint, RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::transport_policy::RPC_TIMEOUT_MS;
 use parking_lot::Mutex;
@@ -130,7 +130,7 @@ pub(crate) struct PendingBlobUpload {
 
 struct RelaySlot {
     client: Option<RelayHostClient>,
-    key: Option<(String, String, String)>,
+    key: Option<(String, String, String, String)>,
     status_rx: watch::Receiver<RelayRuntimeStatus>,
 }
 
@@ -165,6 +165,12 @@ struct BoundBotServices {
     scheduler: Option<AutomationSchedulerService>,
 }
 
+#[derive(Default)]
+pub(super) struct DirectPairRateState {
+    pub(super) in_flight: bool,
+    pub(super) recent_attempts_ms: VecDeque<u64>,
+}
+
 struct HostInner {
     runtime: Arc<ChatRuntime>,
     host_key: DeviceKey,
@@ -172,6 +178,7 @@ struct HostInner {
     bind_ip_override: Option<IpAddr>,
     allow_mdns: bool,
     pairing: Mutex<PairingSessionManager>,
+    direct_pair: Mutex<DirectPairRateState>,
     clients: Mutex<HashMap<DeviceId, Vec<ConnectedClient>>>,
     reconcile_lock: AsyncMutex<()>,
     transport: Mutex<ActiveHostTransport>,
@@ -186,6 +193,7 @@ struct HostInner {
     bot_service_tx: watch::Sender<Option<BoundBotServices>>,
     inbound_connections_tx: watch::Sender<InboundConnectionSnapshot>,
     mutual_peer_tx: broadcast::Sender<DeviceId>,
+    relay_config_rev_tx: watch::Sender<u64>,
     pairing_approver: Mutex<Option<mpsc::Sender<PairingApprovalRequest>>>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -251,6 +259,7 @@ impl RemoteHostService {
             watch::channel::<Option<BoundBotServices>>(initial_bots);
         let (inbound_connections_tx, _) = watch::channel(InboundConnectionSnapshot::default());
         let (mutual_peer_tx, _) = broadcast::channel(32);
+        let (relay_config_rev_tx, _) = watch::channel(0u64);
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -260,6 +269,7 @@ impl RemoteHostService {
             bind_ip_override,
             allow_mdns,
             pairing: Mutex::new(PairingSessionManager::default()),
+            direct_pair: Mutex::new(DirectPairRateState::default()),
             clients: Mutex::new(HashMap::new()),
             reconcile_lock: AsyncMutex::new(()),
             transport: Mutex::new(ActiveHostTransport {
@@ -282,6 +292,7 @@ impl RemoteHostService {
             bot_service_tx,
             inbound_connections_tx,
             mutual_peer_tx,
+            relay_config_rev_tx,
             pairing_approver: Mutex::new(None),
             shutdown_tx,
         });
@@ -533,6 +544,23 @@ impl RemoteHostService {
     /// Subscribes to notifications whenever a peer completes mutual pairing into this host.
     pub fn subscribe_mutual_peers(&self) -> broadcast::Receiver<DeviceId> {
         self.inner.mutual_peer_tx.subscribe()
+    }
+
+    /// Subscribes to transport reconciliation revisions so sibling desktop actors refresh
+    /// relay discovery whenever the host's Relay configuration changes.
+    pub fn subscribe_relay_config_revision(&self) -> watch::Receiver<u64> {
+        self.inner.relay_config_rev_tx.subscribe()
+    }
+
+    /// Returns the currently configured Relay URLs and access key when host mode is enabled.
+    pub async fn configured_relay_hint(&self) -> Option<RemoteRelayHint> {
+        let cfg = self.load_stored_config().await;
+
+        if !cfg.enabled {
+            return None;
+        }
+
+        self.decrypt_relay_hint(&cfg)
     }
 
     /// Installs or clears an interactive approval channel for incoming mutual pairing requests.

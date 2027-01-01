@@ -177,6 +177,19 @@ pub struct RemoteHostHello {
     pub mutual_accepted: bool,
 }
 
+/// Encrypted final decision frame sent by the host over Noise_XX transport after the user
+/// approves or rejects a direct pairing request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDirectPairOutcome {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_hello: Option<RemoteHostHello>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]

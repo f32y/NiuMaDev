@@ -5,6 +5,7 @@ export { PushGateway };
 
 export interface Env extends PushEnv, WebPushEnv {
   HOST_ROOM: DurableObjectNamespace;
+  OWNER_DIRECTORY: DurableObjectNamespace;
   PUSH_GATEWAY: DurableObjectNamespace;
   ACCESS_KEYS?: string;
   TICKET_SECRET?: string;
@@ -37,6 +38,7 @@ export default {
       request.method === "OPTIONS" &&
       (path === "/health" ||
         path === "/v3/ticket" ||
+        path === "/v3/hosts" ||
         path === "/v3/webpush/vapid-key" ||
         path === "/v3/webpush")
     ) {
@@ -108,6 +110,33 @@ export default {
       headers.set("cache-control", "no-store");
 
       return Response.json(issued, { status: 200, headers });
+    }
+
+    if (path === "/v3/hosts") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405, headers: cors });
+      }
+
+      const user = await authenticateBearerUser(request, env.ACCESS_KEYS);
+
+      if (!user) {
+        recordAttempt(failedAuthAttempts, clientIp);
+
+        return new Response("unauthorized", { status: 401, headers: cors });
+      }
+
+      if (!allowAttempt(authBurstAttempts, clientIp, AUTH_BURST_LIMIT_PER_MIN)) {
+        return new Response("too many requests", { status: 429, headers: cors });
+      }
+
+      const stub = env.OWNER_DIRECTORY.get(env.OWNER_DIRECTORY.idFromName(user));
+      const dirResp = await stub.fetch("https://owner-directory.internal/list");
+      const body = await dirResp.text();
+      const headers = new Headers(cors);
+      headers.set("content-type", "application/json; charset=utf-8");
+      headers.set("cache-control", "no-store");
+
+      return new Response(body, { status: dirResp.status, headers });
     }
 
     const clientMatch = path.match(/^\/v3\/client\/([0-9a-hjkmnp-tv-z]{16})$/);
@@ -548,16 +577,121 @@ interface HostBinding {
   tokenHash: string;
 }
 
+interface HostPresenceMeta {
+  hostId: string;
+  owner: string;
+}
+
+interface OnlineHostEntry {
+  hostId: string;
+  name?: string;
+  platform?: string;
+  connectedAtMs: number;
+}
+
 interface PendingClientEntry {
   connId: string;
   expiresAtMs: number;
 }
 
-export class HostRoom {
+const VALID_HOST_PLATFORMS = new Set(["macos", "windows", "linux", "ios", "android", "web", "other"]);
+
+function parseHostNameHeader(request: Request): string | undefined {
+  const raw = (request.headers.get("x-host-name") ?? "").trim();
+
+  if (!raw || raw.length > 256) {
+    return undefined;
+  }
+
+  const bytes = decodeBase64Url(raw);
+
+  if (!bytes || bytes.length === 0 || bytes.length > 192) {
+    return undefined;
+  }
+
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+
+    if (!decoded) {
+      return undefined;
+    }
+
+    return [...decoded].slice(0, 64).join("");
+  } catch {
+    return undefined;
+  }
+}
+
+function parseHostPlatformHeader(request: Request): string | undefined {
+  const raw = (request.headers.get("x-host-platform") ?? "").trim().toLowerCase();
+
+  return VALID_HOST_PLATFORMS.has(raw) ? raw : undefined;
+}
+
+export class OwnerDirectory {
   private readonly state: DurableObjectState;
 
   constructor(state: DurableObjectState) {
     this.state = state;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/list") {
+      const map = (await this.state.storage.get<Record<string, OnlineHostEntry>>("hosts")) ?? {};
+      const hosts = Object.values(map).sort((a, b) => a.hostId.localeCompare(b.hostId));
+
+      return Response.json({ hosts }, { status: 200 });
+    }
+
+    if (request.method === "POST" && url.pathname === "/online") {
+      const entry = (await request.json()) as OnlineHostEntry;
+
+      if (!entry || !HOST_ID_RE.test(entry.hostId)) {
+        return new Response("bad request", { status: 400 });
+      }
+
+      const map = (await this.state.storage.get<Record<string, OnlineHostEntry>>("hosts")) ?? {};
+      map[entry.hostId] = {
+        hostId: entry.hostId,
+        ...(entry.name ? { name: entry.name } : {}),
+        ...(entry.platform ? { platform: entry.platform } : {}),
+        connectedAtMs: entry.connectedAtMs || Date.now(),
+      };
+      await this.state.storage.put("hosts", map);
+
+      return new Response(null, { status: 204 });
+    }
+
+    if (request.method === "POST" && url.pathname === "/offline") {
+      const body = (await request.json()) as { hostId?: string };
+
+      if (!body?.hostId || !HOST_ID_RE.test(body.hostId)) {
+        return new Response("bad request", { status: 400 });
+      }
+
+      const map = (await this.state.storage.get<Record<string, OnlineHostEntry>>("hosts")) ?? {};
+
+      if (Object.prototype.hasOwnProperty.call(map, body.hostId)) {
+        delete map[body.hostId];
+        await this.state.storage.put("hosts", map);
+      }
+
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response("not found", { status: 404 });
+  }
+}
+
+export class HostRoom {
+  private readonly state: DurableObjectState;
+  private readonly env: Env;
+
+  constructor(state: DurableObjectState, env: Env) {
+    this.state = state;
+    this.env = env;
 
     // Zero-wake keepalive replies while hibernated.
     this.state.setWebSocketAutoResponse(
@@ -581,7 +715,7 @@ export class HostRoom {
     }
 
     if (role === "host-control") {
-      return this.handleHostControl(request, user);
+      return this.handleHostControl(request, user, hostId);
     }
 
     if (role === "host-accept") {
@@ -593,13 +727,13 @@ export class HostRoom {
     }
 
     if (role === "client") {
-      return this.handleClient(user, subprotocol);
+      return this.handleClient(user, hostId, subprotocol);
     }
 
     return new Response("not found", { status: 404 });
   }
 
-  private async handleHostControl(request: Request, user: string): Promise<Response> {
+  private async handleHostControl(request: Request, user: string, hostId: string): Promise<Response> {
     const hostToken = (request.headers.get("x-host-token") ?? "").trim();
 
     if (hostToken.length < 32) {
@@ -617,6 +751,8 @@ export class HostRoom {
       await this.state.storage.put("binding", { owner: user, tokenHash } satisfies HostBinding);
     }
 
+    await this.state.storage.put("presence", { hostId, owner: user } satisfies HostPresenceMeta);
+
     // Replace any stale control socket for this host.
     for (const sock of this.state.getWebSockets("control")) {
       try {
@@ -629,6 +765,15 @@ export class HostRoom {
     const pair = new WebSocketPair();
 
     this.state.acceptWebSocket(pair[1], ["control"]);
+
+    const hostName = parseHostNameHeader(request);
+    const hostPlatform = parseHostPlatformHeader(request);
+    await this.notifyOwnerOnline(user, {
+      hostId,
+      ...(hostName ? { name: hostName } : {}),
+      ...(hostPlatform ? { platform: hostPlatform } : {}),
+      connectedAtMs: Date.now(),
+    });
 
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -664,13 +809,21 @@ export class HostRoom {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  private async handleClient(user: string, subprotocol: string | undefined): Promise<Response> {
+  private async handleClient(
+    user: string,
+    hostId: string,
+    subprotocol: string | undefined,
+  ): Promise<Response> {
     const binding = await this.state.storage.get<HostBinding>("binding");
     const controls = this.state.getWebSockets("control");
     const pair = new WebSocketPair();
     const headers = subprotocol ? { "sec-websocket-protocol": subprotocol } : undefined;
 
     if (!binding || binding.owner !== user || controls.length === 0) {
+      if (binding && binding.owner === user && controls.length === 0) {
+        this.state.waitUntil(this.notifyOwnerOffline(user, hostId));
+      }
+
       this.state.acceptWebSocket(pair[1], ["closing"]);
       pair[1].close(CLOSE_HOST_OFFLINE, "host offline");
 
@@ -775,6 +928,21 @@ export class HostRoom {
 
   private async cleanupSocket(ws: WebSocket, code: number, reason: string): Promise<void> {
     const tags = this.state.getTags(ws);
+
+    if (tags.includes("control")) {
+      const remainingControls = this.state.getWebSockets("control").filter((sock) => sock !== ws);
+
+      if (remainingControls.length === 0) {
+        const presence = await this.state.storage.get<HostPresenceMeta>("presence");
+
+        if (presence) {
+          await this.notifyOwnerOffline(presence.owner, presence.hostId);
+        }
+      }
+
+      return;
+    }
+
     const forwardCode = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
 
     const clientTag = tags.find((tag) => tag.startsWith("c:"));
@@ -831,6 +999,32 @@ export class HostRoom {
 
     if (filtered.length !== pending.length) {
       await this.state.storage.put("pending", filtered);
+    }
+  }
+
+  private async notifyOwnerOnline(owner: string, entry: OnlineHostEntry): Promise<void> {
+    try {
+      const stub = this.env.OWNER_DIRECTORY.get(this.env.OWNER_DIRECTORY.idFromName(owner));
+      await stub.fetch("https://owner-directory.internal/online", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(entry),
+      });
+    } catch {
+      // Directory update failure must never block host control connections.
+    }
+  }
+
+  private async notifyOwnerOffline(owner: string, hostId: string): Promise<void> {
+    try {
+      const stub = this.env.OWNER_DIRECTORY.get(this.env.OWNER_DIRECTORY.idFromName(owner));
+      await stub.fetch("https://owner-directory.internal/offline", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ hostId }),
+      });
+    } catch {
+      // Best-effort offline notification.
     }
   }
 }

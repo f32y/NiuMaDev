@@ -4,6 +4,8 @@ pub use crate::utils::to_ws_origin;
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::{SinkExt, StreamExt};
 use nmd_base::id::DeviceId;
 use nmd_remote_core::protocol::RemoteRelayStatus;
@@ -48,11 +50,14 @@ pub struct RelayHostClient {
 }
 
 impl RelayHostClient {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         relay_url: String,
         access_key: String,
         host_token: String,
         host_id: DeviceId,
+        host_name: String,
+        host_platform: &'static str,
         incoming_tx: mpsc::Sender<IncomingRelaySocket>,
         status_tx: watch::Sender<RelayRuntimeStatus>,
     ) -> Result<Self, RemoteTransportError> {
@@ -73,7 +78,13 @@ impl RelayHostClient {
                 });
                 let control_url = format!("{ws_origin}/v3/host/{}", host_id.as_str());
 
-                let request = match build_relay_request(&control_url, &access_key, &host_token) {
+                let request = match build_relay_control_request(
+                    &control_url,
+                    &access_key,
+                    &host_token,
+                    &host_name,
+                    host_platform,
+                ) {
                     Ok(req) => req,
                     Err(err) => {
                         let _ = status_tx.send(RelayRuntimeStatus {
@@ -245,6 +256,31 @@ fn spawn_accept_data_socket(
             }
         }
     });
+}
+
+fn build_relay_control_request(
+    ws_url: &str,
+    access_key: &str,
+    host_token: &str,
+    host_name: &str,
+    host_platform: &str,
+) -> Result<Request<()>, RemoteTransportError> {
+    let mut request = build_relay_request(ws_url, access_key, host_token)?;
+    let trimmed_name = host_name.trim();
+
+    if !trimmed_name.is_empty() {
+        let truncated: String = trimmed_name.chars().take(64).collect();
+        let encoded = URL_SAFE_NO_PAD.encode(truncated.as_bytes());
+        if let Ok(val) = HeaderValue::from_str(&encoded) {
+            request.headers_mut().insert("x-host-name", val);
+        }
+    }
+
+    if let Ok(val) = HeaderValue::from_str(host_platform) {
+        request.headers_mut().insert("x-host-platform", val);
+    }
+
+    Ok(request)
 }
 
 fn build_relay_request(

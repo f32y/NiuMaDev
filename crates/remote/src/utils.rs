@@ -29,3 +29,26 @@ pub fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
 
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
+
+/// Converts an `http(s)://` or `ws(s)://` relay base URL into a normalized `http(s)://origin` string.
+#[cfg(feature = "host")]
+pub fn to_http_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
+    let mut parsed = Url::parse(raw_url.trim())
+        .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;
+
+    let http_scheme = match parsed.scheme() {
+        "https" | "wss" => "https",
+        "http" | "ws" => "http",
+        other => {
+            return Err(RemoteTransportError::Config(format!(
+                "unsupported relay scheme `{other}`"
+            )));
+        }
+    };
+
+    parsed
+        .set_scheme(http_scheme)
+        .map_err(|()| RemoteTransportError::Config("failed to set relay http scheme".into()))?;
+
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}

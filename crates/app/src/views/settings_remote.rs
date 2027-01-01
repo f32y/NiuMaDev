@@ -29,7 +29,7 @@ use nmd_ui::{
 };
 use qrcode::{Color, QrCode};
 
-use crate::app_runtime::now_ms;
+use crate::app_runtime::{DesktopRemoteClientManager, now_ms};
 use crate::app_state::{AppState, HostTarget};
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
@@ -90,6 +90,7 @@ pub(crate) struct RemoteSettingsPanel {
     status_task: Option<Task<()>>,
     busy: bool,
     pairing_computer_busy: bool,
+    discovery_polling_manager: Option<DesktopRemoteClientManager>,
     remote_peers_rev: u64,
     inputs_initialized: bool,
     section: SectionGuard,
@@ -174,6 +175,7 @@ impl RemoteSettingsPanel {
             status_task: None,
             busy: false,
             pairing_computer_busy: false,
+            discovery_polling_manager: None,
             remote_peers_rev,
             inputs_initialized: false,
             section: SectionGuard::new(),
@@ -187,12 +189,20 @@ impl RemoteSettingsPanel {
         self.section.activate();
         self.start_status_poller(cx);
         self.refresh_status(cx);
+
+        if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            manager.set_discovery_polling(true);
+            self.discovery_polling_manager = Some(manager);
+        }
     }
 
     pub fn on_deactivated(&mut self) {
         self.section.deactivate();
         self.status_task = None;
         self.qr_cache.clear();
+        if let Some(manager) = self.discovery_polling_manager.take() {
+            manager.set_discovery_polling(false);
+        }
     }
 
     fn notify_if_active(&mut self, cx: &mut Context<Self>) {
@@ -457,6 +467,62 @@ impl RemoteSettingsPanel {
         .detach();
     }
 
+    fn refresh_discovered_computers(&mut self, cx: &mut Context<Self>) {
+        if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            manager.refresh_discovery();
+        }
+    }
+
+    fn pair_discovered_computer(&mut self, host_id: DeviceId, cx: &mut Context<Self>) {
+        if self.pairing_computer_busy {
+            return;
+        }
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            self.overlays
+                .toast_err("Remote client manager is not ready", None, cx);
+            return;
+        };
+
+        self.pairing_computer_busy = true;
+        self.notify_if_active(cx);
+
+        let task = Tokio::spawn(
+            cx,
+            async move { manager.pair_discovered_peer(host_id).await },
+        );
+
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.pairing_computer_busy = false;
+
+                match outcome {
+                    Ok(Ok(paired)) => {
+                        let msg =
+                            format!("Mutually paired with {}", paired.outbound_host.host_name);
+                        this.overlays.toast_ok(msg, None, cx);
+                        this.refresh_status(cx);
+                    }
+                    Ok(Err(err)) => this.overlays.toast_err(err.to_string(), None, cx),
+                    Err(err) => this.overlays.toast_err(err.to_string(), None, cx),
+                }
+
+                this.notify_if_active(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_direct_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            manager.cancel_outgoing_pairing();
+        }
+        self.pairing_computer_busy = false;
+        self.notify_if_active(cx);
+    }
+
     fn retry_computer(&mut self, host_id: DeviceId, cx: &mut Context<Self>) {
         if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
             manager.retry_peer(host_id);
@@ -604,6 +670,14 @@ impl RemoteSettingsPanel {
     fn copy_text(&self, text: String, cx: &mut Context<Self>) {
         let title = tr!(cx, "settings.remote_copied");
         copy_to_clipboard_toast(&self.overlays, text, title, cx);
+    }
+}
+
+impl Drop for RemoteSettingsPanel {
+    fn drop(&mut self) {
+        if let Some(manager) = self.discovery_polling_manager.take() {
+            manager.set_discovery_polling(false);
+        }
     }
 }
 
@@ -982,7 +1056,159 @@ impl Render for RemoteSettingsPanel {
         );
 
         let remote_peers_entity = self.store.read(cx).remote_peers_store().clone();
-        let peers = &remote_peers_entity.read(cx).snapshot().peers;
+        let remote_peers_snapshot = remote_peers_entity.read(cx).snapshot().clone();
+        let peers = &remote_peers_snapshot.peers;
+        let discovered_peers = &remote_peers_snapshot.discovered_peers;
+        let outgoing_pairing = &remote_peers_snapshot.outgoing_pairing;
+
+        // 4.5 Discovered online computers on the same Relay or LAN for one-click mutual pairing
+        let mut discovered_group = SettingGroup::new()
+            .title("Online Computers (Relay / LAN)")
+            .row(
+                h_between_gap(12.0)
+                    .w_full()
+                    .min_w_0()
+                    .pad_xy(16.0, 10.0)
+                    .child(
+                        text_el(
+                            12.0,
+                            theme.fg_muted,
+                            "Other computers connected to the same Relay or local network appear here for one-click mutual pairing.",
+                        )
+                        .flex_min_w_0(),
+                    )
+                    .child(
+                        Button::new("remote-refresh-discovered", "Refresh")
+                            .size(UiSize::Xs)
+                            .secondary()
+                            .icon(IconName::RefreshCw)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.refresh_discovered_computers(cx);
+                            })),
+                    ),
+            );
+
+        if let Some(pending) = outgoing_pairing {
+            let sas_badge = match pending.sas_code.as_deref() {
+                Some(code) => Badge::new(format!("SAS: {code}")).tone(UiTone::Accent),
+                None => Badge::new("Connecting…").tone(UiTone::Warn),
+            };
+
+            discovered_group = discovered_group.row(
+                h_between_gap(12.0)
+                    .w_full()
+                    .min_w_0()
+                    .pad_xy(16.0, 10.0)
+                    .child(
+                        v_stack(2.0)
+                            .flex_min_w_0()
+                            .child(
+                                text_el(
+                                    12.5,
+                                    theme.fg_primary,
+                                    format!("Waiting for {} to approve pairing…", pending.host_name),
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(text_el(
+                                11.5,
+                                theme.fg_muted,
+                                "Verify the 6-digit SAS code matches on the other computer and click Approve.",
+                            )),
+                    )
+                    .child(
+                        h_stack(6.0)
+                            .flex_shrink_0()
+                            .child(sas_badge)
+                            .child(
+                                Button::new("remote-cancel-direct-pair", "Cancel")
+                                    .size(UiSize::Xs)
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.cancel_direct_pairing(cx);
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        if discovered_peers.is_empty() {
+            discovered_group = discovered_group.row(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pad_xy(16.0, 12.0)
+                    .text_size(px(12.5))
+                    .text_color(theme.fg_muted)
+                    .child("No unpaired online computers found on your Relay or local network."),
+            );
+        } else {
+            let pair_busy = self.pairing_computer_busy || outgoing_pairing.is_some();
+
+            for discovered in discovered_peers {
+                let host_id = discovered.host_id.clone();
+                let grouped_id = format_grouped_device_id(host_id.as_str());
+
+                let subtitle = match discovered.platform {
+                    Some(platform) => format!("{} ({grouped_id})", remote_platform_label(platform)),
+                    None => grouped_id,
+                };
+
+                let mut controls = h_stack(6.0).flex_shrink_0();
+
+                if discovered.via_lan {
+                    controls = controls.child(Badge::new("LAN").tone(UiTone::Ok));
+                }
+                if discovered.via_relay {
+                    controls = controls.child(Badge::new("Relay").tone(UiTone::Accent));
+                }
+
+                let pair_id = host_id.clone();
+
+                controls = controls.child(
+                    Button::new(
+                        SharedString::from(format!("remote-direct-pair-{}", host_id.as_str())),
+                        "Pair",
+                    )
+                    .size(UiSize::Xs)
+                    .primary()
+                    .disabled(pair_busy)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.pair_discovered_computer(pair_id.clone(), cx);
+                    })),
+                );
+
+                discovered_group = discovered_group.row(
+                    h_between_gap(12.0)
+                        .w_full()
+                        .min_w_0()
+                        .pad_xy(16.0, 10.0)
+                        .child(
+                            h_stack(10.0)
+                                .flex_min_w_0()
+                                .child(
+                                    Icon::new(IconName::Monitor)
+                                        .size(px(16.0))
+                                        .color(theme.fg_muted),
+                                )
+                                .child(
+                                    v_stack(2.0)
+                                        .flex_min_w_0()
+                                        .child(
+                                            text_el(
+                                                13.0,
+                                                theme.fg_primary,
+                                                discovered.name.clone(),
+                                            )
+                                            .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(text_el(11.5, theme.fg_muted, subtitle)),
+                                ),
+                        )
+                        .child(controls),
+                );
+            }
+        }
 
         if peers.is_empty() {
             computers_group = computers_group.row(
@@ -1252,6 +1478,7 @@ impl Render for RemoteSettingsPanel {
             .child(lan_group)
             .child(relay_group)
             .child(pair_group)
+            .child(discovered_group)
             .child(computers_group)
             .child(devices_group)
             .into_any_element()

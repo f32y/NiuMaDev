@@ -3,6 +3,7 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+use nmd_platform::dirs::current_os_tag;
 use nmd_remote_core::protocol::RemoteRelayStatus;
 use nmd_storage::records::StoredRemoteHostConfig;
 use tokio::sync::watch;
@@ -118,7 +119,7 @@ impl RemoteHostService {
         let desired_lan_addr =
             (cfg.enabled && cfg.lan_enabled).then(|| SocketAddr::new(bind_ip, cfg.lan_port));
 
-        let desired_relays: [Option<(String, String, String)>; 2] = if cfg.enabled {
+        let desired_relays: [Option<(String, String, String, String)>; 2] = if cfg.enabled {
             match (
                 self.decrypt_relay_hint(&cfg),
                 self.decrypt_relay_host_token(&cfg),
@@ -128,10 +129,16 @@ impl RemoteHostService {
                         hint.url.clone(),
                         hint.access_key.clone(),
                         host_token.clone(),
+                        cfg.device_name.clone(),
                     )),
-                    hint.fallback_urls
-                        .first()
-                        .map(|url| (url.clone(), hint.access_key, host_token)),
+                    hint.fallback_urls.first().map(|url| {
+                        (
+                            url.clone(),
+                            hint.access_key,
+                            host_token,
+                            cfg.device_name.clone(),
+                        )
+                    }),
                 ],
                 _ => [None, None],
             }
@@ -310,12 +317,14 @@ impl RemoteHostService {
 
         type StartedRelay = (
             RelayHostClient,
-            (String, String, String),
+            (String, String, String, String),
             watch::Receiver<RelayRuntimeStatus>,
         );
 
-        let start_relay_slot = |desired: Option<(String, String, String)>, label: &str| {
-            let (relay_url, access_key, host_token) = desired?;
+        let host_platform = current_os_tag();
+
+        let start_relay_slot = |desired: Option<(String, String, String, String)>, label: &str| {
+            let (relay_url, access_key, host_token, device_name) = desired?;
             let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
                 status: RemoteRelayStatus::Disabled,
                 last_error: None,
@@ -326,10 +335,16 @@ impl RemoteHostService {
                 access_key.clone(),
                 host_token.clone(),
                 self.host_id(),
+                device_name.clone(),
+                host_platform,
                 self.inner.relay_incoming_tx.clone(),
                 relay_status_tx,
             ) {
-                Ok(client) => Some((client, (relay_url, access_key, host_token), relay_status_rx)),
+                Ok(client) => Some((
+                    client,
+                    (relay_url, access_key, host_token, device_name),
+                    relay_status_rx,
+                )),
                 Err(err) => {
                     warn!(relay = label, error = %err, "failed to start Relay client");
                     None
@@ -416,6 +431,10 @@ impl RemoteHostService {
             transport.announcer = next_announcer;
             transport.announcer_key = desired_announcer_key;
         }
+
+        self.inner
+            .relay_config_rev_tx
+            .send_modify(|rev| *rev = rev.wrapping_add(1));
 
         Ok(())
     }

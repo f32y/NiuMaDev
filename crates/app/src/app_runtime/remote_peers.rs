@@ -13,11 +13,12 @@ use nmd_chat::agent_client::BoxFuture;
 use nmd_platform::dirs::current_os_tag;
 use nmd_protocol::chat::ChatSnapshot;
 use nmd_remote::{
-    ClientHostEvent, ClientIdentityMeta, DiscoveredLanHost, FileTransferSummary,
+    ClientHostEvent, ClientIdentityMeta, DirectPairTarget, DiscoveredLanHost, FileTransferSummary,
     HostConnectionState, InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome,
-    NetworkPreference, PairedHostRecord, PairedHostStore, RemoteDelegationBackend,
+    NetworkPreference, PairedHostRecord, PairedHostStore, RelayOnlineHost, RemoteDelegationBackend,
     RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
-    RemoteHostClient, RemoteHostService, RemoteTransportError, pair_mutual_with_uri,
+    RemoteHostClient, RemoteHostService, RemoteTransportError, fetch_relay_online_hosts,
+    pair_direct_mutual, pair_mutual_with_uri,
 };
 use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
@@ -31,13 +32,15 @@ use nmd_storage::Database;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::time::sleep;
+use tokio::task::JoinHandle;
+use tokio::time::{MissedTickBehavior, interval, sleep};
 use tracing::{debug, info, warn};
 
 use crate::app_identity::APP_VERSION;
 
 const CMD_QUEUE_CAP: usize = 64;
 const EVENT_BUS_CAP: usize = 256;
+const DISCOVERY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Projected read-only summary for one paired remote computer.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,12 +69,33 @@ pub struct DesktopMergedFeedItem {
     pub entry: RemoteFeedEntry,
 }
 
+/// Unified unpaired online computer discovered on the same Relay or over LAN mDNS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopDiscoveredPeerEntry {
+    pub host_id: DeviceId,
+    pub name: String,
+    pub platform: Option<RemoteDevicePlatform>,
+    pub via_lan: bool,
+    pub lan_addresses: Vec<String>,
+    pub via_relay: bool,
+    pub relay_url: Option<String>,
+}
+
+/// Live progress of an outgoing one-click direct mutual pairing initiated from this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutgoingDirectPairingState {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub sas_code: Option<String>,
+}
+
 /// Lock-free snapshot broadcast from [`DesktopRemoteClientManager`] to GPUI `RemotePeersStore`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DesktopRemotePeersSnapshot {
     pub peers: Vec<DesktopRemotePeerEntry>,
     pub feed: Vec<DesktopMergedFeedItem>,
-    pub discovered_lan_hosts: Vec<DiscoveredLanHost>,
+    pub discovered_peers: Vec<DesktopDiscoveredPeerEntry>,
+    pub outgoing_pairing: Option<OutgoingDirectPairingState>,
     pub inbound: InboundConnectionSnapshot,
 }
 
@@ -80,10 +104,30 @@ enum PeerActorCommand {
         uri: String,
         reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
     },
+    PairDiscoveredPeer {
+        host_id: DeviceId,
+        reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    },
+    CancelOutgoingPairing,
+    OutgoingPairingSas {
+        generation: u64,
+        sas_code: String,
+    },
+    OutgoingPairingFinished {
+        generation: u64,
+    },
     PairCompleted {
         outcome: Box<MutualPairingOutcome>,
         mutual_inbound_saved: bool,
         reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    },
+    RefreshDiscovery,
+    SetDiscoveryPolling {
+        active: bool,
+    },
+    RelayDiscoveryCompleted {
+        generation: u64,
+        hosts: Vec<RelayOnlineHost>,
     },
     ForgetPeer {
         host_id: DeviceId,
@@ -155,6 +199,7 @@ impl DesktopRemoteClientManager {
 
         let inbound_rx = host_service.subscribe_inbound_connections();
         let mutual_rx = host_service.subscribe_mutual_peers();
+        let relay_cfg_rx = host_service.subscribe_relay_config_revision();
         let initial_inbound = inbound_rx.borrow().clone();
 
         let (cmd_tx, cmd_rx) = mpsc::channel(CMD_QUEUE_CAP);
@@ -175,7 +220,7 @@ impl DesktopRemoteClientManager {
                 actor_cmd_tx,
                 snapshot_tx,
             );
-            actor.run(cmd_rx, inbound_rx, mutual_rx).await;
+            actor.run(cmd_rx, inbound_rx, mutual_rx, relay_cfg_rx).await;
         });
 
         Ok(Self {
@@ -204,6 +249,36 @@ impl DesktopRemoteClientManager {
 
         rx.await
             .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub async fn pair_discovered_peer(
+        &self,
+        host_id: DeviceId,
+    ) -> Result<MutualPairingOutcome, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PeerActorCommand::PairDiscoveredPeer { host_id, reply })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub fn cancel_outgoing_pairing(&self) {
+        let _ = self
+            .cmd_tx
+            .try_send(PeerActorCommand::CancelOutgoingPairing);
+    }
+
+    pub fn refresh_discovery(&self) {
+        let _ = self.cmd_tx.try_send(PeerActorCommand::RefreshDiscovery);
+    }
+
+    pub fn set_discovery_polling(&self, active: bool) {
+        let _ = self
+            .cmd_tx
+            .try_send(PeerActorCommand::SetDiscoveryPolling { active });
     }
 
     pub async fn forget_peer(&self, host_id: DeviceId) -> Result<bool, RemoteTransportError> {
@@ -339,6 +414,7 @@ struct PeerManagerActor {
     store: Arc<PairedHostStore>,
     identity: ClientIdentityMeta,
     lan_browser: Option<LanBrowser>,
+    http_client: reqwest::Client,
     clients: HashMap<DeviceId, RemoteHostClient>,
     catalog: HostCatalogSyncEngine,
     events_tx: broadcast::Sender<ClientHostEvent>,
@@ -346,6 +422,12 @@ struct PeerManagerActor {
     snapshot_tx: watch::Sender<DesktopRemotePeersSnapshot>,
     inbound_ids: HashSet<DeviceId>,
     discovered_lan: HashMap<DeviceId, DiscoveredLanHost>,
+    discovered_relay: HashMap<DeviceId, RelayOnlineHost>,
+    discovery_polling_active: bool,
+    discovery_generation: u64,
+    outgoing_pairing_generation: u64,
+    outgoing_pairing: Option<OutgoingDirectPairingState>,
+    outgoing_pairing_task: Option<JoinHandle<()>>,
     inbound_snapshot: InboundConnectionSnapshot,
 }
 
@@ -367,6 +449,7 @@ impl PeerManagerActor {
             store,
             identity,
             lan_browser,
+            http_client: reqwest::Client::new(),
             clients: HashMap::new(),
             catalog: HostCatalogSyncEngine::new(),
             events_tx,
@@ -374,6 +457,12 @@ impl PeerManagerActor {
             snapshot_tx,
             inbound_ids: HashSet::new(),
             discovered_lan: HashMap::new(),
+            discovered_relay: HashMap::new(),
+            discovery_polling_active: false,
+            discovery_generation: 0,
+            outgoing_pairing_generation: 0,
+            outgoing_pairing: None,
+            outgoing_pairing_task: None,
             inbound_snapshot: InboundConnectionSnapshot::default(),
         }
     }
@@ -383,9 +472,11 @@ impl PeerManagerActor {
         mut cmd_rx: mpsc::Receiver<PeerActorCommand>,
         mut inbound_rx: watch::Receiver<InboundConnectionSnapshot>,
         mut mutual_rx: broadcast::Receiver<DeviceId>,
+        mut relay_cfg_rx: watch::Receiver<u64>,
     ) {
         self.refresh_inbound_ids().await;
         self.inbound_snapshot = inbound_rx.borrow_and_update().clone();
+        let _ = relay_cfg_rx.borrow_and_update();
 
         for record in self.store.list() {
             self.ensure_client_spawned(&record);
@@ -399,6 +490,11 @@ impl PeerManagerActor {
         }
 
         self.publish_snapshot();
+        self.spawn_relay_discovery();
+
+        let mut discovery_tick = interval(DISCOVERY_POLL_INTERVAL);
+        discovery_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        discovery_tick.tick().await;
 
         loop {
             tokio::select! {
@@ -416,6 +512,13 @@ impl PeerManagerActor {
                         self.inbound_snapshot = inbound_rx.borrow_and_update().clone();
                         self.refresh_inbound_ids().await;
                         self.publish_snapshot();
+                    }
+                }
+
+                changed = relay_cfg_rx.changed() => {
+                    if changed.is_ok() {
+                        let _ = relay_cfg_rx.borrow_and_update();
+                        self.spawn_relay_discovery();
                     }
                 }
 
@@ -471,7 +574,18 @@ impl PeerManagerActor {
                         self.publish_snapshot();
                     }
                 }
+
+                _ = discovery_tick.tick(), if self.discovery_polling_active => {
+                    if let Some(browser) = self.lan_browser.as_ref() {
+                        browser.trigger_scan();
+                    }
+                    self.spawn_relay_discovery();
+                }
             }
+        }
+
+        if let Some(task) = self.outgoing_pairing_task.take() {
+            task.abort();
         }
 
         for (_, client) in self.clients.drain() {
@@ -488,6 +602,39 @@ impl PeerManagerActor {
             PeerActorCommand::PairWithUri { uri, reply } => {
                 self.spawn_pair_with_uri(uri, reply);
             }
+            PeerActorCommand::PairDiscoveredPeer { host_id, reply } => {
+                self.spawn_pair_discovered_peer(host_id, reply);
+            }
+            PeerActorCommand::CancelOutgoingPairing => {
+                if let Some(task) = self.outgoing_pairing_task.take() {
+                    task.abort();
+                }
+
+                self.outgoing_pairing_generation = self.outgoing_pairing_generation.wrapping_add(1);
+
+                if self.outgoing_pairing.take().is_some() {
+                    self.publish_snapshot();
+                }
+            }
+            PeerActorCommand::OutgoingPairingSas {
+                generation,
+                sas_code,
+            } => {
+                if generation == self.outgoing_pairing_generation
+                    && let Some(state) = self.outgoing_pairing.as_mut()
+                {
+                    state.sas_code = Some(sas_code);
+                    self.publish_snapshot();
+                }
+            }
+            PeerActorCommand::OutgoingPairingFinished { generation } => {
+                if generation == self.outgoing_pairing_generation {
+                    self.outgoing_pairing_task = None;
+                    if self.outgoing_pairing.take().is_some() {
+                        self.publish_snapshot();
+                    }
+                }
+            }
             PeerActorCommand::PairCompleted {
                 outcome,
                 mutual_inbound_saved,
@@ -501,6 +648,30 @@ impl PeerManagerActor {
                 self.ensure_client_spawned(&outcome.outbound_host);
                 self.publish_snapshot();
                 let _ = reply.send(Ok(*outcome));
+            }
+            PeerActorCommand::RefreshDiscovery => {
+                if let Some(browser) = self.lan_browser.as_ref() {
+                    browser.trigger_scan();
+                }
+                self.spawn_relay_discovery();
+            }
+            PeerActorCommand::SetDiscoveryPolling { active } => {
+                if self.discovery_polling_active != active {
+                    self.discovery_polling_active = active;
+
+                    if active {
+                        if let Some(browser) = self.lan_browser.as_ref() {
+                            browser.trigger_scan();
+                        }
+                        self.spawn_relay_discovery();
+                    }
+                }
+            }
+            PeerActorCommand::RelayDiscoveryCompleted { generation, hosts } => {
+                if generation == self.discovery_generation {
+                    self.apply_discovered_relay(hosts);
+                    self.publish_snapshot();
+                }
             }
             PeerActorCommand::ForgetPeer { host_id, reply } => {
                 if let Some(client) = self.clients.remove(&host_id) {
@@ -635,44 +806,195 @@ impl PeerManagerActor {
                     }
                 };
 
-            if let Err(err) = store.upsert_async(outcome.outbound_host.clone()).await {
-                let _ = reply.send(Err(err));
-                return;
+            finalize_mutual_pairing(host_service, store, cmd_tx, outcome, reply).await;
+        });
+    }
+
+    fn spawn_pair_discovered_peer(
+        &mut self,
+        host_id: DeviceId,
+        reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    ) {
+        if host_id == self.host_service.host_id() {
+            let _ = reply.send(Err(RemoteTransportError::Config(
+                "cannot pair with this computer".into(),
+            )));
+            return;
+        }
+
+        let lan_entry = self.discovered_lan.get(&host_id).cloned();
+        let relay_entry = self.discovered_relay.get(&host_id).cloned();
+
+        if lan_entry.is_none() && relay_entry.is_none() {
+            let _ = reply.send(Err(RemoteTransportError::HostOffline));
+            return;
+        }
+
+        if let Some(prev) = self.outgoing_pairing_task.take() {
+            prev.abort();
+        }
+
+        self.outgoing_pairing_generation = self.outgoing_pairing_generation.wrapping_add(1);
+        let generation = self.outgoing_pairing_generation;
+
+        let host_name = lan_entry
+            .as_ref()
+            .map(|e| e.name.clone())
+            .or_else(|| relay_entry.as_ref().and_then(|e| e.name.clone()))
+            .unwrap_or_else(|| format!("Computer {}", host_id.as_str()));
+
+        self.outgoing_pairing = Some(OutgoingDirectPairingState {
+            host_id: host_id.clone(),
+            host_name,
+            sas_code: None,
+        });
+
+        self.publish_snapshot();
+
+        let host_service = self.host_service.clone();
+        let store = Arc::clone(&self.store);
+        let identity = self.identity.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        let lan_addresses = lan_entry.map(|e| e.lan_addresses).unwrap_or_default();
+        let discovered_relay_url = relay_entry.map(|e| e.relay_url);
+
+        let handle = tokio::spawn(async move {
+            let host_offer = host_service.build_host_offer().await;
+            let device_key = host_service.device_key();
+            let configured_relay = host_service.configured_relay_hint().await;
+
+            let relay_hint = match (discovered_relay_url, configured_relay) {
+                (Some(preferred_url), Some(mut hint)) => {
+                    if hint.url != preferred_url {
+                        let mut fallbacks = Vec::with_capacity(hint.fallback_urls.len() + 1);
+                        fallbacks.push(hint.url);
+
+                        for url in hint.fallback_urls {
+                            if url != preferred_url {
+                                fallbacks.push(url);
+                            }
+                        }
+
+                        hint.url = preferred_url;
+                        hint.fallback_urls = fallbacks;
+                    }
+
+                    Some(hint)
+                }
+                (None, Some(hint)) => Some(hint),
+                _ => None,
+            };
+
+            let target = DirectPairTarget {
+                host_id,
+                lan_addresses,
+                relay: relay_hint,
+            };
+
+            let (sas_tx, sas_rx) = oneshot::channel::<String>();
+            let sas_cmd_tx = cmd_tx.clone();
+
+            tokio::spawn(async move {
+                if let Ok(sas_code) = sas_rx.await {
+                    let _ = sas_cmd_tx
+                        .send(PeerActorCommand::OutgoingPairingSas {
+                            generation,
+                            sas_code,
+                        })
+                        .await;
+                }
+            });
+
+            let result =
+                pair_direct_mutual(&device_key, &identity, host_offer, &target, Some(sas_tx)).await;
+
+            let _ = cmd_tx
+                .send(PeerActorCommand::OutgoingPairingFinished { generation })
+                .await;
+
+            match result {
+                Ok(outcome) => {
+                    finalize_mutual_pairing(host_service, store, cmd_tx, outcome, reply).await;
+                }
+                Err(err) => {
+                    let _ = reply.send(Err(err));
+                }
             }
+        });
 
-            let mut mutual_inbound_saved = false;
+        self.outgoing_pairing_task = Some(handle);
+    }
 
-            if outcome.mutual_accepted {
-                if let Err(err) = host_service
-                    .register_mutual_inbound_peer(
-                        &outcome.host_public_key,
-                        &outcome.host_hello,
-                        now_ms(),
-                    )
-                    .await
-                {
-                    warn!(
-                        host = %outcome.outbound_host.host_id.as_str(),
-                        error = %err,
-                        "failed persisting mutual inbound peer record"
-                    );
-                } else {
-                    mutual_inbound_saved = true;
+    fn spawn_relay_discovery(&mut self) {
+        self.discovery_generation = self.discovery_generation.wrapping_add(1);
+        let generation = self.discovery_generation;
+        let host_service = self.host_service.clone();
+        let http = self.http_client.clone();
+        let cmd_tx = self.cmd_tx.clone();
+
+        tokio::spawn(async move {
+            let Some(hint) = host_service.configured_relay_hint().await else {
+                let _ = cmd_tx
+                    .send(PeerActorCommand::RelayDiscoveryCompleted {
+                        generation,
+                        hosts: Vec::new(),
+                    })
+                    .await;
+
+                return;
+            };
+
+            let mut urls = Vec::with_capacity(1 + hint.fallback_urls.len());
+            urls.push(hint.url);
+
+            for url in hint.fallback_urls {
+                if !urls.iter().any(|existing| existing == &url) {
+                    urls.push(url);
                 }
             }
 
-            if let Err(err) = cmd_tx
-                .send(PeerActorCommand::PairCompleted {
-                    outcome: Box::new(outcome),
-                    mutual_inbound_saved,
-                    reply,
-                })
-                .await
-                && let PeerActorCommand::PairCompleted { outcome, reply, .. } = err.0
-            {
-                let _ = reply.send(Ok(*outcome));
+            let mut collected: HashMap<DeviceId, RelayOnlineHost> = HashMap::new();
+
+            for url in urls {
+                match fetch_relay_online_hosts(&http, &url, &hint.access_key).await {
+                    Ok(list) => {
+                        for entry in list {
+                            collected.entry(entry.host_id.clone()).or_insert(entry);
+                        }
+                    }
+                    Err(err) => {
+                        debug!(relay_url = %url, error = %err, "relay host discovery request failed");
+                    }
+                }
             }
+
+            let _ = cmd_tx
+                .send(PeerActorCommand::RelayDiscoveryCompleted {
+                    generation,
+                    hosts: collected.into_values().collect(),
+                })
+                .await;
         });
+    }
+
+    fn apply_discovered_relay(&mut self, hosts: Vec<RelayOnlineHost>) {
+        let local_id = self.host_service.host_id();
+
+        self.discovered_relay = hosts
+            .into_iter()
+            .filter(|entry| entry.host_id != local_id)
+            .map(|entry| (entry.host_id.clone(), entry))
+            .collect();
+
+        // Nudge any already-paired peer that just appeared online on Relay so it reconnects
+        // immediately instead of waiting out its backoff timer.
+        for host_id in self.discovered_relay.keys() {
+            if let Some(client) = self.clients.get(host_id)
+                && !client.state().is_online()
+            {
+                client.retry_now();
+            }
+        }
     }
 
     fn ensure_client_spawned(&mut self, record: &PairedHostRecord) {
@@ -922,14 +1244,72 @@ impl PeerManagerActor {
             })
             .collect();
 
-        let mut discovered_lan_hosts: Vec<DiscoveredLanHost> =
-            self.discovered_lan.values().cloned().collect();
-        discovered_lan_hosts.sort_by(|a, b| a.name.cmp(&b.name).then(a.host_id.cmp(&b.host_id)));
+        let paired_ids: HashSet<DeviceId> = peers.iter().map(|p| p.host_id.clone()).collect();
+        let mut discovered_map: HashMap<DeviceId, DesktopDiscoveredPeerEntry> = HashMap::new();
+
+        for lan in self.discovered_lan.values() {
+            if paired_ids.contains(&lan.host_id) {
+                continue;
+            }
+
+            discovered_map.insert(
+                lan.host_id.clone(),
+                DesktopDiscoveredPeerEntry {
+                    host_id: lan.host_id.clone(),
+                    name: lan.name.clone(),
+                    platform: None,
+                    via_lan: true,
+                    lan_addresses: lan.lan_addresses.clone(),
+                    via_relay: false,
+                    relay_url: None,
+                },
+            );
+        }
+
+        for relay in self.discovered_relay.values() {
+            if paired_ids.contains(&relay.host_id) {
+                continue;
+            }
+
+            discovered_map
+                .entry(relay.host_id.clone())
+                .and_modify(|entry| {
+                    entry.via_relay = true;
+                    entry.relay_url = Some(relay.relay_url.clone());
+
+                    if entry.platform.is_none() {
+                        entry.platform = relay.platform;
+                    }
+
+                    if let Some(ref name) = relay.name
+                        && entry.name.starts_with("NiuMaDev-")
+                    {
+                        entry.name = name.clone();
+                    }
+                })
+                .or_insert_with(|| DesktopDiscoveredPeerEntry {
+                    host_id: relay.host_id.clone(),
+                    name: relay
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("Computer {}", relay.host_id.as_str())),
+                    platform: relay.platform,
+                    via_lan: false,
+                    lan_addresses: Vec::new(),
+                    via_relay: true,
+                    relay_url: Some(relay.relay_url.clone()),
+                });
+        }
+
+        let mut discovered_peers: Vec<DesktopDiscoveredPeerEntry> =
+            discovered_map.into_values().collect();
+        discovered_peers.sort_by(|a, b| a.name.cmp(&b.name).then(a.host_id.cmp(&b.host_id)));
 
         let next = DesktopRemotePeersSnapshot {
             peers,
             feed,
-            discovered_lan_hosts,
+            discovered_peers,
+            outgoing_pairing: self.outgoing_pairing.clone(),
             inbound: self.inbound_snapshot.clone(),
         };
 
@@ -941,6 +1321,48 @@ impl PeerManagerActor {
                 true
             }
         });
+    }
+}
+
+async fn finalize_mutual_pairing(
+    host_service: RemoteHostService,
+    store: Arc<PairedHostStore>,
+    cmd_tx: mpsc::Sender<PeerActorCommand>,
+    outcome: MutualPairingOutcome,
+    reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+) {
+    if let Err(err) = store.upsert_async(outcome.outbound_host.clone()).await {
+        let _ = reply.send(Err(err));
+        return;
+    }
+
+    let mut mutual_inbound_saved = false;
+
+    if outcome.mutual_accepted {
+        if let Err(err) = host_service
+            .register_mutual_inbound_peer(&outcome.host_public_key, &outcome.host_hello, now_ms())
+            .await
+        {
+            warn!(
+                host = %outcome.outbound_host.host_id.as_str(),
+                error = %err,
+                "failed persisting mutual inbound peer record"
+            );
+        } else {
+            mutual_inbound_saved = true;
+        }
+    }
+
+    if let Err(err) = cmd_tx
+        .send(PeerActorCommand::PairCompleted {
+            outcome: Box::new(outcome),
+            mutual_inbound_saved,
+            reply,
+        })
+        .await
+        && let PeerActorCommand::PairCompleted { outcome, reply, .. } = err.0
+    {
+        let _ = reply.send(Ok(*outcome));
     }
 }
 

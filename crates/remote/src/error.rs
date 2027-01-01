@@ -34,4 +34,6 @@ pub enum RemoteTransportError {
     Storage(String),
     #[error("configuration error: {0}")]
     Config(String),
+    #[error("pairing rejected: {0}")]
+    PairingRejected(String),
 }

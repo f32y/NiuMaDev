@@ -5,18 +5,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatDelta, SubagentStreamEvent};
 use nmd_remote_core::protocol::{
     REMOTE_CAP_DUPLEX_V1, RemoteCapabilityScopes, RemoteClientHello, RemoteConnectionPath,
-    RemoteControlMessage, RemoteEvent, RemotePairingMode,
+    RemoteControlMessage, RemoteDirectPairOutcome, RemoteEvent, RemoteHostOffer, RemotePairingMode,
 };
 use nmd_remote_core::transport_policy::{
     HANDSHAKE_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PAIRING_FAILED,
 };
-use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_public_key_b64};
+use nmd_remote_core::{
+    NoiseHandshake, NoiseTransport, PrefaceType, derive_device_id, encode_public_key_b64,
+};
 use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
 };
@@ -33,6 +35,18 @@ use crate::utils::OUTBOUND_RELAY_KEY_AAD;
 use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
 
 const PAIRING_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+const DIRECT_PAIR_RATE_WINDOW_MS: u64 = 60_000;
+const DIRECT_PAIR_MAX_ATTEMPTS_PER_WINDOW: usize = 5;
+
+struct DirectPairInFlightGuard {
+    host: RemoteHostService,
+}
+
+impl Drop for DirectPairInFlightGuard {
+    fn drop(&mut self) {
+        self.host.inner.direct_pair.lock().in_flight = false;
+    }
+}
 
 impl RemoteHostService {
     pub(super) async fn handle_incoming_socket(
@@ -51,6 +65,10 @@ impl RemoteHostService {
         match negotiated.ty {
             PrefaceType::Pairing => {
                 self.handle_pairing_handshake(sock, &negotiated.prologue)
+                    .await;
+            }
+            PrefaceType::DirectPairing => {
+                self.handle_direct_pairing_handshake(sock, &negotiated.prologue)
                     .await;
             }
             PrefaceType::Channel => {
@@ -160,87 +178,22 @@ impl RemoteHostService {
             }
         }
 
-        let now = now_ms();
-
-        let record = StoredRemotePairedDevice {
-            device_id: device_id.clone(),
-            public_key_b64: client_pub_b64.clone(),
-            name: device_name,
-            platform: client_hello.platform,
-            app_version: client_hello.app_version,
-            paired_at_ms: now,
-            last_seen_at_ms: now,
-            last_hello_ms: client_hello.hello_ms,
-            push_endpoint: None,
-            push_token: None,
-            push_environment: None,
-            push_key_enc: None,
-            push_types: Vec::new(),
-            scopes: RemoteCapabilityScopes::personal_default(),
-        };
-
-        let outbound_peer = if let Some(offer) = mutual_offer {
-            let (relay_url, relay_fallback_urls, relay_access_key_enc) = match offer.relay.as_ref()
-            {
-                Some(relay) if !relay.url.trim().is_empty() => {
-                    let enc = match self
-                        .inner
-                        .runtime
-                        .cipher()
-                        .encrypt_with_aad(&relay.access_key, OUTBOUND_RELAY_KEY_AAD)
-                    {
-                        Ok(enc) => Some(enc),
-                        Err(err) => {
-                            warn!(error = %err, "failed encrypting mutual peer relay key");
-                            return;
-                        }
-                    };
-
-                    (Some(relay.url.clone()), relay.fallback_urls.clone(), enc)
-                }
-                _ => (None, Vec::new(), None),
-            };
-
-            Some(StoredRemoteOutboundPeer {
-                host_id: offer.host_id.clone(),
-                host_public_key_b64: client_pub_b64,
-                host_name: sanitize_device_name(&offer.host_name),
-                platform: offer.platform,
-                app_version: offer.app_version.clone(),
-                lan_addresses: offer.lan_addresses.clone(),
-                lan_wt_cert_hashes: offer.lan_wt_cert_hashes.clone(),
-                lan_wss_urls: offer.lan_wss_urls.clone(),
-                relay_url,
-                relay_fallback_urls,
-                relay_access_key_enc,
-                paired_at_ms: now,
-                last_connected_at_ms: now,
-                last_sent_hello_ms: 0,
-            })
-        } else {
-            None
-        };
-
-        let mutual_accepted = outbound_peer.is_some();
-
-        if let Err(err) = self
-            .inner
-            .runtime
-            .db()
-            .write(move |db| {
-                db.transaction(|tx| {
-                    tx.upsert_remote_paired_device(&record)?;
-                    if let Some(peer) = outbound_peer.as_ref() {
-                        tx.upsert_remote_outbound_peer(peer)?;
-                    }
-                    Ok(())
-                })
-            })
+        let mutual_accepted = match self
+            .persist_paired_device_and_mutual_peer(
+                &device_id,
+                &client_pub_b64,
+                &device_name,
+                &client_hello,
+                mutual_offer,
+            )
             .await
         {
-            warn!(error = %err, "failed to save paired device");
-            return;
-        }
+            Ok(mutual) => mutual,
+            Err(err) => {
+                warn!(error = %err, "failed to save paired device");
+                return;
+            }
+        };
 
         let host_hello = self.build_host_hello(mutual_accepted).await;
 
@@ -262,6 +215,339 @@ impl RemoteHostService {
         }
 
         info!(device = %device_id.as_str(), mutual = mutual_accepted, "paired remote device");
+    }
+
+    pub(super) async fn handle_direct_pairing_handshake(
+        &self,
+        mut sock: HostSocket,
+        prologue: &[u8],
+    ) {
+        // Direct pairing requires an interactive desktop approval UI so unattended hosts cannot
+        // silently accept new peers without human SAS verification.
+        let Some(approver) = self.inner.pairing_approver.lock().clone() else {
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "direct pairing unavailable")
+                .await;
+            return;
+        };
+
+        let guard_result: Result<DirectPairInFlightGuard, &'static str> = {
+            let mut state = self.inner.direct_pair.lock();
+            let now = now_ms();
+
+            while let Some(&ts) = state.recent_attempts_ms.front() {
+                if now.saturating_sub(ts) > DIRECT_PAIR_RATE_WINDOW_MS {
+                    state.recent_attempts_ms.pop_front();
+                } else {
+                    break;
+                }
+            }
+
+            if state.in_flight {
+                Err("pairing already in progress")
+            } else if state.recent_attempts_ms.len() >= DIRECT_PAIR_MAX_ATTEMPTS_PER_WINDOW {
+                Err("too many pairing attempts")
+            } else {
+                state.recent_attempts_ms.push_back(now);
+                state.in_flight = true;
+
+                Ok(DirectPairInFlightGuard { host: self.clone() })
+            }
+        };
+
+        let _in_flight_guard = match guard_result {
+            Ok(guard) => guard,
+            Err(reason) => {
+                let _ = sock.send_close(WS_CLOSE_PAIRING_FAILED, reason).await;
+                return;
+            }
+        };
+
+        let mut handshake = match NoiseHandshake::responder_xx(&self.inner.host_key, prologue) {
+            Ok(hs) => hs,
+            Err(err) => {
+                warn!(error = %err, "failed to build XX responder");
+                return;
+            }
+        };
+
+        // Message 1: -> e
+        let msg1 = match timeout(
+            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
+            sock.read_binary_msg(true),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            _ => return,
+        };
+
+        if handshake.read_message(&msg1).is_err() {
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "direct pairing failed")
+                .await;
+            return;
+        }
+
+        // Message 2: <- e, ee, s, es (empty payload; host hello is only revealed after approval).
+        let Ok(msg2) = handshake.write_message(&[]) else {
+            return;
+        };
+
+        if sock.send_binary(msg2).await.is_err() {
+            return;
+        }
+
+        // Message 3: -> s, se (encrypted client static key + RemoteClientHello with host_offer).
+        let msg3 = match timeout(
+            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
+            sock.read_binary_msg(true),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            _ => return,
+        };
+
+        let hello_raw = match handshake.read_message(&msg3) {
+            Ok(raw) => raw,
+            Err(_) => {
+                let _ = sock
+                    .send_close(WS_CLOSE_PAIRING_FAILED, "direct pairing failed")
+                    .await;
+                return;
+            }
+        };
+
+        let client_hello: RemoteClientHello = match serde_json::from_slice(&hello_raw) {
+            Ok(hello) => hello,
+            Err(_) => {
+                let _ = sock
+                    .send_close(WS_CLOSE_PAIRING_FAILED, "invalid pairing hello")
+                    .await;
+                return;
+            }
+        };
+
+        let Ok(client_pub) = handshake.remote_static_public() else {
+            return;
+        };
+
+        let device_id = derive_device_id(&client_pub);
+        let client_pub_b64 = encode_public_key_b64(&client_pub);
+        let device_name = sanitize_device_name(&client_hello.device_name);
+
+        // Require a mutual host offer cryptographically bound to the authenticated client key.
+        let Some(offer) = client_hello
+            .host_offer
+            .as_ref()
+            .filter(|offer| offer.host_id == device_id)
+        else {
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "missing mutual host offer")
+                .await;
+            return;
+        };
+
+        let sas_code = handshake.pairing_sas_code();
+
+        let Ok(mut transport) = handshake.into_transport() else {
+            return;
+        };
+
+        let (resp_tx, resp_rx) = oneshot::channel();
+
+        let req = PairingApprovalRequest {
+            device_id: device_id.clone(),
+            device_name: device_name.clone(),
+            platform: client_hello.platform,
+            sas_code,
+            mutual: true,
+            respond: resp_tx,
+        };
+
+        if approver.send(req).await.is_err() {
+            let _ = send_direct_pair_outcome(
+                &mut sock,
+                &mut transport,
+                &RemoteDirectPairOutcome {
+                    accepted: false,
+                    host_hello: None,
+                    reason: Some("host approval unavailable".to_string()),
+                },
+            )
+            .await;
+
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "pairing unavailable")
+                .await;
+
+            return;
+        }
+
+        // Wait for local user approval while also releasing promptly if the initiator disconnects.
+        let approved = tokio::select! {
+            decision = timeout(PAIRING_APPROVAL_TIMEOUT, resp_rx) => {
+                decision.ok().and_then(Result::ok).unwrap_or(false)
+            }
+            _ = sock.read_binary_msg(true) => false,
+        };
+
+        if !approved {
+            let _ = send_direct_pair_outcome(
+                &mut sock,
+                &mut transport,
+                &RemoteDirectPairOutcome {
+                    accepted: false,
+                    host_hello: None,
+                    reason: Some("pairing rejected".to_string()),
+                },
+            )
+            .await;
+
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "pairing rejected")
+                .await;
+
+            return;
+        }
+
+        if let Err(err) = self
+            .persist_paired_device_and_mutual_peer(
+                &device_id,
+                &client_pub_b64,
+                &device_name,
+                &client_hello,
+                Some(offer),
+            )
+            .await
+        {
+            warn!(error = %err, "failed to save directly paired device");
+
+            let _ = send_direct_pair_outcome(
+                &mut sock,
+                &mut transport,
+                &RemoteDirectPairOutcome {
+                    accepted: false,
+                    host_hello: None,
+                    reason: Some("failed saving pairing".to_string()),
+                },
+            )
+            .await;
+
+            let _ = sock
+                .send_close(WS_CLOSE_PAIRING_FAILED, "storage error")
+                .await;
+
+            return;
+        }
+
+        let host_hello = self.build_host_hello(true).await;
+
+        let outcome = RemoteDirectPairOutcome {
+            accepted: true,
+            host_hello: Some(host_hello),
+            reason: None,
+        };
+
+        if send_direct_pair_outcome(&mut sock, &mut transport, &outcome)
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        let _ = sock.send_close(1000, "paired").await;
+        let _ = self.inner.mutual_peer_tx.send(device_id.clone());
+
+        info!(device = %device_id.as_str(), "directly paired mutual remote computer");
+    }
+
+    async fn persist_paired_device_and_mutual_peer(
+        &self,
+        device_id: &DeviceId,
+        client_pub_b64: &str,
+        device_name: &str,
+        client_hello: &RemoteClientHello,
+        mutual_offer: Option<&RemoteHostOffer>,
+    ) -> Result<bool, String> {
+        let now = now_ms();
+
+        let record = StoredRemotePairedDevice {
+            device_id: device_id.clone(),
+            public_key_b64: client_pub_b64.to_string(),
+            name: device_name.to_string(),
+            platform: client_hello.platform,
+            app_version: client_hello.app_version.clone(),
+            paired_at_ms: now,
+            last_seen_at_ms: now,
+            last_hello_ms: client_hello.hello_ms,
+            push_endpoint: None,
+            push_token: None,
+            push_environment: None,
+            push_key_enc: None,
+            push_types: Vec::new(),
+            scopes: RemoteCapabilityScopes::personal_default(),
+        };
+
+        let outbound_peer = if let Some(offer) = mutual_offer {
+            let (relay_url, relay_fallback_urls, relay_access_key_enc) = match offer.relay.as_ref()
+            {
+                Some(relay) if !relay.url.trim().is_empty() => {
+                    let enc = self
+                        .inner
+                        .runtime
+                        .cipher()
+                        .encrypt_with_aad(&relay.access_key, OUTBOUND_RELAY_KEY_AAD)
+                        .map_err(|err| format!("failed encrypting mutual peer relay key: {err}"))?;
+
+                    (
+                        Some(relay.url.clone()),
+                        relay.fallback_urls.clone(),
+                        Some(enc),
+                    )
+                }
+                _ => (None, Vec::new(), None),
+            };
+
+            Some(StoredRemoteOutboundPeer {
+                host_id: offer.host_id.clone(),
+                host_public_key_b64: client_pub_b64.to_string(),
+                host_name: sanitize_device_name(&offer.host_name),
+                platform: offer.platform,
+                app_version: offer.app_version.clone(),
+                lan_addresses: offer.lan_addresses.clone(),
+                lan_wt_cert_hashes: offer.lan_wt_cert_hashes.clone(),
+                lan_wss_urls: offer.lan_wss_urls.clone(),
+                relay_url,
+                relay_fallback_urls,
+                relay_access_key_enc,
+                paired_at_ms: now,
+                last_connected_at_ms: now,
+                last_sent_hello_ms: 0,
+            })
+        } else {
+            None
+        };
+
+        let mutual_accepted = outbound_peer.is_some();
+
+        self.inner
+            .runtime
+            .db()
+            .write(move |db| {
+                db.transaction(|tx| {
+                    tx.upsert_remote_paired_device(&record)?;
+                    if let Some(peer) = outbound_peer.as_ref() {
+                        tx.upsert_remote_outbound_peer(peer)?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+
+        Ok(mutual_accepted)
     }
 
     pub(super) async fn handle_channel_handshake(
@@ -644,4 +930,14 @@ pub(super) fn spawn_bgtask_poller(
             }
         }
     })
+}
+
+async fn send_direct_pair_outcome(
+    sock: &mut HostSocket,
+    transport: &mut NoiseTransport,
+    outcome: &RemoteDirectPairOutcome,
+) -> Result<(), ()> {
+    let plaintext = serde_json::to_vec(outcome).map_err(|_| ())?;
+    let ciphertext = transport.encrypt(&plaintext).map_err(|_| ())?;
+    sock.send_binary(ciphertext).await.map_err(|_| ())
 }

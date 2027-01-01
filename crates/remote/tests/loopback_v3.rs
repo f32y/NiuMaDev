@@ -3390,3 +3390,222 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
     scheduler.shutdown().await;
     bot_service.shutdown().await;
 }
+
+#[tokio::test]
+async fn relay_discovery_and_direct_mutual_pairing_e2e() {
+    use nmd_base::FieldUpdate;
+    use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
+    use nmd_remote::{
+        DirectPairTarget, PairingApprovalRequest, fetch_relay_online_hosts, pair_direct_mutual,
+    };
+    use nmd_remote_core::protocol::{RemoteHostConfigUpdate, RemoteRelayHint};
+    use sha2::{Digest, Sha256};
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::sleep;
+
+    const ACCESS_KEY: &str = "direct-pair-e2e-secret-access-key-0123456789";
+
+    let key_hash = hex::encode(Sha256::digest(ACCESS_KEY.as_bytes()));
+    let access_keys_json = serde_json::json!({ "owner": key_hash }).to_string();
+
+    let relay = RelayServer::bind(RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        access_keys: AccessKeysSource::InlineJson(access_keys_json),
+        ticket_secret: Some("direct-pair-e2e-ticket".to_string()),
+        cors_origins: None,
+        trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+        bindings_path: None,
+        accept_timeout: Duration::from_secs(5),
+    })
+    .await
+    .expect("bind loopback relay server");
+
+    let relay_url = format!("http://{}", relay.local_addr());
+
+    let env_a = TestRemoteHost::start().await;
+    let env_b = TestRemoteHost::start().await;
+
+    let a_id = env_a.host.host_id();
+    let b_id = env_b.host.host_id();
+
+    // Configure both computers to connect to the same Relay with distinct names.
+    for (env, name) in [(&env_a, "Mac Studio"), (&env_b, "Workstation PC")] {
+        env.host
+            .update_config(RemoteHostConfigUpdate {
+                enabled: Some(true),
+                device_name: Some(name.to_string()),
+                lan_enabled: Some(true),
+                lan_port: Some(free_loopback_port()),
+                lan_announce: Some(false),
+                relay_url: FieldUpdate::Set(relay_url.clone()),
+                relay_access_key: FieldUpdate::Set(ACCESS_KEY.to_string()),
+                ..RemoteHostConfigUpdate::default()
+            })
+            .await
+            .expect("apply relay config");
+    }
+
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Wait for both hosts to register on GET /v3/hosts with display names & platform.
+    let online = timeout(Duration::from_secs(5), async {
+        loop {
+            let list = fetch_relay_online_hosts(&http, &relay_url, ACCESS_KEY)
+                .await
+                .unwrap_or_default();
+
+            if list.len() == 2 {
+                return list;
+            }
+
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("both computers should appear on relay GET /v3/hosts");
+
+    let found_b = online
+        .iter()
+        .find(|h| h.host_id == b_id)
+        .expect("Host B discovered via relay");
+    assert_eq!(found_b.name.as_deref(), Some("Workstation PC"));
+    assert!(found_b.platform.is_some());
+
+    // Install interactive approval channel on Host B.
+    let (approval_tx, mut approval_rx) = mpsc::channel::<PairingApprovalRequest>(4);
+    env_b.host.set_pairing_approver(Some(approval_tx));
+
+    let identity_a = ClientIdentityMeta {
+        device_name: "Mac Studio".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.9.0-test".to_string(),
+    };
+
+    let offer_a = env_a.host.build_host_offer().await;
+
+    let relay_hint = RemoteRelayHint {
+        url: relay_url.clone(),
+        fallback_urls: Vec::new(),
+        access_key: ACCESS_KEY.to_string(),
+    };
+
+    // 2. Host ID mismatch over LAN must fail before touching Host B's approver.
+    let b_lan = env_b.host.bound_lan_addr().unwrap().to_string();
+
+    let wrong_target = DirectPairTarget {
+        host_id: a_id.clone(),
+        lan_addresses: vec![b_lan],
+        relay: None,
+    };
+
+    let mismatch_err = pair_direct_mutual(
+        &env_a.host.device_key(),
+        &identity_a,
+        offer_a.clone(),
+        &wrong_target,
+        None,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(mismatch_err, RemoteTransportError::PairingRejected(_)),
+        "expected PairingRejected on host_id mismatch, got {mismatch_err:?}"
+    );
+    assert!(approval_rx.try_recv().is_err());
+
+    // 3. Rejection flow over Relay: SAS codes match on both sides, Host B rejects.
+    let target_b = DirectPairTarget {
+        host_id: b_id.clone(),
+        lan_addresses: Vec::new(),
+        relay: Some(relay_hint.clone()),
+    };
+
+    let (reject_sas_tx, reject_sas_rx) = oneshot::channel();
+
+    let reject_task = tokio::spawn({
+        let key_a = env_a.host.device_key();
+        let identity = identity_a.clone();
+        let offer = offer_a.clone();
+        let target = target_b.clone();
+        async move { pair_direct_mutual(&key_a, &identity, offer, &target, Some(reject_sas_tx)).await }
+    });
+
+    let req = timeout(Duration::from_secs(5), approval_rx.recv())
+        .await
+        .expect("host B approval prompt timed out")
+        .expect("approval channel open");
+    let client_sas = timeout(Duration::from_secs(5), reject_sas_rx)
+        .await
+        .expect("client SAS timed out")
+        .expect("client SAS sent");
+
+    assert_eq!(req.device_id, a_id);
+    assert_eq!(req.sas_code, client_sas);
+    assert!(req.mutual);
+    let _ = req.respond.send(false);
+
+    let reject_res = reject_task.await.unwrap();
+    assert!(
+        matches!(reject_res, Err(RemoteTransportError::PairingRejected(_))),
+        "expected PairingRejected when host declines, got {reject_res:?}"
+    );
+
+    // 4. Approval flow over Relay: SAS codes match, Host B approves, both sides save mutual pairing.
+    let mut b_mutual_rx = env_b.host.subscribe_mutual_peers();
+    let (ok_sas_tx, ok_sas_rx) = oneshot::channel();
+
+    let approve_task = tokio::spawn({
+        let key_a = env_a.host.device_key();
+        let identity = identity_a.clone();
+        let offer = offer_a.clone();
+        let target = target_b.clone();
+        async move { pair_direct_mutual(&key_a, &identity, offer, &target, Some(ok_sas_tx)).await }
+    });
+
+    let req = timeout(Duration::from_secs(5), approval_rx.recv())
+        .await
+        .expect("host B approval prompt timed out")
+        .expect("approval channel open");
+    let client_sas = timeout(Duration::from_secs(5), ok_sas_rx)
+        .await
+        .expect("client SAS timed out")
+        .expect("client SAS sent");
+
+    assert_eq!(req.device_id, a_id);
+    assert_eq!(req.sas_code, client_sas);
+    let _ = req.respond.send(true);
+
+    let outcome = approve_task
+        .await
+        .unwrap()
+        .expect("direct mutual pairing should succeed");
+    assert!(outcome.mutual_accepted);
+    assert_eq!(outcome.outbound_host.host_id, b_id);
+    assert_eq!(outcome.outbound_host.host_name, "Workstation PC");
+
+    let mutual_peer_id = timeout(Duration::from_secs(3), b_mutual_rx.recv())
+        .await
+        .expect("host B mutual peer event timed out")
+        .expect("mutual peer broadcast");
+    assert_eq!(mutual_peer_id, a_id);
+
+    // Verify Host B persisted Host A in both inbound paired devices and outbound peers.
+    let b_inbound = env_b
+        .db
+        .read(|db| db.list_remote_paired_devices())
+        .await
+        .unwrap();
+    assert!(b_inbound.iter().any(|d| d.device_id == a_id));
+
+    let b_outbound = env_b
+        .db
+        .read(|db| db.list_remote_outbound_peers())
+        .await
+        .unwrap();
+    assert!(b_outbound.iter().any(|p| p.host_id == a_id));
+
+    env_a.host.shutdown();
+    env_b.host.shutdown();
+    relay.shutdown().await;
+}

@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::{SinkExt, StreamExt};
 use http::HeaderValue;
 use nmd_relay_server::auth::sha256_hex;
@@ -439,7 +441,11 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
     assert_eq!(unauth.status(), 401);
 
     // Connect two hosts for alice and one host for bob.
-    let connect_host = |host_id: &str, access_key: &str, host_token: &str| {
+    let connect_host = |host_id: &str,
+                        access_key: &str,
+                        host_token: &str,
+                        host_name: Option<&str>,
+                        platform: Option<&str>| {
         let mut req = format!("{ws_base}/v3/host/{host_id}")
             .into_client_request()
             .unwrap();
@@ -450,17 +456,36 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
         req.headers_mut()
             .insert("x-host-token", HeaderValue::from_str(host_token).unwrap());
 
+        if let Some(name) = host_name {
+            let encoded = URL_SAFE_NO_PAD.encode(name.as_bytes());
+            req.headers_mut()
+                .insert("x-host-name", HeaderValue::from_str(&encoded).unwrap());
+        }
+
+        if let Some(platform) = platform {
+            req.headers_mut()
+                .insert("x-host-platform", HeaderValue::from_str(platform).unwrap());
+        }
+
         connect_async(req)
     };
 
-    let (mut alice_ws_1, _) = connect_host(TEST_HOST_ID, TEST_ACCESS_KEY, TEST_HOST_TOKEN)
-        .await
-        .unwrap();
+    let (mut alice_ws_1, _) = connect_host(
+        TEST_HOST_ID,
+        TEST_ACCESS_KEY,
+        TEST_HOST_TOKEN,
+        Some("Alice MacBook Pro"),
+        Some("macos"),
+    )
+    .await
+    .unwrap();
 
     let (mut alice_ws_2, _) = connect_host(
         ALICE_HOST_2,
         TEST_ACCESS_KEY,
         "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+        Some("工作室主机"),
+        Some("windows"),
     )
     .await
     .unwrap();
@@ -469,6 +494,8 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
         BOB_HOST,
         BOB_ACCESS_KEY,
         "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+        Some("Bob Linux"),
+        Some("linux"),
     )
     .await
     .unwrap();
@@ -483,16 +510,27 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
     assert_eq!(resp.status(), 200);
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
 
-    let alice_ids: Vec<&str> = body["hosts"]
+    let alice_hosts: Vec<(&str, Option<&str>, Option<&str>)> = body["hosts"]
         .as_array()
         .unwrap()
         .iter()
         .map(|entry| {
             assert!(entry["connectedAtMs"].as_u64().unwrap() > 0);
-            entry["hostId"].as_str().unwrap()
+            (
+                entry["hostId"].as_str().unwrap(),
+                entry["name"].as_str(),
+                entry["platform"].as_str(),
+            )
         })
         .collect();
-    assert_eq!(alice_ids, vec![TEST_HOST_ID, ALICE_HOST_2]);
+
+    assert_eq!(
+        alice_hosts,
+        vec![
+            (TEST_HOST_ID, Some("Alice MacBook Pro"), Some("macos")),
+            (ALICE_HOST_2, Some("工作室主机"), Some("windows")),
+        ]
+    );
 
     // Disconnect one of Alice's hosts and confirm it drops from /v3/hosts.
     let _ = alice_ws_1.close(None).await;

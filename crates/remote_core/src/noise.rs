@@ -5,6 +5,7 @@ use crate::identity::{DeviceKey, slice_to_key};
 
 pub const NOISE_PATTERN_IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 pub const NOISE_PATTERN_IKPSK1: &str = "Noise_IKpsk1_25519_ChaChaPoly_BLAKE2s";
+pub const NOISE_PATTERN_XX: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 
 /// Maximum Noise message size per the Noise specification.
 pub const MAX_NOISE_MESSAGE: usize = 65_535;
@@ -75,6 +76,28 @@ impl NoiseHandshake {
             .prologue(prologue)?
             .local_private_key(local.private_bytes())?
             .psk(1, psk)?
+            .build_responder()?;
+
+        Ok(Self { state })
+    }
+
+    pub fn initiator_xx(local: &DeviceKey, prologue: &[u8]) -> Result<Self, RemoteCoreError> {
+        let params = NOISE_PATTERN_XX.parse()?;
+
+        let state = Builder::new(params)
+            .prologue(prologue)?
+            .local_private_key(local.private_bytes())?
+            .build_initiator()?;
+
+        Ok(Self { state })
+    }
+
+    pub fn responder_xx(local: &DeviceKey, prologue: &[u8]) -> Result<Self, RemoteCoreError> {
+        let params = NOISE_PATTERN_XX.parse()?;
+
+        let state = Builder::new(params)
+            .prologue(prologue)?
+            .local_private_key(local.private_bytes())?
             .build_responder()?;
 
         Ok(Self { state })
@@ -247,5 +270,34 @@ mod tests {
         let mut resp = NoiseHandshake::responder_ikpsk1(&host, &wrong_psk, prologue).unwrap();
         let msg1 = init.write_message(b"pair-req").unwrap();
         assert!(resp.read_message(&msg1).is_err());
+    }
+
+    #[test]
+    fn noise_xx_handshake_sas_and_transport_roundtrip() {
+        let host = DeviceKey::generate().unwrap();
+        let client = DeviceKey::generate().unwrap();
+        let prologue = b"NiuMaDev direct-pair v3-test";
+        let mut init = NoiseHandshake::initiator_xx(&client, prologue).unwrap();
+        let mut resp = NoiseHandshake::responder_xx(&host, prologue).unwrap();
+
+        let msg1 = init.write_message(b"").unwrap();
+        assert!(resp.read_message(&msg1).unwrap().is_empty());
+
+        let msg2 = resp.write_message(b"host-offer").unwrap();
+        assert_eq!(init.read_message(&msg2).unwrap(), b"host-offer");
+        assert_eq!(init.remote_static_public().unwrap(), *host.public_bytes());
+
+        let msg3 = init.write_message(b"client-hello").unwrap();
+        assert_eq!(resp.read_message(&msg3).unwrap(), b"client-hello");
+        assert_eq!(resp.remote_static_public().unwrap(), *client.public_bytes());
+
+        assert!(init.is_handshake_finished());
+        assert!(resp.is_handshake_finished());
+        assert_eq!(init.pairing_sas_code(), resp.pairing_sas_code());
+
+        let mut init_tx = init.into_transport().unwrap();
+        let mut resp_tx = resp.into_transport().unwrap();
+        let ct = resp_tx.encrypt(b"approved").unwrap();
+        assert_eq!(init_tx.decrypt(&ct).unwrap(), b"approved");
     }
 }
