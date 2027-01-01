@@ -11,6 +11,7 @@ use gpui::{
 use nmd_app_core::{LifecycleRequest, TabCloseScope, ToastMessage, WorkspaceTabRef};
 use nmd_base::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_i18n::tr;
+use nmd_platform::capabilities::capabilities;
 use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
     TerminalPreferencesUpdate,
@@ -252,14 +253,23 @@ impl WorkspaceView {
         let (wake_hook, wake_signal, wake_rx) = create_wake_hook();
         let token = registry.begin_spawn(&summary.id);
 
+        let mut session_env: Vec<(String, String)> = profile.as_ref().map_or_else(Vec::new, |p| {
+            p.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        });
+
+        if capabilities().is_macos && !session_env.iter().any(|(key, _)| key == "TERM_SESSION_ID") {
+            session_env.push((
+                "TERM_SESSION_ID".to_string(),
+                summary.id.as_str().to_string(),
+            ));
+        }
+
         let session_config = SessionConfig {
             shell: shell_cmd,
             args: profile.as_ref().map_or_else(Vec::new, |p| p.args.clone()),
             cwd: (!summary.cwd.trim().is_empty()).then(|| summary.cwd.clone()),
             fallback_cwd: workspace_root,
-            env: profile.as_ref().map_or_else(Vec::new, |p| {
-                p.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-            }),
+            env: session_env,
             starting_title: profile.as_ref().map(|p| p.name.clone()),
             size: PtySize::default(),
             palette: term_theme.palette,

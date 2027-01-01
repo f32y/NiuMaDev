@@ -1,31 +1,9 @@
 # NiuMaDev Zsh shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
-# Started with NO_RCS, ZLE disabled, and HIST_IGNORE_SPACE, then sourced via a
-# leading-space line placed in the PTY input queue with ECHO disabled.
+# Loaded natively via ZDOTDIR shims after user startup files so Zsh keeps
+# RCS/ZLE enabled and handles history loading, saving, and completion normally.
 
-unsetopt histignorespace
-setopt zle
-
-# Replay user startup files in zsh's normal order at top level so local
-# declarations and prompt frameworks apply directly to the session.
-__nmd_zdotdir=${ZDOTDIR:-$HOME}
-[[ -r $__nmd_zdotdir/.zshenv ]] && source $__nmd_zdotdir/.zshenv
-
-__nmd_zdotdir=${ZDOTDIR:-$HOME}
-if [[ -o login ]]; then
-  [[ -r /etc/zprofile ]] && source /etc/zprofile
-  [[ -r $__nmd_zdotdir/.zprofile ]] && source $__nmd_zdotdir/.zprofile
-  __nmd_zdotdir=${ZDOTDIR:-$HOME}
-fi
-
-[[ -r /etc/zshrc ]] && source /etc/zshrc
-[[ -r $__nmd_zdotdir/.zshrc ]] && source $__nmd_zdotdir/.zshrc
-
-__nmd_zdotdir=${ZDOTDIR:-$HOME}
-if [[ -o login ]]; then
-  [[ -r /etc/zlogin ]] && source /etc/zlogin
-  [[ -r $__nmd_zdotdir/.zlogin ]] && source $__nmd_zdotdir/.zlogin
-fi
-unset __nmd_zdotdir
+[[ -n "${__nmd_shell_integration_loaded-}" ]] && return
+__nmd_shell_integration_loaded=1
 
 autoload -Uz add-zsh-hook
 
@@ -38,10 +16,10 @@ __nmd_prompt_end_mark=$'%{\033]133;B\007%}'
 __nmd_precmd() {
   local exit_code=$?
 
-  if [[ -z "$__nmd_primed" ]]; then
+  if [[ -z "${__nmd_primed-}" ]]; then
     __nmd_primed=1
     printf '\033]133;A\007\033]133;B\007\033]133;C\007'
-  elif [[ -z "$__nmd_command_started" ]]; then
+  elif [[ -z "${__nmd_command_started-}" ]]; then
     printf '\033]133;C;cmdline=\007'
   fi
   __nmd_command_started=

@@ -14,6 +14,11 @@ pub const POWERSHELL_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integr
 pub const ZSH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.zsh");
 pub const BASH_INTEGRATION_SCRIPT: &str = include_str!("scripts/nmd-integration.bash");
 
+const ZSH_SHIM_ZSHENV: &str = include_str!("scripts/zshenv");
+const ZSH_SHIM_ZPROFILE: &str = include_str!("scripts/zprofile");
+const ZSH_SHIM_ZSHRC: &str = include_str!("scripts/zshrc");
+const ZSH_SHIM_ZLOGIN: &str = include_str!("scripts/zlogin");
+
 /// Shell-specific launch arguments, environment overrides, and optional Unix
 /// pre-spawn bootstrap line for OSC 133 / OSC 7 / `;K` integration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,34 +86,28 @@ pub fn resolve_shell_integration_for_platform(
             })
         }
         ShellKind::Zsh => {
-            // ConPTY does not support pre-spawn ECHO-off bootstrap injection.
             if platform == TargetPlatform::Windows || !has_only_safe_posix_args(args) {
                 return None;
             }
 
-            let script_path = materialize_script(
-                data_dir,
-                "zsh",
-                "nmd-integration.zsh",
-                ZSH_INTEGRATION_SCRIPT,
-            )?;
+            let zdotdir = materialize_zsh_zdotdir(data_dir)?;
+            let zdotdir_str = zdotdir.to_string_lossy().into_owned();
+            let mut launch_env = vec![
+                ("ZDOTDIR".to_string(), zdotdir_str.clone()),
+                ("NMD_ZSH_ZDOTDIR".to_string(), zdotdir_str),
+            ];
 
-            let mut launch_args = Vec::new();
-
-            if is_login_requested(args) {
-                launch_args.push("-l".to_string());
+            if let Some(orig) = env_map.get("ZDOTDIR") {
+                launch_env.push(("NMD_ORIG_ZDOTDIR".to_string(), orig.clone()));
+                launch_env.push(("NMD_ORIG_ZDOTDIR_SET".to_string(), "1".to_string()));
+            } else {
+                launch_env.push(("NMD_ORIG_ZDOTDIR_SET".to_string(), "0".to_string()));
             }
 
-            launch_args.extend(
-                ["-f", "+Z", "-o", "histignorespace"]
-                    .into_iter()
-                    .map(str::to_string),
-            );
-
             Some(ShellIntegrationLaunch {
-                args: launch_args,
-                env: Vec::new(),
-                bootstrap: Some(bootstrap_line(&script_path)),
+                args: args.to_vec(),
+                env: launch_env,
+                bootstrap: None,
             })
         }
         ShellKind::Bash => {
@@ -166,16 +165,45 @@ fn bootstrap_line(script: &Path) -> String {
     format!(" source {quoted}\n")
 }
 
+fn integration_shell_dir(data_dir: Option<&Path>, shell: &str) -> PathBuf {
+    let base_dir = data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| env::temp_dir().join("niumadev-shell-integration"));
+    base_dir.join("shell-integration").join(shell)
+}
+
+fn materialize_zsh_zdotdir(data_dir: Option<&Path>) -> Option<PathBuf> {
+    let target_dir = integration_shell_dir(data_dir, "zsh");
+
+    for (file_name, contents) in [
+        (".zshenv", ZSH_SHIM_ZSHENV),
+        (".zprofile", ZSH_SHIM_ZPROFILE),
+        (".zshrc", ZSH_SHIM_ZSHRC),
+        (".zlogin", ZSH_SHIM_ZLOGIN),
+        ("nmd-integration.zsh", ZSH_INTEGRATION_SCRIPT),
+    ] {
+        let target_path = target_dir.join(file_name);
+
+        if let Err(error) = write_file_atomically(&target_dir, &target_path, contents.as_bytes()) {
+            warn!(
+                shell = "zsh",
+                file = file_name,
+                "shell integration script write failed: {error}"
+            );
+            return None;
+        }
+    }
+
+    Some(target_dir)
+}
+
 fn materialize_script(
     data_dir: Option<&Path>,
     shell: &str,
     file_name: &str,
     contents: &str,
 ) -> Option<PathBuf> {
-    let base_dir = data_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| env::temp_dir().join("niumadev-shell-integration"));
-    let target_dir = base_dir.join("shell-integration").join(shell);
+    let target_dir = integration_shell_dir(data_dir, shell);
     let target_path = target_dir.join(file_name);
 
     if let Err(error) = write_file_atomically(&target_dir, &target_path, contents.as_bytes()) {
@@ -205,6 +233,9 @@ fn write_file_atomically(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
     use super::*;
 
     #[test]
@@ -222,14 +253,67 @@ mod tests {
         )
         .expect("zsh -l should activate integration");
 
-        assert_eq!(zsh.args, vec!["-l", "-f", "+Z", "-o", "histignorespace"]);
-        assert!(zsh.bootstrap.as_deref().unwrap().starts_with(" source '"));
+        let expected_zdotdir = dir
+            .path()
+            .join("shell-integration")
+            .join("zsh")
+            .to_string_lossy()
+            .into_owned();
+
+        assert_eq!(zsh.args, vec!["-l"]);
+        assert!(zsh.bootstrap.is_none());
         assert!(
-            dir.path()
-                .join("shell-integration")
-                .join("zsh")
-                .join("nmd-integration.zsh")
-                .is_file()
+            zsh.env
+                .contains(&("ZDOTDIR".to_string(), expected_zdotdir.clone()))
+        );
+        assert!(
+            zsh.env
+                .contains(&("NMD_ZSH_ZDOTDIR".to_string(), expected_zdotdir))
+        );
+        assert!(
+            zsh.env
+                .contains(&("NMD_ORIG_ZDOTDIR_SET".to_string(), "0".to_string()))
+        );
+        assert!(!zsh.env.iter().any(|(k, _)| k == "NMD_ORIG_ZDOTDIR"));
+
+        for name in [
+            ".zshenv",
+            ".zprofile",
+            ".zshrc",
+            ".zlogin",
+            "nmd-integration.zsh",
+        ] {
+            assert!(
+                dir.path()
+                    .join("shell-integration")
+                    .join("zsh")
+                    .join(name)
+                    .is_file(),
+                "expected zsh integration file {name}"
+            );
+        }
+
+        env_map.insert("ZDOTDIR".to_string(), "/custom/zdotdir".to_string());
+
+        let zsh_with_orig = resolve_shell_integration_for_platform(
+            "/bin/zsh",
+            &[],
+            TargetPlatform::MacOs,
+            &env_map,
+            Some(dir.path()),
+        )
+        .expect("zsh with custom ZDOTDIR should activate integration");
+
+        assert!(zsh_with_orig.args.is_empty());
+        assert!(zsh_with_orig.bootstrap.is_none());
+        assert!(zsh_with_orig.env.contains(&(
+            "NMD_ORIG_ZDOTDIR".to_string(),
+            "/custom/zdotdir".to_string()
+        )));
+        assert!(
+            zsh_with_orig
+                .env
+                .contains(&("NMD_ORIG_ZDOTDIR_SET".to_string(), "1".to_string()))
         );
 
         let bash = resolve_shell_integration_for_platform(
@@ -259,5 +343,155 @@ mod tests {
             Some(dir.path()),
         );
         assert!(custom_bash.is_none());
+    }
+
+    #[test]
+    fn zsh_zdotdir_shims_preserve_rcs_history_and_user_zdotdir() {
+        if TargetPlatform::current() == TargetPlatform::Windows || !Path::new("/bin/zsh").is_file()
+        {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let xdg = home.join(".config").join("zsh");
+        fs::create_dir_all(&xdg).unwrap();
+
+        fs::write(
+            home.join(".zshenv"),
+            format!("export ZDOTDIR='{}'\n", xdg.to_string_lossy()),
+        )
+        .unwrap();
+
+        fs::write(xdg.join(".zprofile"), "NMD_TEST_ZPROFILE=1\n").unwrap();
+
+        fs::write(
+            xdg.join(".zshrc"),
+            "HISTFILE=$ZDOTDIR/.zsh_history\nHISTSIZE=100\nSAVEHIST=100\nNMD_TEST_ZSHRC=1\n",
+        )
+        .unwrap();
+
+        fs::write(xdg.join(".zlogin"), "NMD_TEST_ZLOGIN=1\n").unwrap();
+        fs::write(xdg.join(".zsh_history"), "echo hist_from_disk\n").unwrap();
+
+        let env_map = BTreeMap::new();
+
+        let launch = resolve_shell_integration_for_platform(
+            "/bin/zsh",
+            &["-l".to_string()],
+            TargetPlatform::current(),
+            &env_map,
+            Some(dir.path()),
+        )
+        .expect("zsh integration should resolve");
+
+        // Production launches do not pass `+Z`; the piped non-PTY test adds `+Z -s`
+        // only so Zsh reads the test commands from piped stdin instead of `/dev/tty`.
+        let mut cmd = Command::new("/bin/zsh");
+
+        cmd.args(&launch.args)
+            .args(["-i", "+Z", "-s"])
+            .env_clear()
+            .env("PATH", env::var("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        for (key, value) in &launch.env {
+            cmd.env(key, value);
+        }
+
+        let mut child = cmd.spawn().expect("spawn /bin/zsh");
+
+        {
+            let mut stdin = child.stdin.take().expect("stdin pipe");
+
+            writeln!(
+                stdin,
+                "[[ -o rcs ]] && echo RCS_ON; echo FILES:$NMD_TEST_ZPROFILE:$NMD_TEST_ZSHRC:$NMD_TEST_ZLOGIN; echo ZDOT:$ZDOTDIR; echo HIST:$HISTFILE; fc -l 1 10; echo NEW_HIST_LINE; exit"
+            )
+            .unwrap();
+        }
+
+        let output = child.wait_with_output().expect("wait for zsh");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let expected_xdg = xdg.to_string_lossy();
+        let expected_hist = xdg.join(".zsh_history");
+
+        assert!(stdout.contains("RCS_ON"), "stdout: {stdout}");
+        assert!(stdout.contains("FILES:1:1:1"), "stdout: {stdout}");
+        assert!(
+            stdout.contains(&format!("ZDOT:{expected_xdg}")),
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("HIST:{}", expected_hist.to_string_lossy())),
+            "stdout: {stdout}"
+        );
+        assert!(stdout.contains("hist_from_disk"), "stdout: {stdout}");
+
+        let saved = fs::read_to_string(&expected_hist).unwrap();
+        assert!(
+            saved.contains("echo NEW_HIST_LINE"),
+            "expected new history saved on exit, got: {saved:?}"
+        );
+
+        // Also verify default HOME (no ZDOTDIR set, no ~/.zshrc) redirects macOS /etc/zshrc
+        // HISTFILE away from the shim directory back to $HOME/.zsh_history.
+        let default_home = dir.path().join("default-home");
+        fs::create_dir_all(&default_home).unwrap();
+        fs::write(default_home.join(".zsh_history"), "echo stock_hist\n").unwrap();
+
+        let mut stock_cmd = Command::new("/bin/zsh");
+
+        stock_cmd
+            .args(&launch.args)
+            .args(["-i", "+Z", "-s"])
+            .env_clear()
+            .env("PATH", env::var("PATH").unwrap_or_default())
+            .env("HOME", &default_home)
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        for (key, value) in &launch.env {
+            stock_cmd.env(key, value);
+        }
+
+        let mut stock_child = stock_cmd.spawn().expect("spawn stock /bin/zsh");
+
+        {
+            let mut stdin = stock_child.stdin.take().expect("stdin pipe");
+
+            writeln!(
+                stdin,
+                "echo ZDOTSET=$(( $+parameters[ZDOTDIR] )); echo HIST:${{HISTFILE-}}; fc -l 1 10; exit"
+            )
+            .unwrap();
+        }
+
+        let stock_out = stock_child.wait_with_output().expect("wait for stock zsh");
+        let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+        assert!(
+            stock_stdout.contains("ZDOTSET=0"),
+            "expected ZDOTDIR unset, stdout: {stock_stdout}"
+        );
+
+        if TargetPlatform::current() == TargetPlatform::MacOs {
+            assert!(
+                stock_stdout.contains(&format!(
+                    "HIST:{}",
+                    default_home.join(".zsh_history").to_string_lossy()
+                )),
+                "stdout: {stock_stdout}"
+            );
+            assert!(
+                stock_stdout.contains("stock_hist"),
+                "expected stock ~/.zsh_history loaded, stdout: {stock_stdout}"
+            );
+        }
     }
 }

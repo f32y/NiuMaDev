@@ -1,11 +1,11 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::io;
+use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::{env, io};
 
 use nmd_base::id::TerminalId;
 use nmd_platform::ProcessTracker;
@@ -23,13 +23,14 @@ use crate::ghostty::{
     BlockReader, CursorShape, GhosttyTerminal, KeyInput, MouseEventInput, OptionAsAlt,
     TerminalInitConfig, TerminalModes, TerminalPalette,
 };
+use crate::profiles::TargetPlatform;
 #[cfg(windows)]
 use crate::profiles::{ShellKind, command_basename};
 use crate::pty::{
     AsyncPty, ProcessTree, PtySize, PtySpawnOptions, USES_CONPTY, resolve_cwd_with_fallback,
     resolve_default_shell, spawn_pty,
 };
-use crate::shell_integration::resolve_shell_integration;
+use crate::shell_integration::resolve_shell_integration_for_platform;
 use crate::termio::{TerminalEvent, Termio, TermioCmd, TermioInit, WakeHook};
 
 /// Runtime-agnostic async receiver for `TerminalEvent` messages emitted by a `TerminalSession`.
@@ -150,13 +151,24 @@ impl TerminalSession {
         let mut env = config.env.clone();
         let mut bootstrap = None;
 
-        if config.shell_integration
-            && let Some(integration) =
-                resolve_shell_integration(&shell, &args, config.data_dir.as_deref())
-        {
-            args = integration.args;
-            env.extend(integration.env);
-            bootstrap = integration.bootstrap;
+        if config.shell_integration {
+            let mut env_map: BTreeMap<String, String> = env::vars().collect();
+
+            for (key, value) in &env {
+                env_map.insert(key.clone(), value.clone());
+            }
+
+            if let Some(integration) = resolve_shell_integration_for_platform(
+                &shell,
+                &args,
+                TargetPlatform::current(),
+                &env_map,
+                config.data_dir.as_deref(),
+            ) {
+                args = integration.args;
+                env.extend(integration.env);
+                bootstrap = integration.bootstrap;
+            }
         }
 
         #[cfg(windows)]

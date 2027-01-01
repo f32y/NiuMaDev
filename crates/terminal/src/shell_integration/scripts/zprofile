@@ -1,0 +1,37 @@
+# NiuMaDev Zsh shell integration shim (.zprofile).
+if [[ "${__nmd_user_zdotdir_set:-0}" == "1" ]]; then
+  if [[ "${__nmd_user_zdotdir_exported:-0}" == "1" ]]; then
+    export ZDOTDIR=${__nmd_user_zdotdir-}
+  else
+    ZDOTDIR=${__nmd_user_zdotdir-}
+  fi
+else
+  unset ZDOTDIR
+fi
+
+{
+  if [[ -r "${ZDOTDIR:-$HOME}/.zprofile" && "${ZDOTDIR:-$HOME}" != "${__nmd_shim_dir-}" ]]; then
+    builtin source "${ZDOTDIR:-$HOME}/.zprofile"
+  fi
+} always {
+  if (( $+parameters[ZDOTDIR] )); then
+    __nmd_user_zdotdir_set=1
+    __nmd_user_zdotdir=$ZDOTDIR
+    if [[ ${(t)ZDOTDIR} == *export* ]]; then
+      __nmd_user_zdotdir_exported=1
+    else
+      __nmd_user_zdotdir_exported=0
+    fi
+  else
+    __nmd_user_zdotdir_set=0
+    __nmd_user_zdotdir=
+    __nmd_user_zdotdir_exported=0
+  fi
+
+  if [[ -o rcs ]]; then
+    typeset +x ZDOTDIR 2>/dev/null
+    ZDOTDIR=${__nmd_shim_dir-}
+  else
+    unset __nmd_shim_dir __nmd_user_zdotdir_set __nmd_user_zdotdir __nmd_user_zdotdir_exported
+  fi
+}

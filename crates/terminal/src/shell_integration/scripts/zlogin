@@ -1,0 +1,20 @@
+# NiuMaDev Zsh shell integration shim (.zlogin).
+__nmd_tmp_shim_dir=${__nmd_shim_dir-}
+if [[ "${__nmd_user_zdotdir_set:-0}" == "1" ]]; then
+  if [[ "${__nmd_user_zdotdir_exported:-0}" == "1" ]]; then
+    export ZDOTDIR=${__nmd_user_zdotdir-}
+  else
+    ZDOTDIR=${__nmd_user_zdotdir-}
+  fi
+else
+  unset ZDOTDIR
+fi
+unset __nmd_shim_dir __nmd_user_zdotdir_set __nmd_user_zdotdir __nmd_user_zdotdir_exported
+
+{
+  if [[ -r "${ZDOTDIR:-$HOME}/.zlogin" && "${ZDOTDIR:-$HOME}" != "$__nmd_tmp_shim_dir" ]]; then
+    builtin source "${ZDOTDIR:-$HOME}/.zlogin"
+  fi
+} always {
+  unset __nmd_tmp_shim_dir
+}

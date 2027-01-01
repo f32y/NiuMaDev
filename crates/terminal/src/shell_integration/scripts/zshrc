@@ -1,0 +1,59 @@
+# NiuMaDev Zsh shell integration shim (.zshrc).
+if [[ "${__nmd_user_zdotdir_set:-0}" == "1" ]]; then
+  if [[ "${__nmd_user_zdotdir_exported:-0}" == "1" ]]; then
+    export ZDOTDIR=${__nmd_user_zdotdir-}
+  else
+    ZDOTDIR=${__nmd_user_zdotdir-}
+  fi
+else
+  unset ZDOTDIR
+fi
+
+# macOS /etc/zshrc sets HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history (and checks
+# .zkbd) while ZDOTDIR still points at our shim directory; redirect back to
+# the user's real ZDOTDIR before running Apple_Terminal integration or ~/.zshrc.
+if [[ -n "${__nmd_shim_dir-}" && "${HISTFILE-}" == "${__nmd_shim_dir-}/.zsh_history" ]]; then
+  HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
+fi
+
+if [[ -r "${ZDOTDIR:-$HOME}/.zkbd/${TERM-}-${VENDOR-}" && "${ZDOTDIR:-$HOME}" != "${__nmd_shim_dir-}" ]]; then
+  builtin source "${ZDOTDIR:-$HOME}/.zkbd/${TERM-}-${VENDOR-}"
+fi
+
+# Load macOS Apple_Terminal session/history/CWD support after ZDOTDIR and
+# HISTFILE have been restored, keeping TERM_PROGRAM=NiuMaDev so CLI tools do
+# not downgrade TrueColor or Kitty graphics capabilities.
+if [[ "${OSTYPE-}" == darwin* && -r /etc/zshrc_Apple_Terminal && -o global_rcs ]]; then
+  builtin source /etc/zshrc_Apple_Terminal
+fi
+
+{
+  if [[ -r "${ZDOTDIR:-$HOME}/.zshrc" && "${ZDOTDIR:-$HOME}" != "${__nmd_shim_dir-}" ]]; then
+    builtin source "${ZDOTDIR:-$HOME}/.zshrc"
+  fi
+} always {
+  if (( $+parameters[ZDOTDIR] )); then
+    __nmd_user_zdotdir_set=1
+    __nmd_user_zdotdir=$ZDOTDIR
+    if [[ ${(t)ZDOTDIR} == *export* ]]; then
+      __nmd_user_zdotdir_exported=1
+    else
+      __nmd_user_zdotdir_exported=0
+    fi
+  else
+    __nmd_user_zdotdir_set=0
+    __nmd_user_zdotdir=
+    __nmd_user_zdotdir_exported=0
+  fi
+
+  if [[ -n "${__nmd_shim_dir-}" && -r "${__nmd_shim_dir-}/nmd-integration.zsh" ]]; then
+    builtin source "${__nmd_shim_dir-}/nmd-integration.zsh"
+  fi
+
+  if [[ -o login && -o rcs ]]; then
+    typeset +x ZDOTDIR 2>/dev/null
+    ZDOTDIR=${__nmd_shim_dir-}
+  else
+    unset __nmd_shim_dir __nmd_user_zdotdir_set __nmd_user_zdotdir __nmd_user_zdotdir_exported
+  fi
+}

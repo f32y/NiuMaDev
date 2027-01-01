@@ -1,0 +1,43 @@
+# NiuMaDev Zsh shell integration shim (.zshenv).
+# Restores the user's ZDOTDIR before sourcing their .zshenv, captures any
+# ZDOTDIR changes they make, and keeps ZDOTDIR pointed at this shim directory
+# only for interactive shells so Zsh runs .zprofile / .zshrc / .zlogin natively.
+
+__nmd_shim_dir=${NMD_ZSH_ZDOTDIR:-${ZDOTDIR-}}
+__nmd_user_zdotdir_set=${NMD_ORIG_ZDOTDIR_SET:-0}
+__nmd_user_zdotdir=${NMD_ORIG_ZDOTDIR-}
+__nmd_user_zdotdir_exported=$__nmd_user_zdotdir_set
+unset NMD_ZSH_ZDOTDIR NMD_ORIG_ZDOTDIR NMD_ORIG_ZDOTDIR_SET
+
+if [[ "$__nmd_user_zdotdir_set" == "1" ]]; then
+  export ZDOTDIR=$__nmd_user_zdotdir
+else
+  unset ZDOTDIR
+fi
+
+{
+  if [[ -r "${ZDOTDIR:-$HOME}/.zshenv" && "${ZDOTDIR:-$HOME}" != "$__nmd_shim_dir" ]]; then
+    builtin source "${ZDOTDIR:-$HOME}/.zshenv"
+  fi
+} always {
+  if (( $+parameters[ZDOTDIR] )); then
+    __nmd_user_zdotdir_set=1
+    __nmd_user_zdotdir=$ZDOTDIR
+    if [[ ${(t)ZDOTDIR} == *export* ]]; then
+      __nmd_user_zdotdir_exported=1
+    else
+      __nmd_user_zdotdir_exported=0
+    fi
+  else
+    __nmd_user_zdotdir_set=0
+    __nmd_user_zdotdir=
+    __nmd_user_zdotdir_exported=0
+  fi
+
+  if [[ -o interactive && -o rcs ]]; then
+    typeset +x ZDOTDIR 2>/dev/null
+    ZDOTDIR=$__nmd_shim_dir
+  else
+    unset __nmd_shim_dir __nmd_user_zdotdir_set __nmd_user_zdotdir __nmd_user_zdotdir_exported
+  fi
+}
