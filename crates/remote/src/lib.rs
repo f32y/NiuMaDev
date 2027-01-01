@@ -2,8 +2,8 @@
 
 #[cfg(feature = "client")]
 pub use crate::client::{
-    ClientHostEvent, ClientIdentityMeta, HostConnectionState, MutualPairingOutcome,
-    NetworkPreference, RemoteHostClient, pair_mutual_with_uri, pair_with_uri,
+    ClientHostEvent, ClientIdentityMeta, FileTransferSummary, HostConnectionState,
+    MutualPairingOutcome, NetworkPreference, RemoteHostClient, pair_mutual_with_uri, pair_with_uri,
 };
 #[cfg(any(feature = "client", feature = "host"))]
 pub use crate::discovery_browser::{DiscoveredLanHost, LanBrowser};

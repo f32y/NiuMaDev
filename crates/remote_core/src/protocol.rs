@@ -334,9 +334,172 @@ pub struct RemoteWorkspaceSummary {
     pub default_provider_id: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files_count: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub temporary: bool,
     pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteFsEntryKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFsEntry {
+    pub name: String,
+    pub relative_path: String,
+    pub kind: RemoteFsEntryKind,
+    pub byte_length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub readonly: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFsListPayload {
+    pub workspace_id: WorkspaceId,
+    pub relative_path: String,
+    pub entries: Vec<RemoteFsEntry>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFsReadTextPayload {
+    pub relative_path: String,
+    pub text: String,
+    pub byte_length: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFsWriteTextResult {
+    pub relative_path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteFileTransferDirection {
+    Download,
+    Upload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileTransferOpenResult {
+    pub stream_id: u32,
+    pub direction: RemoteFileTransferDirection,
+    pub relative_path: String,
+    pub byte_length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub window_bytes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitFileStatus {
+    pub path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitStatusPayload {
+    pub workspace_id: WorkspaceId,
+    pub is_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_short: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub files: Vec<RemoteGitFileStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitDiffPayload {
+    pub workspace_id: WorkspaceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub staged: bool,
+    pub diff: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitBranchEntry {
+    pub name: String,
+    pub current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitBranchesPayload {
+    pub workspace_id: WorkspaceId,
+    pub branches: Vec<RemoteGitBranchEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteGitActionKind {
+    Stage,
+    Unstage,
+    Commit,
+    Checkout,
+    Pull,
+    Push,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGitActionResult {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1118,6 +1281,119 @@ pub enum RemoteCommand {
         registration: RemotePushRegistration,
     },
     PushUnregister,
+    FsListDir {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(
+            default,
+            rename = "relativePath",
+            skip_serializing_if = "Option::is_none"
+        )]
+        relative_path: Option<String>,
+        #[serde(
+            default,
+            rename = "showHidden",
+            skip_serializing_if = "Option::is_none"
+        )]
+        show_hidden: Option<bool>,
+    },
+    FsStat {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+    },
+    FsReadText {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+        #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u32>,
+    },
+    FsWriteText {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+        content: String,
+        #[serde(
+            default,
+            rename = "expectedSha256",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_sha256: Option<String>,
+    },
+    FsMkdir {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+    },
+    FsRename {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "fromPath")]
+        from_path: String,
+        #[serde(rename = "toPath")]
+        to_path: String,
+    },
+    FsDelete {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permanent: Option<bool>,
+    },
+    FileTransferOpen {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "relativePath")]
+        relative_path: String,
+        direction: RemoteFileTransferDirection,
+        #[serde(
+            default,
+            rename = "byteLength",
+            skip_serializing_if = "Option::is_none"
+        )]
+        byte_length: Option<u64>,
+        #[serde(
+            default,
+            rename = "expectedSha256",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_sha256: Option<String>,
+    },
+    WorkspaceGitStatus {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+    },
+    WorkspaceGitDiff {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        staged: Option<bool>,
+        #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u32>,
+    },
+    WorkspaceGitBranches {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+    },
+    WorkspaceGitAction {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        action: RemoteGitActionKind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
 }
 
 impl RemoteCommand {
@@ -1151,7 +1427,26 @@ impl RemoteCommand {
             | Self::PushRegister { .. }
             | Self::PushUnregister => None,
 
-            Self::WorkspaceSearchFiles { .. } => Some(RemoteCapabilityScope::WorkspaceFsRead),
+            Self::WorkspaceSearchFiles { .. }
+            | Self::FsListDir { .. }
+            | Self::FsStat { .. }
+            | Self::FsReadText { .. }
+            | Self::FileTransferOpen {
+                direction: RemoteFileTransferDirection::Download,
+                ..
+            }
+            | Self::WorkspaceGitStatus { .. }
+            | Self::WorkspaceGitDiff { .. }
+            | Self::WorkspaceGitBranches { .. } => Some(RemoteCapabilityScope::WorkspaceFsRead),
+            Self::FsWriteText { .. }
+            | Self::FsMkdir { .. }
+            | Self::FsRename { .. }
+            | Self::FsDelete { .. }
+            | Self::FileTransferOpen {
+                direction: RemoteFileTransferDirection::Upload,
+                ..
+            }
+            | Self::WorkspaceGitAction { .. } => Some(RemoteCapabilityScope::WorkspaceFsWrite),
             Self::HostRename { .. } => Some(RemoteCapabilityScope::WorkbenchAdmin),
 
             Self::ChatCreate { .. }
@@ -1433,6 +1728,66 @@ impl RemoteCommand {
                 registration: take_req(&mut map, "registration")?,
             }),
             "push_unregister" => Ok(Self::PushUnregister),
+            "fs_list_dir" => Ok(Self::FsListDir {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_opt(&mut map, "relativePath")?,
+                show_hidden: take_opt(&mut map, "showHidden")?,
+            }),
+            "fs_stat" => Ok(Self::FsStat {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+            }),
+            "fs_read_text" => Ok(Self::FsReadText {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+                max_bytes: take_opt(&mut map, "maxBytes")?,
+            }),
+            "fs_write_text" => Ok(Self::FsWriteText {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+                content: take_req_string(&mut map, "content")?,
+                expected_sha256: take_opt(&mut map, "expectedSha256")?,
+            }),
+            "fs_mkdir" => Ok(Self::FsMkdir {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+            }),
+            "fs_rename" => Ok(Self::FsRename {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                from_path: take_req_string(&mut map, "fromPath")?,
+                to_path: take_req_string(&mut map, "toPath")?,
+            }),
+            "fs_delete" => Ok(Self::FsDelete {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+                permanent: take_opt(&mut map, "permanent")?,
+            }),
+            "file_transfer_open" => Ok(Self::FileTransferOpen {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                relative_path: take_req_string(&mut map, "relativePath")?,
+                direction: take_req(&mut map, "direction")?,
+                byte_length: take_opt(&mut map, "byteLength")?,
+                expected_sha256: take_opt(&mut map, "expectedSha256")?,
+            }),
+            "workspace_git_status" => Ok(Self::WorkspaceGitStatus {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+            }),
+            "workspace_git_diff" => Ok(Self::WorkspaceGitDiff {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                path: take_opt(&mut map, "path")?,
+                staged: take_opt(&mut map, "staged")?,
+                max_bytes: take_opt(&mut map, "maxBytes")?,
+            }),
+            "workspace_git_branches" => Ok(Self::WorkspaceGitBranches {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+            }),
+            "workspace_git_action" => Ok(Self::WorkspaceGitAction {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                action: take_req(&mut map, "action")?,
+                paths: take_default(&mut map, "paths")?,
+                message: take_opt(&mut map, "message")?,
+                branch: take_opt(&mut map, "branch")?,
+            }),
             other => Err(unknown_variant(other, &[])),
         }
     }
@@ -1877,6 +2232,68 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<RemoteBlobPutResult>(&br_json).expect("deserialize blob result"),
             blob_res
+        );
+
+        let fs_git_samples = [
+            RemoteCommand::FsListDir {
+                workspace_id: WorkspaceId::from("ws-1"),
+                relative_path: Some("src".into()),
+                show_hidden: Some(true),
+            },
+            RemoteCommand::FsWriteText {
+                workspace_id: WorkspaceId::from("ws-1"),
+                relative_path: "src/lib.rs".into(),
+                content: "pub fn ok() {}\n".into(),
+                expected_sha256: Some("abc".into()),
+            },
+            RemoteCommand::FileTransferOpen {
+                workspace_id: WorkspaceId::from("ws-1"),
+                relative_path: "archive.bin".into(),
+                direction: RemoteFileTransferDirection::Upload,
+                byte_length: Some(1024),
+                expected_sha256: Some("deadbeef".into()),
+            },
+            RemoteCommand::WorkspaceGitAction {
+                workspace_id: WorkspaceId::from("ws-1"),
+                action: RemoteGitActionKind::Commit,
+                paths: vec!["src/lib.rs".into()],
+                message: Some("feat: test".into()),
+                branch: None,
+            },
+        ];
+
+        for cmd in fs_git_samples {
+            let msg = RemoteControlMessage::Request {
+                id: "req-fs".into(),
+                command: Box::new(cmd),
+            };
+            let bytes = serde_json::to_vec(&msg).expect("serialize fs/git command");
+            let decoded =
+                RemoteControlMessage::from_json_slice(&bytes).expect("deserialize fs/git command");
+            assert_eq!(decoded, msg);
+        }
+
+        assert_eq!(
+            RemoteCommand::FileTransferOpen {
+                workspace_id: WorkspaceId::from("ws-1"),
+                relative_path: "a".into(),
+                direction: RemoteFileTransferDirection::Download,
+                byte_length: None,
+                expected_sha256: None,
+            }
+            .required_scope(),
+            Some(RemoteCapabilityScope::WorkspaceFsRead)
+        );
+        assert_eq!(
+            RemoteCommand::FileTransferOpen {
+                workspace_id: WorkspaceId::from("ws-1"),
+                relative_path: "a".into(),
+                direction: RemoteFileTransferDirection::Upload,
+                byte_length: None,
+                expected_sha256: None,
+            }
+            .required_scope(),
+            Some(RemoteCapabilityScope::WorkspaceFsWrite)
         );
     }
 }

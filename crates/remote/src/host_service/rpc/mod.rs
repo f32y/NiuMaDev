@@ -2,10 +2,13 @@
 
 mod bots;
 mod chats;
+mod fs;
+mod git;
 mod host;
 mod interactions;
 mod media_push;
 mod streams;
+mod transfers;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,16 +27,22 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use crate::host_service::rpc::transfers::{
+    ActiveDownloadStream, ActiveUploadStream, FileTransferOpenRequest,
+};
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
-/// Per-connection subscription handles, live device scopes, and in-flight binary upload metadata.
-pub(super) struct RpcSessionState {
+/// Per-connection subscription handles, live device scopes, and in-flight transfer streams.
+pub(crate) struct RpcSessionState {
     pub(super) scopes: Arc<AtomicU32>,
     pub(super) attached_chats: HashMap<ChatId, JoinHandle<()>>,
     pub(super) attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>>,
     pub(super) attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>>,
     pub(super) pending_uploads: HashMap<u64, PendingBlobUpload>,
+    next_stream_id: u32,
+    active_downloads: HashMap<u32, ActiveDownloadStream>,
+    active_uploads: HashMap<u32, ActiveUploadStream>,
 }
 
 impl RpcSessionState {
@@ -44,7 +53,16 @@ impl RpcSessionState {
             attached_subagents: HashMap::new(),
             attached_bgtasks: HashMap::new(),
             pending_uploads: HashMap::new(),
+            next_stream_id: 2,
+            active_downloads: HashMap::new(),
+            active_uploads: HashMap::new(),
         }
+    }
+
+    pub(super) fn allocate_stream_id(&mut self) -> u32 {
+        let id = self.next_stream_id;
+        self.next_stream_id = self.next_stream_id.wrapping_add(2).max(2);
+        id
     }
 
     pub(super) fn current_scopes(&self) -> RemoteCapabilityScopes {
@@ -62,6 +80,14 @@ impl RpcSessionState {
 
         for (_, task) in self.attached_bgtasks {
             task.abort();
+        }
+
+        for (_, dl) in self.active_downloads {
+            dl.abort();
+        }
+
+        for (_, ul) in self.active_uploads {
+            ul.abort();
         }
     }
 }
@@ -506,6 +532,97 @@ impl RemoteHostService {
                 self.rpc_push_register(device_id, registration).await
             }
             RemoteCommand::PushUnregister => self.rpc_push_unregister(device_id).await,
+            RemoteCommand::FsListDir {
+                workspace_id,
+                relative_path,
+                show_hidden,
+            } => {
+                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden)
+                    .await
+            }
+            RemoteCommand::FsStat {
+                workspace_id,
+                relative_path,
+            } => self.rpc_fs_stat(workspace_id, relative_path).await,
+            RemoteCommand::FsReadText {
+                workspace_id,
+                relative_path,
+                max_bytes,
+            } => {
+                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes)
+                    .await
+            }
+            RemoteCommand::FsWriteText {
+                workspace_id,
+                relative_path,
+                content,
+                expected_sha256,
+            } => {
+                self.rpc_fs_write_text(workspace_id, relative_path, content, expected_sha256)
+                    .await
+            }
+            RemoteCommand::FsMkdir {
+                workspace_id,
+                relative_path,
+            } => self.rpc_fs_mkdir(workspace_id, relative_path).await,
+            RemoteCommand::FsRename {
+                workspace_id,
+                from_path,
+                to_path,
+            } => self.rpc_fs_rename(workspace_id, from_path, to_path).await,
+            RemoteCommand::FsDelete {
+                workspace_id,
+                relative_path,
+                permanent,
+            } => {
+                self.rpc_fs_delete(workspace_id, relative_path, permanent)
+                    .await
+            }
+            RemoteCommand::FileTransferOpen {
+                workspace_id,
+                relative_path,
+                direction,
+                byte_length,
+                expected_sha256,
+            } => {
+                self.rpc_file_transfer_open(
+                    channel,
+                    FileTransferOpenRequest {
+                        workspace_id,
+                        relative_path,
+                        direction,
+                        byte_length,
+                        expected_sha256,
+                    },
+                    session,
+                )
+                .await
+            }
+            RemoteCommand::WorkspaceGitStatus { workspace_id } => {
+                self.rpc_workspace_git_status(workspace_id).await
+            }
+            RemoteCommand::WorkspaceGitDiff {
+                workspace_id,
+                path,
+                staged,
+                max_bytes,
+            } => {
+                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes)
+                    .await
+            }
+            RemoteCommand::WorkspaceGitBranches { workspace_id } => {
+                self.rpc_workspace_git_branches(workspace_id).await
+            }
+            RemoteCommand::WorkspaceGitAction {
+                workspace_id,
+                action,
+                paths,
+                message,
+                branch,
+            } => {
+                self.rpc_workspace_git_action(workspace_id, action, paths, message, branch)
+                    .await
+            }
         }
     }
 }

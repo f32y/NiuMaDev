@@ -9,6 +9,7 @@ struct HostListView: View {
     @State private var renamingChat: ChatSummaryRecord?
     @State private var renameDraft: String = ""
     @State private var deletingChat: ChatSummaryRecord?
+    @State private var toolsTarget: WorkspaceToolsTarget?
     @State private var busyEntryIds: Set<String> = []
     @State private var actionError: String?
 
@@ -110,6 +111,13 @@ struct HostListView: View {
                             },
                             onRequestDeleteChat: { chat in
                                 deletingChat = chat
+                            },
+                            onOpenWorkspaceTools: { workspace in
+                                toolsTarget = WorkspaceToolsTarget(
+                                    hostId: host.hostId,
+                                    hostName: host.hostName,
+                                    workspace: workspace
+                                )
                             }
                         )
                     }
@@ -214,6 +222,9 @@ struct HostListView: View {
         } message: {
             Text(tr("This permanently removes the session and its conversation history on the host."))
         }
+        .sheet(item: $toolsTarget) { target in
+            WorkspaceToolsSheet(model: model, target: target)
+        }
     }
 
     private func performChatAction(_ work: @escaping () async throws -> Void) {
@@ -285,6 +296,7 @@ private struct HostSectionView: View {
     let onUnarchiveChat: (ChatSummaryRecord) -> Void
     let onCloseChat: (ChatSummaryRecord) -> Void
     let onRequestDeleteChat: (ChatSummaryRecord) -> Void
+    let onOpenWorkspaceTools: (WorkspaceRecord) -> Void
 
     var body: some View {
         let workspaces = model.workspacesByHost[host.hostId] ?? []
@@ -345,10 +357,14 @@ private struct HostSectionView: View {
                         workspace: workspace,
                         isExpanded: isExpanded,
                         totalCount: wsChats.count,
+                        canOpenTools: host.status.isOnline,
                         onToggleExpand: {
                             withAnimation(.snappy(duration: 0.28)) {
                                 model.toggleWorkspaceExpanded(for: foldKey)
                             }
+                        },
+                        onOpenTools: {
+                            onOpenWorkspaceTools(workspace)
                         }
                     )
                     .listRowBackground(Theme.card.opacity(0.65))
@@ -498,52 +514,68 @@ private struct WorkspaceGroupRow: View {
     let workspace: WorkspaceRecord
     let isExpanded: Bool
     let totalCount: Int
+    let canOpenTools: Bool
     let onToggleExpand: () -> Void
+    let onOpenTools: () -> Void
 
     var body: some View {
-        Button(action: onToggleExpand) {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.secondary)
-                    .frame(width: 14)
-                    .rotationEffect(.degrees(isExpanded ? 0 : -90))
-                    .animation(.snappy(duration: 0.25), value: isExpanded)
-
-                Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
-                    .font(.caption)
-                    .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
-                Text(workspace.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-
-                if workspace.temporary {
-                    Text(tr("Temporary"))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Theme.attention)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.attention.opacity(0.14), in: .capsule)
-                }
-
-                if let branch = workspace.gitBranch, !branch.isEmpty {
-                    Text(branch)
-                        .font(.caption2)
+        HStack(spacing: 6) {
+            Button(action: onToggleExpand) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.fill, in: .capsule)
-                }
+                        .frame(width: 14)
+                        .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                        .animation(.snappy(duration: 0.25), value: isExpanded)
 
-                Text("\(totalCount)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(Theme.tertiary)
-                Spacer(minLength: 0)
+                    Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
+                        .font(.caption)
+                        .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
+                    Text(workspace.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+
+                    if workspace.temporary {
+                        Text(tr("Temporary"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.attention)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.attention.opacity(0.14), in: .capsule)
+                    }
+
+                    if let branch = workspace.gitBranch, !branch.isEmpty {
+                        Text(branch)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.fill, in: .capsule)
+                    }
+
+                    Text("\(totalCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Theme.tertiary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if canOpenTools {
+                Button(action: onOpenTools) {
+                    Image(systemName: "folder.badge.gearshape")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Workspace Files & Git"))
+            }
         }
-        .buttonStyle(.plain)
     }
 }
 

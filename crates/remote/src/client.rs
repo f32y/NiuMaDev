@@ -4,20 +4,26 @@ pub use nmd_remote_core::sync::ClientConnectionState as HostConnectionState;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::mem;
+use std::fs::{self, OpenOptions};
+use std::future::pending;
+use std::io::{Read as _, Result as IoResult};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use std::{mem, process};
 
 use futures::{SinkExt, StreamExt};
-use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
+use gpui_tokio::run_blocking;
+use nmd_base::id::{BlobId, DeviceId, HtmlRenderId, WorkspaceId};
 use nmd_base::now_ms;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
-    REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta,
-    RemoteBlobPutResult, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostHello, RemoteHostOffer,
+    REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1,
+    REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
+    RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
+    RemoteFileTransferDirection, RemoteFileTransferOpenResult, RemoteHostHello, RemoteHostOffer,
     RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
@@ -29,14 +35,19 @@ use nmd_remote_core::transport_policy::{
     RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, WsCloseKind, allocate_monotonic_hello_ms,
     classify_ws_close_code, dial_error_priority,
 };
-use nmd_remote_core::{DeviceKey, NoiseTransport, PairingUri};
+use nmd_remote_core::{
+    DeviceKey, NoiseTransport, PairingUri, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_OK,
+    StreamFlowController,
+};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::fs::{File as TokioFile, remove_file as remove_file_async};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, broadcast, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant as TokioInstant, Sleep, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
@@ -61,6 +72,24 @@ const RELAY_OPEN_TIMEOUT: Duration = Duration::from_millis(RELAY_OPEN_TIMEOUT_MS
 const RPC_TIMEOUT: Duration = Duration::from_millis(RPC_TIMEOUT_MS);
 const LAN_UPGRADE_INTERVAL: Duration = Duration::from_millis(RELAY_TO_LAN_UPGRADE_INTERVAL_MS);
 const MUTUAL_PAIRING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(65);
+const FILE_STREAM_CHUNK_BYTES: usize = 32 * 1024;
+
+static CLIENT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Summary returned when a multiplexed file download or upload completes with verified SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTransferSummary {
+    pub relative_path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+}
+
+enum ClientStreamPacket {
+    Data(Vec<u8>),
+    WindowUpdate(u32),
+    Close { code: u16, reason: String },
+    Control,
+}
 
 type RpcWaiter = oneshot::Sender<Result<Value, RemoteTransportError>>;
 
@@ -115,6 +144,8 @@ impl ClientIdentityMeta {
             capabilities: vec![
                 REMOTE_CAP_MUX_V1.to_string(),
                 REMOTE_CAP_MUTUAL_V1.to_string(),
+                REMOTE_CAP_FS_V1.to_string(),
+                REMOTE_CAP_GIT_V1.to_string(),
             ],
             host_offer,
         }
@@ -160,6 +191,7 @@ struct PendingWaiters {
     rpcs: HashMap<String, RpcWaiter>,
     binaries: HashMap<u64, oneshot::Sender<Vec<u8>>>,
     early_binaries: HashMap<u64, Vec<u8>>,
+    streams: HashMap<u32, mpsc::UnboundedSender<ClientStreamPacket>>,
 }
 
 struct ClientInner {
@@ -614,6 +646,355 @@ impl RemoteHostClient {
             .await
     }
 
+    /// Streams a remote workspace file directly to `dest_path` over a multiplexed stream with
+    /// credit flow control, optional cancellation, and SHA-256 verification.
+    pub async fn download_workspace_file(
+        &self,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        dest_path: PathBuf,
+        mut cancel_rx: Option<watch::Receiver<bool>>,
+    ) -> Result<FileTransferSummary, RemoteTransportError> {
+        let open: RemoteFileTransferOpenResult = self
+            .request_json(RemoteCommand::FileTransferOpen {
+                workspace_id,
+                relative_path,
+                direction: RemoteFileTransferDirection::Download,
+                byte_length: None,
+                expected_sha256: None,
+            })
+            .await?;
+
+        let stream_id = open.stream_id;
+        let channel = self.active_channel("host disconnected before download start")?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        self.inner.waiters.lock().streams.insert(stream_id, tx);
+
+        let temp_path = make_sibling_temp_path(&dest_path, "nmd-dl");
+
+        let std_file = match create_temp_file_with_parents(&temp_path).await {
+            Ok(f) => f,
+            Err(err) => {
+                self.inner.waiters.lock().streams.remove(&stream_id);
+                let _ = channel
+                    .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "local file error")
+                    .await;
+                return Err(err);
+            }
+        };
+
+        if let Err(err) = channel
+            .send_stream_control(stream_id, b"start".to_vec())
+            .await
+        {
+            self.inner.waiters.lock().streams.remove(&stream_id);
+            let _ = remove_file_async(&temp_path).await;
+            return Err(err);
+        }
+
+        let mut file = Some(TokioFile::from_std(std_file));
+        let mut flow = StreamFlowController::new(open.window_bytes, open.window_bytes / 4);
+        let mut hasher = Sha256::new();
+        let mut received: u64 = 0;
+
+        let outcome: Result<String, RemoteTransportError> = loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                let _ = channel
+                    .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "cancelled")
+                    .await;
+                break Err(RemoteTransportError::ChannelClosed(
+                    "file download cancelled".into(),
+                ));
+            }
+
+            let next_pkt = tokio::select! {
+                biased;
+
+                _ = wait_cancel(&mut cancel_rx), if cancel_rx.is_some() => {
+                    let _ = channel
+                        .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "cancelled")
+                        .await;
+                    break Err(RemoteTransportError::ChannelClosed("file download cancelled".into()));
+                }
+
+                pkt = rx.recv() => pkt,
+            };
+
+            match next_pkt {
+                Some(ClientStreamPacket::Data(bytes)) => {
+                    received = received.saturating_add(bytes.len() as u64);
+
+                    if received > open.byte_length {
+                        let _ = channel
+                            .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "size overflow")
+                            .await;
+                        break Err(RemoteTransportError::ChannelClosed(
+                            "download exceeded declared byte length".into(),
+                        ));
+                    }
+
+                    if flow.record_received(bytes.len()).is_err() {
+                        let _ = channel
+                            .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "window overflow")
+                            .await;
+                        break Err(RemoteTransportError::ChannelClosed(
+                            "download exceeded stream credit window".into(),
+                        ));
+                    }
+
+                    hasher.update(&bytes);
+
+                    if let Some(ref mut f) = file
+                        && let Err(err) = f.write_all(&bytes).await
+                    {
+                        let _ = channel
+                            .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "write failed")
+                            .await;
+                        break Err(RemoteTransportError::Io(err));
+                    }
+
+                    if let Some(refill) = flow.release_consumed(bytes.len())
+                        && let Err(err) = channel.send_stream_window_update(stream_id, refill).await
+                    {
+                        break Err(err);
+                    }
+                }
+                Some(ClientStreamPacket::Close { code, reason }) => {
+                    if code != STREAM_CLOSE_OK {
+                        break Err(RemoteTransportError::ChannelClosed(format!(
+                            "remote download failed ({code}): {reason}"
+                        )));
+                    }
+
+                    if let Some(ref mut f) = file
+                        && let Err(err) = f.flush().await
+                    {
+                        break Err(RemoteTransportError::Io(err));
+                    }
+
+                    if received != open.byte_length {
+                        break Err(RemoteTransportError::ChannelClosed(format!(
+                            "download truncated: got {received} of {} bytes",
+                            open.byte_length
+                        )));
+                    }
+
+                    let actual_sha = format_sha256_hex(&hasher.finalize());
+                    let remote_sha = reason.trim();
+
+                    if !remote_sha.is_empty() && !actual_sha.eq_ignore_ascii_case(remote_sha) {
+                        break Err(RemoteTransportError::ChannelClosed(
+                            "download SHA-256 verification failed".into(),
+                        ));
+                    }
+
+                    break Ok(actual_sha);
+                }
+                Some(ClientStreamPacket::WindowUpdate(_) | ClientStreamPacket::Control) => {}
+                None => {
+                    break Err(RemoteTransportError::ChannelClosed(
+                        "connection closed during file download".into(),
+                    ));
+                }
+            }
+        };
+
+        self.inner.waiters.lock().streams.remove(&stream_id);
+        drop(file.take());
+
+        let sha256 = match outcome {
+            Ok(hash) => hash,
+            Err(err) => {
+                let _ = remove_file_async(&temp_path).await;
+                return Err(err);
+            }
+        };
+
+        let temp_move = temp_path.clone();
+        let dest_move = dest_path.clone();
+
+        run_blocking(move || {
+            if let Err(err) = fs::rename(&temp_move, &dest_move) {
+                let _ = fs::remove_file(&dest_move);
+                fs::rename(&temp_move, &dest_move).map_err(|_| err)
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|err| RemoteTransportError::Storage(err.to_string()))??;
+
+        Ok(FileTransferSummary {
+            relative_path: open.relative_path,
+            byte_length: open.byte_length,
+            sha256,
+        })
+    }
+
+    /// Streams a local file at `src_path` to a remote workspace over a multiplexed stream with
+    /// credit flow control, optional cancellation, and end-to-end SHA-256 verification.
+    pub async fn upload_workspace_file(
+        &self,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        src_path: PathBuf,
+        mut cancel_rx: Option<watch::Receiver<bool>>,
+    ) -> Result<FileTransferSummary, RemoteTransportError> {
+        let hash_path = src_path.clone();
+        let (byte_length, sha256) = run_blocking(move || hash_local_file_streaming(&hash_path))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(err.to_string()))??;
+
+        let open: RemoteFileTransferOpenResult = self
+            .request_json(RemoteCommand::FileTransferOpen {
+                workspace_id,
+                relative_path,
+                direction: RemoteFileTransferDirection::Upload,
+                byte_length: Some(byte_length),
+                expected_sha256: Some(sha256.clone()),
+            })
+            .await?;
+
+        let stream_id = open.stream_id;
+        let channel = self.active_channel("host disconnected before upload start")?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        self.inner.waiters.lock().streams.insert(stream_id, tx);
+
+        let mut file = match TokioFile::open(&src_path).await {
+            Ok(f) => f,
+            Err(err) => {
+                self.inner.waiters.lock().streams.remove(&stream_id);
+                let _ = channel
+                    .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "source unreadable")
+                    .await;
+                return Err(RemoteTransportError::Io(err));
+            }
+        };
+
+        let mut flow = StreamFlowController::new(open.window_bytes, open.window_bytes / 4);
+        let mut buf = vec![0u8; FILE_STREAM_CHUNK_BYTES];
+
+        let send_result: Result<(), RemoteTransportError> = loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                let _ = channel
+                    .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "cancelled")
+                    .await;
+                break Err(RemoteTransportError::ChannelClosed(
+                    "file upload cancelled".into(),
+                ));
+            }
+
+            let read_len = match file.read(&mut buf).await {
+                Ok(0) => break Ok(()),
+                Ok(n) => n,
+                Err(err) => {
+                    let _ = channel
+                        .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "read failed")
+                        .await;
+                    break Err(RemoteTransportError::Io(err));
+                }
+            };
+
+            let mut offset = 0usize;
+
+            while offset < read_len {
+                let granted = flow.take_send_budget(read_len - offset);
+
+                if granted == 0 {
+                    let next_pkt = tokio::select! {
+                        biased;
+
+                        _ = wait_cancel(&mut cancel_rx), if cancel_rx.is_some() => {
+                            let _ = channel
+                                .send_stream_close(stream_id, STREAM_CLOSE_CANCELLED, "cancelled")
+                                .await;
+                            self.inner.waiters.lock().streams.remove(&stream_id);
+                            return Err(RemoteTransportError::ChannelClosed("file upload cancelled".into()));
+                        }
+
+                        pkt = rx.recv() => pkt,
+                    };
+
+                    match next_pkt {
+                        Some(ClientStreamPacket::WindowUpdate(credit)) => {
+                            if let Err(err) = flow.apply_remote_credit(credit) {
+                                self.inner.waiters.lock().streams.remove(&stream_id);
+                                return Err(RemoteTransportError::Core(err));
+                            }
+                        }
+                        Some(ClientStreamPacket::Close { code, reason }) => {
+                            self.inner.waiters.lock().streams.remove(&stream_id);
+                            return Err(RemoteTransportError::ChannelClosed(format!(
+                                "host aborted upload ({code}): {reason}"
+                            )));
+                        }
+                        Some(ClientStreamPacket::Data(_) | ClientStreamPacket::Control) => {}
+                        None => {
+                            self.inner.waiters.lock().streams.remove(&stream_id);
+                            return Err(RemoteTransportError::ChannelClosed(
+                                "connection closed during file upload".into(),
+                            ));
+                        }
+                    }
+
+                    continue;
+                }
+
+                if let Err(err) = channel
+                    .send_stream_data(stream_id, buf[offset..offset + granted].to_vec())
+                    .await
+                {
+                    self.inner.waiters.lock().streams.remove(&stream_id);
+                    return Err(err);
+                }
+
+                offset += granted;
+            }
+        };
+
+        if let Err(err) = send_result {
+            self.inner.waiters.lock().streams.remove(&stream_id);
+            return Err(err);
+        }
+
+        if let Err(err) = channel
+            .send_stream_close(stream_id, STREAM_CLOSE_OK, sha256.clone())
+            .await
+        {
+            self.inner.waiters.lock().streams.remove(&stream_id);
+            return Err(err);
+        }
+
+        // Wait for host commit confirmation via StreamClose.
+        let confirm = loop {
+            match rx.recv().await {
+                Some(ClientStreamPacket::Close { code, reason }) => {
+                    if code == STREAM_CLOSE_OK {
+                        break Ok(reason);
+                    }
+                    break Err(RemoteTransportError::ChannelClosed(format!(
+                        "host rejected upload ({code}): {reason}"
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    break Err(RemoteTransportError::ChannelClosed(
+                        "connection closed awaiting upload confirmation".into(),
+                    ));
+                }
+            }
+        };
+
+        self.inner.waiters.lock().streams.remove(&stream_id);
+        let _confirmed_hash = confirm?;
+
+        Ok(FileTransferSummary {
+            relative_path: open.relative_path,
+            byte_length,
+            sha256,
+        })
+    }
+
     async fn download_binary(
         &self,
         command: RemoteCommand,
@@ -949,12 +1330,37 @@ impl RemoteHostClient {
                         Some(ChannelInbound::Binary { transfer_id, bytes }) => {
                             client.deliver_binary(transfer_id, bytes);
                         }
-                        Some(
-                            ChannelInbound::StreamData { .. }
-                            | ChannelInbound::StreamWindowUpdate { .. }
-                            | ChannelInbound::StreamClose { .. }
-                            | ChannelInbound::StreamControl { .. },
-                        ) => {}
+                        Some(ChannelInbound::StreamData { stream, bytes }) => {
+                            client.deliver_stream_packet(stream, ClientStreamPacket::Data(bytes), false);
+                        }
+                        Some(ChannelInbound::StreamWindowUpdate {
+                            stream,
+                            credit_bytes,
+                        }) => {
+                            client.deliver_stream_packet(
+                                stream,
+                                ClientStreamPacket::WindowUpdate(credit_bytes),
+                                false,
+                            );
+                        }
+                        Some(ChannelInbound::StreamClose {
+                            stream,
+                            code,
+                            reason,
+                        }) => {
+                            client.deliver_stream_packet(
+                                stream,
+                                ClientStreamPacket::Close { code, reason },
+                                true,
+                            );
+                        }
+                        Some(ChannelInbound::StreamControl { stream, .. }) => {
+                            client.deliver_stream_packet(
+                                stream,
+                                ClientStreamPacket::Control,
+                                false,
+                            );
+                        }
                         Some(ChannelInbound::Closed(reason)) => {
                             info!(
                                 host = %client.inner.host_id.as_str(),
@@ -1087,13 +1493,31 @@ impl RemoteHostClient {
         }
     }
 
-    fn fail_all_waiters(&self, reason: &str) {
-        let (rpcs, binaries, early_binaries) = {
+    fn deliver_stream_packet(&self, stream: u32, packet: ClientStreamPacket, remove: bool) {
+        let sender = {
             let mut waiters = self.inner.waiters.lock();
+
+            if remove {
+                waiters.streams.remove(&stream)
+            } else {
+                waiters.streams.get(&stream).cloned()
+            }
+        };
+
+        if let Some(tx) = sender {
+            let _ = tx.send(packet);
+        }
+    }
+
+    fn fail_all_waiters(&self, reason: &str) {
+        let (rpcs, binaries, early_binaries, streams) = {
+            let mut waiters = self.inner.waiters.lock();
+
             (
                 mem::take(&mut waiters.rpcs),
                 mem::take(&mut waiters.binaries),
                 mem::take(&mut waiters.early_binaries),
+                mem::take(&mut waiters.streams),
             )
         };
 
@@ -1103,6 +1527,73 @@ impl RemoteHostClient {
 
         drop(binaries);
         drop(early_binaries);
+        drop(streams);
+    }
+}
+
+fn format_sha256_hex(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+
+    out
+}
+
+fn hash_local_file_streaming(path: &Path) -> IoResult<(u64, String)> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; FILE_STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+
+        total = total.saturating_add(n as u64);
+        hasher.update(&buf[..n]);
+    }
+
+    Ok((total, format_sha256_hex(&hasher.finalize())))
+}
+
+fn make_sibling_temp_path(target: &Path, tag: &str) -> PathBuf {
+    let counter = CLIENT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut name = target.as_os_str().to_os_string();
+    name.push(format!(".{tag}.{}.{counter}", process::id()));
+    PathBuf::from(name)
+}
+
+async fn create_temp_file_with_parents(path: &Path) -> Result<fs::File, RemoteTransportError> {
+    let owned = path.to_path_buf();
+
+    run_blocking(move || {
+        if let Some(parent) = owned.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        OpenOptions::new().write(true).create_new(true).open(&owned)
+    })
+    .await
+    .map_err(|err| RemoteTransportError::Storage(err.to_string()))?
+    .map_err(RemoteTransportError::Io)
+}
+
+async fn wait_cancel(rx: &mut Option<watch::Receiver<bool>>) {
+    match rx {
+        Some(rx) => {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    pending::<()>().await;
+                }
+            }
+        }
+        None => pending::<()>().await,
     }
 }
 

@@ -3,18 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::pending;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::id::{ChatId, DeviceId, WorkspaceId};
 use nmd_base::now_ms;
 use nmd_platform::dirs::current_os_tag;
 use nmd_protocol::chat::ChatSnapshot;
 use nmd_remote::{
-    ClientHostEvent, ClientIdentityMeta, DiscoveredLanHost, HostConnectionState,
-    InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome, NetworkPreference,
-    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
-    pair_mutual_with_uri,
+    ClientHostEvent, ClientIdentityMeta, DiscoveredLanHost, FileTransferSummary,
+    HostConnectionState, InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome,
+    NetworkPreference, PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService,
+    RemoteTransportError, pair_mutual_with_uri,
 };
 use nmd_remote_core::protocol::{
     RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
@@ -95,6 +96,20 @@ enum PeerActorCommand {
         host_id: DeviceId,
         command: Box<RemoteCommand>,
         reply: oneshot::Sender<Result<Value, RemoteTransportError>>,
+    },
+    DownloadWorkspaceFile {
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        dest_path: PathBuf,
+        reply: oneshot::Sender<Result<FileTransferSummary, RemoteTransportError>>,
+    },
+    UploadWorkspaceFile {
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        src_path: PathBuf,
+        reply: oneshot::Sender<Result<FileTransferSummary, RemoteTransportError>>,
     },
     DisconnectAllInbound {
         reply: oneshot::Sender<usize>,
@@ -245,6 +260,54 @@ impl DesktopRemoteClientManager {
             .await?;
 
         serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
+    pub async fn download_workspace_file(
+        &self,
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        dest_path: PathBuf,
+    ) -> Result<FileTransferSummary, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+
+        self.cmd_tx
+            .send(PeerActorCommand::DownloadWorkspaceFile {
+                host_id,
+                workspace_id,
+                relative_path,
+                dest_path,
+                reply,
+            })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub async fn upload_workspace_file(
+        &self,
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        relative_path: String,
+        src_path: PathBuf,
+    ) -> Result<FileTransferSummary, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+
+        self.cmd_tx
+            .send(PeerActorCommand::UploadWorkspaceFile {
+                host_id,
+                workspace_id,
+                relative_path,
+                src_path,
+                reply,
+            })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
     }
 
     pub async fn disconnect_all_inbound(&self) -> usize {
@@ -470,6 +533,48 @@ impl PeerManagerActor {
 
                 tokio::spawn(async move {
                     let res = client.request(*command).await;
+                    let _ = reply.send(res);
+                });
+            }
+            PeerActorCommand::DownloadWorkspaceFile {
+                host_id,
+                workspace_id,
+                relative_path,
+                dest_path,
+                reply,
+            } => {
+                let Some(client) = self.clients.get(&host_id).cloned() else {
+                    let _ = reply.send(Err(RemoteTransportError::Config(
+                        "Remote computer is not paired".into(),
+                    )));
+                    return;
+                };
+
+                tokio::spawn(async move {
+                    let res = client
+                        .download_workspace_file(workspace_id, relative_path, dest_path, None)
+                        .await;
+                    let _ = reply.send(res);
+                });
+            }
+            PeerActorCommand::UploadWorkspaceFile {
+                host_id,
+                workspace_id,
+                relative_path,
+                src_path,
+                reply,
+            } => {
+                let Some(client) = self.clients.get(&host_id).cloned() else {
+                    let _ = reply.send(Err(RemoteTransportError::Config(
+                        "Remote computer is not paired".into(),
+                    )));
+                    return;
+                };
+
+                tokio::spawn(async move {
+                    let res = client
+                        .upload_workspace_file(workspace_id, relative_path, src_path, None)
+                        .await;
                     let _ = reply.send(res);
                 });
             }

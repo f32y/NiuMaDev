@@ -275,6 +275,196 @@ struct FeedEntryRecord: Decodable, Identifiable, Hashable {
     let blocker: FeedBlocker?
 }
 
+struct RemoteFsEntryItem: Decodable, Identifiable, Hashable {
+    var id: String { relativePath }
+
+    let name: String
+    let relativePath: String
+    let kind: String
+    let byteLength: UInt64
+    let modifiedAtMs: UInt64?
+    let readonly: Bool
+
+    var isDirectory: Bool { kind == "directory" }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case relativePath
+        case kind
+        case byteLength
+        case modifiedAtMs
+        case readonly
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.relativePath = try container.decode(String.self, forKey: .relativePath)
+        self.kind = try container.decode(String.self, forKey: .kind)
+        self.byteLength = try container.decode(UInt64.self, forKey: .byteLength)
+        self.modifiedAtMs = try container.decodeIfPresent(UInt64.self, forKey: .modifiedAtMs)
+        self.readonly = try container.decodeIfPresent(Bool.self, forKey: .readonly) ?? false
+    }
+}
+
+struct RemoteFsListResponse: Decodable, Hashable {
+    let workspaceId: String
+    let relativePath: String
+    let entries: [RemoteFsEntryItem]
+    let truncated: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId
+        case relativePath
+        case entries
+        case truncated
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.relativePath = try container.decode(String.self, forKey: .relativePath)
+        self.entries = try container.decode([RemoteFsEntryItem].self, forKey: .entries)
+        self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+struct RemoteFsReadTextResponse: Decodable, Hashable {
+    let relativePath: String
+    let text: String
+    let byteLength: UInt64
+    let sha256: String
+    let truncated: Bool
+
+    init(relativePath: String, text: String, byteLength: UInt64, sha256: String, truncated: Bool) {
+        self.relativePath = relativePath
+        self.text = text
+        self.byteLength = byteLength
+        self.sha256 = sha256
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case relativePath
+        case text
+        case byteLength
+        case sha256
+        case truncated
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.relativePath = try container.decode(String.self, forKey: .relativePath)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.byteLength = try container.decode(UInt64.self, forKey: .byteLength)
+        self.sha256 = try container.decode(String.self, forKey: .sha256)
+        self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+struct RemoteFsWriteTextResponse: Decodable, Hashable {
+    let relativePath: String
+    let byteLength: UInt64
+    let sha256: String
+}
+
+struct RemoteGitFileStatusItem: Decodable, Identifiable, Hashable {
+    var id: String { path }
+
+    let path: String
+    let indexStatus: String
+    let worktreeStatus: String
+    let staged: Bool
+    let unstaged: Bool
+    let untracked: Bool
+}
+
+struct RemoteGitStatusResponse: Decodable, Hashable {
+    let workspaceId: String
+    let isRepo: Bool
+    let branch: String?
+    let detached: Bool
+    let commitShort: String?
+    let ahead: UInt32
+    let behind: UInt32
+    let files: [RemoteGitFileStatusItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId
+        case isRepo
+        case branch
+        case detached
+        case commitShort
+        case ahead
+        case behind
+        case files
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.isRepo = try container.decode(Bool.self, forKey: .isRepo)
+        self.branch = try container.decodeIfPresent(String.self, forKey: .branch)
+        self.detached = try container.decodeIfPresent(Bool.self, forKey: .detached) ?? false
+        self.commitShort = try container.decodeIfPresent(String.self, forKey: .commitShort)
+        self.ahead = try container.decodeIfPresent(UInt32.self, forKey: .ahead) ?? 0
+        self.behind = try container.decodeIfPresent(UInt32.self, forKey: .behind) ?? 0
+        self.files = try container.decodeIfPresent([RemoteGitFileStatusItem].self, forKey: .files) ?? []
+    }
+}
+
+struct RemoteGitDiffResponse: Decodable, Hashable {
+    let workspaceId: String
+    let path: String?
+    let staged: Bool
+    let diff: String
+    let truncated: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId
+        case path
+        case staged
+        case diff
+        case truncated
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.path = try container.decodeIfPresent(String.self, forKey: .path)
+        self.staged = try container.decode(Bool.self, forKey: .staged)
+        self.diff = try container.decode(String.self, forKey: .diff)
+        self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+struct RemoteGitBranchItem: Decodable, Identifiable, Hashable {
+    var id: String { name }
+
+    let name: String
+    let current: Bool
+    let upstream: String?
+}
+
+struct RemoteGitBranchesResponse: Decodable, Hashable {
+    let workspaceId: String
+    let branches: [RemoteGitBranchItem]
+}
+
+struct RemoteGitActionResponse: Decodable, Hashable {
+    let ok: Bool
+    let stdout: String
+    let stderr: String
+}
+
+struct WorkspaceToolsTarget: Identifiable, Hashable {
+    var id: String { "\(hostId)/\(workspace.id)" }
+
+    let hostId: String
+    let hostName: String
+    let workspace: WorkspaceRecord
+}
+
 extension MobileError {
     var friendlyMessage: String {
         switch self {

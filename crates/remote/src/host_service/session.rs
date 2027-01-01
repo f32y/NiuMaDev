@@ -15,9 +15,7 @@ use nmd_remote_core::protocol::{
 use nmd_remote_core::transport_policy::{
     HANDSHAKE_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PAIRING_FAILED,
 };
-use nmd_remote_core::{
-    NoiseHandshake, PrefaceType, STREAM_CLOSE_ERROR, derive_device_id, encode_public_key_b64,
-};
+use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_public_key_b64};
 use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
 };
@@ -452,15 +450,28 @@ impl RemoteHostService {
                         self.finish_blob_upload(meta, bytes).await;
                     }
                 }
-                ChannelInbound::StreamData { stream, .. }
-                | ChannelInbound::StreamControl { stream, .. } => {
-                    // Reject unbound multiplexed data streams until a stream handler
-                    // (such as file transfer or PTY attach) binds `stream`.
-                    let _ = channel
-                        .send_stream_close(stream, STREAM_CLOSE_ERROR, "stream not bound")
+                ChannelInbound::StreamData { stream, bytes } => {
+                    self.handle_stream_data(&channel, stream, bytes, &mut session)
                         .await;
                 }
-                ChannelInbound::StreamWindowUpdate { .. } | ChannelInbound::StreamClose { .. } => {}
+                ChannelInbound::StreamControl { stream, bytes } => {
+                    self.handle_stream_control(&channel, stream, bytes, &mut session)
+                        .await;
+                }
+                ChannelInbound::StreamWindowUpdate {
+                    stream,
+                    credit_bytes,
+                } => {
+                    self.handle_stream_window_update(stream, credit_bytes, &mut session);
+                }
+                ChannelInbound::StreamClose {
+                    stream,
+                    code,
+                    reason,
+                } => {
+                    self.handle_stream_close(stream, code, reason, &mut session)
+                        .await;
+                }
                 ChannelInbound::Closed(_) => break,
             }
         }

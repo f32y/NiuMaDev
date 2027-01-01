@@ -1,6 +1,6 @@
 #![cfg(not(target_os = "ios"))]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -585,6 +585,261 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
     );
 
     cold_session.detach();
+    core.shutdown();
+    host_rt.block_on(async move {
+        host.shutdown();
+        drop(runtime);
+    });
+}
+
+#[test]
+fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
+    use std::fs;
+    use std::process::Command as StdCommand;
+
+    let dir = tempdir().unwrap();
+    let ws_root = dir.path().join("repo");
+    fs::create_dir_all(&ws_root).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let status = StdCommand::new("git")
+            .current_dir(&ws_root)
+            .args(args)
+            .status()
+            .expect("git installed");
+        assert!(status.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "ios@niumadev.local"]);
+    run_git(&["config", "user.name", "iOS Test"]);
+    fs::write(ws_root.join("notes.txt"), "hello mobile\n").unwrap();
+    run_git(&["add", "notes.txt"]);
+    run_git(&["commit", "-m", "init"]);
+
+    let db = Database::open_in_memory().unwrap();
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+    let host_rt = TokioBuilder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (host, runtime, pairing_uri) = host_rt.block_on(async {
+        let runtime = ChatRuntime::start(ChatRuntimeConfig::new(
+            db.clone(),
+            Arc::clone(&blobs),
+            Arc::clone(&html_renders),
+            MockHarness::registry_with_default_profiles(),
+        ))
+        .await
+        .unwrap();
+
+        let provider = runtime
+            .ensure_default_providers()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-mobile-fs"),
+            name: "Mobile Repo".to_string(),
+            root_path: ws_root.to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: Some(provider.id),
+            workspace_type: WorkspaceType::Standard,
+            bot_id: None,
+            temporary: false,
+            pinned: false,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        runtime.upsert_workspace(&ws, Some(0)).await.unwrap();
+
+        let host = RemoteHostService::start_with_options(
+            Arc::clone(&runtime),
+            "3.9.0-test".to_string(),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+
+        host.update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Mobile FS Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+        let pairing = host.start_pairing().await.unwrap();
+        (host, runtime, pairing.pairing_uri)
+    });
+
+    let mobile_dir = tempdir().unwrap();
+    let changes = Arc::new(AtomicUsize::new(0));
+
+    let core = MobileCore::new(
+        mobile_dir.path().to_string_lossy().into_owned(),
+        "iPhone Test".to_string(),
+        "ios".to_string(),
+        "3.9.0".to_string(),
+        Box::new(CountingCoreObserver {
+            changes: Arc::clone(&changes),
+        }),
+    )
+    .unwrap();
+
+    let paired_json = core.pair_json(pairing_uri).unwrap();
+    let paired_val: Value = serde_json::from_str(&paired_json).unwrap();
+    let host_id = paired_val["hostId"].as_str().unwrap().to_string();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let hosts: Value = serde_json::from_str(&core.paired_hosts_json()).unwrap();
+
+            hosts.as_array().is_some_and(|list| {
+                list.iter().any(|h| {
+                    h["hostId"].as_str() == Some(host_id.as_str())
+                        && h["status"]["kind"].as_str() == Some("online_lan")
+                })
+            }) && !core.workspaces(host_id.clone()).is_empty()
+        }),
+        "mobile core should connect online"
+    );
+
+    // 1. Workspace list exposes live git_branch via UniFFI WorkspaceRecord.
+    let workspaces = core.workspaces(host_id.clone());
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].git_branch.as_deref(), Some("main"));
+
+    // 2. FsReadText + FsWriteText + FsListDir via MobileCore UniFFI methods.
+    let read_val: Value = serde_json::from_str(
+        &core
+            .fs_read_text_json(
+                host_id.clone(),
+                "ws-mobile-fs".to_string(),
+                "notes.txt".to_string(),
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read_val["text"].as_str(), Some("hello mobile\n"));
+    let orig_hash = read_val["sha256"].as_str().unwrap().to_string();
+
+    core.fs_write_text_json(
+        host_id.clone(),
+        "ws-mobile-fs".to_string(),
+        "notes.txt".to_string(),
+        "hello mobile\nupdated from phone\n".to_string(),
+        Some(orig_hash),
+    )
+    .unwrap();
+
+    // 3. Streaming file upload & download via MobileCore UniFFI methods.
+    let phone_src = mobile_dir.path().join("photo.bin");
+    let phone_bytes = vec![0x42u8; 512 * 1024];
+    fs::write(&phone_src, &phone_bytes).unwrap();
+
+    let up_res = core
+        .fs_upload_file(
+            host_id.clone(),
+            "ws-mobile-fs".to_string(),
+            "uploads/photo.bin".to_string(),
+            phone_src.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+    assert_eq!(up_res.byte_length, phone_bytes.len() as u64);
+
+    let phone_dst = mobile_dir.path().join("downloaded.bin");
+
+    let dl_res = core
+        .fs_download_file(
+            host_id.clone(),
+            "ws-mobile-fs".to_string(),
+            "uploads/photo.bin".to_string(),
+            phone_dst.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+    assert_eq!(dl_res.sha256, up_res.sha256);
+    assert_eq!(fs::read(&phone_dst).unwrap(), phone_bytes);
+
+    // 4. Git status + diff + stage + commit via MobileCore UniFFI methods.
+    let git_status: Value = serde_json::from_str(
+        &core
+            .workspace_git_status_json(host_id.clone(), "ws-mobile-fs".to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(git_status["isRepo"], Value::Bool(true));
+    assert_eq!(git_status["branch"].as_str(), Some("main"));
+
+    let git_diff: Value = serde_json::from_str(
+        &core
+            .workspace_git_diff_json(
+                host_id.clone(),
+                "ws-mobile-fs".to_string(),
+                Some("notes.txt".to_string()),
+                Some(false),
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        git_diff["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+updated from phone")
+    );
+
+    let stage_out: Value = serde_json::from_str(
+        &core
+            .workspace_git_action_json(
+                host_id.clone(),
+                "ws-mobile-fs".to_string(),
+                "stage".to_string(),
+                vec!["notes.txt".to_string()],
+                None,
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stage_out["ok"], Value::Bool(true));
+
+    let commit_out: Value = serde_json::from_str(
+        &core
+            .workspace_git_action_json(
+                host_id,
+                "ws-mobile-fs".to_string(),
+                "commit".to_string(),
+                Vec::new(),
+                Some("feat: mobile edit".to_string()),
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(commit_out["ok"], Value::Bool(true));
+
     core.shutdown();
     host_rt.block_on(async move {
         host.shutdown();

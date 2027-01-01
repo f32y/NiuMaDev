@@ -11,9 +11,9 @@ pub use crate::core::{
 pub use crate::diagnostics::{clear_diagnostic_log, diagnostic_log};
 pub use crate::error::MobileError;
 pub use crate::records::{
-    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver, NetworkMode,
-    PromptIntent, ProviderRecord, PushEnvironment, PushRegistrationRecord, PushType, RewindScope,
-    StateObserver, UrlAction, WorkspaceRecord,
+    AppPhase, ArtifactAction, BlobDownloadResult, ChatSummaryRecord, CoreObserver,
+    FileTransferSummaryRecord, NetworkMode, PromptIntent, ProviderRecord, PushEnvironment,
+    PushRegistrationRecord, PushType, RewindScope, StateObserver, UrlAction, WorkspaceRecord,
 };
 
 #[macro_use]

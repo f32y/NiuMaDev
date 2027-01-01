@@ -879,6 +879,185 @@ final class AppModel {
         }.value
     }
 
+    func fsListDir(
+        hostId: String,
+        workspaceId: String,
+        relativePath: String = ""
+    ) async throws -> RemoteFsListResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.fsListDirJson(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                relativePath: relativePath
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteFsListResponse.self, from: json, context: "fsListDir")
+    }
+
+    func fsReadText(
+        hostId: String,
+        workspaceId: String,
+        relativePath: String,
+        maxBytes: UInt32? = nil
+    ) async throws -> RemoteFsReadTextResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.fsReadTextJson(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                relativePath: relativePath,
+                maxBytes: maxBytes
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteFsReadTextResponse.self, from: json, context: "fsReadText")
+    }
+
+    func fsWriteText(
+        hostId: String,
+        workspaceId: String,
+        relativePath: String,
+        content: String,
+        expectedSha256: String?
+    ) async throws -> RemoteFsWriteTextResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.fsWriteTextJson(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                relativePath: relativePath,
+                content: content,
+                expectedSha256: expectedSha256
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteFsWriteTextResponse.self, from: json, context: "fsWriteText")
+    }
+
+    func fsMkdir(hostId: String, workspaceId: String, relativePath: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.fsMkdir(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                relativePath: relativePath
+            )
+        }.value
+    }
+
+    func fsDelete(
+        hostId: String,
+        workspaceId: String,
+        relativePath: String,
+        permanent: Bool? = false
+    ) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.fsDelete(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                relativePath: relativePath,
+                permanent: permanent
+            )
+        }.value
+    }
+
+    func workspaceGitStatus(
+        hostId: String,
+        workspaceId: String
+    ) async throws -> RemoteGitStatusResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.workspaceGitStatusJson(hostId: hostId, workspaceId: workspaceId)
+        }.value
+
+        return try decodeRpcPayload(RemoteGitStatusResponse.self, from: json, context: "gitStatus")
+    }
+
+    func workspaceGitDiff(
+        hostId: String,
+        workspaceId: String,
+        path: String?,
+        staged: Bool?
+    ) async throws -> RemoteGitDiffResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.workspaceGitDiffJson(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                path: path,
+                staged: staged,
+                maxBytes: nil
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteGitDiffResponse.self, from: json, context: "gitDiff")
+    }
+
+    func workspaceGitBranches(
+        hostId: String,
+        workspaceId: String
+    ) async throws -> RemoteGitBranchesResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.workspaceGitBranchesJson(hostId: hostId, workspaceId: workspaceId)
+        }.value
+
+        return try decodeRpcPayload(RemoteGitBranchesResponse.self, from: json, context: "gitBranches")
+    }
+
+    func workspaceGitAction(
+        hostId: String,
+        workspaceId: String,
+        action: String,
+        paths: [String] = [],
+        message: String? = nil,
+        branch: String? = nil
+    ) async throws -> RemoteGitActionResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.workspaceGitActionJson(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                action: action,
+                paths: paths,
+                message: message,
+                branch: branch
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteGitActionResponse.self, from: json, context: "gitAction")
+    }
+
     private func decodeRpcPayload<T: Decodable>(
         _ type: T.Type,
         from json: String,

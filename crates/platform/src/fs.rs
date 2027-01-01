@@ -3,8 +3,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{env, process};
 
 static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -110,6 +110,21 @@ pub fn is_executable_file(path: &Path) -> bool {
 /// Opens a regular, non-empty file at `canonical_path` without following symlinks, verifying
 /// single-link (`nlink == 1`) and post-open inode identity on Unix to defeat symlink swaps.
 pub fn open_regular_file_no_follow(canonical_path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    open_regular_file_no_follow_inner(canonical_path, false)
+}
+
+/// Opens a regular file (including 0-byte files) at `canonical_path` without following symlinks,
+/// verifying single-link (`nlink == 1`) and post-open inode identity on Unix.
+pub fn open_regular_file_no_follow_allow_empty(
+    canonical_path: &Path,
+) -> io::Result<(fs::File, fs::Metadata)> {
+    open_regular_file_no_follow_inner(canonical_path, true)
+}
+
+fn open_regular_file_no_follow_inner(
+    canonical_path: &Path,
+    allow_empty: bool,
+) -> io::Result<(fs::File, fs::Metadata)> {
     let mut open_opts = OpenOptions::new();
     open_opts.read(true);
 
@@ -123,10 +138,14 @@ pub fn open_regular_file_no_follow(canonical_path: &Path) -> io::Result<(fs::Fil
     let file = open_opts.open(canonical_path)?;
     let opened_meta = file.metadata()?;
 
-    if !opened_meta.is_file() || opened_meta.len() == 0 {
+    if !opened_meta.is_file() || (!allow_empty && opened_meta.len() == 0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "path is not a non-empty regular file",
+            if allow_empty {
+                "path is not a regular file"
+            } else {
+                "path is not a non-empty regular file"
+            },
         ));
     }
 
@@ -158,6 +177,74 @@ pub fn open_regular_file_no_follow(canonical_path: &Path) -> io::Result<(fs::Fil
     Ok((file, opened_meta))
 }
 
+/// Moves a file or directory into the user's platform Trash directory using a collision-safe name.
+pub fn move_to_trash(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    let _ = meta;
+
+    let trash_dir = resolve_trash_dir()?;
+    fs::create_dir_all(&trash_dir)?;
+
+    let base_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("deleted-item");
+
+    let mut candidate = trash_dir.join(base_name);
+
+    if candidate.exists() {
+        let counter = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let stamp = format!("{}.{}.{}", process::id(), counter, base_name);
+        candidate = trash_dir.join(stamp);
+    }
+
+    fs::rename(path, &candidate)
+}
+
+fn resolve_trash_dir() -> io::Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var_os("HOME").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "HOME environment variable missing")
+        })?;
+
+        Ok(PathBuf::from(home).join(".Trash"))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|val| !val.is_empty()) {
+            return Ok(PathBuf::from(xdg).join("Trash").join("files"));
+        }
+
+        let home = env::var_os("HOME").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "HOME environment variable missing")
+        })?;
+
+        Ok(PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("Trash")
+            .join("files"))
+    }
+
+    #[cfg(windows)]
+    {
+        let base = env::var_os("LOCALAPPDATA")
+            .filter(|val| !val.is_empty())
+            .or_else(|| env::var_os("USERPROFILE").filter(|val| !val.is_empty()))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "LOCALAPPDATA environment variable missing",
+                )
+            })?;
+
+        Ok(PathBuf::from(base).join("NiuMaDev").join("Trash"))
+    }
+}
+
 /// Marks `path` executable (`0o755`) on Unix; no-op on non-Unix targets.
 pub fn set_executable_permissions(_path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -170,4 +257,21 @@ pub fn set_executable_permissions(_path: &Path) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+/// Creates a file symbolic link at `link` pointing to `original`.
+pub fn create_symlink_file(original: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(original, link)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::symlink_file;
+
+        symlink_file(original, link)
+    }
 }

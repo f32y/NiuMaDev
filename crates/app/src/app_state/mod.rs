@@ -20,7 +20,7 @@ pub use self::slices::{
 };
 pub use self::stores::{
     BotAutomationsStore, BotItemsStore, HostTarget, ProviderHealthStore, QuotaStore,
-    RemotePeersStore, TokenUsageStore, WindowRuntimeState,
+    RemotePeersStore, RemoteSurfaceKind, TokenUsageStore, WindowRuntimeState,
 };
 pub use self::theme_locale::{
     detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,
@@ -346,6 +346,7 @@ impl DomainStores {
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
         self.usage
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
+
         self.bot_items
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
         self.bot_automations

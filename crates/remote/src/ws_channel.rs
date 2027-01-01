@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use futures::SinkExt;
 #[cfg(any(feature = "client", feature = "host"))]
 use futures::StreamExt;
+use nmd_remote_core::STREAM_CLOSE_OK;
 use nmd_remote_core::protocol::RemoteControlMessage;
 #[cfg(feature = "client")]
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello};
@@ -142,7 +143,17 @@ enum MediumOutboundPacket {
 
 #[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
 enum BulkOutboundPacket {
-    StreamData { stream: u32, bytes: Vec<u8> },
+    StreamData {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
+    /// Normal stream EOF (`STREAM_CLOSE_OK`) shares the bulk queue with `StreamData` so it stays
+    /// strictly ordered behind trailing data chunks.
+    StreamClose {
+        stream: u32,
+        code: u16,
+        reason: String,
+    },
 }
 
 /// Handle to a running encrypted transport channel with 3-tier priority scheduling:
@@ -242,11 +253,25 @@ impl EncryptedChannel {
         code: u16,
         reason: impl Into<String>,
     ) -> Result<(), RemoteTransportError> {
+        let reason = reason.into();
+
+        if code == STREAM_CLOSE_OK {
+            return self
+                .bulk_tx
+                .send(BulkOutboundPacket::StreamClose {
+                    stream,
+                    code,
+                    reason,
+                })
+                .await
+                .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()));
+        }
+
         self.medium_tx
             .send(MediumOutboundPacket::Close {
                 stream,
                 code,
-                reason: reason.into(),
+                reason,
             })
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
@@ -671,6 +696,15 @@ pub(crate) fn spawn_encrypted_socket(
                         BulkOutboundPacket::StreamData { stream, bytes } => {
                             codec.encrypt_stream_framed(stream, FrameType::StreamData, &bytes)
                         }
+                        BulkOutboundPacket::StreamClose {
+                            stream,
+                            code,
+                            reason,
+                        } => StreamClosePayload { code, reason }
+                            .encode()
+                            .and_then(|payload| {
+                                codec.encrypt_stream_framed(stream, FrameType::StreamClose, &payload)
+                            }),
                     };
 
                     let packets = match encoded {

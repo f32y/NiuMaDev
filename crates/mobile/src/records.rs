@@ -413,6 +413,13 @@ pub struct BlobDownloadResult {
     pub media_type: String,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FileTransferSummaryRecord {
+    pub relative_path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+}
+
 mirror_uniffi_enum!(PromptIntent => PromptSubmitIntent { Auto, Queue, Steer });
 
 mirror_uniffi_enum!(ArtifactAction => ArtifactReviewAction { Approve, Dismiss });

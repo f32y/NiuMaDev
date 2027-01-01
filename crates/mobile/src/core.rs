@@ -18,7 +18,7 @@ use nmd_remote::{
 };
 use nmd_remote_core::protocol::{
     RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
-    RemoteHostInfo, RemotePushType, RemoteRelayHint,
+    RemoteGitActionKind, RemoteHostInfo, RemotePushType, RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -43,8 +43,8 @@ use crate::diagnostics::init_mobile_logging;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
     AppPhase, ArtifactAction, BlobDownloadResult, BotRecord, ChatSummaryRecord, CoreObserver,
-    FeedEntryPayload, NetworkMode, PairedHostPayload, ProviderRecord, PushEnvironment,
-    PushRegistrationRecord, PushType, StateObserver, WorkspaceRecord,
+    FeedEntryPayload, FileTransferSummaryRecord, NetworkMode, PairedHostPayload, ProviderRecord,
+    PushEnvironment, PushRegistrationRecord, PushType, StateObserver, WorkspaceRecord,
 };
 
 const EVENT_BUS_CAP: usize = 256;
@@ -595,6 +595,295 @@ impl MobileCore {
         )?;
 
         decode_json(val)
+    }
+
+    pub fn fs_list_dir_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: Option<String>,
+        show_hidden: Option<bool>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsListDir {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+                show_hidden,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn fs_stat_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsStat {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn fs_read_text_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+        max_bytes: Option<u32>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsReadText {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+                max_bytes,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn fs_write_text_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+        content: String,
+        expected_sha256: Option<String>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsWriteText {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+                content,
+                expected_sha256,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn fs_mkdir(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let _ = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsMkdir {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+            },
+        )?;
+
+        Ok(())
+    }
+
+    pub fn fs_rename(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        from_path: String,
+        to_path: String,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let _ = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsRename {
+                workspace_id: WorkspaceId::from(workspace_id),
+                from_path,
+                to_path,
+            },
+        )?;
+
+        Ok(())
+    }
+
+    pub fn fs_delete(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+        permanent: Option<bool>,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let _ = self.host_request_by_id(
+            &hid,
+            RemoteCommand::FsDelete {
+                workspace_id: WorkspaceId::from(workspace_id),
+                relative_path,
+                permanent,
+            },
+        )?;
+
+        Ok(())
+    }
+
+    pub fn fs_download_file(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+        dest_path: String,
+    ) -> Result<FileTransferSummaryRecord, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let summary = self.runtime.block_on(client.download_workspace_file(
+            WorkspaceId::from(workspace_id),
+            relative_path,
+            PathBuf::from(dest_path),
+            None,
+        ))?;
+
+        Ok(FileTransferSummaryRecord {
+            relative_path: summary.relative_path,
+            byte_length: summary.byte_length,
+            sha256: summary.sha256,
+        })
+    }
+
+    pub fn fs_upload_file(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        relative_path: String,
+        src_path: String,
+    ) -> Result<FileTransferSummaryRecord, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let summary = self.runtime.block_on(client.upload_workspace_file(
+            WorkspaceId::from(workspace_id),
+            relative_path,
+            PathBuf::from(src_path),
+            None,
+        ))?;
+
+        Ok(FileTransferSummaryRecord {
+            relative_path: summary.relative_path,
+            byte_length: summary.byte_length,
+            sha256: summary.sha256,
+        })
+    }
+
+    pub fn workspace_git_status_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::WorkspaceGitStatus {
+                workspace_id: WorkspaceId::from(workspace_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn workspace_git_diff_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        path: Option<String>,
+        staged: Option<bool>,
+        max_bytes: Option<u32>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::WorkspaceGitDiff {
+                workspace_id: WorkspaceId::from(workspace_id),
+                path,
+                staged,
+                max_bytes,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn workspace_git_branches_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::WorkspaceGitBranches {
+                workspace_id: WorkspaceId::from(workspace_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn workspace_git_action_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        action: String,
+        paths: Vec<String>,
+        message: Option<String>,
+        branch: Option<String>,
+    ) -> Result<String, MobileError> {
+        let parsed = match action.trim().to_ascii_lowercase().as_str() {
+            "stage" => RemoteGitActionKind::Stage,
+            "unstage" => RemoteGitActionKind::Unstage,
+            "commit" => RemoteGitActionKind::Commit,
+            "checkout" => RemoteGitActionKind::Checkout,
+            "pull" => RemoteGitActionKind::Pull,
+            "push" => RemoteGitActionKind::Push,
+            other => {
+                return Err(MobileError::InvalidInput {
+                    message: format!("Unsupported git action: {other}"),
+                });
+            }
+        };
+
+        let hid = DeviceId::from(host_id);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::WorkspaceGitAction {
+                workspace_id: WorkspaceId::from(workspace_id),
+                action: parsed,
+                paths,
+                message,
+                branch,
+            },
+        )?;
+
+        encode_json(&val)
     }
 
     /// Returns merged Task Feed entries as JSON sorted NeedsYou -> Working -> Unread -> Earlier.

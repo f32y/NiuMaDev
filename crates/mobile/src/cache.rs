@@ -426,6 +426,7 @@ mod tests {
                 root_path: "/repo".to_string(),
                 default_provider_id: Some(ProviderId::from("claude")),
                 git_branch: Some("main".to_string()),
+                changed_files_count: None,
                 temporary: false,
                 updated_at_ms: 42,
             }],

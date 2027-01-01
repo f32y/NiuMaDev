@@ -1,6 +1,9 @@
 //! Dedicated remote computer control surface mounted inside `MainView` when `HostTarget::Remote`
-//! is active, allowing desktop-to-desktop chat, bot, and Task Feed control without mutating local
-//! `AppState::data_revision`.
+//! is active, allowing desktop-to-desktop chat, files, Git, bot, and Task Feed control without
+//! mutating local `AppState::data_revision`.
+
+mod files_pane;
+mod git_pane;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -12,12 +15,15 @@ use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_protocol::chat::{ChatSnapshot, TranscriptItem, effective_chat_title};
 use nmd_remote_core::protocol::{PromptSubmitIntent, RemoteCommand, RemoteFeedBlocker};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Divider, Icon, IconName, StyledExt, TextInputView,
-    Theme, UiSize, UiTone, h_between_gap, h_stack, text_el, trunc_text, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Disableable, Divider, Icon, IconName, SegmentedControl, StyledExt,
+    TextInputView, Theme, UiSize, UiTone, h_between_gap, h_stack, text_el, trunc_text, v_flex,
+    v_stack,
 };
 
+use self::files_pane::RemoteFilesState;
+use self::git_pane::RemoteGitState;
 use crate::app_runtime::DesktopRemotePeerEntry;
-use crate::app_state::{AppState, HostTarget, RemotePeersStore};
+use crate::app_state::{AppState, HostTarget, RemotePeersStore, RemoteSurfaceKind};
 use crate::views::ShellOverlayState;
 use crate::views::shell_overlays::OverlayToastExt;
 use crate::views::view_helpers::remote_peer_connection_badge;
@@ -27,11 +33,14 @@ pub(crate) struct RemotePeerView {
     remote_peers: Entity<RemotePeersStore>,
     overlays: Entity<ShellOverlayState>,
     prompt_input: Entity<TextInputView>,
+    loaded_host_id: Option<DeviceId>,
     loaded_chat_key: Option<(DeviceId, ChatId)>,
     loaded_snapshot: Option<ChatSnapshot>,
     loading_chat: bool,
     sending_prompt: bool,
     load_task: Option<Task<()>>,
+    files: RemoteFilesState,
+    git: RemoteGitState,
     active: bool,
     last_revision: u64,
     _subscriptions: Vec<Subscription>,
@@ -69,10 +78,12 @@ impl RemotePeerView {
 
             if !next_active {
                 this.load_task = None;
+                this.files.cancel_tasks();
+                this.git.cancel_tasks();
                 return;
             }
 
-            this.sync_selected_chat(cx);
+            this.sync_active_peer_state(cx);
             cx.notify();
         });
 
@@ -82,23 +93,59 @@ impl RemotePeerView {
             }
         });
 
+        let files = RemoteFilesState::new(cx);
+        let git = RemoteGitState::new(cx);
+
         let mut view = Self {
             store,
             remote_peers,
             overlays,
             prompt_input,
+            loaded_host_id: None,
             loaded_chat_key: None,
             loaded_snapshot: None,
             loading_chat: false,
             sending_prompt: false,
             load_task: None,
+            files,
+            git,
             active,
             last_revision,
             _subscriptions: vec![peers_sub, theme_sub],
         };
-        view.sync_selected_chat(cx);
+        view.sync_active_peer_state(cx);
 
         view
+    }
+
+    fn sync_active_peer_state(&mut self, cx: &mut Context<Self>) {
+        let (target_host, surface, peer_snapshot) = {
+            let rp = self.remote_peers.read(cx);
+
+            let target_host = match rp.active_target() {
+                HostTarget::Remote(id) => Some(id.clone()),
+                HostTarget::Local => None,
+            };
+
+            let peer = target_host.as_ref().and_then(|id| rp.peer(id).cloned());
+            (target_host, rp.active_surface(), peer)
+        };
+
+        if target_host != self.loaded_host_id {
+            self.loaded_host_id = target_host;
+            self.files.reset_for_host();
+            self.git.reset_for_host();
+        }
+
+        self.sync_selected_chat(cx);
+
+        if let Some(peer) = peer_snapshot {
+            match surface {
+                RemoteSurfaceKind::Files => self.ensure_files_loaded(&peer, cx),
+                RemoteSurfaceKind::Git => self.ensure_git_loaded(&peer, cx),
+                _ => {}
+            }
+        }
     }
 
     fn sync_selected_chat(&mut self, cx: &mut Context<Self>) {
@@ -682,6 +729,7 @@ impl Render for RemotePeerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rp = self.remote_peers.read(cx);
+        let active_surface = rp.active_surface();
         let target = rp.active_target().clone();
 
         let peer = match target {
@@ -706,6 +754,27 @@ impl Render for RemotePeerView {
         let (conn_label, conn_tone) = remote_peer_connection_badge(&peer.connection_state);
 
         let host_refresh = peer.host_id.clone();
+        let rp_for_surface = self.remote_peers.clone();
+
+        let surface_selector = SegmentedControl::for_value(
+            "remote-surface-tabs",
+            &[
+                (RemoteSurfaceKind::Chat, SharedString::new_static("Chat")),
+                (RemoteSurfaceKind::Files, SharedString::new_static("Files")),
+                (RemoteSurfaceKind::Git, SharedString::new_static("Git")),
+            ],
+            match active_surface {
+                RemoteSurfaceKind::Files => RemoteSurfaceKind::Files,
+                RemoteSurfaceKind::Git => RemoteSurfaceKind::Git,
+                _ => RemoteSurfaceKind::Chat,
+            },
+            move |next_surface, _window, cx| {
+                rp_for_surface.update(cx, |rp, cx| {
+                    rp.set_active_surface(next_surface, cx);
+                });
+            },
+        )
+        .compact(true);
 
         let header = h_between_gap(12.0)
             .w_full()
@@ -734,6 +803,7 @@ impl Render for RemotePeerView {
                         el.child(Badge::new("Mutual").tone(UiTone::Accent))
                     }),
             )
+            .child(surface_selector)
             .child(
                 h_stack(8.0)
                     .child(
@@ -745,8 +815,18 @@ impl Render for RemotePeerView {
                                 if let Some(mgr) = this.store.read(cx).runtime().remote_peers() {
                                     mgr.refresh_peer(host_refresh.clone());
                                 }
+
                                 if let Some((h, c)) = this.loaded_chat_key.clone() {
                                     this.load_remote_chat(h, c, cx);
+                                }
+
+                                if let Some(ws_id) = this.files.workspace_id.clone() {
+                                    let cur = this.files.current_dir.clone();
+                                    this.load_remote_dir(host_refresh.clone(), ws_id, cur, cx);
+                                }
+
+                                if let Some(ws_id) = this.git.workspace_id.clone() {
+                                    this.load_remote_git_status(host_refresh.clone(), ws_id, cx);
                                 }
                             })),
                     )
@@ -762,21 +842,26 @@ impl Render for RemotePeerView {
                     ),
             );
 
+        let body = match active_surface {
+            RemoteSurfaceKind::Files => self.render_files_surface(&peer, cx).into_any_element(),
+            RemoteSurfaceKind::Git => self.render_git_surface(&peer, cx).into_any_element(),
+            _ => div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_peer_sidebar(&peer, cx))
+                .child(div().w(px(1.0)).h_full().bg(theme.border_subtle))
+                .child(self.render_chat_pane(&peer, cx))
+                .into_any_element(),
+        };
+
         v_flex()
             .size_full()
             .bg(theme.bg_canvas)
             .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.render_peer_sidebar(&peer, cx))
-                    .child(div().w(px(1.0)).h_full().bg(theme.border_subtle))
-                    .child(self.render_chat_pane(&peer, cx)),
-            )
+            .child(body)
             .into_any_element()
     }
 }

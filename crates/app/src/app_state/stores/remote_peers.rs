@@ -20,7 +20,8 @@ pub enum HostTarget {
 
 /// Extensible surface kind rendered when targeting a remote computer.
 ///
-/// Interactive PTY (`Terminal`) will attach as an additional variant once enabled in a later phase.
+/// Additional surfaces such as interactive PTY (`Terminal`) can extend this enum without
+/// changing the surrounding peer routing model.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RemoteSurfaceKind {
@@ -28,6 +29,7 @@ pub enum RemoteSurfaceKind {
     Chat,
     SideChat,
     Files,
+    Git,
     Bot,
     Settings,
 }
@@ -96,7 +98,6 @@ impl RemotePeersStore {
         &self.active_target
     }
 
-    #[allow(dead_code)]
     pub fn active_surface(&self) -> RemoteSurfaceKind {
         self.active_surface
     }
@@ -142,7 +143,6 @@ impl RemotePeersStore {
         true
     }
 
-    #[allow(dead_code)]
     pub fn set_active_surface(
         &mut self,
         surface: RemoteSurfaceKind,

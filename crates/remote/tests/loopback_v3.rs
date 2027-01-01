@@ -1,6 +1,7 @@
 #![cfg(all(feature = "host", feature = "client"))]
 
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,10 +20,10 @@ use nmd_remote::{
     pair_with_uri,
 };
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteCapabilityScopes, RemoteClientHello, RemoteCommand,
-    RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteErrorCode, RemoteEvent,
-    RemoteHostConfigUpdate, RemoteHostHello, RemoteHostInfo, RemoteRelayHint, RemoteRelayStatus,
-    RemoteResponseResult,
+    REMOTE_PROTOCOL_MAJOR, RemoteCapabilityScope, RemoteCapabilityScopes, RemoteClientHello,
+    RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform,
+    RemoteErrorCode, RemoteEvent, RemoteHostConfigUpdate, RemoteHostHello, RemoteHostInfo,
+    RemoteRelayHint, RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::{
     DecodedTransportPacket, DeviceKey, EncryptedFrameCodec, FrameReassembler, FrameType,
@@ -95,6 +96,17 @@ impl TestRemoteHost {
         ws_name: &str,
         chat_title: &str,
     ) -> ChatRecord {
+        self.seed_workspace_at_path_and_chat(ws_id, ws_name, self.dir.path(), chat_title)
+            .await
+    }
+
+    async fn seed_workspace_at_path_and_chat(
+        &self,
+        ws_id: &str,
+        ws_name: &str,
+        root: &Path,
+        chat_title: &str,
+    ) -> ChatRecord {
         let provider = self
             .runtime
             .ensure_default_providers()
@@ -107,7 +119,7 @@ impl TestRemoteHost {
         let workspace = WorkspaceConfig {
             id: WorkspaceId::from(ws_id),
             name: ws_name.to_string(),
-            root_path: self.dir.path().to_string_lossy().into_owned(),
+            root_path: root.to_string_lossy().into_owned(),
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: Some(provider.id.clone()),
@@ -1615,4 +1627,642 @@ async fn mutual_pairing_with_sas_approval_enables_bidirectional_control_and_kill
     drop(client_a_to_b);
     env_a.host.shutdown();
     env_b.host.shutdown();
+}
+
+#[tokio::test]
+async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
+    use std::fs;
+
+    use nmd_platform::fs::create_symlink_file;
+    use nmd_remote_core::protocol::{
+        RemoteFileTransferDirection, RemoteFsEntryKind, RemoteFsListPayload,
+        RemoteFsReadTextPayload, RemoteFsWriteTextResult,
+    };
+
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-fs", "FS Repo", "Chat")
+        .await;
+    let ws_id = chat.workspace_id;
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("FS Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x31u8; 32], "FS Client", &pairing.pairing_uri)
+        .await;
+    let client_device_id = client_key.device_id();
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "fs client online",
+    )
+    .await;
+
+    // 1. Create folder, write text file, list directory, read back, and test optimistic SHA-256 lock.
+    client
+        .request(RemoteCommand::FsMkdir {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let written: RemoteFsWriteTextResult = serde_json::from_value(
+        client
+            .request(RemoteCommand::FsWriteText {
+                workspace_id: ws_id.clone(),
+                relative_path: "src/sub/hello.txt".to_string(),
+                content: "hello v1\n".to_string(),
+                expected_sha256: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(written.relative_path, "src/sub/hello.txt");
+    assert_eq!(written.byte_length, 9);
+
+    let listing: RemoteFsListPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::FsListDir {
+                workspace_id: ws_id.clone(),
+                relative_path: Some("src/sub".to_string()),
+                show_hidden: Some(false),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].kind, RemoteFsEntryKind::File);
+
+    let read_back: RemoteFsReadTextPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::FsReadText {
+                workspace_id: ws_id.clone(),
+                relative_path: "src/sub/hello.txt".to_string(),
+                max_bytes: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read_back.text, "hello v1\n");
+    assert_eq!(read_back.sha256, written.sha256);
+
+    // Mismatched expectedSha256 must fail with Conflict.
+    let conflict = client
+        .request(RemoteCommand::FsWriteText {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub/hello.txt".to_string(),
+            content: "stale overwrite".to_string(),
+            expected_sha256: Some("0000000000000000".to_string()),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(conflict, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Conflict),
+        "expected Conflict on mismatched expectedSha256, got {conflict:?}"
+    );
+
+    // Matching expectedSha256 succeeds, then rename & delete permanently.
+    client
+        .request(RemoteCommand::FsWriteText {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub/hello.txt".to_string(),
+            content: "hello v2\n".to_string(),
+            expected_sha256: Some(read_back.sha256),
+        })
+        .await
+        .unwrap();
+
+    client
+        .request(RemoteCommand::FsRename {
+            workspace_id: ws_id.clone(),
+            from_path: "src/sub/hello.txt".to_string(),
+            to_path: "src/sub/renamed.txt".to_string(),
+        })
+        .await
+        .unwrap();
+
+    // 2. Security checks: path traversal, symlink escape, binary text read, root deletion.
+    let outside_dir = tempdir().unwrap();
+    let outside_secret = outside_dir.path().join("secret.txt");
+    fs::write(&outside_secret, "top secret").unwrap();
+    let escape_link = env.dir.path().join("escape.txt");
+    create_symlink_file(&outside_secret, &escape_link).unwrap();
+
+    let traversal_err = client
+        .request(RemoteCommand::FsReadText {
+            workspace_id: ws_id.clone(),
+            relative_path: "../outside.txt".to_string(),
+            max_bytes: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(traversal_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden on traversal, got {traversal_err:?}"
+    );
+
+    let symlink_read_err = client
+        .request(RemoteCommand::FsReadText {
+            workspace_id: ws_id.clone(),
+            relative_path: "escape.txt".to_string(),
+            max_bytes: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(symlink_read_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden on symlink escape read, got {symlink_read_err:?}"
+    );
+
+    let symlink_dl_err = client
+        .request(RemoteCommand::FileTransferOpen {
+            workspace_id: ws_id.clone(),
+            relative_path: "escape.txt".to_string(),
+            direction: RemoteFileTransferDirection::Download,
+            byte_length: None,
+            expected_sha256: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(symlink_dl_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden on symlink escape download, got {symlink_dl_err:?}"
+    );
+
+    let root_delete_err = client
+        .request(RemoteCommand::FsDelete {
+            workspace_id: ws_id.clone(),
+            relative_path: "".to_string(),
+            permanent: Some(true),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(root_delete_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden on workspace root delete, got {root_delete_err:?}"
+    );
+
+    fs::write(env.dir.path().join("bin.dat"), [0u8, 1, 2, 255]).unwrap();
+
+    let binary_err = client
+        .request(RemoteCommand::FsReadText {
+            workspace_id: ws_id.clone(),
+            relative_path: "bin.dat".to_string(),
+            max_bytes: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(binary_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::BadRequest),
+        "expected BadRequest on binary text read, got {binary_err:?}"
+    );
+
+    // 3. Downgrade device to read-only (no FS scopes): both FS read and write fail with Forbidden.
+    env.host
+        .set_device_scopes(&client_device_id, RemoteCapabilityScopes::read_only())
+        .await
+        .unwrap();
+
+    let ro_write_err = client
+        .request(RemoteCommand::FsWriteText {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub/blocked.txt".to_string(),
+            content: "blocked".to_string(),
+            expected_sha256: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(ro_write_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden for read-only write, got {ro_write_err:?}"
+    );
+
+    let no_fs_read_err = client
+        .request(RemoteCommand::FsReadText {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub/renamed.txt".to_string(),
+            max_bytes: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(no_fs_read_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden without WorkspaceFsRead, got {no_fs_read_err:?}"
+    );
+
+    // Grant only WorkspaceFsRead: reads succeed while writes remain Forbidden.
+    env.host
+        .set_device_scopes(
+            &client_device_id,
+            RemoteCapabilityScopes::read_only().with(RemoteCapabilityScope::WorkspaceFsRead),
+        )
+        .await
+        .unwrap();
+
+    let ro_read_ok: RemoteFsReadTextPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::FsReadText {
+                workspace_id: ws_id.clone(),
+                relative_path: "src/sub/renamed.txt".to_string(),
+                max_bytes: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ro_read_ok.text, "hello v2\n");
+
+    let fs_ro_write_err = client
+        .request(RemoteCommand::FsWriteText {
+            workspace_id: ws_id.clone(),
+            relative_path: "src/sub/blocked.txt".to_string(),
+            content: "blocked".to_string(),
+            expected_sha256: None,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(fs_ro_write_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden for fs-read-only write, got {fs_ro_write_err:?}"
+    );
+
+    // Restore scopes and verify permanent delete cleans up file.
+    env.host
+        .set_device_scopes(
+            &client_device_id,
+            RemoteCapabilityScopes::personal_default(),
+        )
+        .await
+        .unwrap();
+
+    client
+        .request(RemoteCommand::FsDelete {
+            workspace_id: ws_id,
+            relative_path: "src/sub/renamed.txt".to_string(),
+            permanent: Some(true),
+        })
+        .await
+        .unwrap();
+
+    assert!(!env.dir.path().join("src/sub/renamed.txt").exists());
+
+    drop(client);
+    env.host.shutdown();
+}
+
+#[tokio::test]
+async fn multiplexed_file_transfer_streams_multi_window_payload_with_sha256_and_cancel() {
+    use std::fs;
+
+    use tokio::sync::watch;
+
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-xfer", "Transfer Repo", "Chat")
+        .await;
+    let ws_id = chat.workspace_id;
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Transfer Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x32u8; 32], "Transfer Client", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "transfer client online",
+    )
+    .await;
+
+    // 3.5 MiB payload crosses multiple 1 MiB credit windows to exercise StreamWindowUpdate refills.
+    let local_dir = tempdir().unwrap();
+    let src_file = local_dir.path().join("payload.bin");
+    let payload: Vec<u8> = (0..3_500_000usize)
+        .map(|i| ((i * 31 + 17) & 0xff) as u8)
+        .collect();
+    fs::write(&src_file, &payload).unwrap();
+
+    let upload = client
+        .upload_workspace_file(
+            ws_id.clone(),
+            "artifacts/payload.bin".to_string(),
+            src_file.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload.byte_length, payload.len() as u64);
+    assert_eq!(upload.relative_path, "artifacts/payload.bin");
+
+    let remote_saved = fs::read(env.dir.path().join("artifacts/payload.bin")).unwrap();
+    assert_eq!(remote_saved, payload);
+
+    // Control RPCs continue succeeding immediately after bulk streaming.
+    let ping = client.request(RemoteCommand::Ping).await.unwrap();
+    assert_eq!(ping["ok"], true);
+
+    // Stream the 3.5 MiB file back down and confirm exact bytes and SHA-256.
+    let dest_file = local_dir.path().join("downloaded.bin");
+
+    let download = client
+        .download_workspace_file(
+            ws_id.clone(),
+            "artifacts/payload.bin".to_string(),
+            dest_file.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(download.byte_length, payload.len() as u64);
+    assert_eq!(download.sha256, upload.sha256);
+    assert_eq!(fs::read(&dest_file).unwrap(), payload);
+
+    // Pre-cancelled download aborts cleanly without creating the destination file.
+    let (cancel_tx, cancel_rx) = watch::channel(true);
+    let _ = cancel_tx;
+    let cancelled_dest = local_dir.path().join("cancelled.bin");
+
+    let cancel_err = client
+        .download_workspace_file(
+            ws_id,
+            "artifacts/payload.bin".to_string(),
+            cancelled_dest.clone(),
+            Some(cancel_rx),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(cancel_err, RemoteTransportError::ChannelClosed(_)),
+        "expected cancelled download error, got {cancel_err:?}"
+    );
+    assert!(!cancelled_dest.exists());
+
+    drop(client);
+    env.host.shutdown();
+}
+
+#[tokio::test]
+async fn workspace_git_status_diff_stage_commit_and_checkout() {
+    use std::fs;
+    use std::process::Command as StdCommand;
+
+    use nmd_remote_core::protocol::{
+        RemoteGitActionKind, RemoteGitActionResult, RemoteGitBranchesPayload, RemoteGitDiffPayload,
+        RemoteGitStatusPayload,
+    };
+
+    let env = TestRemoteHost::start().await;
+    let repo_dir = env.dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let root = repo_dir.as_path();
+
+    let run_std_git = |args: &[&str]| {
+        let status = StdCommand::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .expect("git binary available");
+        assert!(status.success(), "git {args:?} failed");
+    };
+
+    run_std_git(&["init", "-b", "main"]);
+    run_std_git(&["config", "user.email", "test@niumadev.local"]);
+    run_std_git(&["config", "user.name", "NiuMaDev Test"]);
+    fs::write(root.join("README.md"), "initial line\n").unwrap();
+    run_std_git(&["add", "README.md"]);
+    run_std_git(&["commit", "-m", "initial commit"]);
+
+    let chat = env
+        .seed_workspace_at_path_and_chat("ws-git", "Git Repo", root, "Chat")
+        .await;
+    let ws_id = chat.workspace_id;
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Git Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x33u8; 32], "Git Client", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "git client online",
+    )
+    .await;
+
+    // 1. HostInfo now reports live git_branch instead of None.
+    let info: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
+
+    let ws_summary = info
+        .workspaces
+        .iter()
+        .find(|w| w.id == ws_id)
+        .expect("git workspace summary");
+    assert_eq!(ws_summary.git_branch.as_deref(), Some("main"));
+
+    // 2. Modify file -> status + diff + stage + commit.
+    fs::write(root.join("README.md"), "initial line\nsecond line\n").unwrap();
+
+    let status: RemoteGitStatusPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitStatus {
+                workspace_id: ws_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert!(status.is_repo);
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.files.len(), 1);
+    assert_eq!(status.files[0].path, "README.md");
+    assert!(status.files[0].unstaged);
+
+    let diff: RemoteGitDiffPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitDiff {
+                workspace_id: ws_id.clone(),
+                path: Some("README.md".to_string()),
+                staged: Some(false),
+                max_bytes: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(diff.diff.contains("+second line"));
+
+    let stage_res: RemoteGitActionResult = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitAction {
+                workspace_id: ws_id.clone(),
+                action: RemoteGitActionKind::Stage,
+                paths: vec!["README.md".to_string()],
+                message: None,
+                branch: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(stage_res.ok);
+
+    let commit_res: RemoteGitActionResult = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitAction {
+                workspace_id: ws_id.clone(),
+                action: RemoteGitActionKind::Commit,
+                paths: Vec::new(),
+                message: Some("feat: add second line".to_string()),
+                branch: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(commit_res.ok);
+
+    // 3. Create branch and verify branches list + remote checkout + option injection guard.
+    run_std_git(&["branch", "feature-x"]);
+
+    let branches: RemoteGitBranchesPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitBranches {
+                workspace_id: ws_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        branches
+            .branches
+            .iter()
+            .any(|b| b.name == "main" && b.current)
+    );
+    assert!(
+        branches
+            .branches
+            .iter()
+            .any(|b| b.name == "feature-x" && !b.current)
+    );
+
+    let checkout_res: RemoteGitActionResult = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitAction {
+                workspace_id: ws_id.clone(),
+                action: RemoteGitActionKind::Checkout,
+                paths: Vec::new(),
+                message: None,
+                branch: Some("feature-x".to_string()),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(checkout_res.ok);
+
+    let bad_branch_err = client
+        .request(RemoteCommand::WorkspaceGitAction {
+            workspace_id: ws_id,
+            action: RemoteGitActionKind::Checkout,
+            paths: Vec::new(),
+            message: None,
+            branch: Some("--force".to_string()),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(bad_branch_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::BadRequest),
+        "expected BadRequest on option-like branch name, got {bad_branch_err:?}"
+    );
+
+    drop(client);
+    env.host.shutdown();
 }

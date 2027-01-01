@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::mem;
+use std::path::Path;
 
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_chat::provider_ops::{
@@ -14,9 +15,10 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
-    REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1, REMOTE_PROTOCOL_MAJOR, RemoteBotSummary,
-    RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker, RemoteFeedEntry,
-    RemoteHostHello, RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1,
+    REMOTE_PROTOCOL_MAJOR, RemoteBotSummary, RemoteChatSummary, RemoteError, RemoteErrorCode,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
+    RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
 
@@ -56,6 +58,8 @@ impl RemoteHostService {
             capabilities: vec![
                 REMOTE_CAP_MUX_V1.to_string(),
                 REMOTE_CAP_MUTUAL_V1.to_string(),
+                REMOTE_CAP_FS_V1.to_string(),
+                REMOTE_CAP_GIT_V1.to_string(),
             ],
             mutual_accepted,
         }
@@ -107,21 +111,26 @@ impl RemoteHostService {
 
     pub(super) async fn list_remote_workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
         let rt = &self.inner.runtime;
+        let workspaces = rt.list_workspaces().await.unwrap_or_default();
+        let mut summaries = Vec::with_capacity(workspaces.len());
 
-        rt.list_workspaces()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|ws| RemoteWorkspaceSummary {
+        for ws in workspaces {
+            let branch_info = rt.git_branch().get_branch(Path::new(&ws.root_path)).await;
+            let git_branch = branch_info.branch.or(branch_info.commit_short);
+
+            summaries.push(RemoteWorkspaceSummary {
                 id: ws.id,
                 name: ws.name,
                 root_path: ws.root_path,
                 default_provider_id: ws.default_provider_id,
-                git_branch: None,
+                git_branch,
+                changed_files_count: None,
                 temporary: ws.temporary,
                 updated_at_ms: ws.updated_at_ms,
-            })
-            .collect()
+            });
+        }
+
+        summaries
     }
 
     pub(super) async fn list_remote_providers(&self) -> Vec<RemoteProviderSummary> {
