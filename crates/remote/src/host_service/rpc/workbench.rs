@@ -24,7 +24,7 @@ use nmd_storage::mcp::{McpServerConfig, McpServerScope, McpTransportConfig, norm
 use nmd_storage::records::{
     ChatListFilter, GlobalSearchQuery, GlobalSearchScope, RepoScriptTrustRecord, WorkspaceConfig,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::host_service::RemoteHostService;
 use crate::host_service::config::current_platform;
@@ -316,6 +316,7 @@ impl RemoteHostService {
             git_branch: branch_info.branch.or(branch_info.commit_short),
             changed_files_count: None,
             temporary: config.temporary,
+            pinned: config.pinned,
             updated_at_ms: config.updated_at_ms,
         })
     }
@@ -373,6 +374,7 @@ impl RemoteHostService {
             git_branch: branch_info.branch.or(branch_info.commit_short),
             changed_files_count: None,
             temporary: ws.temporary,
+            pinned: ws.pinned,
             updated_at_ms: ws.updated_at_ms,
         })
     }
@@ -403,6 +405,49 @@ impl RemoteHostService {
         ok_response()
     }
 
+    pub(super) async fn rpc_workspace_hibernate_all(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Result<Value, RemoteError> {
+        let _ = self.resolve_workspace(&workspace_id).await?;
+        let chats = self
+            .list_remote_chats_filtered(Some(workspace_id), false, false)
+            .await;
+
+        let mut count = 0usize;
+
+        for chat in chats {
+            if !chat.is_hibernated {
+                self.inner.runtime.hibernate_chat(&chat.chat_id).await;
+                count += 1;
+            }
+        }
+
+        Ok(json!({ "hibernated": count }))
+    }
+
+    pub(super) async fn rpc_workspace_close_tabs(
+        &self,
+        workspace_id: WorkspaceId,
+        keep_chat_id: Option<ChatId>,
+    ) -> Result<Value, RemoteError> {
+        let _ = self.resolve_workspace(&workspace_id).await?;
+        let chats = self
+            .list_remote_chats_filtered(Some(workspace_id), false, false)
+            .await;
+
+        let mut count = 0usize;
+
+        for chat in chats {
+            if !chat.pinned && keep_chat_id.as_ref() != Some(&chat.chat_id) {
+                self.inner.runtime.close_chat(&chat.chat_id).await;
+                count += 1;
+            }
+        }
+
+        Ok(json!({ "closed": count }))
+    }
+
     pub(super) async fn rpc_workspace_list_removed(&self) -> Result<Value, RemoteError> {
         let removed = self
             .inner
@@ -422,6 +467,7 @@ impl RemoteHostService {
                 git_branch: None,
                 changed_files_count: None,
                 temporary: ws.temporary,
+                pinned: ws.pinned,
                 updated_at_ms: ws.updated_at_ms,
             })
             .collect();
@@ -475,6 +521,7 @@ impl RemoteHostService {
             git_branch: branch_info.branch.or(branch_info.commit_short),
             changed_files_count: None,
             temporary: ws_copy.temporary,
+            pinned: ws_copy.pinned,
             updated_at_ms: ws_copy.updated_at_ms,
         })
     }

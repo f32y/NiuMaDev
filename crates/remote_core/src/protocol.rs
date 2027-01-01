@@ -352,6 +352,8 @@ pub struct RemoteWorkspaceSummary {
     pub changed_files_count: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub temporary: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub updated_at_ms: u64,
 }
 
@@ -675,6 +677,8 @@ pub struct RemoteChatSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<BotId>,
     pub phase: ChatPhase,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub is_hibernated: bool,
     pub has_pending_permission: bool,
     pub has_pending_question: bool,
@@ -690,11 +694,17 @@ pub struct RemoteChatSummary {
     pub changed_files_count: u32,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at_ms: Option<u64>,
 }
 
 impl RemoteChatSummary {
     pub fn display_title(&self) -> &str {
         effective_chat_title(self.custom_title.as_deref(), &self.title).unwrap_or("Untitled chat")
+    }
+
+    pub fn has_content(&self) -> bool {
+        self.last_activity_at_ms.is_some()
     }
 
     pub fn needs_attention(&self) -> bool {
@@ -1116,6 +1126,10 @@ pub enum RemoteCommand {
             skip_serializing_if = "Option::is_none"
         )]
         workspace_id: Option<WorkspaceId>,
+        #[serde(default, rename = "includeClosed", skip_serializing_if = "is_false")]
+        include_closed: bool,
+        #[serde(default, rename = "includeArchived", skip_serializing_if = "is_false")]
+        include_archived: bool,
     },
     ChatCreate {
         #[serde(rename = "workspaceId")]
@@ -1167,6 +1181,11 @@ pub enum RemoteCommand {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
         title: String,
+    },
+    ChatSetPinned {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        pinned: bool,
     },
     ChatHibernate {
         #[serde(rename = "chatId")]
@@ -1610,6 +1629,20 @@ pub enum RemoteCommand {
         #[serde(default, rename = "keepData", skip_serializing_if = "Option::is_none")]
         keep_data: Option<bool>,
     },
+    WorkspaceHibernateAll {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+    },
+    WorkspaceCloseTabs {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(
+            default,
+            rename = "keepChatId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        keep_chat_id: Option<ChatId>,
+    },
     WorkspaceListRemoved,
     WorkspaceRestore {
         #[serde(rename = "workspaceId")]
@@ -1864,6 +1897,7 @@ impl RemoteCommand {
 
             Self::ChatCreate { .. }
             | Self::ChatRename { .. }
+            | Self::ChatSetPinned { .. }
             | Self::ChatHibernate { .. }
             | Self::ChatClose { .. }
             | Self::ChatArchive { .. }
@@ -1872,6 +1906,8 @@ impl RemoteCommand {
             | Self::ChatFork { .. }
             | Self::ChatRewind { .. }
             | Self::ChatMarkRead { .. }
+            | Self::WorkspaceHibernateAll { .. }
+            | Self::WorkspaceCloseTabs { .. }
             | Self::SideChatCreate { .. }
             | Self::SideChatPromote { .. }
             | Self::SideChatDelete { .. }
@@ -1937,6 +1973,8 @@ impl RemoteCommand {
             "feed_snapshot" => Ok(Self::FeedSnapshot),
             "chat_list" => Ok(Self::ChatList {
                 workspace_id: take_opt(&mut map, "workspaceId")?,
+                include_closed: take_default(&mut map, "includeClosed")?,
+                include_archived: take_default(&mut map, "includeArchived")?,
             }),
             "chat_create" => Ok(Self::ChatCreate {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -1969,6 +2007,10 @@ impl RemoteCommand {
             "chat_rename" => Ok(Self::ChatRename {
                 chat_id: take_req(&mut map, "chatId")?,
                 title: take_req_string(&mut map, "title")?,
+            }),
+            "chat_set_pinned" => Ok(Self::ChatSetPinned {
+                chat_id: take_req(&mut map, "chatId")?,
+                pinned: take_req(&mut map, "pinned")?,
             }),
             "chat_hibernate" => Ok(Self::ChatHibernate {
                 chat_id: take_req(&mut map, "chatId")?,
@@ -2242,6 +2284,13 @@ impl RemoteCommand {
             "workspace_remove" => Ok(Self::WorkspaceRemove {
                 workspace_id: take_req(&mut map, "workspaceId")?,
                 keep_data: take_opt(&mut map, "keepData")?,
+            }),
+            "workspace_hibernate_all" => Ok(Self::WorkspaceHibernateAll {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+            }),
+            "workspace_close_tabs" => Ok(Self::WorkspaceCloseTabs {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                keep_chat_id: take_opt(&mut map, "keepChatId")?,
             }),
             "workspace_list_removed" => Ok(Self::WorkspaceListRemoved),
             "workspace_restore" => Ok(Self::WorkspaceRestore {

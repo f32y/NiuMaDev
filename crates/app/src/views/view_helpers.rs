@@ -8,11 +8,12 @@ use gpui::{
     App, AsyncApp, ClipboardItem, Context, Entity, FileDialogFilter, PathPromptOptions,
     SharedString, Subscription, Task, WeakEntity,
 };
-use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use gpui_tokio::Tokio;
+use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_i18n::{UiLocale, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus};
 use nmd_remote::HostConnectionState;
-use nmd_remote_core::protocol::{RemoteConnectionPath, RemoteDevicePlatform};
+use nmd_remote_core::protocol::{RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform};
 use nmd_ui::{TextInputView, Theme, ToastTone, UiTone};
 
 use crate::app_state::{AppState, ProviderModelNotice};
@@ -391,4 +392,33 @@ pub(crate) const fn remote_peer_connection_badge(
             ("Offline", UiTone::Neutral)
         }
     }
+}
+
+/// Dispatches a fire-and-forget remote RPC on Tokio and reports any transport/RPC error as a toast.
+pub(crate) fn spawn_remote_command_with_toast(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    host_id: DeviceId,
+    command: RemoteCommand,
+    cx: &mut App,
+) {
+    let Some(manager) = store.read(cx).runtime().remote_peers() else {
+        return;
+    };
+
+    let overlays = overlays.clone();
+    let task = Tokio::spawn(cx, async move { manager.request(host_id, command).await });
+
+    cx.spawn(async move |cx| {
+        let err_msg = match task.await {
+            Ok(Ok(_)) => None,
+            Ok(Err(err)) => Some(err.to_string()),
+            Err(err) => Some(err.to_string()),
+        };
+
+        if let Some(err) = err_msg {
+            overlays.toast_err_async(err, None, cx);
+        }
+    })
+    .detach();
 }

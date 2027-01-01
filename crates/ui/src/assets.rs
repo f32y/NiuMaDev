@@ -58,6 +58,8 @@ define_svg_enum!(
     CircleAlert => "circle-alert",
     CircleCheck => "circle-check",
     Clock => "clock",
+    Cloud => "cloud",
+    CloudOff => "cloud-off",
     Code2 => "code-2",
     Coins => "coins",
     Command => "command",

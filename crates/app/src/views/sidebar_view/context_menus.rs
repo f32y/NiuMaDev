@@ -5,8 +5,10 @@ use nmd_app_core::{
     LifecycleRequest, TabCloseScope, ToastMessage, WorkspaceTabRef,
     count_closable_other_workspace_tabs,
 };
-use nmd_base::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_base::id::{ChatId, DeviceId, ProviderId, TerminalId, WorkspaceId};
 use nmd_i18n::{open_in_file_manager_label, tr};
+use nmd_protocol::workspace::{ChatLifecycle, ChatType};
+use nmd_remote_core::protocol::RemoteCommand;
 use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ContextMenu, ContextMenuItem, IconName, OverlayMotion};
 
@@ -46,6 +48,37 @@ impl SidebarView {
     pub(super) fn open_terminal_menu_id(&self) -> Option<&TerminalId> {
         match self.open_menu()? {
             SidebarContextMenu::Terminal { terminal_id, .. } => Some(terminal_id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_remote_workspace_menu_id(&self) -> Option<(&DeviceId, &WorkspaceId)> {
+        match self.open_menu()? {
+            SidebarContextMenu::RemoteWorkspace {
+                host_id,
+                workspace_id,
+                ..
+            } => Some((host_id, workspace_id)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_remote_new_tab_menu_id(&self) -> Option<(&DeviceId, &WorkspaceId)> {
+        match self.open_menu()? {
+            SidebarContextMenu::RemoteNewTab {
+                host_id,
+                workspace_id,
+                ..
+            } => Some((host_id, workspace_id)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_remote_chat_menu_id(&self) -> Option<(&DeviceId, &ChatId)> {
+        match self.open_menu()? {
+            SidebarContextMenu::RemoteChat {
+                host_id, chat_id, ..
+            } => Some((host_id, chat_id)),
             _ => None,
         }
     }
@@ -807,6 +840,503 @@ impl SidebarView {
         items
     }
 
+    fn build_remote_chat_menu_items(
+        &self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        display_title: &str,
+        is_hibernated: bool,
+        cx: &Context<Self>,
+    ) -> Vec<ContextMenuItem> {
+        let peer = self
+            .remote_sidebar_peers
+            .iter()
+            .find(|p| &p.host_id == host_id);
+        let chat_summary = peer.and_then(|p| p.chats.iter().find(|c| &c.chat_id == chat_id));
+        let is_pinned = chat_summary.is_some_and(|c| c.pinned);
+        let can_archive = chat_summary.is_some_and(|c| c.has_content());
+
+        let other_closable_ws = peer.and_then(|p| {
+            let ws_id = &chat_summary?.workspace_id;
+
+            let others = p
+                .chats
+                .iter()
+                .filter(|c| {
+                    &c.workspace_id == ws_id
+                        && c.chat_type == ChatType::Main
+                        && c.lifecycle == ChatLifecycle::Open
+                        && !c.pinned
+                        && &c.chat_id != chat_id
+                })
+                .count();
+
+            (others > 0).then(|| ws_id.clone())
+        });
+
+        let (pin_label, pin_icon) = if is_pinned {
+            (tr!(cx, "chat.unpin"), IconName::PinOff)
+        } else {
+            (tr!(cx, "chat.pin"), IconName::Pin)
+        };
+
+        let (hib_label, hib_icon) = if is_hibernated {
+            (tr!(cx, "chat.resume"), IconName::Play)
+        } else {
+            (tr!(cx, "chat.hibernate"), IconName::Moon)
+        };
+
+        let mut items = vec![
+            self.menu_item(
+                pin_label,
+                pin_icon,
+                "sidebar-remote-chat-menu-pin",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+                    let next_pinned = !is_pinned;
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::ChatSetPinned {
+                                chat_id: id.clone(),
+                                pinned: next_pinned,
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ),
+            self.menu_item(
+                tr!(cx, "chat.rename"),
+                IconName::Pencil,
+                "sidebar-remote-chat-menu-rename",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+                    let title = display_title.to_string();
+
+                    move |this, window, cx| {
+                        this.start_inline_rename(
+                            SidebarInlineEdit::RemoteChat {
+                                host_id: h.clone(),
+                                chat_id: id.clone(),
+                            },
+                            &title,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ),
+            self.menu_item(
+                tr!(cx, "chat.fork"),
+                IconName::GitFork,
+                "sidebar-remote-chat-menu-fork",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+
+                    move |this, _window, cx| {
+                        this.fork_remote_chat(h.clone(), id.clone(), cx);
+                    }
+                },
+                cx,
+            ),
+            self.menu_item(
+                hib_label,
+                hib_icon,
+                "sidebar-remote-chat-menu-hibernate",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+
+                    move |this, _window, cx| {
+                        let cmd = if is_hibernated {
+                            RemoteCommand::ChatLoad {
+                                chat_id: id.clone(),
+                            }
+                        } else {
+                            RemoteCommand::ChatHibernate {
+                                chat_id: id.clone(),
+                            }
+                        };
+                        this.run_remote_sidebar_command(h.clone(), cmd, cx);
+                    }
+                },
+                cx,
+            ),
+            self.menu_item(
+                tr!(cx, "chat.archive"),
+                IconName::Archive,
+                "sidebar-remote-chat-menu-archive",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::ChatArchive {
+                                chat_id: id.clone(),
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            )
+            .disabled(!can_archive),
+            self.menu_item(
+                tr!(cx, "chat.close_tab"),
+                IconName::X,
+                "sidebar-remote-chat-menu-close",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::ChatClose {
+                                chat_id: id.clone(),
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ),
+        ];
+
+        if let Some(ws_id) = other_closable_ws {
+            let h = host_id.clone();
+            let keep_id = chat_id.clone();
+
+            items.push(self.menu_item(
+                tr!(cx, "chat.close_others"),
+                IconName::X,
+                "sidebar-remote-chat-menu-close-others",
+                move |this, _window, cx| {
+                    this.run_remote_sidebar_command(
+                        h.clone(),
+                        RemoteCommand::WorkspaceCloseTabs {
+                            workspace_id: ws_id.clone(),
+                            keep_chat_id: Some(keep_id.clone()),
+                        },
+                        cx,
+                    );
+                },
+                cx,
+            ));
+        }
+
+        items.extend([
+            ContextMenuItem::Separator,
+            self.menu_item(
+                tr!(cx, "chat.delete"),
+                IconName::Trash,
+                "sidebar-remote-chat-menu-delete",
+                {
+                    let h = host_id.clone();
+                    let id = chat_id.clone();
+                    let title = display_title.to_string();
+
+                    move |this, _window, cx| {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.open_remote_delete_chat_confirm(
+                                h.clone(),
+                                id.clone(),
+                                title.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                },
+                cx,
+            )
+            .danger(),
+        ]);
+
+        items
+    }
+
+    fn build_remote_workspace_menu_items(
+        &self,
+        host_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        name: &str,
+        root_path: &str,
+        cx: &Context<Self>,
+    ) -> Vec<ContextMenuItem> {
+        let peer = self
+            .remote_sidebar_peers
+            .iter()
+            .find(|p| &p.host_id == host_id);
+        let ws_meta = peer.and_then(|p| p.workspaces.iter().find(|w| &w.id == workspace_id));
+        let is_pinned = ws_meta.is_some_and(|w| w.pinned);
+        let is_temporary = ws_meta.is_some_and(|w| w.temporary);
+        let default_provider = self.remote_peer_default_provider(host_id, workspace_id);
+
+        let (closable_count, non_hibernated_count) = peer.map_or((0, 0), |p| {
+            let mut closable = 0usize;
+            let mut non_hib = 0usize;
+
+            for chat in &p.chats {
+                if &chat.workspace_id == workspace_id
+                    && chat.chat_type == ChatType::Main
+                    && chat.lifecycle == ChatLifecycle::Open
+                {
+                    if !chat.pinned {
+                        closable += 1;
+                    }
+                    if !chat.is_hibernated {
+                        non_hib += 1;
+                    }
+                }
+            }
+
+            (closable, non_hib)
+        });
+
+        let (pin_label, pin_icon) = if is_pinned {
+            (tr!(cx, "workspace.unpin"), IconName::PinOff)
+        } else {
+            (tr!(cx, "workspace.pin"), IconName::Pin)
+        };
+
+        let mut items = vec![
+            self.menu_item(
+                tr!(cx, "nav.new_chat"),
+                IconName::Plus,
+                "sidebar-remote-ws-menu-new-chat",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+                    let prov = default_provider.clone();
+
+                    move |this, _window, cx| {
+                        if let Some(provider_id) = prov.clone() {
+                            this.create_remote_workspace_chat(
+                                h.clone(),
+                                ws_id.clone(),
+                                provider_id,
+                                cx,
+                            );
+                        }
+                    }
+                },
+                cx,
+            )
+            .disabled(default_provider.is_none()),
+            self.menu_item(
+                tr!(cx, "workspace.history"),
+                IconName::History,
+                "sidebar-remote-ws-menu-history",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+
+                    move |this, _window, cx| {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.open_remote_project_history(h.clone(), ws_id.clone(), cx);
+                        });
+                    }
+                },
+                cx,
+            ),
+            ContextMenuItem::Separator,
+            self.menu_item(
+                tr!(cx, "workspace.copy_path"),
+                IconName::Copy,
+                "sidebar-remote-ws-menu-copy-path",
+                {
+                    let path = root_path.to_string();
+
+                    move |this, _window, cx| {
+                        copy_text_with_toast(
+                            &this.overlays,
+                            path.clone(),
+                            ToastMessage::WorkspacePathCopied,
+                            None,
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ),
+        ];
+
+        if !is_temporary {
+            items.push(self.menu_item(
+                pin_label,
+                pin_icon,
+                "sidebar-remote-ws-menu-pin",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+                    let next_pinned = !is_pinned;
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::WorkspaceUpdate {
+                                workspace_id: ws_id.clone(),
+                                name: None,
+                                default_provider_id: None,
+                                pinned: Some(next_pinned),
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ));
+        }
+
+        items.extend([
+            self.menu_item(
+                tr!(cx, "workspace.rename"),
+                IconName::Pencil,
+                "sidebar-remote-ws-menu-rename",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+                    let ws_name = name.to_string();
+
+                    move |this, window, cx| {
+                        this.start_inline_rename(
+                            SidebarInlineEdit::RemoteWorkspace {
+                                host_id: h.clone(),
+                                workspace_id: ws_id.clone(),
+                            },
+                            &ws_name,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            ),
+            ContextMenuItem::Separator,
+            self.menu_item(
+                tr!(cx, "workspace.hibernate_all"),
+                IconName::Moon,
+                "sidebar-remote-ws-menu-hibernate-all",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::WorkspaceHibernateAll {
+                                workspace_id: ws_id.clone(),
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            )
+            .disabled(non_hibernated_count == 0),
+            self.menu_item(
+                tr!(cx, "workspace.close_all"),
+                IconName::X,
+                "sidebar-remote-ws-menu-close-all",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+
+                    move |this, _window, cx| {
+                        this.run_remote_sidebar_command(
+                            h.clone(),
+                            RemoteCommand::WorkspaceCloseTabs {
+                                workspace_id: ws_id.clone(),
+                                keep_chat_id: None,
+                            },
+                            cx,
+                        );
+                    }
+                },
+                cx,
+            )
+            .disabled(closable_count == 0),
+            ContextMenuItem::Separator,
+            self.menu_item(
+                tr!(cx, "common.delete"),
+                IconName::Trash,
+                "sidebar-remote-ws-menu-delete",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+                    let ws_name = name.to_string();
+
+                    move |this, _window, cx| {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.open_remote_delete_workspace_confirm(
+                                h.clone(),
+                                ws_id.clone(),
+                                ws_name.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                },
+                cx,
+            )
+            .danger(),
+        ]);
+
+        items
+    }
+
+    fn build_remote_new_tab_menu_items(
+        &self,
+        host_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        cx: &Context<Self>,
+    ) -> Vec<ContextMenuItem> {
+        let default_provider = self.remote_peer_default_provider(host_id, workspace_id);
+
+        vec![
+            self.menu_item(
+                tr!(cx, "workspace.new_chat_tab"),
+                IconName::Plus,
+                "sidebar-remote-new-tab-chat",
+                {
+                    let h = host_id.clone();
+                    let ws_id = workspace_id.clone();
+                    let prov = default_provider.clone();
+
+                    move |this, _window, cx| {
+                        if let Some(provider_id) = prov.clone() {
+                            this.create_remote_workspace_chat(
+                                h.clone(),
+                                ws_id.clone(),
+                                provider_id,
+                                cx,
+                            );
+                        }
+                    }
+                },
+                cx,
+            )
+            .disabled(default_provider.is_none()),
+            self.menu_item(
+                tr!(cx, "terminal.default_title"),
+                IconName::Terminal,
+                "sidebar-remote-new-tab-terminal",
+                |_this, _window, _cx| {},
+                cx,
+            )
+            .disabled(true),
+        ]
+    }
+
     pub(super) fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
         let (menu, is_open) = self.context_menu.current()?;
         let this_dismiss = cx.entity().clone();
@@ -849,6 +1379,37 @@ impl SidebarView {
                 "sidebar-new-tab-menu",
                 *anchor,
                 self.build_new_tab_menu_items(workspace_id, cx),
+            ),
+            SidebarContextMenu::RemoteChat {
+                host_id,
+                chat_id,
+                display_title,
+                hibernated,
+                anchor,
+            } => (
+                "sidebar-remote-chat-context-menu",
+                *anchor,
+                self.build_remote_chat_menu_items(host_id, chat_id, display_title, *hibernated, cx),
+            ),
+            SidebarContextMenu::RemoteWorkspace {
+                host_id,
+                workspace_id,
+                name,
+                root_path,
+                anchor,
+            } => (
+                "sidebar-remote-ws-context-menu",
+                *anchor,
+                self.build_remote_workspace_menu_items(host_id, workspace_id, name, root_path, cx),
+            ),
+            SidebarContextMenu::RemoteNewTab {
+                host_id,
+                workspace_id,
+                anchor,
+            } => (
+                "sidebar-remote-new-tab-menu",
+                *anchor,
+                self.build_remote_new_tab_menu_items(host_id, workspace_id, cx),
             ),
         };
 

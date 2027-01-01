@@ -474,9 +474,14 @@ impl ShellOverlayHostView {
                     d.open_and_focus(workspace_id, source_chat_id, window, cx);
                 });
             }
-            ActiveDialog::ProjectHistory(ws_id) => {
+            ActiveDialog::ProjectHistory {
+                workspace_id,
+                host_id,
+            } => {
                 let d = self.ensure_project_history(cx);
-                d.update(cx, |d, cx| d.open_and_focus(ws_id, None, window, cx));
+                d.update(cx, |d, cx| {
+                    d.open_and_focus_target(host_id, workspace_id, None, window, cx);
+                });
             }
             ActiveDialog::Settings => {
                 let d = self.ensure_settings_dialog(cx);

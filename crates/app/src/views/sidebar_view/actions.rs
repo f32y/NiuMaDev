@@ -2,7 +2,9 @@
 
 use gpui::{Context, Window};
 use nmd_app_core::{LifecycleRequest, TabCloseScope};
+use nmd_base::id::DeviceId;
 use nmd_i18n::tr;
+use nmd_remote_core::protocol::RemoteCommand;
 use nmd_ui::OverlayMotion;
 
 use crate::app_state::HostTarget;
@@ -10,6 +12,7 @@ use crate::views::app_actions::{
     AppActions, apply_chat_rename, apply_terminal_rename, apply_workspace_rename,
 };
 use crate::views::sidebar_view::{SidebarEvent, SidebarInlineEdit, SidebarView};
+use crate::views::view_helpers::spawn_remote_command_with_toast;
 
 impl SidebarView {
     pub(super) fn start_inline_rename(
@@ -26,9 +29,13 @@ impl SidebarView {
         );
 
         let placeholder = match &target {
-            SidebarInlineEdit::Chat(_) => tr!(cx, "chat.title_placeholder"),
+            SidebarInlineEdit::Chat(_) | SidebarInlineEdit::RemoteChat { .. } => {
+                tr!(cx, "chat.title_placeholder")
+            }
             SidebarInlineEdit::Terminal(_) => tr!(cx, "terminal.title_placeholder"),
-            SidebarInlineEdit::Workspace(_) => tr!(cx, "workspace.name_placeholder"),
+            SidebarInlineEdit::Workspace(_) | SidebarInlineEdit::RemoteWorkspace { .. } => {
+                tr!(cx, "workspace.name_placeholder")
+            }
         };
 
         self.inline_rename
@@ -60,6 +67,39 @@ impl SidebarView {
             SidebarInlineEdit::Workspace(workspace_id) => {
                 apply_workspace_rename(&self.store, &self.overlays, &workspace_id, &value, cx);
             }
+            SidebarInlineEdit::RemoteChat { host_id, chat_id } => {
+                let trimmed = value.trim().to_string();
+
+                if !trimmed.is_empty() {
+                    self.run_remote_sidebar_command(
+                        host_id,
+                        RemoteCommand::ChatRename {
+                            chat_id,
+                            title: trimmed,
+                        },
+                        cx,
+                    );
+                }
+            }
+            SidebarInlineEdit::RemoteWorkspace {
+                host_id,
+                workspace_id,
+            } => {
+                let trimmed = value.trim().to_string();
+
+                if !trimmed.is_empty() {
+                    self.run_remote_sidebar_command(
+                        host_id,
+                        RemoteCommand::WorkspaceUpdate {
+                            workspace_id,
+                            name: Some(trimmed),
+                            default_provider_id: None,
+                            pinned: None,
+                        },
+                        cx,
+                    );
+                }
+            }
         }
 
         cx.notify();
@@ -77,6 +117,15 @@ impl SidebarView {
     pub(super) fn dispatch_tab_close(&self, scope: TabCloseScope, cx: &mut Context<Self>) {
         AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
             .request_tab_close(scope);
+    }
+
+    pub(super) fn run_remote_sidebar_command(
+        &self,
+        host_id: DeviceId,
+        command: RemoteCommand,
+        cx: &mut Context<Self>,
+    ) {
+        spawn_remote_command_with_toast(&self.store, &self.overlays, host_id, command, cx);
     }
 
     pub(super) fn dispatch_lifecycle(

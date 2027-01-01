@@ -6,11 +6,10 @@
 //! history pagination to the paired remote computer via [`DesktopRemoteClientManager`].
 
 use gpui::{
-    App, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window,
-    div, px,
+    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    WeakEntity, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmd_app_core::ToastMessage;
 use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, ProviderId, SubagentId, WorkspaceId};
 use nmd_chat_ui::{ChatView, release_owner_media_pins};
 use nmd_protocol::chat::{
@@ -22,24 +21,24 @@ use nmd_remote_core::protocol::{
 };
 use nmd_storage::records::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, EmptyState, IconName, PaneSlot, UiSize, h_stack, text_el, v_flex,
-    v_stack,
+    ActiveTheme, Badge, Button, EmptyState, Icon, IconName, StyledExt, UiSize, h_between_gap,
+    h_stack, text_el, trunc_text, v_stack,
 };
 
 use crate::app_runtime::DesktopRemoteClientManager;
 use crate::app_state::{ActiveSurface, HostTarget};
-use crate::views::app_actions::{PromptPayload, emit_err_toast, push_optimistic_user_message};
+use crate::views::app_actions::{PromptPayload, push_optimistic_user_message};
 use crate::views::chat_stream::{
     ChatStreamAttachment, StreamAttachmentEvent, spawn_chat_view,
     spawn_load_older_remote_history_page,
 };
 use crate::views::composer_view::{ComposerEvent, ComposerSessionState};
 use crate::views::shell_overlays::OverlayToastExt;
-use crate::views::view_helpers::remote_peer_connection_badge;
+use crate::views::view_helpers::{remote_peer_connection_badge, spawn_remote_command_with_toast};
 use crate::views::workspace_view::chat_session_host::{
     PromptResponsePayload, clear_panel_prompt_submitting, rollback_optimistic_message,
 };
-use crate::views::workspace_view::{CachedChatEntry, STATUS_BAR_SLOT_HEIGHT, WorkspaceView};
+use crate::views::workspace_view::{CachedChatEntry, WorkspaceView};
 
 impl WorkspaceView {
     pub(super) fn is_remote_mode(&self) -> bool {
@@ -156,20 +155,27 @@ impl WorkspaceView {
 
         let key = (host_id.clone(), chat_id.clone());
 
-        let peer_online = self
+        let (peer_online, peer_epoch) = self
             .remote_peers
             .read(cx)
             .peer(&host_id)
-            .is_some_and(|p| p.connection_state.is_online());
+            .map(|p| (p.connection_state.is_online(), p.connection_epoch))
+            .unwrap_or((false, 0));
 
         let mut reattached = false;
 
-        if self
-            .remote_cached_views
-            .get(&key)
-            .is_none_or(|entry| peer_online && !entry.stream.is_live())
-        {
-            self.attach_remote_chat_entry(&host_id, &chat_id, cx);
+        let should_attach = match self.remote_cached_views.get(&key) {
+            None => true,
+            Some(entry) => {
+                peer_online
+                    && !entry.stream.is_live()
+                    && !entry.stream.is_attaching()
+                    && self.remote_attached_epochs.get(&key).copied() != Some(peer_epoch)
+            }
+        };
+
+        if should_attach {
+            self.attach_remote_chat_entry(&host_id, &chat_id, peer_epoch, cx);
             reattached = true;
         }
 
@@ -246,6 +252,8 @@ impl WorkspaceView {
                         plan_docked,
                         cx,
                     );
+
+                    cx.notify();
                 }
 
                 if branch_changed {
@@ -267,6 +275,11 @@ impl WorkspaceView {
                 .find(|p| &p.host_id == host_id)
                 .is_some_and(|p| p.chats.iter().any(|c| &c.chat_id == chat_id))
         });
+
+        self.remote_attached_epochs
+            .retain(|key, _| self.remote_cached_views.contains_key(key));
+        self.remote_attach_errors
+            .retain(|key, _| self.remote_cached_views.contains_key(key));
     }
 
     fn remote_git_branch_for_chat(
@@ -298,10 +311,13 @@ impl WorkspaceView {
         &mut self,
         host_id: &DeviceId,
         chat_id: &ChatId,
+        peer_epoch: u64,
         cx: &mut Context<Self>,
     ) {
         let key = (host_id.clone(), chat_id.clone());
         let chat_width = self.last_slice.chat_width;
+        self.remote_attached_epochs.insert(key.clone(), peer_epoch);
+        self.remote_attach_errors.remove(&key);
 
         let (workspace_name, workspace_root) = {
             let rp = self.remote_peers.read(cx);
@@ -348,6 +364,8 @@ impl WorkspaceView {
             let outline_host = host_id.clone();
             let outline_chat = chat_id.clone();
 
+            let err_key = key.clone();
+
             ChatStreamAttachment::attach_remote(
                 host_id.clone(),
                 chat_id.clone(),
@@ -355,6 +373,8 @@ impl WorkspaceView {
                 manager,
                 move |this, event, cx| match event {
                     StreamAttachmentEvent::Attached(meta) => {
+                        let had_err = this.remote_attach_errors.remove(&err_key).is_some();
+
                         if meta.has_unloaded_history {
                             this.spawn_remote_outline_load(
                                 outline_manager.clone(),
@@ -375,10 +395,19 @@ impl WorkspaceView {
                                 true,
                                 cx,
                             );
+
+                            if had_err {
+                                cx.notify();
+                            }
                         }
                     }
                     StreamAttachmentEvent::AttachError(err) => {
-                        emit_err_toast(&this.overlays, ToastMessage::LoadChatFailed, err, cx);
+                        this.remote_attach_errors
+                            .insert(err_key.clone(), err.to_string());
+
+                        if this.active_remote_chat.as_ref() == Some(&err_key) {
+                            cx.notify();
+                        }
                     }
                     StreamAttachmentEvent::Updated => {}
                 },
@@ -629,26 +658,7 @@ impl WorkspaceView {
         command: RemoteCommand,
         cx: &mut Context<Self>,
     ) {
-        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
-            return;
-        };
-
-        let task = Tokio::spawn(cx, async move { manager.request(host_id, command).await });
-
-        cx.spawn(async move |this, cx| {
-            let err_msg = match task.await {
-                Ok(Ok(_)) => None,
-                Ok(Err(err)) => Some(err.to_string()),
-                Err(err) => Some(err.to_string()),
-            };
-
-            if let Some(err) = err_msg {
-                let _ = this.update(cx, |this, cx| {
-                    this.overlays.toast_err(err, None, cx);
-                });
-            }
-        })
-        .detach();
+        spawn_remote_command_with_toast(&self.store, &self.overlays, host_id, command, cx);
     }
 
     pub(super) fn dispatch_remote_prompt_response(
@@ -893,39 +903,78 @@ impl WorkspaceView {
         .detach();
     }
 
-    pub(super) fn render_remote_active_chat(
+    pub(super) fn retry_remote_chat_attach(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let (peer_online, peer_epoch) = self
+            .remote_peers
+            .read(cx)
+            .peer(&host_id)
+            .map(|p| (p.connection_state.is_online(), p.connection_epoch))
+            .unwrap_or((false, 0));
+
+        if !peer_online && let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            manager.retry_peer(host_id.clone());
+        }
+
+        self.attach_remote_chat_entry(&host_id, &chat_id, peer_epoch, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_remote_status_banner(
         &self,
         host_id: &DeviceId,
         chat_id: &ChatId,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Option<AnyElement> {
+        let theme = cx.theme();
         let key = (host_id.clone(), chat_id.clone());
-        let chat_view = self.remote_cached_views.get(&key).map(|e| e.pane.clone());
+        let attach_err = self.remote_attach_errors.get(&key).cloned();
 
-        let mut chat_column = v_flex().flex_1().min_h_0().w_full().overflow_hidden();
+        let peer_offline_msg = self.remote_peers.read(cx).peer(host_id).and_then(|peer| {
+            (!peer.connection_state.is_online())
+                .then(|| format!("{} is reconnecting…", peer.host_name))
+        });
 
-        if let Some(pane) = chat_view {
-            chat_column = chat_column.child(
-                self.chat_host
-                    .render_stage(pane, Some(self.minimap.clone())),
-            );
+        let message = attach_err.or(peer_offline_msg)?;
+        let retry_host = host_id.clone();
+        let retry_chat = chat_id.clone();
 
-            if self.running_items_tray.read(cx).has_items() {
-                chat_column = chat_column.child(self.running_items_tray.clone());
-            }
-        } else {
-            chat_column = chat_column.child(div().flex_1().min_h_0());
-        }
-
-        chat_column
-            .child(PaneSlot::height(
-                self.composer.clone(),
-                self.composer_height,
-            ))
-            .child(PaneSlot::height(
-                self.status_bar.clone(),
-                px(STATUS_BAR_SLOT_HEIGHT),
-            ))
+        Some(
+            h_between_gap(10.0)
+                .w_full()
+                .px(px(16.0))
+                .py(px(7.0))
+                .bg(theme.warn.opacity(0.10))
+                .border_b_1()
+                .border_color(theme.warn.opacity(0.28))
+                .child(
+                    h_stack(7.0)
+                        .flex_min_w_0()
+                        .child(
+                            Icon::new(IconName::CloudOff)
+                                .size(px(13.5))
+                                .color(theme.warn),
+                        )
+                        .child(trunc_text(12.0, theme.fg_primary, message)),
+                )
+                .child(
+                    Button::new("remote-chat-retry-attach", "Retry")
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            this.retry_remote_chat_attach(
+                                retry_host.clone(),
+                                retry_chat.clone(),
+                                cx,
+                            );
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_remote_empty_state(

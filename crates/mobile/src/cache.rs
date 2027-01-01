@@ -428,6 +428,7 @@ mod tests {
                 git_branch: Some("main".to_string()),
                 changed_files_count: None,
                 temporary: false,
+                pinned: false,
                 updated_at_ms: 42,
             }],
             providers: Vec::new(),

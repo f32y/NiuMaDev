@@ -3,6 +3,7 @@
 
 use gpui::Context;
 use nmd_base::id::{ChatId, DeviceId};
+use nmd_protocol::workspace::ChatLifecycle;
 
 use crate::app_runtime::{AppRuntime, DesktopRemotePeerEntry, DesktopRemotePeersSnapshot};
 use crate::app_state::stores::WatchSnapshotStore;
@@ -66,7 +67,11 @@ impl RemotePeersStore {
         {
             self.selected_remote_chat = self
                 .peer(host_id)
-                .and_then(|peer| peer.chats.first())
+                .and_then(|peer| {
+                    peer.chats
+                        .iter()
+                        .find(|chat| chat.lifecycle == ChatLifecycle::Open)
+                })
                 .map(|chat| (host_id.clone(), chat.chat_id.clone()));
         }
 

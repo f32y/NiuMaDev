@@ -121,6 +121,7 @@ enum HighOutboundPacket {
         transfer_id: u64,
         bytes: Vec<u8>,
     },
+    PingProbe,
     Close(u16, String),
 }
 
@@ -275,6 +276,11 @@ impl EncryptedChannel {
             })
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+    }
+
+    /// Triggers an immediate encrypted keepalive ping when an RPC suspects a stalled socket.
+    pub fn trigger_liveness_probe(&self) {
+        let _ = self.high_tx.try_send(HighOutboundPacket::PingProbe);
     }
 
     pub fn close(&self, code: u16, reason: impl Into<String>) {
@@ -538,6 +544,22 @@ pub(crate) fn spawn_encrypted_socket(
 
                             if let Err(err) = send_encrypted_packets(&mut sock, packets).await {
                                 break ChannelCloseReason::Transport(err.to_string());
+                            }
+                        }
+                        Some(HighOutboundPacket::PingProbe) => {
+                            if ping_sent_at.is_none() {
+                                let packets = match codec.encrypt_framed(FrameType::Ping, &[]) {
+                                    Ok(packets) => packets,
+                                    Err(err) => {
+                                        break ChannelCloseReason::ProtocolError(err.to_string());
+                                    }
+                                };
+
+                                if let Err(err) = send_encrypted_packets(&mut sock, packets).await {
+                                    break ChannelCloseReason::Transport(err.to_string());
+                                }
+
+                                ping_sent_at = Some(Instant::now());
                             }
                         }
                         Some(HighOutboundPacket::Close(code, reason)) => {

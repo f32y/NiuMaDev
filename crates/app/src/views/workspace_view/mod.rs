@@ -23,8 +23,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window,
+    div, px,
 };
 use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
 use nmd_base::id::{ChatId, DeviceId, ProviderId, SubagentId, TerminalId, WorkspaceId};
@@ -191,6 +192,8 @@ pub(crate) struct WorkspaceView {
     active_remote_peer_online: bool,
     active_remote_branch: Option<WorkspaceGitBranch>,
     active_remote_empty_summary: Option<(String, HostConnectionState, bool)>,
+    remote_attached_epochs: HashMap<(DeviceId, ChatId), u64>,
+    remote_attach_errors: HashMap<(DeviceId, ChatId), String>,
     subagent_sheet: AnimatedPresence<(ChatId, Entity<SubagentSheet>, Subscription)>,
     background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
     last_git_cwd: Option<String>,
@@ -420,6 +423,8 @@ impl WorkspaceView {
             active_remote_peer_online: false,
             active_remote_branch: None,
             active_remote_empty_summary: None,
+            remote_attached_epochs: HashMap::new(),
+            remote_attach_errors: HashMap::new(),
             subagent_sheet: AnimatedPresence::closed(),
             background_task_sheet: None,
             last_git_cwd: None,
@@ -1291,53 +1296,17 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn render_active_chat(
+    fn render_chat_stage(
         &self,
-        chat: &ChatSummary,
-        window: &Window,
-        cx: &mut Context<Self>,
+        chat_view: Option<Entity<ChatView>>,
+        banner: Option<AnyElement>,
+        terminal_drawer_window: Option<&Window>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
-        let chat_view = self.cached_views.get(&chat.chat_id).map(|e| e.pane.clone());
         let mut chat_column = v_flex().flex_1().min_h_0().w_full().overflow_hidden();
 
-        if self.last_slice.monitor_external_session_changes
-            && let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
-            && sync.chat_id == chat.chat_id
-            && sync.status == ExternalChatSyncState::Modified
-        {
-            let reloading = self
-                .chat_states
-                .get(&sync.chat_id)
-                .is_some_and(|s| s.reloading_external);
-            let entity = cx.entity();
-            let entity_reload = entity.clone();
-
-            let source_display_name = sync
-                .source
-                .and_then(|ty| {
-                    self.store
-                        .read(cx)
-                        .runtime()
-                        .harnesses()
-                        .get(ty)
-                        .map(|h| h.descriptor().display_name)
-                })
-                .unwrap_or("External CLI");
-
-            chat_column = chat_column.child(render_external_sync_banner(
-                sync,
-                source_display_name,
-                reloading,
-                ExternalSyncBannerHandlers {
-                    on_dismiss: Rc::new(move |id, _, cx| {
-                        entity.update(cx, |this, cx| this.dismiss_external_sync(id, cx));
-                    }),
-                    on_reload: Rc::new(move |id, _, cx| {
-                        entity_reload.update(cx, |this, cx| this.reload_external_chat(id, cx));
-                    }),
-                },
-                cx,
-            ));
+        if let Some(banner) = banner {
+            chat_column = chat_column.child(banner);
         }
 
         if let Some(pane) = chat_view {
@@ -1363,23 +1332,25 @@ impl WorkspaceView {
                 px(STATUS_BAR_SLOT_HEIGHT),
             ));
 
-        let max_h = (f32::from(window.bounds().size.height) * 0.70)
-            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
-        let drawer_h = (self.last_slice.terminal_drawer_height as f32)
-            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_h);
-
-        let (store_live, store_end, drawer_pane) = (
-            self.store.clone(),
-            self.store.clone(),
-            self.terminal_drawer_pane.clone(),
-        );
-
-        v_flex()
+        let mut shell = v_flex()
             .flex_min_w_0()
             .h_full()
             .overflow_hidden()
-            .child(chat_column)
-            .child(
+            .child(chat_column);
+
+        if let Some(window) = terminal_drawer_window {
+            let max_h = (f32::from(window.bounds().size.height) * 0.70)
+                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
+            let drawer_h = (self.last_slice.terminal_drawer_height as f32)
+                .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_h);
+
+            let (store_live, store_end, drawer_pane) = (
+                self.store.clone(),
+                self.store.clone(),
+                self.terminal_drawer_pane.clone(),
+            );
+
+            shell = shell.child(
                 CollapsiblePane::new("workspace-terminal-drawer", PaneEdge::Bottom)
                     .open(self.terminal_drawer_open)
                     .size(px(drawer_h))
@@ -1407,7 +1378,66 @@ impl WorkspaceView {
                     // TerminalDrawerPane owns internal PaneSlots, so mount via uncached `.child`
                     // to keep PaneSlot boundaries flat (non-nested).
                     .child(move |_| drawer_pane.into_any_element()),
+            );
+        }
+
+        shell
+    }
+
+    fn render_active_chat(
+        &self,
+        chat: &ChatSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let chat_view = self.cached_views.get(&chat.chat_id).map(|e| e.pane.clone());
+
+        let banner = if self.last_slice.monitor_external_session_changes
+            && let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
+            && sync.chat_id == chat.chat_id
+            && sync.status == ExternalChatSyncState::Modified
+        {
+            let reloading = self
+                .chat_states
+                .get(&sync.chat_id)
+                .is_some_and(|s| s.reloading_external);
+            let entity = cx.entity();
+            let entity_reload = entity.clone();
+
+            let source_display_name = sync
+                .source
+                .and_then(|ty| {
+                    self.store
+                        .read(cx)
+                        .runtime()
+                        .harnesses()
+                        .get(ty)
+                        .map(|h| h.descriptor().display_name)
+                })
+                .unwrap_or("External CLI");
+
+            Some(
+                render_external_sync_banner(
+                    sync,
+                    source_display_name,
+                    reloading,
+                    ExternalSyncBannerHandlers {
+                        on_dismiss: Rc::new(move |id, _, cx| {
+                            entity.update(cx, |this, cx| this.dismiss_external_sync(id, cx));
+                        }),
+                        on_reload: Rc::new(move |id, _, cx| {
+                            entity_reload.update(cx, |this, cx| this.reload_external_chat(id, cx));
+                        }),
+                    },
+                    cx,
+                )
+                .into_any_element(),
             )
+        } else {
+            None
+        };
+
+        self.render_chat_stage(chat_view, banner, Some(window), cx)
     }
 
     fn update_running_items_tray(
@@ -1474,7 +1504,11 @@ impl Render for WorkspaceView {
 
         let body = if let Some(remote_host_id) = &self.active_remote_host {
             if let Some((host_id, chat_id)) = &self.active_remote_chat {
-                self.render_remote_active_chat(host_id, chat_id, cx)
+                let key = (host_id.clone(), chat_id.clone());
+                let chat_view = self.remote_cached_views.get(&key).map(|e| e.pane.clone());
+                let banner = self.render_remote_status_banner(host_id, chat_id, cx);
+
+                self.render_chat_stage(chat_view, banner, None, cx)
                     .into_any_element()
             } else {
                 self.render_remote_empty_state(remote_host_id, cx)

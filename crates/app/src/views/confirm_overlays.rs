@@ -9,6 +9,7 @@ use nmd_app_core::{ConfirmKind, LifecycleEffect};
 use nmd_base::id::WorkspaceId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::RewindScope;
+use nmd_remote_core::protocol::RemoteCommand;
 use nmd_ui::{
     ActiveTheme, ButtonVariant, ChoiceCard, ConfirmDialog, ConfirmTone, Icon, IconName, Selectable,
     text_el, v_stack,
@@ -18,6 +19,7 @@ use crate::app_state::AppState;
 use crate::views::app_actions::{AppActions, confirm_kind_copy, map_confirm_tone};
 use crate::views::overlay_host_view::ShellOverlayHostView;
 use crate::views::shell_overlays::{ConfirmTarget, ShellOverlayState};
+use crate::views::view_helpers::spawn_remote_command_with_toast;
 use crate::views::workspace_view::WorkspaceView;
 
 type ConfirmCallback = Box<dyn Fn(&mut Window, &mut App)>;
@@ -312,6 +314,72 @@ impl ShellOverlayHostView {
                     .detail(copy.detail)
                 }
             },
+            ConfirmTarget::RemoteDeleteChat {
+                host_id,
+                chat_id,
+                title,
+            } => {
+                let copy = confirm_kind_copy(
+                    &ConfirmKind::DeleteChat {
+                        title,
+                        is_busy: false,
+                        has_busy_drawer: false,
+                    },
+                    cx,
+                );
+
+                ConfirmSpec::new(
+                    copy.id,
+                    copy.title,
+                    copy.message,
+                    copy.confirm_label,
+                    ConfirmTone::Danger,
+                    move |_window, cx| {
+                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+                        spawn_remote_command_with_toast(
+                            &store,
+                            &overlays,
+                            host_id.clone(),
+                            RemoteCommand::ChatDelete {
+                                chat_id: chat_id.clone(),
+                            },
+                            cx,
+                        );
+                    },
+                )
+                .detail(copy.detail)
+            }
+            ConfirmTarget::RemoteDeleteWorkspace {
+                host_id,
+                workspace_id,
+                name,
+            } => {
+                let copy = confirm_kind_copy(&ConfirmKind::DeleteWorkspace { name }, cx);
+
+                ConfirmSpec::new(
+                    copy.id,
+                    copy.title,
+                    copy.message,
+                    copy.confirm_label,
+                    ConfirmTone::Danger,
+                    move |_window, cx| {
+                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+                        spawn_remote_command_with_toast(
+                            &store,
+                            &overlays,
+                            host_id.clone(),
+                            RemoteCommand::WorkspaceRemove {
+                                workspace_id: workspace_id.clone(),
+                                keep_data: Some(true),
+                            },
+                            cx,
+                        );
+                    },
+                )
+                .detail(copy.detail)
+            }
         };
 
         self.render_confirm_spec(spec, is_open, cx)

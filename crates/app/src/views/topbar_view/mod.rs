@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Pixels, Render, SpringAnimation, SpringPlayback, Styled, Subscription,
     WeakEntity, Window, WindowControlArea, div, px,
 };
-use nmd_base::id::{ChatId, TerminalId};
+use nmd_base::id::{ChatId, DeviceId, TerminalId};
 use nmd_i18n::tr;
 use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
@@ -94,12 +94,15 @@ pub(crate) enum TopbarEvent {
 pub(super) enum InlineRenameTarget {
     Chat(ChatId),
     Terminal(TerminalId),
+    RemoteChat { host_id: DeviceId, chat_id: ChatId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RemoteBreadcrumbState {
+    pub host_id: DeviceId,
     pub host_name: String,
     pub workspace_name: Option<String>,
+    pub chat_id: Option<ChatId>,
     pub chat_title: Option<String>,
 }
 
@@ -121,9 +124,11 @@ impl RemoteBreadcrumbState {
             .map(|w| w.name.clone());
 
         Some(Self {
+            host_id: host_id.clone(),
             host_name: peer.host_name.clone(),
             workspace_name,
-            chat_title: selected_chat.map(|c| c.title.clone()),
+            chat_id: selected_chat.map(|c| c.chat_id.clone()),
+            chat_title: selected_chat.map(|c| c.display_title().to_string()),
         })
     }
 }
@@ -240,6 +245,7 @@ impl TopbarView {
                     InlineRenameTarget::Terminal(id) => {
                         next.active_terminal.as_ref().map(|t| &t.id) != Some(id)
                     }
+                    InlineRenameTarget::RemoteChat { .. } => false,
                 });
 
                 this.last_slice = next;
@@ -279,6 +285,15 @@ impl TopbarView {
 
             this.remote_active_target = next_target.clone();
             this.remote_breadcrumb = next_breadcrumb;
+
+            this.inline_rename.clear_if(|target| match target {
+                InlineRenameTarget::RemoteChat { host_id, chat_id } => !this
+                    .remote_breadcrumb
+                    .as_ref()
+                    .is_some_and(|b| &b.host_id == host_id && b.chat_id.as_ref() == Some(chat_id)),
+                _ => false,
+            });
+
             cx.notify();
         });
 

@@ -269,23 +269,35 @@ pub(crate) enum StreamAttachmentEvent {
     Updated,
 }
 
-/// Manages a single `ChatView`'s live attachment to `AppRuntime`, cancelling attach,
-/// patch pumping, and lag recovery automatically when dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamAttachmentState {
+    Detached,
+    Attaching,
+    Live,
+    Failed,
+}
+
+/// Manages a single `ChatView`'s live attachment to `AppRuntime` or a remote peer, cancelling
+/// attach, patch pumping, and lag recovery automatically when dropped.
 pub(crate) struct ChatStreamAttachment {
-    attached_live: Rc<Cell<bool>>,
+    state: Rc<Cell<StreamAttachmentState>>,
     _task: Option<Task<()>>,
 }
 
 impl ChatStreamAttachment {
     pub(crate) fn detached() -> Self {
         Self {
-            attached_live: Rc::new(Cell::new(false)),
+            state: Rc::new(Cell::new(StreamAttachmentState::Detached)),
             _task: None,
         }
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        self.attached_live.get()
+        self.state.get() == StreamAttachmentState::Live
+    }
+
+    pub(crate) fn is_attaching(&self) -> bool {
+        self.state.get() == StreamAttachmentState::Attaching
     }
 
     pub(crate) fn attach<V: 'static>(
@@ -401,8 +413,8 @@ impl ChatStreamAttachment {
         FRecoverFut: Future<Output = Option<RecoveredChatStream>> + 'static,
         G: 'static,
     {
-        let attached_live = Rc::new(Cell::new(false));
-        let attached_flag = Rc::clone(&attached_live);
+        let state = Rc::new(Cell::new(StreamAttachmentState::Attaching));
+        let state_flag = Rc::clone(&state);
         let pane_weak = pane.downgrade();
 
         let task = cx.spawn(async move |this, cx| {
@@ -428,10 +440,11 @@ impl ChatStreamAttachment {
 
                         pane.latest_activity_at_ms()
                     }) else {
+                        state_flag.set(StreamAttachmentState::Failed);
                         return;
                     };
 
-                    attached_flag.set(true);
+                    state_flag.set(StreamAttachmentState::Live);
 
                     if this
                         .update(cx, |this, cx| {
@@ -453,6 +466,7 @@ impl ChatStreamAttachment {
                     patches_rx
                 }
                 Err(err) => {
+                    state_flag.set(StreamAttachmentState::Failed);
                     let _ = this.update(cx, |this, cx| {
                         on_event(this, StreamAttachmentEvent::AttachError(err), cx);
                     });
@@ -536,7 +550,7 @@ impl ChatStreamAttachment {
         });
 
         Self {
-            attached_live,
+            state,
             _task: Some(task),
         }
     }

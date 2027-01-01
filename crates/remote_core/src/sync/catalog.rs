@@ -858,6 +858,7 @@ mod tests {
             parent_chat_id: None,
             bot_id: None,
             phase: ChatPhase::Ready,
+            pinned: false,
             is_hibernated: false,
             has_pending_permission: false,
             has_pending_question: false,
@@ -872,6 +873,7 @@ mod tests {
             changed_files_count: 0,
             created_at_ms: 100,
             updated_at_ms: 200,
+            last_activity_at_ms: Some(200),
         }
     }
 

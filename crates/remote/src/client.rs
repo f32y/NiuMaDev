@@ -814,6 +814,7 @@ impl RemoteHostClient {
 
         await_rpc_timeout(rx, "request cancelled", || {
             self.inner.waiters.lock().rpcs.remove(&id);
+            channel.trigger_liveness_probe();
         })
         .await?
     }

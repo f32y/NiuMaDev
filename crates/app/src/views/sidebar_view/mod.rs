@@ -8,7 +8,6 @@ mod actions;
 mod bots_section;
 mod context_menus;
 mod quota_button;
-mod remote_peers_button;
 mod remote_section;
 mod row_chrome;
 mod row_status;
@@ -38,7 +37,6 @@ use nmd_ui::{
 
 use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
-use self::remote_peers_button::SidebarRemotePeersButton;
 use self::token_usage_button::SidebarTokenUsageButton;
 use crate::app_runtime::{DesktopRemotePeerEntry, now_ms};
 use crate::app_state::{
@@ -133,6 +131,14 @@ pub(super) enum SidebarInlineEdit {
     Chat(ChatId),
     Terminal(TerminalId),
     Workspace(WorkspaceId),
+    RemoteChat {
+        host_id: DeviceId,
+        chat_id: ChatId,
+    },
+    RemoteWorkspace {
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -162,6 +168,25 @@ pub(super) enum SidebarContextMenu {
         anchor: SidebarMenuAnchor,
     },
     NewTab {
+        workspace_id: WorkspaceId,
+        anchor: SidebarMenuAnchor,
+    },
+    RemoteChat {
+        host_id: DeviceId,
+        chat_id: ChatId,
+        display_title: String,
+        hibernated: bool,
+        anchor: SidebarMenuAnchor,
+    },
+    RemoteWorkspace {
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        name: String,
+        root_path: String,
+        anchor: SidebarMenuAnchor,
+    },
+    RemoteNewTab {
+        host_id: DeviceId,
         workspace_id: WorkspaceId,
         anchor: SidebarMenuAnchor,
     },
@@ -207,7 +232,6 @@ pub(crate) struct SidebarView {
     context_menu: AnimatedPresence<SidebarContextMenu>,
     bots_section: Option<Entity<SidebarBotsSection>>,
     workspaces_header: Entity<CollapsibleSectionHeader>,
-    remote_peers_button: Entity<SidebarRemotePeersButton>,
     quota_button: Entity<SidebarQuotaButton>,
     token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
@@ -263,6 +287,8 @@ impl SidebarView {
                     SidebarInlineEdit::Workspace(ws_id) => {
                         !next.workspaces.iter().any(|ws| &ws.id == ws_id)
                     }
+                    SidebarInlineEdit::RemoteChat { .. }
+                    | SidebarInlineEdit::RemoteWorkspace { .. } => false,
                 });
 
                 this.last_slice = next;
@@ -320,8 +346,6 @@ impl SidebarView {
 
         let workspaces_header =
             cx.new(|cx| CollapsibleSectionHeader::new(workspaces_header_config, true, cx));
-        let remote_peers_button =
-            cx.new(|cx| SidebarRemotePeersButton::new(store.clone(), overlays.clone(), cx));
         let quota_button =
             cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
         let token_usage_button =
@@ -421,6 +445,49 @@ impl SidebarView {
             this.remote_active_target = next_target.clone();
             this.remote_selected_chat = next_selected.cloned();
             this.remote_sidebar_peers = next_peers.clone();
+
+            this.disclosures.retain(|key| {
+                let raw = key.as_ref();
+
+                if let Some(host_id) = raw.strip_prefix("remote-host:") {
+                    return this
+                        .remote_sidebar_peers
+                        .iter()
+                        .any(|peer| peer.host_id.as_str() == host_id);
+                }
+
+                if let Some(rest) = raw.strip_prefix("remote-ws:") {
+                    return rest.split_once(':').is_some_and(|(host_id, ws_id)| {
+                        this.remote_sidebar_peers
+                            .iter()
+                            .find(|peer| peer.host_id.as_str() == host_id)
+                            .is_some_and(|peer| {
+                                peer.workspaces.is_empty()
+                                    || peer.workspaces.iter().any(|ws| ws.id.as_str() == ws_id)
+                            })
+                    });
+                }
+
+                true
+            });
+
+            this.inline_rename.clear_if(|target| match target {
+                SidebarInlineEdit::RemoteChat { host_id, chat_id } => !this
+                    .remote_sidebar_peers
+                    .iter()
+                    .find(|peer| &peer.host_id == host_id)
+                    .is_some_and(|peer| peer.chats.iter().any(|c| &c.chat_id == chat_id)),
+                SidebarInlineEdit::RemoteWorkspace {
+                    host_id,
+                    workspace_id,
+                } => !this
+                    .remote_sidebar_peers
+                    .iter()
+                    .find(|peer| &peer.host_id == host_id)
+                    .is_some_and(|peer| peer.workspaces.iter().any(|ws| &ws.id == workspace_id)),
+                _ => false,
+            });
+
             cx.notify();
         });
 
@@ -445,7 +512,6 @@ impl SidebarView {
             context_menu: AnimatedPresence::closed(),
             bots_section,
             workspaces_header,
-            remote_peers_button,
             quota_button,
             token_usage_button,
             window_visible,
@@ -510,7 +576,9 @@ impl SidebarView {
                         .terminals
                         .iter()
                         .any(|term| &term.id == terminal_id && &term.workspace_id == ws_id),
-                    SidebarInlineEdit::Workspace(_) => false,
+                    SidebarInlineEdit::Workspace(_)
+                    | SidebarInlineEdit::RemoteChat { .. }
+                    | SidebarInlineEdit::RemoteWorkspace { .. } => false,
                 });
             }
         }
@@ -529,9 +597,12 @@ impl SidebarView {
         }
 
         self.disclosures.retain(|key| {
+            let raw = key.as_ref();
+
             key == &WORKSPACES_SECTION_KEY
-                || key
-                    .as_ref()
+                || raw.starts_with("remote-host:")
+                || raw.starts_with("remote-ws:")
+                || raw
                     .strip_prefix("ws:")
                     .is_some_and(|raw_id| next.workspaces.iter().any(|ws| ws.id.as_str() == raw_id))
         });
@@ -889,7 +960,6 @@ impl Render for SidebarView {
                     )
                     .child(
                         h_stack(4.0)
-                            .child(self.remote_peers_button.clone())
                             .child(self.token_usage_button.clone())
                             .child(self.quota_button.clone()),
                     ),

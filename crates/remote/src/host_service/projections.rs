@@ -128,6 +128,7 @@ impl RemoteHostService {
                 git_branch,
                 changed_files_count: None,
                 temporary: ws.temporary,
+                pinned: ws.pinned,
                 updated_at_ms: ws.updated_at_ms,
             });
         }
@@ -162,11 +163,21 @@ impl RemoteHostService {
     }
 
     pub(super) async fn list_remote_chats(&self) -> Vec<RemoteChatSummary> {
+        self.list_remote_chats_filtered(None, false, false).await
+    }
+
+    pub(super) async fn list_remote_chats_filtered(
+        &self,
+        workspace_id: Option<WorkspaceId>,
+        include_closed: bool,
+        include_archived: bool,
+    ) -> Vec<RemoteChatSummary> {
         let records = self
             .inner
             .runtime
             .list_chats(&ChatListFilter {
-                include_archived: true,
+                workspace_id,
+                include_archived: include_closed || include_archived,
                 chat_type: Some(ChatType::Main),
                 ..ChatListFilter::default()
             })
@@ -176,8 +187,15 @@ impl RemoteHostService {
         records
             .into_iter()
             .filter(|record| {
-                record.lifecycle != ChatLifecycle::Closed
-                    && record.backend_meta.bot_session.is_none()
+                if record.backend_meta.bot_session.is_some() {
+                    return false;
+                }
+
+                match record.lifecycle {
+                    ChatLifecycle::Open => true,
+                    ChatLifecycle::Closed => include_closed,
+                    ChatLifecycle::Archived => include_archived,
+                }
             })
             .map(|record| self.record_to_summary(record))
             .collect()
@@ -255,6 +273,7 @@ impl RemoteHostService {
                 .as_ref()
                 .map(|meta| meta.bot_id.clone()),
             phase,
+            pinned: record.pinned,
             is_hibernated,
             has_pending_permission,
             has_pending_question,
@@ -269,6 +288,7 @@ impl RemoteHostService {
             changed_files_count: 0,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
+            last_activity_at_ms: record.last_activity_at_ms,
         }
     }
 

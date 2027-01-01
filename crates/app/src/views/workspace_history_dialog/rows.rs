@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, px,
 };
+use nmd_base::id::DeviceId;
 use nmd_chat_ui::{ProviderIcon, chat_lifecycle_badge_label, chat_lifecycle_badge_tone};
 use nmd_i18n::tr;
 use nmd_protocol::workspace::ChatLifecycle;
@@ -22,6 +23,7 @@ use crate::views::workspace_history_dialog::index::IndexedHistoryRow;
 impl WorkspaceHistoryDialog {
     pub(super) fn render_project_history_row(
         overlays: &Entity<ShellOverlayState>,
+        host_id: Option<&DeviceId>,
         record: &ChatRecord,
         indexed: &IndexedHistoryRow,
         current_ms: u64,
@@ -55,6 +57,7 @@ impl WorkspaceHistoryDialog {
         let chat_id_row = record.chat_id.clone();
         let chat_id_btn = record.chat_id.clone();
         let chat_id_del = record.chat_id.clone();
+        let host_id_del = host_id.cloned();
         let overlays_del = overlays.clone();
         let mut title_row = h_stack(6.0).min_w_0();
 
@@ -145,11 +148,20 @@ impl WorkspaceHistoryDialog {
                         .tooltip(tooltip_text(tr!(cx, "chat.delete")))
                         .on_click(move |_event, _window, cx| {
                             overlays_del.update(cx, |overlays, cx| {
-                                overlays.confirm_delete_chat(
-                                    chat_id_del.clone(),
-                                    title_for_delete.clone(),
-                                    cx,
-                                );
+                                if let Some(host_id) = host_id_del.clone() {
+                                    overlays.open_remote_delete_chat_confirm(
+                                        host_id,
+                                        chat_id_del.clone(),
+                                        title_for_delete.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    overlays.confirm_delete_chat(
+                                        chat_id_del.clone(),
+                                        title_for_delete.clone(),
+                                        cx,
+                                    );
+                                }
                             });
                         }),
                     ),

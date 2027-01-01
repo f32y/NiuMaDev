@@ -6,6 +6,7 @@ use gpui::{
     px,
 };
 use nmd_i18n::tr;
+use nmd_remote_core::protocol::RemoteCommand;
 use nmd_terminal_ui::{render_terminal_status_badges, terminal_profile_icon};
 use nmd_ui::{ActiveTheme, Icon, IconName, StyledExt, h_stack};
 
@@ -13,6 +14,7 @@ use crate::app_state::{ActiveSurface, TopbarSlice, display_chat_title};
 use crate::views::app_actions::{apply_chat_rename, apply_terminal_rename};
 use crate::views::terminal_panes::build_terminal_header_status;
 use crate::views::topbar_view::{InlineRenameTarget, TopbarEvent, TopbarView};
+use crate::views::view_helpers::spawn_remote_command_with_toast;
 
 impl TopbarView {
     pub(super) fn begin_inline_rename(
@@ -23,7 +25,9 @@ impl TopbarView {
         cx: &mut Context<Self>,
     ) {
         let placeholder = match &target {
-            InlineRenameTarget::Chat(_) => tr!(cx, "chat.title_placeholder"),
+            InlineRenameTarget::Chat(_) | InlineRenameTarget::RemoteChat { .. } => {
+                tr!(cx, "chat.title_placeholder")
+            }
             InlineRenameTarget::Terminal(_) => tr!(cx, "terminal.title_placeholder"),
         };
 
@@ -52,6 +56,22 @@ impl TopbarView {
             }
             InlineRenameTarget::Chat(chat_id) => {
                 apply_chat_rename(&self.store, &self.overlays, &chat_id, &value, cx);
+            }
+            InlineRenameTarget::RemoteChat { host_id, chat_id } => {
+                let trimmed = value.trim().to_string();
+
+                if !trimmed.is_empty() {
+                    spawn_remote_command_with_toast(
+                        &self.store,
+                        &self.overlays,
+                        host_id,
+                        RemoteCommand::ChatRename {
+                            chat_id,
+                            title: trimmed,
+                        },
+                        cx,
+                    );
+                }
             }
         }
 
@@ -164,18 +184,32 @@ impl TopbarView {
                     );
             }
 
-            if let Some(raw_title) = &remote.chat_title {
+            if let (Some(chat_id), Some(raw_title)) = (&remote.chat_id, &remote.chat_title) {
                 let chat_title = display_chat_title(raw_title, cx);
+                container = container.child(div().text_color(theme.fg_muted).child("/"));
 
-                container = container
-                    .child(div().text_color(theme.fg_muted).child("/"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.fg_primary)
-                            .child(chat_title),
+                let target = InlineRenameTarget::RemoteChat {
+                    host_id: remote.host_id.clone(),
+                    chat_id: chat_id.clone(),
+                };
+
+                if self.inline_rename.is_editing_target(&target) {
+                    return container.child(
+                        self.render_inline_rename_input("breadcrumb-remote-chat-rename", cx),
                     );
+                }
+
+                let title_for_rename = chat_title.to_string();
+
+                return container.child(
+                    self.render_breadcrumb_rename_chip(
+                        "breadcrumb-remote-chat-title",
+                        target,
+                        title_for_rename,
+                        cx,
+                    )
+                    .child(div().min_w_0().truncate().child(chat_title)),
+                );
             }
 
             return container;

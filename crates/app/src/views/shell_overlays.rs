@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use gpui::{App, AppContext, AsyncApp, Context, Entity, SharedString, WeakEntity};
 use nmd_app_core::{ConfirmKind, ConfirmSpec, ConfirmToneSpec, LifecycleEffect, TabCloseEffect};
-use nmd_base::id::{BotId, ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId, TerminalId, WorkspaceId};
 use nmd_chat_ui::{
     ImageActionNotice, ImageLightboxRequest, LightboxPayload, MermaidLightboxRequest,
 };
@@ -21,6 +21,16 @@ use crate::views::settings_dialog::SettingsSection;
 pub(super) enum ConfirmTarget {
     TabClose(ConfirmSpec<TabCloseEffect>),
     Lifecycle(ConfirmSpec<LifecycleEffect>),
+    RemoteDeleteChat {
+        host_id: DeviceId,
+        chat_id: ChatId,
+        title: String,
+    },
+    RemoteDeleteWorkspace {
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +52,10 @@ pub(super) enum ActiveDialog {
         workspace_id: WorkspaceId,
         source_chat_id: Option<ChatId>,
     },
-    ProjectHistory(WorkspaceId),
+    ProjectHistory {
+        workspace_id: WorkspaceId,
+        host_id: Option<DeviceId>,
+    },
     Settings,
     Onboarding(OnboardingMode),
     ImageLightbox(LightboxPayload),
@@ -69,7 +82,7 @@ impl ActiveDialog {
             Self::BotAutomationForm { .. } => ActiveDialogType::BotAutomationForm,
             Self::QuickSearch => ActiveDialogType::QuickSearch,
             Self::ResumeSession { .. } => ActiveDialogType::ResumeSession,
-            Self::ProjectHistory(_) => ActiveDialogType::ProjectHistory,
+            Self::ProjectHistory { .. } => ActiveDialogType::ProjectHistory,
             Self::Settings => ActiveDialogType::Settings,
             Self::Onboarding(_) => ActiveDialogType::Onboarding,
             Self::ImageLightbox(_) => ActiveDialogType::ImageLightbox,
@@ -157,9 +170,12 @@ impl ShellOverlayState {
         self.is_dialog_open(ActiveDialogType::ProjectHistory)
     }
 
-    pub fn project_history_workspace_id(&self) -> Option<&WorkspaceId> {
+    pub fn project_history_target(&self) -> Option<(&WorkspaceId, Option<&DeviceId>)> {
         match self.current_dialog() {
-            Some(ActiveDialog::ProjectHistory(ws_id)) => Some(ws_id),
+            Some(ActiveDialog::ProjectHistory {
+                workspace_id,
+                host_id,
+            }) => Some((workspace_id, host_id.as_ref())),
             _ => None,
         }
     }
@@ -321,7 +337,66 @@ impl ShellOverlayState {
     }
 
     pub fn open_project_history(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        self.open_dialog(ActiveDialog::ProjectHistory(workspace_id), true, cx);
+        self.open_dialog(
+            ActiveDialog::ProjectHistory {
+                workspace_id,
+                host_id: None,
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_remote_project_history(
+        &mut self,
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::ProjectHistory {
+                workspace_id,
+                host_id: Some(host_id),
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_remote_delete_chat_confirm(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_confirm(
+            ConfirmTarget::RemoteDeleteChat {
+                host_id,
+                chat_id,
+                title,
+            },
+            false,
+            cx,
+        );
+    }
+
+    pub fn open_remote_delete_workspace_confirm(
+        &mut self,
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_confirm(
+            ConfirmTarget::RemoteDeleteWorkspace {
+                host_id,
+                workspace_id,
+                name,
+            },
+            false,
+            cx,
+        );
     }
 
     pub(crate) fn set_active_settings_section(&self, section: SettingsSection) {

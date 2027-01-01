@@ -53,6 +53,7 @@ pub struct DesktopRemotePeerEntry {
     pub platform: RemoteDevicePlatform,
     pub app_version: String,
     pub connection_state: HostConnectionState,
+    pub connection_epoch: u64,
     pub syncing: bool,
     pub lan_addresses: Vec<String>,
     pub has_relay: bool,
@@ -150,9 +151,6 @@ enum PeerActorCommand {
     DetachChat {
         host_id: DeviceId,
         chat_id: ChatId,
-    },
-    DisconnectAllInbound {
-        reply: oneshot::Sender<usize>,
     },
     CatalogInput(CatalogSyncInput),
     Shutdown,
@@ -488,6 +486,46 @@ impl DesktopRemoteClientManager {
         serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
     }
 
+    pub async fn fork_chat(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        target_turn: Option<u32>,
+    ) -> Result<RemoteChatSummary, RemoteTransportError> {
+        let value = self
+            .request(
+                host_id,
+                RemoteCommand::ChatFork {
+                    chat_id,
+                    target_turn,
+                },
+            )
+            .await?;
+
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
+    pub async fn list_chats(
+        &self,
+        host_id: DeviceId,
+        workspace_id: Option<WorkspaceId>,
+        include_closed: bool,
+        include_archived: bool,
+    ) -> Result<Vec<RemoteChatSummary>, RemoteTransportError> {
+        let value = self
+            .request(
+                host_id,
+                RemoteCommand::ChatList {
+                    workspace_id,
+                    include_closed,
+                    include_archived,
+                },
+            )
+            .await?;
+
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
     pub async fn outline(
         &self,
         host_id: DeviceId,
@@ -498,21 +536,6 @@ impl DesktopRemoteClientManager {
             .await?;
 
         serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
-    }
-
-    pub async fn disconnect_all_inbound(&self) -> usize {
-        let (reply, rx) = oneshot::channel();
-
-        if self
-            .cmd_tx
-            .send(PeerActorCommand::DisconnectAllInbound { reply })
-            .await
-            .is_err()
-        {
-            return 0;
-        }
-
-        rx.await.unwrap_or(0)
     }
 
     pub fn shutdown(&self) {
@@ -528,6 +551,8 @@ struct PeerManagerActor {
     lan_browser: Option<LanBrowser>,
     http_client: reqwest::Client,
     clients: HashMap<DeviceId, RemoteHostClient>,
+    connection_epochs: HashMap<DeviceId, u64>,
+    online_peers: HashSet<DeviceId>,
     chat_deltas: HashMap<(DeviceId, ChatId), broadcast::Sender<ChatDelta>>,
     catalog: HostCatalogSyncEngine,
     events_tx: broadcast::Sender<ClientHostEvent>,
@@ -564,6 +589,8 @@ impl PeerManagerActor {
             lan_browser,
             http_client: reqwest::Client::new(),
             clients: HashMap::new(),
+            connection_epochs: HashMap::new(),
+            online_peers: HashSet::new(),
             chat_deltas: HashMap::new(),
             catalog: HostCatalogSyncEngine::new(),
             events_tx,
@@ -665,6 +692,22 @@ impl PeerManagerActor {
                 ev = events_rx.recv() => {
                     match ev {
                         Ok(ClientHostEvent::StateChanged { host_id, state }) => {
+                            let now_online = state.is_online();
+                            let was_online = self.online_peers.contains(&host_id);
+
+                            if now_online {
+                                if !was_online {
+                                    self.online_peers.insert(host_id.clone());
+                                    let epoch = self
+                                        .connection_epochs
+                                        .entry(host_id.clone())
+                                        .or_insert(0);
+                                    *epoch = epoch.wrapping_add(1);
+                                }
+                            } else {
+                                self.online_peers.remove(&host_id);
+                            }
+
                             self.step_catalog(CatalogSyncInput::ConnectionStateChanged { host_id, state });
                         }
                         Ok(ClientHostEvent::HostUpdated { .. }) => {
@@ -877,10 +920,6 @@ impl PeerManagerActor {
                         let _ = client.request(RemoteCommand::ChatDetach { chat_id }).await;
                     });
                 }
-            }
-            PeerActorCommand::DisconnectAllInbound { reply } => {
-                let count = self.host_service.disconnect_all_inbound();
-                let _ = reply.send(count);
             }
             PeerActorCommand::CatalogInput(input) => {
                 self.step_catalog(input);
@@ -1299,6 +1338,12 @@ impl PeerManagerActor {
                 .map(RemoteHostClient::state)
                 .unwrap_or(HostConnectionState::Disconnected);
 
+            let connection_epoch = self
+                .connection_epochs
+                .get(&record.host_id)
+                .copied()
+                .unwrap_or(0);
+
             peers.push(DesktopRemotePeerEntry {
                 is_mutual: self.inbound_ids.contains(&record.host_id),
                 host_id: record.host_id.clone(),
@@ -1306,6 +1351,7 @@ impl PeerManagerActor {
                 platform: record.platform,
                 app_version: record.app_version,
                 connection_state,
+                connection_epoch,
                 syncing: entry.is_some_and(|e| e.is_syncing()),
                 lan_addresses: record.lan_addresses,
                 has_relay: record.relay.is_some(),

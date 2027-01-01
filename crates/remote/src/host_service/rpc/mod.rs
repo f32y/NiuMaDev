@@ -211,11 +211,14 @@ impl RemoteHostService {
                 self.rpc_bot_cancel_automation_run(run_id).await
             }
 
-            RemoteCommand::ChatList { workspace_id } => {
-                let mut chats = self.list_remote_chats().await;
-                if let Some(ws_id) = workspace_id {
-                    chats.retain(|chat| chat.workspace_id == ws_id);
-                }
+            RemoteCommand::ChatList {
+                workspace_id,
+                include_closed,
+                include_archived,
+            } => {
+                let chats = self
+                    .list_remote_chats_filtered(workspace_id, include_closed, include_archived)
+                    .await;
                 to_json_value(chats)
             }
             RemoteCommand::ChatCreate {
@@ -267,6 +270,22 @@ impl RemoteHostService {
                     .map_err(chat_err)?
                     .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Chat not found"))?;
                 Ok(json!({ "title": updated.effective_title() }))
+            }
+            RemoteCommand::ChatSetPinned { chat_id, pinned } => {
+                let now = now_ms();
+                let chat_id_db = chat_id.clone();
+
+                let changed = rt
+                    .db()
+                    .write(move |db| db.set_chat_pinned(&chat_id_db, pinned, now))
+                    .await
+                    .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
+
+                if changed.is_some() {
+                    self.broadcast_chat_summary(&chat_id).await;
+                }
+
+                Ok(json!({ "pinned": pinned }))
             }
             RemoteCommand::ChatHibernate { chat_id } => {
                 rt.hibernate_chat(&chat_id).await;
@@ -663,6 +682,16 @@ impl RemoteHostService {
                 workspace_id,
                 keep_data,
             } => self.rpc_workspace_remove(workspace_id, keep_data).await,
+            RemoteCommand::WorkspaceHibernateAll { workspace_id } => {
+                self.rpc_workspace_hibernate_all(workspace_id).await
+            }
+            RemoteCommand::WorkspaceCloseTabs {
+                workspace_id,
+                keep_chat_id,
+            } => {
+                self.rpc_workspace_close_tabs(workspace_id, keep_chat_id)
+                    .await
+            }
             RemoteCommand::WorkspaceListRemoved => self.rpc_workspace_list_removed().await,
             RemoteCommand::WorkspaceRestore { workspace_id } => {
                 self.rpc_workspace_restore(workspace_id).await
