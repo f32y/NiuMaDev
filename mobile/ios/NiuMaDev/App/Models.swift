@@ -465,6 +465,111 @@ struct WorkspaceToolsTarget: Identifiable, Hashable {
     let workspace: WorkspaceRecord
 }
 
+struct HostWorkbenchTarget: Identifiable, Hashable {
+    var id: String { hostId }
+
+    let hostId: String
+    let hostName: String
+}
+
+struct RemoteChatSearchHitItem: Decodable, Identifiable, Hashable {
+    var id: String { chatId }
+
+    let chatId: String
+    let workspaceId: String
+    let workspaceName: String
+    let title: String
+    let snippet: String?
+    let matchedTurn: UInt32?
+    let matchCount: UInt32
+    let updatedAtMs: UInt64
+}
+
+struct RemoteGlobalSearchResponse: Decodable, Hashable {
+    let query: String
+    let hits: [RemoteChatSearchHitItem]
+    let backfillPending: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case query
+        case hits
+        case backfillPending
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.query = try container.decode(String.self, forKey: .query)
+        self.hits = try container.decodeIfPresent([RemoteChatSearchHitItem].self, forKey: .hits) ?? []
+        self.backfillPending = try container.decodeIfPresent(Bool.self, forKey: .backfillPending) ?? false
+    }
+}
+
+struct RemoteMcpServerItem: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let scope: String
+    let workspaceId: String?
+    let transport: String
+    let command: String?
+    let args: [String]
+    let url: String?
+    let secretEntryCount: UInt32
+    let enabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case scope
+        case workspaceId
+        case transport
+        case command
+        case args
+        case url
+        case secretEntryCount
+        case enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.scope = try container.decode(String.self, forKey: .scope)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
+        self.transport = try container.decode(String.self, forKey: .transport)
+        self.command = try container.decodeIfPresent(String.self, forKey: .command)
+        self.args = try container.decodeIfPresent([String].self, forKey: .args) ?? []
+        self.url = try container.decodeIfPresent(String.self, forKey: .url)
+        self.secretEntryCount = try container.decodeIfPresent(UInt32.self, forKey: .secretEntryCount) ?? 0
+        self.enabled = try container.decode(Bool.self, forKey: .enabled)
+    }
+}
+
+struct RemoteWorkbenchDiagnosticsResponse: Decodable, Hashable {
+    let hostId: String
+    let hostName: String
+    let appVersion: String
+    let protocolVersion: UInt32
+    let workspaceCount: UInt32
+    let activeChatCount: UInt32
+    let totalChatCount: UInt32
+    let providerCount: UInt32
+    let mcpServerCount: UInt32
+    let botCount: UInt32
+    let pairedDeviceCount: UInt32
+    let connectedDeviceCount: UInt32
+}
+
+struct RemotePairedPeerItem: Decodable, Identifiable, Hashable {
+    var id: String { deviceId }
+
+    let deviceId: String
+    let deviceName: String
+    let scopes: [String]
+    let connected: Bool
+
+    var isReadOnly: Bool { scopes.isEmpty }
+}
+
 extension MobileError {
     var friendlyMessage: String {
         switch self {

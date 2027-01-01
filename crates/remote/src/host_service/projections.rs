@@ -16,9 +16,9 @@ use nmd_protocol::chat::{
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
     REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1,
-    REMOTE_PROTOCOL_MAJOR, RemoteBotSummary, RemoteChatSummary, RemoteError, RemoteErrorCode,
-    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
-    RemoteWorkspaceSummary,
+    REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBotSummary, RemoteChatSummary,
+    RemoteError, RemoteErrorCode, RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
 
@@ -60,6 +60,7 @@ impl RemoteHostService {
                 REMOTE_CAP_MUTUAL_V1.to_string(),
                 REMOTE_CAP_FS_V1.to_string(),
                 REMOTE_CAP_GIT_V1.to_string(),
+                REMOTE_CAP_WORKBENCH_V1.to_string(),
             ],
             mutual_accepted,
         }

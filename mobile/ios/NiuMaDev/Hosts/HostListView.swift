@@ -10,6 +10,7 @@ struct HostListView: View {
     @State private var renameDraft: String = ""
     @State private var deletingChat: ChatSummaryRecord?
     @State private var toolsTarget: WorkspaceToolsTarget?
+    @State private var workbenchTarget: HostWorkbenchTarget?
     @State private var busyEntryIds: Set<String> = []
     @State private var actionError: String?
 
@@ -118,6 +119,12 @@ struct HostListView: View {
                                     hostName: host.hostName,
                                     workspace: workspace
                                 )
+                            },
+                            onOpenHostWorkbench: {
+                                workbenchTarget = HostWorkbenchTarget(
+                                    hostId: host.hostId,
+                                    hostName: host.hostName
+                                )
                             }
                         )
                     }
@@ -225,6 +232,9 @@ struct HostListView: View {
         .sheet(item: $toolsTarget) { target in
             WorkspaceToolsSheet(model: model, target: target)
         }
+        .sheet(item: $workbenchTarget) { target in
+            HostWorkbenchSheet(model: model, target: target, onOpenChat: onSelectChat)
+        }
     }
 
     private func performChatAction(_ work: @escaping () async throws -> Void) {
@@ -297,6 +307,7 @@ private struct HostSectionView: View {
     let onCloseChat: (ChatSummaryRecord) -> Void
     let onRequestDeleteChat: (ChatSummaryRecord) -> Void
     let onOpenWorkspaceTools: (WorkspaceRecord) -> Void
+    let onOpenHostWorkbench: () -> Void
 
     var body: some View {
         let workspaces = model.workspacesByHost[host.hostId] ?? []
@@ -492,6 +503,17 @@ private struct HostSectionView: View {
                 }
 
                 if host.status.isOnline {
+                    Button(action: onOpenHostWorkbench) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: 26, height: 26)
+                            .glassCircle(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .textCase(nil)
+                    .accessibilityLabel(tr("Host Workbench"))
+
                     Button {
                         model.newSessionHostId = host.hostId
                     } label: {

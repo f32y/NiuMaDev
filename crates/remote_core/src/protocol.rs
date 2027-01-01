@@ -10,12 +10,13 @@ use std::collections::BTreeMap;
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
-    DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_base::utils::{FieldUpdate, is_false};
 use nmd_protocol::bot::{
     BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
-    BotAutomationTriggerType, BotItemQuestion, BotItemRecord, BotItemStatus, BotSummary,
+    BotAutomationTargetMode, BotAutomationTriggerType, BotItemQuestion, BotItemRecord,
+    BotItemStatus, BotSummary,
 };
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
@@ -500,6 +501,148 @@ pub struct RemoteGitActionResult {
     pub ok: bool,
     pub stdout: String,
     pub stderr: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteChatSearchHit {
+    pub chat_id: ChatId,
+    pub workspace_id: WorkspaceId,
+    pub workspace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<ProviderId>,
+    pub provider_type: ProviderType,
+    pub lifecycle: ChatLifecycle,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_turn: Option<u32>,
+    pub match_count: u32,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGlobalSearchPayload {
+    pub query: String,
+    #[serde(default)]
+    pub hits: Vec<RemoteChatSearchHit>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub backfill_pending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRepoScriptTrustSummary {
+    pub workspace_id: WorkspaceId,
+    pub target_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_trust: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_files: Vec<String>,
+    pub approved_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteBotFileKind {
+    Soul,
+    Memory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotFilesPayload {
+    pub bot_id: BotId,
+    pub soul_md: String,
+    pub memory_md: String,
+    pub agents_md: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteMcpServerScope {
+    Global,
+    Workspace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteMcpTransportKind {
+    Stdio,
+    Http,
+    Sse,
+}
+
+/// Redacted MCP server projection for remote clients (never exposes plaintext env or header secrets).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteMcpServerSummary {
+    pub id: McpServerId,
+    pub name: String,
+    pub scope: RemoteMcpServerScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    pub transport: RemoteMcpTransportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub secret_entry_count: u32,
+    pub enabled: bool,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWorkbenchDiagnosticsPayload {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub protocol_version: u32,
+    pub workspace_count: u32,
+    pub active_chat_count: u32,
+    pub total_chat_count: u32,
+    pub provider_count: u32,
+    pub mcp_server_count: u32,
+    pub bot_count: u32,
+    pub paired_device_count: u32,
+    pub connected_device_count: u32,
+    pub search_backfill_pending: bool,
+    pub collected_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePairedPeerSummary {
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub scopes: RemoteCapabilityScopes,
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_path: Option<RemoteConnectionPath>,
+    pub paired_at_ms: u64,
+    pub last_seen_at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1394,6 +1537,244 @@ pub enum RemoteCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
+    SideChatList {
+        #[serde(rename = "parentChatId")]
+        parent_chat_id: ChatId,
+    },
+    SideChatCreate {
+        #[serde(rename = "parentChatId")]
+        parent_chat_id: ChatId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    SideChatPromote {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+    },
+    SideChatDelete {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+    },
+    ChatsSearch {
+        query: String,
+        #[serde(
+            default,
+            rename = "workspaceId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        workspace_id: Option<WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    WorkspaceAdd {
+        name: String,
+        #[serde(rename = "rootPath")]
+        root_path: String,
+        #[serde(
+            default,
+            rename = "defaultProviderId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        default_provider_id: Option<ProviderId>,
+    },
+    WorkspaceUpdate {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            rename = "defaultProviderId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        default_provider_id: Option<ProviderId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
+    WorkspaceRemove {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(default, rename = "keepData", skip_serializing_if = "Option::is_none")]
+        keep_data: Option<bool>,
+    },
+    WorkspaceListRemoved,
+    WorkspaceRestore {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+    },
+    WorkspaceTrustList {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+    },
+    WorkspaceTrustApprove {
+        #[serde(rename = "workspaceId")]
+        workspace_id: WorkspaceId,
+        #[serde(rename = "targetKey")]
+        target_key: String,
+        #[serde(
+            default,
+            rename = "latestHash",
+            skip_serializing_if = "Option::is_none"
+        )]
+        latest_hash: Option<String>,
+        #[serde(
+            default,
+            rename = "alwaysTrust",
+            skip_serializing_if = "Option::is_none"
+        )]
+        always_trust: Option<bool>,
+        #[serde(
+            default,
+            rename = "approvedFiles",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        approved_files: Vec<String>,
+    },
+    BotCreate {
+        name: String,
+        #[serde(rename = "providerId")]
+        provider_id: ProviderId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(
+            default,
+            rename = "avatarEmoji",
+            skip_serializing_if = "Option::is_none"
+        )]
+        avatar_emoji: Option<String>,
+        #[serde(
+            default,
+            rename = "avatarColor",
+            skip_serializing_if = "Option::is_none"
+        )]
+        avatar_color: Option<String>,
+    },
+    BotUpdate {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused: Option<bool>,
+        #[serde(
+            default,
+            rename = "providerId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_id: Option<ProviderId>,
+        #[serde(
+            default,
+            rename = "avatarEmoji",
+            skip_serializing_if = "Option::is_none"
+        )]
+        avatar_emoji: Option<String>,
+        #[serde(
+            default,
+            rename = "avatarColor",
+            skip_serializing_if = "Option::is_none"
+        )]
+        avatar_color: Option<String>,
+    },
+    BotDelete {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(
+            default,
+            rename = "removeHomeDir",
+            skip_serializing_if = "Option::is_none"
+        )]
+        remove_home_dir: Option<bool>,
+    },
+    BotReadFiles {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+    },
+    BotWriteFile {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        file: RemoteBotFileKind,
+        content: String,
+    },
+    BotAutomationUpsert {
+        #[serde(
+            default,
+            rename = "automationId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        automation_id: Option<BotAutomationId>,
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        name: String,
+        prompt: String,
+        schedule: BotAutomationSchedule,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+        #[serde(
+            default,
+            rename = "targetMode",
+            skip_serializing_if = "Option::is_none"
+        )]
+        target_mode: Option<BotAutomationTargetMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+    },
+    BotAutomationDelete {
+        #[serde(rename = "automationId")]
+        automation_id: BotAutomationId,
+    },
+    ProviderSetEnabled {
+        #[serde(rename = "providerId")]
+        provider_id: ProviderId,
+        enabled: bool,
+    },
+    ProviderProbe {
+        #[serde(rename = "providerId")]
+        provider_id: ProviderId,
+    },
+    McpServerList {
+        #[serde(
+            default,
+            rename = "workspaceId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        workspace_id: Option<WorkspaceId>,
+    },
+    McpServerUpsert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<McpServerId>,
+        name: String,
+        scope: RemoteMcpServerScope,
+        #[serde(
+            default,
+            rename = "workspaceId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        workspace_id: Option<WorkspaceId>,
+        transport: RemoteMcpTransportKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+    },
+    McpServerDelete {
+        #[serde(rename = "serverId")]
+        server_id: McpServerId,
+    },
+    WorkbenchDiagnostics,
+    RemotePeersList,
+    RemotePeerSetScopes {
+        #[serde(rename = "deviceId")]
+        device_id: DeviceId,
+        scopes: RemoteCapabilityScopes,
+    },
+    RemotePeerRevoke {
+        #[serde(rename = "deviceId")]
+        device_id: DeviceId,
+    },
 }
 
 impl RemoteCommand {
@@ -1424,6 +1805,14 @@ impl RemoteCommand {
             | Self::HtmlRenderGet { .. }
             | Self::BotList
             | Self::BotGetDetail { .. }
+            | Self::BotReadFiles { .. }
+            | Self::SideChatList { .. }
+            | Self::ChatsSearch { .. }
+            | Self::WorkspaceListRemoved
+            | Self::WorkspaceTrustList { .. }
+            | Self::McpServerList { .. }
+            | Self::WorkbenchDiagnostics
+            | Self::RemotePeersList
             | Self::PushRegister { .. }
             | Self::PushUnregister => None,
 
@@ -1447,7 +1836,18 @@ impl RemoteCommand {
                 ..
             }
             | Self::WorkspaceGitAction { .. } => Some(RemoteCapabilityScope::WorkspaceFsWrite),
-            Self::HostRename { .. } => Some(RemoteCapabilityScope::WorkbenchAdmin),
+            Self::HostRename { .. }
+            | Self::WorkspaceAdd { .. }
+            | Self::WorkspaceUpdate { .. }
+            | Self::WorkspaceRemove { .. }
+            | Self::WorkspaceRestore { .. }
+            | Self::WorkspaceTrustApprove { .. }
+            | Self::ProviderSetEnabled { .. }
+            | Self::ProviderProbe { .. }
+            | Self::McpServerUpsert { .. }
+            | Self::McpServerDelete { .. }
+            | Self::RemotePeerSetScopes { .. }
+            | Self::RemotePeerRevoke { .. } => Some(RemoteCapabilityScope::WorkbenchAdmin),
 
             Self::ChatCreate { .. }
             | Self::ChatRename { .. }
@@ -1459,6 +1859,9 @@ impl RemoteCommand {
             | Self::ChatFork { .. }
             | Self::ChatRewind { .. }
             | Self::ChatMarkRead { .. }
+            | Self::SideChatCreate { .. }
+            | Self::SideChatPromote { .. }
+            | Self::SideChatDelete { .. }
             | Self::PromptSubmit { .. }
             | Self::TurnCancel { .. }
             | Self::QueueSteer { .. }
@@ -1486,7 +1889,13 @@ impl RemoteCommand {
             | Self::BotUpdateItemStatus { .. }
             | Self::BotSetAutomationEnabled { .. }
             | Self::BotRunAutomationNow { .. }
-            | Self::BotCancelAutomationRun { .. } => Some(RemoteCapabilityScope::BotControl),
+            | Self::BotCancelAutomationRun { .. }
+            | Self::BotCreate { .. }
+            | Self::BotUpdate { .. }
+            | Self::BotDelete { .. }
+            | Self::BotWriteFile { .. }
+            | Self::BotAutomationUpsert { .. }
+            | Self::BotAutomationDelete { .. } => Some(RemoteCapabilityScope::BotControl),
         }
     }
 
@@ -1787,6 +2196,126 @@ impl RemoteCommand {
                 paths: take_default(&mut map, "paths")?,
                 message: take_opt(&mut map, "message")?,
                 branch: take_opt(&mut map, "branch")?,
+            }),
+            "side_chat_list" => Ok(Self::SideChatList {
+                parent_chat_id: take_req(&mut map, "parentChatId")?,
+            }),
+            "side_chat_create" => Ok(Self::SideChatCreate {
+                parent_chat_id: take_req(&mut map, "parentChatId")?,
+                title: take_opt(&mut map, "title")?,
+            }),
+            "side_chat_promote" => Ok(Self::SideChatPromote {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "side_chat_delete" => Ok(Self::SideChatDelete {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
+            "chats_search" => Ok(Self::ChatsSearch {
+                query: take_req_string(&mut map, "query")?,
+                workspace_id: take_opt(&mut map, "workspaceId")?,
+                limit: take_opt(&mut map, "limit")?,
+            }),
+            "workspace_add" => Ok(Self::WorkspaceAdd {
+                name: take_req_string(&mut map, "name")?,
+                root_path: take_req_string(&mut map, "rootPath")?,
+                default_provider_id: take_opt(&mut map, "defaultProviderId")?,
+            }),
+            "workspace_update" => Ok(Self::WorkspaceUpdate {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                name: take_opt(&mut map, "name")?,
+                default_provider_id: take_opt(&mut map, "defaultProviderId")?,
+                pinned: take_opt(&mut map, "pinned")?,
+            }),
+            "workspace_remove" => Ok(Self::WorkspaceRemove {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                keep_data: take_opt(&mut map, "keepData")?,
+            }),
+            "workspace_list_removed" => Ok(Self::WorkspaceListRemoved),
+            "workspace_restore" => Ok(Self::WorkspaceRestore {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+            }),
+            "workspace_trust_list" => Ok(Self::WorkspaceTrustList {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+            }),
+            "workspace_trust_approve" => Ok(Self::WorkspaceTrustApprove {
+                workspace_id: take_req(&mut map, "workspaceId")?,
+                target_key: take_req_string(&mut map, "targetKey")?,
+                latest_hash: take_opt(&mut map, "latestHash")?,
+                always_trust: take_opt(&mut map, "alwaysTrust")?,
+                approved_files: take_default(&mut map, "approvedFiles")?,
+            }),
+            "bot_create" => Ok(Self::BotCreate {
+                name: take_req_string(&mut map, "name")?,
+                provider_id: take_req(&mut map, "providerId")?,
+                description: take_opt(&mut map, "description")?,
+                avatar_emoji: take_opt(&mut map, "avatarEmoji")?,
+                avatar_color: take_opt(&mut map, "avatarColor")?,
+            }),
+            "bot_update" => Ok(Self::BotUpdate {
+                bot_id: take_req(&mut map, "botId")?,
+                name: take_opt(&mut map, "name")?,
+                paused: take_opt(&mut map, "paused")?,
+                provider_id: take_opt(&mut map, "providerId")?,
+                avatar_emoji: take_opt(&mut map, "avatarEmoji")?,
+                avatar_color: take_opt(&mut map, "avatarColor")?,
+            }),
+            "bot_delete" => Ok(Self::BotDelete {
+                bot_id: take_req(&mut map, "botId")?,
+                remove_home_dir: take_opt(&mut map, "removeHomeDir")?,
+            }),
+            "bot_read_files" => Ok(Self::BotReadFiles {
+                bot_id: take_req(&mut map, "botId")?,
+            }),
+            "bot_write_file" => Ok(Self::BotWriteFile {
+                bot_id: take_req(&mut map, "botId")?,
+                file: take_req(&mut map, "file")?,
+                content: take_req_string(&mut map, "content")?,
+            }),
+            "bot_automation_upsert" => Ok(Self::BotAutomationUpsert {
+                automation_id: take_opt(&mut map, "automationId")?,
+                bot_id: take_req(&mut map, "botId")?,
+                name: take_req_string(&mut map, "name")?,
+                prompt: take_req_string(&mut map, "prompt")?,
+                schedule: take_req(&mut map, "schedule")?,
+                timezone: take_opt(&mut map, "timezone")?,
+                target_mode: take_opt(&mut map, "targetMode")?,
+                enabled: take_opt(&mut map, "enabled")?,
+            }),
+            "bot_automation_delete" => Ok(Self::BotAutomationDelete {
+                automation_id: take_req(&mut map, "automationId")?,
+            }),
+            "provider_set_enabled" => Ok(Self::ProviderSetEnabled {
+                provider_id: take_req(&mut map, "providerId")?,
+                enabled: take_req(&mut map, "enabled")?,
+            }),
+            "provider_probe" => Ok(Self::ProviderProbe {
+                provider_id: take_req(&mut map, "providerId")?,
+            }),
+            "mcp_server_list" => Ok(Self::McpServerList {
+                workspace_id: take_opt(&mut map, "workspaceId")?,
+            }),
+            "mcp_server_upsert" => Ok(Self::McpServerUpsert {
+                id: take_opt(&mut map, "id")?,
+                name: take_req_string(&mut map, "name")?,
+                scope: take_req(&mut map, "scope")?,
+                workspace_id: take_opt(&mut map, "workspaceId")?,
+                transport: take_req(&mut map, "transport")?,
+                command: take_opt(&mut map, "command")?,
+                args: take_default(&mut map, "args")?,
+                url: take_opt(&mut map, "url")?,
+                enabled: take_opt(&mut map, "enabled")?,
+            }),
+            "mcp_server_delete" => Ok(Self::McpServerDelete {
+                server_id: take_req(&mut map, "serverId")?,
+            }),
+            "workbench_diagnostics" => Ok(Self::WorkbenchDiagnostics),
+            "remote_peers_list" => Ok(Self::RemotePeersList),
+            "remote_peer_set_scopes" => Ok(Self::RemotePeerSetScopes {
+                device_id: take_req(&mut map, "deviceId")?,
+                scopes: take_req(&mut map, "scopes")?,
+            }),
+            "remote_peer_revoke" => Ok(Self::RemotePeerRevoke {
+                device_id: take_req(&mut map, "deviceId")?,
             }),
             other => Err(unknown_variant(other, &[])),
         }
@@ -2260,6 +2789,55 @@ mod tests {
                 message: Some("feat: test".into()),
                 branch: None,
             },
+            RemoteCommand::SideChatCreate {
+                parent_chat_id: ChatId::from("chat-1"),
+                title: Some("Side topic".into()),
+            },
+            RemoteCommand::ChatsSearch {
+                query: "needle".into(),
+                workspace_id: Some(WorkspaceId::from("ws-1")),
+                limit: Some(25),
+            },
+            RemoteCommand::WorkspaceAdd {
+                name: "Repo".into(),
+                root_path: "/tmp/repo".into(),
+                default_provider_id: Some(ProviderId::from("claude")),
+            },
+            RemoteCommand::WorkspaceTrustApprove {
+                workspace_id: WorkspaceId::from("ws-1"),
+                target_key: "script:check".into(),
+                latest_hash: Some("abc".into()),
+                always_trust: Some(true),
+                approved_files: vec!["scripts/check.sh".into()],
+            },
+            RemoteCommand::BotCreate {
+                name: "Ops Bot".into(),
+                provider_id: ProviderId::from("claude"),
+                description: Some("Handles ops".into()),
+                avatar_emoji: None,
+                avatar_color: None,
+            },
+            RemoteCommand::BotWriteFile {
+                bot_id: BotId::from("bot-1"),
+                file: RemoteBotFileKind::Soul,
+                content: "# Soul\n".into(),
+            },
+            RemoteCommand::McpServerUpsert {
+                id: None,
+                name: "docs".into(),
+                scope: RemoteMcpServerScope::Global,
+                workspace_id: None,
+                transport: RemoteMcpTransportKind::Stdio,
+                command: Some("npx".into()),
+                args: vec!["-y".into(), "mcp-docs".into()],
+                url: None,
+                enabled: Some(true),
+            },
+            RemoteCommand::WorkbenchDiagnostics,
+            RemoteCommand::RemotePeerSetScopes {
+                device_id: DeviceId::from("0123456789abcdef"),
+                scopes: RemoteCapabilityScopes::read_only(),
+            },
         ];
 
         for cmd in fs_git_samples {
@@ -2272,6 +2850,39 @@ mod tests {
                 RemoteControlMessage::from_json_slice(&bytes).expect("deserialize fs/git command");
             assert_eq!(decoded, msg);
         }
+
+        assert_eq!(
+            RemoteCommand::ChatsSearch {
+                query: "hi".into(),
+                workspace_id: None,
+                limit: None,
+            }
+            .required_scope(),
+            None
+        );
+        assert_eq!(
+            RemoteCommand::SideChatPromote {
+                chat_id: ChatId::from("c-1"),
+            }
+            .required_scope(),
+            Some(RemoteCapabilityScope::ChatControl)
+        );
+        assert_eq!(
+            RemoteCommand::BotWriteFile {
+                bot_id: BotId::from("b-1"),
+                file: RemoteBotFileKind::Memory,
+                content: String::new(),
+            }
+            .required_scope(),
+            Some(RemoteCapabilityScope::BotControl)
+        );
+        assert_eq!(
+            RemoteCommand::McpServerDelete {
+                server_id: McpServerId::from("m-1"),
+            }
+            .required_scope(),
+            Some(RemoteCapabilityScope::WorkbenchAdmin)
+        );
 
         assert_eq!(
             RemoteCommand::FileTransferOpen {

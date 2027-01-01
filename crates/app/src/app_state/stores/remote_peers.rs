@@ -30,6 +30,7 @@ pub enum RemoteSurfaceKind {
     SideChat,
     Files,
     Git,
+    Workbench,
     Bot,
     Settings,
 }

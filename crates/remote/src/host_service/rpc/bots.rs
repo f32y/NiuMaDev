@@ -1,19 +1,53 @@
 //! Remote RPC handlers for Bot catalog listing, Home chat resolution, work items, and automations.
 
 use nmd_base::FieldUpdate;
-use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, BotItemId};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, BotItemId, ProviderId};
+use nmd_bot::home::managed_agents_md;
 use nmd_bot::{
-    BotError, BotItemRef, CreateBotChatRequest, UpdateBotAutomationRequest, UpdateBotItemRequest,
+    BotError, BotItemRef, CreateBotAutomationRequest, CreateBotChatRequest, CreateBotInput,
+    UpdateBotAutomationRequest, UpdateBotItemRequest,
 };
-use nmd_protocol::bot::{BotActorType, BotItemStatus, BotSessionMode, BotUpdate};
+use nmd_protocol::bot::{
+    BotActorType, BotAutomationSchedule, BotAutomationTargetMode, BotItemStatus, BotSessionMode,
+    BotUpdate,
+};
 use nmd_remote_core::protocol::{
     RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotDetailPayload,
-    RemoteBotItemSummary, RemoteBotSummary, RemoteError, RemoteErrorCode,
+    RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemSummary, RemoteBotSummary, RemoteError,
+    RemoteErrorCode,
 };
 use serde_json::Value;
 
 use crate::host_service::RemoteHostService;
-use crate::host_service::rpc::to_json_value;
+use crate::host_service::rpc::{ok_response, to_json_value};
+
+pub(super) struct BotCreateRequest {
+    pub(super) name: String,
+    pub(super) provider_id: ProviderId,
+    pub(super) description: Option<String>,
+    pub(super) avatar_emoji: Option<String>,
+    pub(super) avatar_color: Option<String>,
+}
+
+pub(super) struct BotUpdateRequest {
+    pub(super) bot_id: BotId,
+    pub(super) name: Option<String>,
+    pub(super) paused: Option<bool>,
+    pub(super) provider_id: Option<ProviderId>,
+    pub(super) avatar_emoji: Option<String>,
+    pub(super) avatar_color: Option<String>,
+}
+
+pub(super) struct BotAutomationUpsertRequest {
+    pub(super) automation_id: Option<BotAutomationId>,
+    pub(super) bot_id: BotId,
+    pub(super) name: String,
+    pub(super) prompt: String,
+    pub(super) schedule: BotAutomationSchedule,
+    pub(super) timezone: Option<String>,
+    pub(super) target_mode: Option<BotAutomationTargetMode>,
+    pub(super) enabled: Option<bool>,
+}
 
 fn bot_err(err: BotError) -> RemoteError {
     match err {
@@ -252,5 +286,183 @@ impl RemoteHostService {
         let cancelled = scheduler.cancel_run(run_id).await.map_err(bot_err)?;
 
         to_json_value(cancelled)
+    }
+
+    pub(super) async fn rpc_bot_create(&self, req: BotCreateRequest) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let summary = svc
+            .create_bot(CreateBotInput {
+                name: req.name,
+                description: req.description,
+                provider_id: req.provider_id,
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                avatar_emoji: req.avatar_emoji,
+                avatar_color: req.avatar_color,
+            })
+            .await
+            .map_err(bot_err)?;
+
+        to_json_value(RemoteBotSummary::from(&summary))
+    }
+
+    pub(super) async fn rpc_bot_update(&self, req: BotUpdateRequest) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let patch = BotUpdate {
+            name: req.name,
+            paused: req.paused,
+            provider_id: req.provider_id,
+            avatar_emoji: req
+                .avatar_emoji
+                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
+            avatar_color: req
+                .avatar_color
+                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
+            ..BotUpdate::default()
+        };
+
+        let summary = svc.update_bot(req.bot_id, patch).await.map_err(bot_err)?;
+
+        to_json_value(RemoteBotSummary::from(&summary))
+    }
+
+    pub(super) async fn rpc_bot_delete(
+        &self,
+        bot_id: BotId,
+        remove_home_dir: Option<bool>,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let _ = svc
+            .delete_bot(bot_id, remove_home_dir.unwrap_or(false))
+            .await
+            .map_err(bot_err)?;
+
+        ok_response()
+    }
+
+    pub(super) async fn rpc_bot_read_files(&self, bot_id: BotId) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let bot_name = svc
+            .catalog_snapshot()
+            .bots
+            .iter()
+            .find(|entry| entry.bot.id == bot_id)
+            .map(|entry| entry.bot.name.clone())
+            .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
+
+        let files = svc.read_home_files(bot_id.clone()).await.map_err(bot_err)?;
+
+        to_json_value(RemoteBotFilesPayload {
+            bot_id,
+            soul_md: files.soul,
+            memory_md: files.memory,
+            agents_md: managed_agents_md(&bot_name),
+        })
+    }
+
+    pub(super) async fn rpc_bot_write_file(
+        &self,
+        bot_id: BotId,
+        file: RemoteBotFileKind,
+        content: String,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        match file {
+            RemoteBotFileKind::Soul => {
+                svc.save_soul(bot_id, content).await.map_err(bot_err)?;
+            }
+            RemoteBotFileKind::Memory => {
+                let _ = svc
+                    .save_owner_memory(bot_id, content)
+                    .await
+                    .map_err(bot_err)?;
+            }
+        }
+
+        ok_response()
+    }
+
+    pub(super) async fn rpc_bot_automation_upsert(
+        &self,
+        req: BotAutomationUpsertRequest,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let record = if let Some(automation_id) = req.automation_id {
+            svc.update_automation(UpdateBotAutomationRequest {
+                automation_id,
+                name: Some(req.name),
+                prompt: Some(req.prompt),
+                schedule: Some(req.schedule),
+                timezone: req
+                    .timezone
+                    .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
+                target_mode: req.target_mode,
+                precheck: FieldUpdate::Unchanged,
+                pipeline: FieldUpdate::Unchanged,
+                enabled: req.enabled,
+                missed_run_grace_ms: None,
+            })
+            .await
+            .map_err(bot_err)?
+        } else {
+            svc.create_automation(CreateBotAutomationRequest {
+                bot_id: req.bot_id,
+                name: req.name,
+                prompt: req.prompt,
+                schedule: req.schedule,
+                timezone: req.timezone,
+                target_mode: req.target_mode.unwrap_or_default(),
+                precheck: None,
+                pipeline: None,
+                enabled: req.enabled.unwrap_or(true),
+                missed_run_grace_ms: None,
+            })
+            .await
+            .map_err(bot_err)?
+        };
+
+        to_json_value(RemoteBotAutomationSummary::from(&record))
+    }
+
+    pub(super) async fn rpc_bot_automation_delete(
+        &self,
+        automation_id: BotAutomationId,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let deleted = svc
+            .delete_automation(automation_id)
+            .await
+            .map_err(bot_err)?;
+
+        if !deleted {
+            return Err(RemoteError::new(
+                RemoteErrorCode::NotFound,
+                "Bot automation not found",
+            ));
+        }
+
+        ok_response()
     }
 }

@@ -651,7 +651,7 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
             root_path: ws_root.to_string_lossy().into_owned(),
             additional_dirs: Vec::new(),
             trust_policy: None,
-            default_provider_id: Some(provider.id),
+            default_provider_id: Some(provider.id.clone()),
             workspace_type: WorkspaceType::Standard,
             bot_id: None,
             temporary: false,
@@ -660,6 +660,16 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
             updated_at_ms: 100,
         };
         runtime.upsert_workspace(&ws, Some(0)).await.unwrap();
+
+        let _chat = runtime
+            .create_local_chat(
+                &ws.id,
+                &provider,
+                ws.root_path.clone(),
+                Some("Mobile FS Chat".to_string()),
+            )
+            .await
+            .unwrap();
 
         let host = RemoteHostService::start_with_options(
             Arc::clone(&runtime),
@@ -828,7 +838,7 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
     let commit_out: Value = serde_json::from_str(
         &core
             .workspace_git_action_json(
-                host_id,
+                host_id.clone(),
                 "ws-mobile-fs".to_string(),
                 "commit".to_string(),
                 Vec::new(),
@@ -839,6 +849,45 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
     )
     .unwrap();
     assert_eq!(commit_out["ok"], Value::Bool(true));
+
+    // 5. Workbench UniFFI calls: FTS search, diagnostics, MCP list, and paired peers.
+    let diag_val: Value =
+        serde_json::from_str(&core.workbench_diagnostics_json(host_id.clone()).unwrap()).unwrap();
+    assert_eq!(diag_val["workspaceCount"].as_u64(), Some(1));
+    assert_eq!(diag_val["connectedDeviceCount"].as_u64(), Some(1));
+
+    let mcp_cmd_json = r#"{"op":"mcp_server_upsert","name":"mobile-docs","scope":"global","transport":"stdio","command":"echo","args":["ok"],"enabled":true}"#;
+
+    let mcp_created: Value = serde_json::from_str(
+        &core
+            .workbench_command_json(host_id.clone(), mcp_cmd_json.to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let mcp_id = mcp_created["id"].as_str().unwrap().to_string();
+
+    let mcp_list: Value =
+        serde_json::from_str(&core.mcp_server_list_json(host_id.clone(), None).unwrap()).unwrap();
+    assert_eq!(mcp_list.as_array().map(Vec::len), Some(1));
+
+    core.mcp_server_delete(host_id.clone(), mcp_id).unwrap();
+
+    let peers_val: Value =
+        serde_json::from_str(&core.remote_peers_list_json(host_id.clone()).unwrap()).unwrap();
+    assert_eq!(peers_val.as_array().map(Vec::len), Some(1));
+
+    let search_val: Value = serde_json::from_str(
+        &core
+            .chats_search_json(host_id, "FS Chat".to_string(), None, Some(10))
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        search_val["hits"]
+            .as_array()
+            .is_some_and(|hits| !hits.is_empty())
+    );
 
     core.shutdown();
     host_rt.block_on(async move {

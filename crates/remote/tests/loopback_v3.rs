@@ -2266,3 +2266,490 @@ async fn workspace_git_status_diff_stage_commit_and_checkout() {
     drop(client);
     env.host.shutdown();
 }
+
+#[tokio::test]
+async fn workbench_side_chat_fts_search_workspace_crud_and_trust() {
+    use std::fs;
+
+    use nmd_remote_core::protocol::{
+        RemoteChatSummary, RemoteGlobalSearchPayload, RemoteRepoScriptTrustSummary,
+        RemoteWorkspaceSummary,
+    };
+
+    let env = TestRemoteHost::start().await;
+    let main_chat = env
+        .seed_workspace_and_chat("ws-wb", "Workbench Repo", "Alpha Phoenix Planning")
+        .await;
+    let ws_id = main_chat.workspace_id.clone();
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Workbench Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x41u8; 32], "Workbench Client", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "workbench client online",
+    )
+    .await;
+
+    // 1. Side Chat lifecycle: create -> list -> promote -> create second -> delete.
+    let side1: RemoteChatSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::SideChatCreate {
+                parent_chat_id: main_chat.chat_id.clone(),
+                title: Some("Side Branch A".to_string()),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(side1.parent_chat_id.as_ref(), Some(&main_chat.chat_id));
+
+    let side_list: Vec<RemoteChatSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::SideChatList {
+                parent_chat_id: main_chat.chat_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(side_list.len(), 1);
+    assert_eq!(side_list[0].chat_id, side1.chat_id);
+
+    let promoted: RemoteChatSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::SideChatPromote {
+                chat_id: side1.chat_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(promoted.chat_id, side1.chat_id);
+
+    let side2: RemoteChatSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::SideChatCreate {
+                parent_chat_id: main_chat.chat_id.clone(),
+                title: Some("Side Branch B".to_string()),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    client
+        .request(RemoteCommand::SideChatDelete {
+            chat_id: side2.chat_id,
+        })
+        .await
+        .unwrap();
+
+    let side_after: Vec<RemoteChatSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::SideChatList {
+                parent_chat_id: main_chat.chat_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(side_after.is_empty());
+
+    // 2. Global FTS Search finds chat by title.
+    let search: RemoteGlobalSearchPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::ChatsSearch {
+                query: "Phoenix".to_string(),
+                workspace_id: None,
+                limit: Some(10),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(search.hits.iter().any(|h| h.chat_id == main_chat.chat_id));
+
+    // 3. Workspace add -> update -> remove(keep_data=true) -> list_removed -> restore.
+    let extra_dir = env.dir.path().join("extra-repo");
+    fs::create_dir_all(&extra_dir).unwrap();
+
+    let added: RemoteWorkspaceSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceAdd {
+                name: "Extra Repo".to_string(),
+                root_path: extra_dir.to_string_lossy().into_owned(),
+                default_provider_id: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.name, "Extra Repo");
+
+    let updated_ws: RemoteWorkspaceSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceUpdate {
+                workspace_id: added.id.clone(),
+                name: Some("Renamed Repo".to_string()),
+                default_provider_id: None,
+                pinned: Some(true),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(updated_ws.name, "Renamed Repo");
+
+    client
+        .request(RemoteCommand::WorkspaceRemove {
+            workspace_id: added.id.clone(),
+            keep_data: Some(true),
+        })
+        .await
+        .unwrap();
+
+    let removed_list: Vec<RemoteWorkspaceSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceListRemoved)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(removed_list.iter().any(|w| w.id == added.id));
+
+    let restored: RemoteWorkspaceSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceRestore {
+                workspace_id: added.id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(restored.id, added.id);
+
+    // 4. Repo Script Trust approve & list.
+    let trust: RemoteRepoScriptTrustSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceTrustApprove {
+                workspace_id: ws_id.clone(),
+                target_key: "script:ci".to_string(),
+                latest_hash: Some("deadbeef".to_string()),
+                always_trust: Some(true),
+                approved_files: vec!["scripts/ci.sh".to_string()],
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(trust.always_trust);
+
+    let trusts: Vec<RemoteRepoScriptTrustSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceTrustList {
+                workspace_id: ws_id,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(trusts.len(), 1);
+    assert_eq!(trusts[0].target_key, "script:ci");
+
+    drop(client);
+    env.host.shutdown();
+}
+
+#[tokio::test]
+async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
+    use nmd_bot::{BotRuntimeService, BotServiceConfig};
+    use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode};
+    use nmd_remote_core::protocol::{
+        RemoteBotAutomationSummary, RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotSummary,
+        RemoteMcpServerScope, RemoteMcpServerSummary, RemoteMcpTransportKind,
+        RemotePairedPeerSummary, RemoteWorkbenchDiagnosticsPayload,
+    };
+
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-admin", "Admin Repo", "Admin Chat")
+        .await;
+    let provider_id = chat.provider_id.clone().unwrap();
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Admin Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let bot_service = BotRuntimeService::start(BotServiceConfig {
+        db: env.db.clone(),
+        chat_runtime: Arc::clone(&env.runtime),
+        bots_root: env.dir.path().join("bots"),
+    })
+    .await
+    .unwrap();
+    env.host.set_bot_service(Some(bot_service.clone()));
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x42u8; 32], "Admin Client", &pairing.pairing_uri)
+        .await;
+    let client_device_id = client_key.device_id();
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "admin client online",
+    )
+    .await;
+
+    // 1. Bot CRUD + SOUL.md/MEMORY.md + Automation Upsert/Delete.
+    let created_bot: RemoteBotSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotCreate {
+                name: "Release Bot".to_string(),
+                provider_id: provider_id.clone(),
+                description: Some("Watches releases".to_string()),
+                avatar_emoji: None,
+                avatar_color: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(created_bot.name, "Release Bot");
+
+    client
+        .request(RemoteCommand::BotWriteFile {
+            bot_id: created_bot.bot_id.clone(),
+            file: RemoteBotFileKind::Soul,
+            content: "# Soul\nShip cleanly.\n".to_string(),
+        })
+        .await
+        .unwrap();
+
+    client
+        .request(RemoteCommand::BotWriteFile {
+            bot_id: created_bot.bot_id.clone(),
+            file: RemoteBotFileKind::Memory,
+            content: "- Prefer fast rollback\n".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let files: RemoteBotFilesPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotReadFiles {
+                bot_id: created_bot.bot_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(files.soul_md.contains("Ship cleanly."));
+    assert!(files.memory_md.contains("Prefer fast rollback"));
+
+    let auto: RemoteBotAutomationSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotAutomationUpsert {
+                automation_id: None,
+                bot_id: created_bot.bot_id.clone(),
+                name: "Hourly Check".to_string(),
+                prompt: "Check CI".to_string(),
+                schedule: BotAutomationSchedule::Hourly { minute: 0 },
+                timezone: Some("UTC".to_string()),
+                target_mode: Some(BotAutomationTargetMode::HomeChat),
+                enabled: Some(true),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(auto.name, "Hourly Check");
+
+    client
+        .request(RemoteCommand::BotAutomationDelete {
+            automation_id: auto.automation_id,
+        })
+        .await
+        .unwrap();
+
+    let renamed_bot: RemoteBotSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotUpdate {
+                bot_id: created_bot.bot_id.clone(),
+                name: Some("Ops Bot".to_string()),
+                paused: Some(true),
+                provider_id: None,
+                avatar_emoji: None,
+                avatar_color: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(renamed_bot.name, "Ops Bot");
+    assert!(renamed_bot.paused);
+
+    // 2. MCP CRUD (redacted) + Diagnostics + Paired Peers list.
+    let mcp: RemoteMcpServerSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::McpServerUpsert {
+                id: None,
+                name: "local-docs".to_string(),
+                scope: RemoteMcpServerScope::Global,
+                workspace_id: None,
+                transport: RemoteMcpTransportKind::Stdio,
+                command: Some("echo".to_string()),
+                args: vec!["hello".to_string()],
+                url: None,
+                enabled: Some(true),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mcp.name, "local-docs");
+
+    let mcp_list: Vec<RemoteMcpServerSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::McpServerList { workspace_id: None })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mcp_list.len(), 1);
+    assert_eq!(mcp_list[0].id, mcp.id);
+
+    let diag: RemoteWorkbenchDiagnosticsPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkbenchDiagnostics)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(diag.host_name, "Admin Host");
+    assert_eq!(diag.mcp_server_count, 1);
+    assert_eq!(diag.bot_count, 1);
+    assert_eq!(diag.connected_device_count, 1);
+
+    let peers: Vec<RemotePairedPeerSummary> = serde_json::from_value(
+        client
+            .request(RemoteCommand::RemotePeersList)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(peers.len(), 1);
+    assert!(peers[0].connected);
+
+    // 3. Switch device to read-only: admin/bot/chat mutations return Forbidden while read-only
+    //    diagnostics and MCP/peer listing continue succeeding.
+    env.host
+        .set_device_scopes(&client_device_id, RemoteCapabilityScopes::read_only())
+        .await
+        .unwrap();
+
+    for blocked in [
+        RemoteCommand::McpServerDelete {
+            server_id: mcp.id.clone(),
+        },
+        RemoteCommand::BotDelete {
+            bot_id: created_bot.bot_id.clone(),
+            remove_home_dir: Some(false),
+        },
+        RemoteCommand::SideChatCreate {
+            parent_chat_id: chat.chat_id.clone(),
+            title: None,
+        },
+        RemoteCommand::RemotePeerRevoke {
+            device_id: client_device_id.clone(),
+        },
+    ] {
+        let err = client.request(blocked).await.unwrap_err();
+        assert!(
+            matches!(err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+            "expected Forbidden in read-only mode, got {err:?}"
+        );
+    }
+
+    let diag_ro: RemoteWorkbenchDiagnosticsPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkbenchDiagnostics)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(diag_ro.mcp_server_count, 1);
+
+    // Restore scopes and clean up bot & MCP server.
+    env.host
+        .set_device_scopes(
+            &client_device_id,
+            RemoteCapabilityScopes::personal_default(),
+        )
+        .await
+        .unwrap();
+
+    client
+        .request(RemoteCommand::McpServerDelete { server_id: mcp.id })
+        .await
+        .unwrap();
+
+    client
+        .request(RemoteCommand::BotDelete {
+            bot_id: created_bot.bot_id,
+            remove_home_dir: Some(true),
+        })
+        .await
+        .unwrap();
+
+    drop(client);
+    env.host.shutdown();
+    bot_service.shutdown().await;
+}

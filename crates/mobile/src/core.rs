@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
-    DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, WorkspaceId,
 };
 use nmd_protocol::bot::BotItemStatus;
 use nmd_protocol::brand_catalog::resolve_icon_key;
@@ -17,8 +17,9 @@ use nmd_remote::{
     PairedHostStore, RemoteHostClient, pair_with_uri,
 };
 use nmd_remote_core::protocol::{
-    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
-    RemoteGitActionKind, RemoteHostInfo, RemotePushType, RemoteRelayHint,
+    RemoteBotFileKind, RemoteBotSummary, RemoteCapabilityScopes, RemoteChatSummary, RemoteCommand,
+    RemoteDevicePlatform, RemoteFeedEntry, RemoteGitActionKind, RemoteHostInfo, RemotePushType,
+    RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -882,6 +883,294 @@ impl MobileCore {
                 branch,
             },
         )?;
+
+        encode_json(&val)
+    }
+
+    pub fn chats_search_json(
+        &self,
+        host_id: String,
+        query: String,
+        workspace_id: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ChatsSearch {
+                query,
+                workspace_id: workspace_id.map(WorkspaceId::from),
+                limit,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn side_chat_list_json(
+        &self,
+        host_id: String,
+        parent_chat_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::SideChatList {
+                parent_chat_id: ChatId::from(parent_chat_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn side_chat_create_json(
+        &self,
+        host_id: String,
+        parent_chat_id: String,
+        title: Option<String>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::SideChatCreate {
+                parent_chat_id: ChatId::from(parent_chat_id),
+                title,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn side_chat_promote_json(
+        &self,
+        host_id: String,
+        chat_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::SideChatPromote {
+                chat_id: ChatId::from(chat_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn side_chat_delete(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        self.host_unit(
+            host_id,
+            RemoteCommand::SideChatDelete {
+                chat_id: ChatId::from(chat_id),
+            },
+        )
+    }
+
+    pub fn workspace_add_json(
+        &self,
+        host_id: String,
+        name: String,
+        root_path: String,
+        default_provider_id: Option<String>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::WorkspaceAdd {
+                name,
+                root_path,
+                default_provider_id: default_provider_id.map(ProviderId::from),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn workspace_remove(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        keep_data: Option<bool>,
+    ) -> Result<(), MobileError> {
+        self.host_unit(
+            host_id,
+            RemoteCommand::WorkspaceRemove {
+                workspace_id: WorkspaceId::from(workspace_id),
+                keep_data,
+            },
+        )
+    }
+
+    pub fn workspace_list_removed_json(&self, host_id: String) -> Result<String, MobileError> {
+        let val = self.host_request(host_id, RemoteCommand::WorkspaceListRemoved)?;
+
+        encode_json(&val)
+    }
+
+    pub fn workspace_restore_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::WorkspaceRestore {
+                workspace_id: WorkspaceId::from(workspace_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_read_files_json(
+        &self,
+        host_id: String,
+        bot_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotReadFiles {
+                bot_id: BotId::from(bot_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_write_file(
+        &self,
+        host_id: String,
+        bot_id: String,
+        file: String,
+        content: String,
+    ) -> Result<(), MobileError> {
+        let kind = match file.trim().to_ascii_lowercase().as_str() {
+            "soul" => RemoteBotFileKind::Soul,
+            "memory" => RemoteBotFileKind::Memory,
+            other => {
+                return Err(MobileError::InvalidInput {
+                    message: format!("Unsupported bot file: {other}"),
+                });
+            }
+        };
+
+        self.host_unit(
+            host_id,
+            RemoteCommand::BotWriteFile {
+                bot_id: BotId::from(bot_id),
+                file: kind,
+                content,
+            },
+        )
+    }
+
+    pub fn provider_set_enabled_json(
+        &self,
+        host_id: String,
+        provider_id: String,
+        enabled: bool,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ProviderSetEnabled {
+                provider_id: ProviderId::from(provider_id),
+                enabled,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn provider_probe_json(
+        &self,
+        host_id: String,
+        provider_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ProviderProbe {
+                provider_id: ProviderId::from(provider_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn mcp_server_list_json(
+        &self,
+        host_id: String,
+        workspace_id: Option<String>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::McpServerList {
+                workspace_id: workspace_id.map(WorkspaceId::from),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn mcp_server_delete(&self, host_id: String, server_id: String) -> Result<(), MobileError> {
+        self.host_unit(
+            host_id,
+            RemoteCommand::McpServerDelete {
+                server_id: McpServerId::from(server_id),
+            },
+        )
+    }
+
+    pub fn workbench_diagnostics_json(&self, host_id: String) -> Result<String, MobileError> {
+        let val = self.host_request(host_id, RemoteCommand::WorkbenchDiagnostics)?;
+
+        encode_json(&val)
+    }
+
+    pub fn remote_peers_list_json(&self, host_id: String) -> Result<String, MobileError> {
+        let val = self.host_request(host_id, RemoteCommand::RemotePeersList)?;
+
+        encode_json(&val)
+    }
+
+    pub fn remote_peer_set_read_only(
+        &self,
+        host_id: String,
+        device_id: String,
+        read_only: bool,
+    ) -> Result<(), MobileError> {
+        let scopes = if read_only {
+            RemoteCapabilityScopes::read_only()
+        } else {
+            RemoteCapabilityScopes::personal_default()
+        };
+
+        self.host_unit(
+            host_id,
+            RemoteCommand::RemotePeerSetScopes {
+                device_id: DeviceId::from(device_id),
+                scopes,
+            },
+        )
+    }
+
+    pub fn remote_peer_revoke(
+        &self,
+        host_id: String,
+        device_id: String,
+    ) -> Result<(), MobileError> {
+        self.host_unit(
+            host_id,
+            RemoteCommand::RemotePeerRevoke {
+                device_id: DeviceId::from(device_id),
+            },
+        )
+    }
+
+    pub fn workbench_command_json(
+        &self,
+        host_id: String,
+        command_json: String,
+    ) -> Result<String, MobileError> {
+        let cmd: RemoteCommand =
+            serde_json::from_str(&command_json).map_err(|err| MobileError::InvalidInput {
+                message: err.to_string(),
+            })?;
+        let val = self.host_request(host_id, cmd)?;
 
         encode_json(&val)
     }

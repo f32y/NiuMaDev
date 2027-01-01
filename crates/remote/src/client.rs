@@ -21,10 +21,10 @@ use nmd_base::now_ms;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
     REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1,
-    REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
-    RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
-    RemoteFileTransferDirection, RemoteFileTransferOpenResult, RemoteHostHello, RemoteHostOffer,
-    RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
+    REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult,
+    RemoteClientHello, RemoteCommand, RemoteConnectionPath, RemoteControlMessage,
+    RemoteDevicePlatform, RemoteEvent, RemoteFileTransferDirection, RemoteFileTransferOpenResult,
+    RemoteHostHello, RemoteHostOffer, RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
     ConnectionRetryPolicy, DialFailureKind, ordered_relay_urls,
@@ -146,6 +146,7 @@ impl ClientIdentityMeta {
                 REMOTE_CAP_MUTUAL_V1.to_string(),
                 REMOTE_CAP_FS_V1.to_string(),
                 REMOTE_CAP_GIT_V1.to_string(),
+                REMOTE_CAP_WORKBENCH_V1.to_string(),
             ],
             host_offer,
         }

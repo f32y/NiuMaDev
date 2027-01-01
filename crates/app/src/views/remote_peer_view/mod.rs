@@ -4,6 +4,7 @@
 
 mod files_pane;
 mod git_pane;
+mod workbench_pane;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -22,6 +23,7 @@ use nmd_ui::{
 
 use self::files_pane::RemoteFilesState;
 use self::git_pane::RemoteGitState;
+use self::workbench_pane::RemoteWorkbenchState;
 use crate::app_runtime::DesktopRemotePeerEntry;
 use crate::app_state::{AppState, HostTarget, RemotePeersStore, RemoteSurfaceKind};
 use crate::views::ShellOverlayState;
@@ -41,6 +43,7 @@ pub(crate) struct RemotePeerView {
     load_task: Option<Task<()>>,
     files: RemoteFilesState,
     git: RemoteGitState,
+    workbench: RemoteWorkbenchState,
     active: bool,
     last_revision: u64,
     _subscriptions: Vec<Subscription>,
@@ -80,6 +83,7 @@ impl RemotePeerView {
                 this.load_task = None;
                 this.files.cancel_tasks();
                 this.git.cancel_tasks();
+                this.workbench.cancel_tasks();
                 return;
             }
 
@@ -95,6 +99,7 @@ impl RemotePeerView {
 
         let files = RemoteFilesState::new(cx);
         let git = RemoteGitState::new(cx);
+        let workbench = RemoteWorkbenchState::new(cx);
 
         let mut view = Self {
             store,
@@ -109,6 +114,7 @@ impl RemotePeerView {
             load_task: None,
             files,
             git,
+            workbench,
             active,
             last_revision,
             _subscriptions: vec![peers_sub, theme_sub],
@@ -135,6 +141,7 @@ impl RemotePeerView {
             self.loaded_host_id = target_host;
             self.files.reset_for_host();
             self.git.reset_for_host();
+            self.workbench.reset_for_host();
         }
 
         self.sync_selected_chat(cx);
@@ -143,6 +150,7 @@ impl RemotePeerView {
             match surface {
                 RemoteSurfaceKind::Files => self.ensure_files_loaded(&peer, cx),
                 RemoteSurfaceKind::Git => self.ensure_git_loaded(&peer, cx),
+                RemoteSurfaceKind::Workbench => self.ensure_workbench_loaded(&peer, cx),
                 _ => {}
             }
         }
@@ -762,10 +770,15 @@ impl Render for RemotePeerView {
                 (RemoteSurfaceKind::Chat, SharedString::new_static("Chat")),
                 (RemoteSurfaceKind::Files, SharedString::new_static("Files")),
                 (RemoteSurfaceKind::Git, SharedString::new_static("Git")),
+                (
+                    RemoteSurfaceKind::Workbench,
+                    SharedString::new_static("Workbench"),
+                ),
             ],
             match active_surface {
                 RemoteSurfaceKind::Files => RemoteSurfaceKind::Files,
                 RemoteSurfaceKind::Git => RemoteSurfaceKind::Git,
+                RemoteSurfaceKind::Workbench => RemoteSurfaceKind::Workbench,
                 _ => RemoteSurfaceKind::Chat,
             },
             move |next_surface, _window, cx| {
@@ -828,6 +841,10 @@ impl Render for RemotePeerView {
                                 if let Some(ws_id) = this.git.workspace_id.clone() {
                                     this.load_remote_git_status(host_refresh.clone(), ws_id, cx);
                                 }
+
+                                if this.workbench.diagnostics.is_some() {
+                                    this.load_remote_workbench(host_refresh.clone(), cx);
+                                }
                             })),
                     )
                     .child(
@@ -845,6 +862,9 @@ impl Render for RemotePeerView {
         let body = match active_surface {
             RemoteSurfaceKind::Files => self.render_files_surface(&peer, cx).into_any_element(),
             RemoteSurfaceKind::Git => self.render_git_surface(&peer, cx).into_any_element(),
+            RemoteSurfaceKind::Workbench => {
+                self.render_workbench_surface(&peer, cx).into_any_element()
+            }
             _ => div()
                 .flex()
                 .flex_row()

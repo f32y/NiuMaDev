@@ -1058,6 +1058,147 @@ final class AppModel {
         return try decodeRpcPayload(RemoteGitActionResponse.self, from: json, context: "gitAction")
     }
 
+    func chatsSearch(
+        hostId: String,
+        query: String,
+        workspaceId: String? = nil,
+        limit: UInt32? = 30
+    ) async throws -> RemoteGlobalSearchResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.chatsSearchJson(
+                hostId: hostId,
+                query: query,
+                workspaceId: workspaceId,
+                limit: limit
+            )
+        }.value
+
+        return try decodeRpcPayload(RemoteGlobalSearchResponse.self, from: json, context: "chatsSearch")
+    }
+
+    func workbenchDiagnostics(hostId: String) async throws -> RemoteWorkbenchDiagnosticsResponse {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.workbenchDiagnosticsJson(hostId: hostId)
+        }.value
+
+        return try decodeRpcPayload(
+            RemoteWorkbenchDiagnosticsResponse.self,
+            from: json,
+            context: "workbenchDiagnostics"
+        )
+    }
+
+    func mcpServerList(hostId: String) async throws -> [RemoteMcpServerItem] {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.mcpServerListJson(hostId: hostId, workspaceId: nil)
+        }.value
+
+        return try decodeRpcPayload([RemoteMcpServerItem].self, from: json, context: "mcpServerList")
+    }
+
+    func mcpServerDelete(hostId: String, serverId: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.mcpServerDelete(hostId: hostId, serverId: serverId)
+        }.value
+    }
+
+    func remotePeersList(hostId: String) async throws -> [RemotePairedPeerItem] {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.remotePeersListJson(hostId: hostId)
+        }.value
+
+        return try decodeRpcPayload([RemotePairedPeerItem].self, from: json, context: "remotePeersList")
+    }
+
+    func remotePeerSetReadOnly(hostId: String, deviceId: String, readOnly: Bool) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.remotePeerSetReadOnly(hostId: hostId, deviceId: deviceId, readOnly: readOnly)
+        }.value
+    }
+
+    func remotePeerRevoke(hostId: String, deviceId: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.remotePeerRevoke(hostId: hostId, deviceId: deviceId)
+        }.value
+    }
+
+    func workspaceAdd(hostId: String, name: String, rootPath: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        _ = try await Task.detached(priority: .userInitiated) {
+            try core.workspaceAddJson(
+                hostId: hostId,
+                name: name,
+                rootPath: rootPath,
+                defaultProviderId: nil
+            )
+        }.value
+
+        reloadHostData(hostId: hostId)
+    }
+
+    func workspaceRemove(hostId: String, workspaceId: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.workspaceRemove(hostId: hostId, workspaceId: workspaceId, keepData: true)
+        }.value
+        reloadHostData(hostId: hostId)
+    }
+
+    func providerSetEnabled(hostId: String, providerId: String, enabled: Bool) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        _ = try await Task.detached(priority: .userInitiated) {
+            try core.providerSetEnabledJson(hostId: hostId, providerId: providerId, enabled: enabled)
+        }.value
+        reloadHostData(hostId: hostId)
+    }
+
+    func providerProbe(hostId: String, providerId: String) async throws {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        _ = try await Task.detached(priority: .userInitiated) {
+            try core.providerProbeJson(hostId: hostId, providerId: providerId)
+        }.value
+    }
+
     private func decodeRpcPayload<T: Decodable>(
         _ type: T.Type,
         from json: String,

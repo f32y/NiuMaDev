@@ -9,6 +9,7 @@ mod interactions;
 mod media_push;
 mod streams;
 mod transfers;
+mod workbench;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,9 +28,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use crate::host_service::rpc::bots::{
+    BotAutomationUpsertRequest, BotCreateRequest, BotUpdateRequest,
+};
 use crate::host_service::rpc::transfers::{
     ActiveDownloadStream, ActiveUploadStream, FileTransferOpenRequest,
 };
+use crate::host_service::rpc::workbench::{McpServerUpsertRequest, WorkspaceTrustApproveRequest};
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
@@ -622,6 +627,178 @@ impl RemoteHostService {
             } => {
                 self.rpc_workspace_git_action(workspace_id, action, paths, message, branch)
                     .await
+            }
+            RemoteCommand::SideChatList { parent_chat_id } => {
+                self.rpc_side_chat_list(parent_chat_id).await
+            }
+            RemoteCommand::SideChatCreate {
+                parent_chat_id,
+                title,
+            } => self.rpc_side_chat_create(parent_chat_id, title).await,
+            RemoteCommand::SideChatPromote { chat_id } => self.rpc_side_chat_promote(chat_id).await,
+            RemoteCommand::SideChatDelete { chat_id } => self.rpc_side_chat_delete(chat_id).await,
+            RemoteCommand::ChatsSearch {
+                query,
+                workspace_id,
+                limit,
+            } => self.rpc_chats_search(query, workspace_id, limit).await,
+            RemoteCommand::WorkspaceAdd {
+                name,
+                root_path,
+                default_provider_id,
+            } => {
+                self.rpc_workspace_add(name, root_path, default_provider_id)
+                    .await
+            }
+            RemoteCommand::WorkspaceUpdate {
+                workspace_id,
+                name,
+                default_provider_id,
+                pinned,
+            } => {
+                self.rpc_workspace_update(workspace_id, name, default_provider_id, pinned)
+                    .await
+            }
+            RemoteCommand::WorkspaceRemove {
+                workspace_id,
+                keep_data,
+            } => self.rpc_workspace_remove(workspace_id, keep_data).await,
+            RemoteCommand::WorkspaceListRemoved => self.rpc_workspace_list_removed().await,
+            RemoteCommand::WorkspaceRestore { workspace_id } => {
+                self.rpc_workspace_restore(workspace_id).await
+            }
+            RemoteCommand::WorkspaceTrustList { workspace_id } => {
+                self.rpc_workspace_trust_list(workspace_id).await
+            }
+            RemoteCommand::WorkspaceTrustApprove {
+                workspace_id,
+                target_key,
+                latest_hash,
+                always_trust,
+                approved_files,
+            } => {
+                self.rpc_workspace_trust_approve(WorkspaceTrustApproveRequest {
+                    workspace_id,
+                    target_key,
+                    latest_hash,
+                    always_trust,
+                    approved_files,
+                })
+                .await
+            }
+            RemoteCommand::BotCreate {
+                name,
+                provider_id,
+                description,
+                avatar_emoji,
+                avatar_color,
+            } => {
+                self.rpc_bot_create(BotCreateRequest {
+                    name,
+                    provider_id,
+                    description,
+                    avatar_emoji,
+                    avatar_color,
+                })
+                .await
+            }
+            RemoteCommand::BotUpdate {
+                bot_id,
+                name,
+                paused,
+                provider_id,
+                avatar_emoji,
+                avatar_color,
+            } => {
+                self.rpc_bot_update(BotUpdateRequest {
+                    bot_id,
+                    name,
+                    paused,
+                    provider_id,
+                    avatar_emoji,
+                    avatar_color,
+                })
+                .await
+            }
+            RemoteCommand::BotDelete {
+                bot_id,
+                remove_home_dir,
+            } => self.rpc_bot_delete(bot_id, remove_home_dir).await,
+            RemoteCommand::BotReadFiles { bot_id } => self.rpc_bot_read_files(bot_id).await,
+            RemoteCommand::BotWriteFile {
+                bot_id,
+                file,
+                content,
+            } => self.rpc_bot_write_file(bot_id, file, content).await,
+            RemoteCommand::BotAutomationUpsert {
+                automation_id,
+                bot_id,
+                name,
+                prompt,
+                schedule,
+                timezone,
+                target_mode,
+                enabled,
+            } => {
+                self.rpc_bot_automation_upsert(BotAutomationUpsertRequest {
+                    automation_id,
+                    bot_id,
+                    name,
+                    prompt,
+                    schedule,
+                    timezone,
+                    target_mode,
+                    enabled,
+                })
+                .await
+            }
+            RemoteCommand::BotAutomationDelete { automation_id } => {
+                self.rpc_bot_automation_delete(automation_id).await
+            }
+            RemoteCommand::ProviderSetEnabled {
+                provider_id,
+                enabled,
+            } => self.rpc_provider_set_enabled(provider_id, enabled).await,
+            RemoteCommand::ProviderProbe { provider_id } => {
+                self.rpc_provider_probe(provider_id).await
+            }
+            RemoteCommand::McpServerList { workspace_id } => {
+                self.rpc_mcp_server_list(workspace_id).await
+            }
+            RemoteCommand::McpServerUpsert {
+                id,
+                name,
+                scope,
+                workspace_id,
+                transport,
+                command,
+                args,
+                url,
+                enabled,
+            } => {
+                self.rpc_mcp_server_upsert(McpServerUpsertRequest {
+                    id,
+                    name,
+                    scope,
+                    workspace_id,
+                    transport,
+                    command,
+                    args,
+                    url,
+                    enabled,
+                })
+                .await
+            }
+            RemoteCommand::McpServerDelete { server_id } => {
+                self.rpc_mcp_server_delete(server_id).await
+            }
+            RemoteCommand::WorkbenchDiagnostics => self.rpc_workbench_diagnostics().await,
+            RemoteCommand::RemotePeersList => self.rpc_remote_peers_list().await,
+            RemoteCommand::RemotePeerSetScopes { device_id, scopes } => {
+                self.rpc_remote_peer_set_scopes(device_id, scopes).await
+            }
+            RemoteCommand::RemotePeerRevoke { device_id } => {
+                self.rpc_remote_peer_revoke(device_id).await
             }
         }
     }
