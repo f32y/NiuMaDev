@@ -15,9 +15,11 @@ use gpui_tokio::Tokio;
 use nmd_base::FieldUpdate;
 use nmd_base::id::DeviceId;
 use nmd_i18n::tr;
+use nmd_protocol::remote::RemoteCapabilityScopes;
+use nmd_remote::HostConnectionState;
 use nmd_remote_core::format_grouped_device_id;
 use nmd_remote_core::protocol::{
-    RemoteConnectionPath, RemoteDevicePlatform, RemoteHostConfigUpdate, RemoteHostStatus,
+    RemoteConnectionPath, RemoteHostConfigUpdate, RemoteHostStatus, RemotePairingMode,
     RemoteRelayStatus,
 };
 use nmd_ui::{
@@ -28,14 +30,16 @@ use nmd_ui::{
 use qrcode::{Color, QrCode};
 
 use crate::app_runtime::now_ms;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, HostTarget};
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
     PrefsBinder, SectionGuard, observe_settings_section, settings_group,
 };
 use crate::views::shell_overlays::OverlayToastExt;
-use crate::views::view_helpers::copy_to_clipboard_toast;
+use crate::views::view_helpers::{
+    copy_to_clipboard_toast, remote_peer_connection_badge, remote_platform_label,
+};
 
 const QR_QUIET_ZONE_MODULES: usize = 4;
 
@@ -79,11 +83,14 @@ pub(crate) struct RemoteSettingsPanel {
     relay_url_input: Entity<TextInputView>,
     relay_fallback_url_input: Entity<TextInputView>,
     relay_key_input: Entity<TextInputView>,
+    peer_uri_input: Entity<TextInputView>,
     show_web_qr: bool,
     qr_cache: QrMatrixCache,
     status: Option<RemoteHostStatus>,
     status_task: Option<Task<()>>,
     busy: bool,
+    pairing_computer_busy: bool,
+    remote_peers_rev: u64,
     inputs_initialized: bool,
     section: SectionGuard,
     _subscriptions: Vec<Subscription>,
@@ -122,13 +129,33 @@ impl RemoteSettingsPanel {
             TextInputView::with_masked(tr!(cx, "settings.remote_relay_key_placeholder"), "", cx)
         });
 
-        let subscriptions = observe_settings_section(
+        let peer_uri_input = cx.new(|cx| {
+            TextInputView::with_rounded(
+                "Paste nmd://pair?v=3&... link from another computer",
+                "",
+                cx,
+            )
+        });
+
+        let mut subscriptions = observe_settings_section(
             &store,
             &overlays,
             SettingsSection::Remote,
             cx,
             |this, _store, cx| this.refresh_status(cx),
         );
+
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+        let remote_peers_rev = remote_peers.read(cx).revision();
+
+        subscriptions.push(cx.observe(&remote_peers, |this, rp, cx| {
+            let rev = rp.read(cx).revision();
+            if rev == this.remote_peers_rev {
+                return;
+            }
+            this.remote_peers_rev = rev;
+            this.notify_if_active(cx);
+        }));
 
         Self {
             store,
@@ -140,11 +167,14 @@ impl RemoteSettingsPanel {
             relay_url_input,
             relay_fallback_url_input,
             relay_key_input,
+            peer_uri_input,
             show_web_qr: false,
             qr_cache: QrMatrixCache::default(),
             status: None,
             status_task: None,
             busy: false,
+            pairing_computer_busy: false,
+            remote_peers_rev,
             inputs_initialized: false,
             section: SectionGuard::new(),
             _subscriptions: subscriptions,
@@ -153,6 +183,7 @@ impl RemoteSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         self.inputs_initialized = false;
+        self.remote_peers_rev = self.store.read(cx).remote_peers_store().read(cx).revision();
         self.section.activate();
         self.start_status_poller(cx);
         self.refresh_status(cx);
@@ -356,18 +387,156 @@ impl RemoteSettingsPanel {
         );
     }
 
-    fn start_pairing(&mut self, cx: &mut Context<Self>) {
+    fn start_pairing_with_mode(&mut self, mode: RemotePairingMode, cx: &mut Context<Self>) {
         let task = self
             .store
             .read(cx)
             .runtime()
-            .call_remote_host(cx, |host| async move { host.start_pairing().await });
+            .call_remote_host(cx, move |host| async move {
+                host.start_pairing_with_mode(mode).await
+            });
 
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |this, cx| match res {
                 Ok(_) => this.refresh_status(cx),
                 Err(err) => this.overlays.toast_err(err, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn pair_computer(&mut self, cx: &mut Context<Self>) {
+        if self.pairing_computer_busy {
+            return;
+        }
+
+        let uri = self.peer_uri_input.read(cx).text().trim().to_string();
+
+        if uri.is_empty() {
+            return;
+        }
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            self.overlays
+                .toast_err("Remote client manager is not ready", None, cx);
+            return;
+        };
+
+        self.pairing_computer_busy = true;
+        self.notify_if_active(cx);
+
+        let task = Tokio::spawn(cx, async move { manager.pair_with_uri(uri).await });
+
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.pairing_computer_busy = false;
+
+                match outcome {
+                    Ok(Ok(paired)) => {
+                        this.peer_uri_input
+                            .update(cx, |input, cx| input.set_value("", cx));
+
+                        let msg = if paired.mutual_accepted {
+                            format!("Mutually paired with {}", paired.outbound_host.host_name)
+                        } else {
+                            format!("Connected to {}", paired.outbound_host.host_name)
+                        };
+
+                        this.overlays.toast_ok(msg, None, cx);
+                        this.refresh_status(cx);
+                    }
+                    Ok(Err(err)) => this.overlays.toast_err(err.to_string(), None, cx),
+                    Err(err) => this.overlays.toast_err(err.to_string(), None, cx),
+                }
+
+                this.notify_if_active(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn retry_computer(&mut self, host_id: DeviceId, cx: &mut Context<Self>) {
+        if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            manager.retry_peer(host_id);
+        }
+    }
+
+    fn forget_computer(&mut self, host_id: DeviceId, cx: &mut Context<Self>) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let task = Tokio::spawn(cx, async move { manager.forget_peer(host_id).await });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(err)) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.overlays.toast_err(err.to_string(), None, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_computer(&mut self, host_id: DeviceId, cx: &mut Context<Self>) {
+        let remote_peers = self.store.read(cx).remote_peers_store().clone();
+        remote_peers.update(cx, |rp, cx| {
+            rp.set_active_target(HostTarget::Remote(host_id), cx);
+        });
+        self.overlays.update(cx, |overlays, cx| {
+            overlays.dismiss_dialogs(cx);
+        });
+    }
+
+    fn toggle_device_scopes(
+        &mut self,
+        device_id: DeviceId,
+        currently_read_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next_scopes = if currently_read_only {
+            RemoteCapabilityScopes::personal_default()
+        } else {
+            RemoteCapabilityScopes::read_only()
+        };
+
+        let fut = self
+            .store
+            .read(cx)
+            .runtime()
+            .call_remote_host(cx, move |host| async move {
+                host.set_device_scopes(&device_id, next_scopes).await
+            });
+
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.refresh_status(cx),
+                Err(err) => this.overlays.toast_err(err, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn disconnect_all_inbound(&mut self, cx: &mut Context<Self>) {
+        let host = self.store.read(cx).runtime().remote_host();
+        let task = Tokio::spawn(cx, async move {
+            host.map(|service| service.disconnect_all_inbound())
+                .unwrap_or(0)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let count = task.await.unwrap_or(0);
+
+            let _ = this.update(cx, |this, cx| {
+                this.overlays.toast_ok(
+                    format!("Disconnected {count} active remote connection(s)"),
+                    None,
+                    cx,
+                );
+                this.refresh_status(cx);
             });
         })
         .detach();
@@ -657,17 +826,23 @@ impl Render for RemoteSettingsPanel {
                     v_stack(10.0)
                         .flex_min_w_0()
                         .child(
-                            text_el(
-                                13.0,
-                                theme.fg_primary,
-                                tr!(
-                                    cx,
-                                    "settings.remote_pair_remaining",
-                                    seconds = remaining_secs,
-                                    attempts = pairing.remaining_attempts
-                                ),
-                            )
-                            .font_weight(FontWeight::MEDIUM),
+                            h_stack(8.0)
+                                .child(
+                                    text_el(
+                                        13.0,
+                                        theme.fg_primary,
+                                        tr!(
+                                            cx,
+                                            "settings.remote_pair_remaining",
+                                            seconds = remaining_secs,
+                                            attempts = pairing.remaining_attempts
+                                        ),
+                                    )
+                                    .font_weight(FontWeight::MEDIUM),
+                                )
+                                .when(pairing.mode == RemotePairingMode::Mutual, |el| {
+                                    el.child(Badge::new("Mutual").tone(UiTone::Accent))
+                                }),
                         )
                         .child(
                             text_el(12.0, theme.fg_muted, tr!(cx, "settings.remote_pair_desc"))
@@ -758,7 +933,7 @@ impl Render for RemoteSettingsPanel {
                         .flex_min_w_0(),
                 )
                 .child(
-                    div()
+                    h_stack(8.0)
                         .debug_selector(|| "remote-show-qr-slot".to_string())
                         .flex_shrink_0()
                         .child(
@@ -767,7 +942,19 @@ impl Render for RemoteSettingsPanel {
                                 .primary()
                                 .disabled(!can_pair)
                                 .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.start_pairing(cx);
+                                    this.start_pairing_with_mode(
+                                        RemotePairingMode::Unidirectional,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("remote-pair-mutual", "Pair Computer (Mutual)")
+                                .size(UiSize::Sm)
+                                .secondary()
+                                .disabled(!can_pair)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.start_pairing_with_mode(RemotePairingMode::Mutual, cx);
                                 })),
                         ),
                 )
@@ -777,8 +964,167 @@ impl Render for RemoteSettingsPanel {
             .title(tr!(cx, "settings.remote_pair_group"))
             .row(pair_body);
 
-        // 5. Paired Devices group
+        // 5. Connected Computers (Outbound / Mutual peers)
+        let mut computers_group = SettingGroup::new().title("Connected Computers").row(
+            SettingRow::new("Pair with another computer").control(
+                h_stack(8.0)
+                    .child(div().w(px(280.0)).child(self.peer_uri_input.clone()))
+                    .child(
+                        Button::new("remote-connect-computer", "Connect")
+                            .size(UiSize::Xs)
+                            .primary()
+                            .disabled(self.pairing_computer_busy)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.pair_computer(cx);
+                            })),
+                    ),
+            ),
+        );
+
+        let remote_peers_entity = self.store.read(cx).remote_peers_store().clone();
+        let peers = &remote_peers_entity.read(cx).snapshot().peers;
+
+        if peers.is_empty() {
+            computers_group = computers_group.row(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pad_xy(16.0, 12.0)
+                    .text_size(px(12.5))
+                    .text_color(theme.fg_muted)
+                    .child("No paired computers yet. Generate a mutual link on another computer and paste it above."),
+            );
+        } else {
+            for peer in peers {
+                let host_id = peer.host_id.clone();
+                let grouped_id = format_grouped_device_id(peer.host_id.as_str());
+                let (state_label, state_tone) =
+                    remote_peer_connection_badge(&peer.connection_state);
+
+                let platform_label = remote_platform_label(peer.platform);
+
+                let subtitle = match &peer.connection_state {
+                    HostConnectionState::Unreachable { message } if !message.is_empty() => {
+                        format!("{platform_label} ({grouped_id}) · {message}")
+                    }
+                    HostConnectionState::VersionMismatch { host_major } => {
+                        format!("{platform_label} ({grouped_id}) · protocol v{host_major}")
+                    }
+                    _ => format!("{platform_label} ({grouped_id})"),
+                };
+
+                let open_id = host_id.clone();
+                let retry_id = host_id.clone();
+                let forget_id = host_id.clone();
+
+                let mut controls = h_stack(6.0)
+                    .flex_shrink_0()
+                    .child(Badge::new(state_label).tone(state_tone));
+
+                if peer.is_mutual {
+                    controls = controls.child(Badge::new("Mutual").tone(UiTone::Accent));
+                }
+
+                controls = controls
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("remote-open-peer-{}", host_id.as_str())),
+                            "Open",
+                        )
+                        .size(UiSize::Xs)
+                        .primary()
+                        .on_click(cx.listener(
+                            move |this, _event, _window, cx| {
+                                this.open_computer(open_id.clone(), cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("remote-retry-peer-{}", host_id.as_str())),
+                            "Retry",
+                        )
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .on_click(cx.listener(
+                            move |this, _event, _window, cx| {
+                                this.retry_computer(retry_id.clone(), cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("remote-forget-peer-{}", host_id.as_str())),
+                            "Forget",
+                        )
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .icon(IconName::Trash)
+                        .on_click(cx.listener(
+                            move |this, _event, _window, cx| {
+                                this.forget_computer(forget_id.clone(), cx);
+                            },
+                        )),
+                    );
+
+                computers_group = computers_group.row(
+                    h_between_gap(12.0)
+                        .w_full()
+                        .min_w_0()
+                        .pad_xy(16.0, 10.0)
+                        .child(
+                            h_stack(10.0)
+                                .flex_min_w_0()
+                                .child(
+                                    Icon::new(IconName::Monitor)
+                                        .size(px(16.0))
+                                        .color(theme.fg_muted),
+                                )
+                                .child(
+                                    v_stack(2.0)
+                                        .flex_min_w_0()
+                                        .child(
+                                            text_el(13.0, theme.fg_primary, peer.host_name.clone())
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(text_el(11.5, theme.fg_muted, subtitle)),
+                                ),
+                        )
+                        .child(controls),
+                );
+            }
+        }
+
+        // 6. Paired Devices group (Inbound)
         let mut devices_group = SettingGroup::new().title(tr!(cx, "settings.remote_devices_group"));
+
+        let active_inbound_count: u32 = status
+            .paired_devices
+            .iter()
+            .map(|device| device.active_connections)
+            .sum();
+
+        if active_inbound_count > 0 {
+            devices_group = devices_group.row(
+                h_between_gap(12.0)
+                    .w_full()
+                    .min_w_0()
+                    .pad_xy(16.0, 10.0)
+                    .child(text_el(
+                        12.0,
+                        theme.fg_secondary,
+                        format!("{active_inbound_count} active inbound connection(s)"),
+                    ))
+                    .child(
+                        Button::new("remote-kill-switch-settings", "Disconnect All")
+                            .size(UiSize::Xs)
+                            .secondary()
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.disconnect_all_inbound(cx);
+                            })),
+                    ),
+            );
+        }
 
         if status.paired_devices.is_empty() {
             devices_group = devices_group.row(
@@ -805,7 +1151,7 @@ impl Render for RemoteSettingsPanel {
                     }
                 };
 
-                let platform_label = platform_display(device.platform);
+                let platform_label = remote_platform_label(device.platform);
                 let subtitle = format!("{platform_label} ({grouped_id})");
 
                 let path_badge_text: SharedString = if device.active_connections > 1 {
@@ -825,18 +1171,51 @@ impl Render for RemoteSettingsPanel {
                     );
                 }
 
-                badges = badges.child(
-                    Button::new(
-                        SharedString::from(format!("remote-revoke-{}", device.device_id.as_str())),
-                        tr!(cx, "settings.remote_device_revoke"),
+                let is_read_only = device.scopes == RemoteCapabilityScopes::read_only();
+                let scope_device_id = device_id.clone();
+
+                badges = badges
+                    .child(
+                        Button::new(
+                            SharedString::from(format!(
+                                "remote-scope-{}",
+                                device.device_id.as_str()
+                            )),
+                            if is_read_only {
+                                "Read-Only"
+                            } else {
+                                "Full Access"
+                            },
+                        )
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .on_click(cx.listener(
+                            move |this, _event, _window, cx| {
+                                this.toggle_device_scopes(
+                                    scope_device_id.clone(),
+                                    is_read_only,
+                                    cx,
+                                );
+                            },
+                        )),
                     )
-                    .size(UiSize::Xs)
-                    .secondary()
-                    .icon(IconName::Trash)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.revoke_device(device_id.clone(), cx);
-                    })),
-                );
+                    .child(
+                        Button::new(
+                            SharedString::from(format!(
+                                "remote-revoke-{}",
+                                device.device_id.as_str()
+                            )),
+                            tr!(cx, "settings.remote_device_revoke"),
+                        )
+                        .size(UiSize::Xs)
+                        .secondary()
+                        .icon(IconName::Trash)
+                        .on_click(cx.listener(
+                            move |this, _event, _window, cx| {
+                                this.revoke_device(device_id.clone(), cx);
+                            },
+                        )),
+                    );
 
                 devices_group = devices_group.row(
                     h_between_gap(12.0)
@@ -873,6 +1252,7 @@ impl Render for RemoteSettingsPanel {
             .child(lan_group)
             .child(relay_group)
             .child(pair_group)
+            .child(computers_group)
             .child(devices_group)
             .into_any_element()
     }
@@ -937,16 +1317,4 @@ fn render_qr_code(matrix: Option<CachedQrMatrix>, side: Pixels) -> impl IntoElem
             )
             .size_full(),
         )
-}
-
-fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
-    match platform {
-        RemoteDevicePlatform::Ios => "iOS",
-        RemoteDevicePlatform::Ipados => "iPadOS",
-        RemoteDevicePlatform::Macos => "macOS",
-        RemoteDevicePlatform::Windows => "Windows",
-        RemoteDevicePlatform::Linux => "Linux",
-        RemoteDevicePlatform::Web => "Web",
-        RemoteDevicePlatform::Other => "Device",
-    }
 }

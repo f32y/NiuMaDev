@@ -3,11 +3,16 @@
 
 pub use nmd_base::now_ms;
 
+pub use self::remote_peers::{
+    DesktopRemoteClientManager, DesktopRemotePeerEntry, DesktopRemotePeersSnapshot,
+};
+
 mod bots;
 mod chat_ops;
 mod external_sessions;
 mod media_loader;
 mod providers_mcp;
+mod remote_peers;
 mod session_startup;
 mod workspace_trust;
 
@@ -262,6 +267,7 @@ struct AppRuntimeInner {
     bot_lifecycle_lock: AsyncMutex<()>,
     bots_enabled: AtomicBool,
     remote_host: Mutex<Option<RemoteHostService>>,
+    remote_peers: Mutex<Option<DesktopRemoteClientManager>>,
     initial_shell_state: Mutex<Option<ShellStateSnapshot>>,
     saved_window_bounds: Option<PersistedWindowBounds>,
     startup_purge_needs_blob_prune: AtomicBool,
@@ -687,6 +693,7 @@ impl AppRuntime {
                 bot_lifecycle_lock: AsyncMutex::new(()),
                 bots_enabled: AtomicBool::new(bots_enabled),
                 remote_host: Mutex::new(None),
+                remote_peers: Mutex::new(None),
                 initial_shell_state: Mutex::new(Some(startup.state)),
                 saved_window_bounds,
                 startup_purge_needs_blob_prune: AtomicBool::new(startup_purge_needs_blob_prune),
@@ -729,6 +736,9 @@ impl AppRuntime {
         self.inner.bots_enabled.store(false, Ordering::Release);
         self.stop_bot_services_in_tokio().await;
 
+        if let Some(peers) = self.inner.remote_peers.lock().take() {
+            peers.shutdown();
+        }
         if let Some(host) = self.inner.remote_host.lock().take() {
             host.shutdown();
         }
@@ -911,6 +921,10 @@ impl AppRuntime {
 
     pub fn remote_host(&self) -> Option<RemoteHostService> {
         self.inner.remote_host.lock().clone()
+    }
+
+    pub fn remote_peers(&self) -> Option<DesktopRemoteClientManager> {
+        self.inner.remote_peers.lock().clone()
     }
 
     pub(crate) fn call_remote_host<T, E, F, Fut>(
@@ -1101,12 +1115,25 @@ impl AppRuntime {
                     );
                 }
 
-                Ok(remote_host)
+                let remote_peers = match remote_host.as_ref() {
+                    Some(host) => DesktopRemoteClientManager::start(
+                        host.clone(),
+                        bridge_for_bots.inner.db.clone(),
+                        Arc::clone(&bridge_for_bots.inner.cipher),
+                        !in_memory_mode,
+                    )
+                    .await
+                    .ok(),
+                    None => None,
+                };
+
+                Ok((remote_host, remote_peers))
             },
             |err| format!("Tokio runtime join error: {err}"),
             move |outcome, cx| {
-                let final_res = outcome.map(|remote_host| {
+                let final_res = outcome.map(|(remote_host, remote_peers)| {
                     *bridge.inner.remote_host.lock() = remote_host;
+                    *bridge.inner.remote_peers.lock() = remote_peers;
                     bridge
                         .inner
                         .runtime_services_ready

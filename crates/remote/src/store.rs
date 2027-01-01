@@ -16,11 +16,16 @@ use nmd_remote_core::transport_policy::{
     PairedHostEndpoints, allocate_monotonic_hello_ms, merge_host_hello_endpoints,
 };
 use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
+#[cfg(feature = "host")]
+use nmd_storage::{Database, records::StoredRemoteOutboundPeer, secret_cipher::SecretCipher};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex as AsyncMutex;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::RemoteTransportError;
+#[cfg(feature = "host")]
+use crate::utils::OUTBOUND_RELAY_KEY_AAD;
 
 const IDENTITY_FILE: &str = "identity.sealed";
 const HOSTS_FILE: &str = "hosts.sealed";
@@ -221,29 +226,179 @@ impl ClientSecretStore {
     }
 }
 
+/// Desktop SQLite-backed persistence for outbound paired peer computers, reusing the host's
+/// canonical `DeviceKey` and encrypting relay access keys via `SecretCipher`.
+#[cfg(feature = "host")]
+#[derive(Clone)]
+pub struct SqlitePairedPeerStore {
+    db: Database,
+    cipher: Arc<SecretCipher>,
+    device_key: DeviceKey,
+}
+
+#[cfg(feature = "host")]
+impl SqlitePairedPeerStore {
+    pub fn new(db: Database, cipher: Arc<SecretCipher>, device_key: DeviceKey) -> Self {
+        Self {
+            db,
+            cipher,
+            device_key,
+        }
+    }
+
+    pub fn device_key(&self) -> DeviceKey {
+        self.device_key.clone()
+    }
+
+    pub async fn load_paired_hosts(&self) -> Result<Vec<PairedHostRecord>, RemoteTransportError> {
+        let rows = self
+            .db
+            .read(|db| db.list_remote_outbound_peers())
+            .await
+            .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+
+        for row in rows {
+            let relay = match (row.relay_url, row.relay_access_key_enc.as_deref()) {
+                (Some(url), Some(enc)) if !url.trim().is_empty() => self
+                    .cipher
+                    .decrypt_with_aad(enc, OUTBOUND_RELAY_KEY_AAD)
+                    .map(|access_key| RemoteRelayHint {
+                        url,
+                        access_key,
+                        fallback_urls: row.relay_fallback_urls,
+                    }),
+                _ => None,
+            };
+
+            out.push(PairedHostRecord {
+                host_id: row.host_id,
+                host_public_key_b64: row.host_public_key_b64,
+                host_name: row.host_name,
+                platform: row.platform,
+                app_version: row.app_version,
+                lan_addresses: row.lan_addresses,
+                lan_wt_cert_hashes: row.lan_wt_cert_hashes,
+                lan_wss_urls: row.lan_wss_urls,
+                relay,
+                paired_at_ms: row.paired_at_ms,
+                last_connected_at_ms: row.last_connected_at_ms,
+                last_sent_hello_ms: row.last_sent_hello_ms,
+            });
+        }
+
+        Ok(out)
+    }
+
+    pub async fn save_paired_hosts(
+        &self,
+        hosts: &[PairedHostRecord],
+    ) -> Result<(), RemoteTransportError> {
+        let mut stored = Vec::with_capacity(hosts.len());
+
+        for host in hosts {
+            let (relay_url, relay_fallback_urls, relay_access_key_enc) = match host.relay.as_ref() {
+                Some(relay) if !relay.url.trim().is_empty() => {
+                    let enc = self
+                        .cipher
+                        .encrypt_with_aad(&relay.access_key, OUTBOUND_RELAY_KEY_AAD)
+                        .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
+
+                    (
+                        Some(relay.url.clone()),
+                        relay.fallback_urls.clone(),
+                        Some(enc),
+                    )
+                }
+                _ => (None, Vec::new(), None),
+            };
+
+            stored.push(StoredRemoteOutboundPeer {
+                host_id: host.host_id.clone(),
+                host_public_key_b64: host.host_public_key_b64.clone(),
+                host_name: host.host_name.clone(),
+                platform: host.platform,
+                app_version: host.app_version.clone(),
+                lan_addresses: host.lan_addresses.clone(),
+                lan_wt_cert_hashes: host.lan_wt_cert_hashes.clone(),
+                lan_wss_urls: host.lan_wss_urls.clone(),
+                relay_url,
+                relay_fallback_urls,
+                relay_access_key_enc,
+                paired_at_ms: host.paired_at_ms,
+                last_connected_at_ms: host.last_connected_at_ms,
+                last_sent_hello_ms: host.last_sent_hello_ms,
+            });
+        }
+
+        self.db
+            .write(move |db| db.replace_remote_outbound_peers(&stored))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(err.to_string()))
+    }
+}
+
+enum PairedHostBackend {
+    File {
+        secrets: ClientSecretStore,
+        persist_lock: Mutex<()>,
+    },
+    #[cfg(feature = "host")]
+    Sqlite {
+        store: SqlitePairedPeerStore,
+        persist_lock: AsyncMutex<()>,
+    },
+}
+
 /// Thread-safe paired hosts store maintaining monotonic `hello_ms` per host.
 ///
 /// In-memory reads (`list`, `get`) acquire only `hosts` and never stall behind encryption or
-/// atomic disk fsync. Disk writes are serialized by `persist_lock` and committed to `hosts` only
-/// after `save_paired_hosts` succeeds.
+/// disk persistence. Writes are serialized per backend and committed to `hosts` only after
+/// persistence succeeds.
 pub struct PairedHostStore {
-    secrets: ClientSecretStore,
+    backend: PairedHostBackend,
     hosts: Mutex<Vec<PairedHostRecord>>,
-    persist_lock: Mutex<()>,
 }
 
 impl PairedHostStore {
     pub fn open(secrets: ClientSecretStore) -> Result<Self, RemoteTransportError> {
         let hosts = secrets.load_paired_hosts()?;
+
         Ok(Self {
-            secrets,
+            backend: PairedHostBackend::File {
+                secrets,
+                persist_lock: Mutex::new(()),
+            },
             hosts: Mutex::new(hosts),
-            persist_lock: Mutex::new(()),
+        })
+    }
+
+    /// Opens a desktop SQLite-backed paired peer store sharing the host's canonical `DeviceKey`.
+    #[cfg(feature = "host")]
+    pub async fn open_sqlite(
+        db: Database,
+        cipher: Arc<SecretCipher>,
+        device_key: DeviceKey,
+    ) -> Result<Self, RemoteTransportError> {
+        let store = SqlitePairedPeerStore::new(db, cipher, device_key);
+        let hosts = store.load_paired_hosts().await?;
+
+        Ok(Self {
+            backend: PairedHostBackend::Sqlite {
+                store,
+                persist_lock: AsyncMutex::new(()),
+            },
+            hosts: Mutex::new(hosts),
         })
     }
 
     pub fn load_or_create_device_key(&self) -> Result<DeviceKey, RemoteTransportError> {
-        self.secrets.load_or_create_device_key()
+        match &self.backend {
+            PairedHostBackend::File { secrets, .. } => secrets.load_or_create_device_key(),
+            #[cfg(feature = "host")]
+            PairedHostBackend::Sqlite { store, .. } => Ok(store.device_key()),
+        }
     }
 
     pub fn list(&self) -> Vec<PairedHostRecord> {
@@ -258,65 +413,127 @@ impl PairedHostStore {
             .cloned()
     }
 
+    /// Reloads outbound paired peers from SQLite (used after host-side mutual pairing writes a new
+    /// outbound peer row directly into `remote_outbound_peers`).
+    #[cfg(feature = "host")]
+    pub async fn reload_from_sqlite_async(
+        &self,
+    ) -> Result<Vec<PairedHostRecord>, RemoteTransportError> {
+        match &self.backend {
+            PairedHostBackend::Sqlite {
+                store,
+                persist_lock,
+            } => {
+                let _guard = persist_lock.lock().await;
+                let latest = store.load_paired_hosts().await?;
+                *self.hosts.lock() = latest.clone();
+                Ok(latest)
+            }
+            PairedHostBackend::File { .. } => Ok(self.list()),
+        }
+    }
+
     fn mutate_and_persist<T>(
         &self,
         mutate: impl FnOnce(&mut Vec<PairedHostRecord>) -> (bool, T),
     ) -> Result<T, RemoteTransportError> {
-        let _persist_guard = self.persist_lock.lock();
-        let mut candidate = self.hosts.lock().clone();
-        let (changed, output) = mutate(&mut candidate);
+        match &self.backend {
+            PairedHostBackend::File {
+                secrets,
+                persist_lock,
+            } => {
+                let _persist_guard = persist_lock.lock();
+                let mut candidate = self.hosts.lock().clone();
+                let (changed, output) = mutate(&mut candidate);
 
-        if changed {
-            self.secrets.save_paired_hosts(&candidate)?;
-            let previous = mem::replace(&mut *self.hosts.lock(), candidate);
-            drop(previous);
+                if changed {
+                    secrets.save_paired_hosts(&candidate)?;
+                    let previous = mem::replace(&mut *self.hosts.lock(), candidate);
+                    drop(previous);
+                }
+
+                Ok(output)
+            }
+            #[cfg(feature = "host")]
+            PairedHostBackend::Sqlite { .. } => Err(RemoteTransportError::Storage(
+                "SQLite-backed PairedHostStore requires async mutation methods".into(),
+            )),
         }
+    }
 
-        Ok(output)
+    async fn mutate_and_persist_async<T, F>(
+        self: &Arc<Self>,
+        mutate: F,
+    ) -> Result<T, RemoteTransportError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Vec<PairedHostRecord>) -> (bool, T) + Send + 'static,
+    {
+        match &self.backend {
+            PairedHostBackend::File { .. } => {
+                let store = Arc::clone(self);
+                run_blocking(move || store.mutate_and_persist(mutate))
+                    .await
+                    .map_err(|err| {
+                        RemoteTransportError::Storage(format!("store worker failed: {err}"))
+                    })?
+            }
+            #[cfg(feature = "host")]
+            PairedHostBackend::Sqlite {
+                store,
+                persist_lock,
+            } => {
+                let _persist_guard = persist_lock.lock().await;
+                let mut candidate = self.hosts.lock().clone();
+                let (changed, output) = mutate(&mut candidate);
+
+                if changed {
+                    store.save_paired_hosts(&candidate).await?;
+                    let previous = mem::replace(&mut *self.hosts.lock(), candidate);
+                    drop(previous);
+                }
+
+                Ok(output)
+            }
+        }
     }
 
     pub fn upsert(&self, record: PairedHostRecord) -> Result<(), RemoteTransportError> {
-        self.mutate_and_persist(|hosts| {
-            if let Some(existing) = hosts.iter_mut().find(|h| h.host_id == record.host_id) {
-                *existing = record;
-            } else {
-                hosts.push(record);
-            }
+        self.mutate_and_persist(move |hosts| upsert_record_in_vec(hosts, record))
+    }
 
-            (true, ())
-        })
+    pub async fn upsert_async(
+        self: &Arc<Self>,
+        record: PairedHostRecord,
+    ) -> Result<(), RemoteTransportError> {
+        self.mutate_and_persist_async(move |hosts| upsert_record_in_vec(hosts, record))
+            .await
     }
 
     pub fn remove(&self, host_id: &DeviceId) -> Result<bool, RemoteTransportError> {
-        self.mutate_and_persist(|hosts| {
-            let before = hosts.len();
-            hosts.retain(|h| &h.host_id != host_id);
-            let removed = hosts.len() != before;
-            (removed, removed)
-        })
+        self.mutate_and_persist(|hosts| remove_record_from_vec(hosts, host_id))
+    }
+
+    pub async fn remove_async(
+        self: &Arc<Self>,
+        host_id: DeviceId,
+    ) -> Result<bool, RemoteTransportError> {
+        self.mutate_and_persist_async(move |hosts| remove_record_from_vec(hosts, &host_id))
+            .await
     }
 
     pub fn rename(&self, host_id: &DeviceId, name: String) -> Result<bool, RemoteTransportError> {
-        self.mutate_and_persist(|hosts| {
-            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-                return (false, false);
-            };
-            existing.host_name = name;
-            (true, true)
-        })
+        self.mutate_and_persist(|hosts| rename_record_in_vec(hosts, host_id, name))
     }
 
-    /// Async wrapper around `rename` that offloads encryption and atomic disk persistence to the
-    /// active blocking pool.
+    /// Async wrapper around `rename` that persists without blocking the caller.
     pub async fn rename_async(
         self: &Arc<Self>,
         host_id: DeviceId,
         name: String,
     ) -> Result<bool, RemoteTransportError> {
-        let store = Arc::clone(self);
-        run_blocking(move || store.rename(&host_id, name))
+        self.mutate_and_persist_async(move |hosts| rename_record_in_vec(hosts, &host_id, name))
             .await
-            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
     }
 
     /// Allocates a strictly increasing `hello_ms` for `host_id` so backward clock skew never fails
@@ -326,28 +543,19 @@ impl PairedHostStore {
         host_id: &DeviceId,
         now_ms: u64,
     ) -> Result<u64, RemoteTransportError> {
-        self.mutate_and_persist(|hosts| {
-            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-                return (false, allocate_monotonic_hello_ms(0, now_ms));
-            };
-
-            let next = allocate_monotonic_hello_ms(existing.last_sent_hello_ms, now_ms);
-            existing.last_sent_hello_ms = next;
-            (true, next)
-        })
+        self.mutate_and_persist(|hosts| allocate_hello_ms_in_vec(hosts, host_id, now_ms))
     }
 
-    /// Async wrapper around `allocate_hello_ms` that offloads encryption and atomic disk
-    /// persistence to the active blocking pool.
+    /// Async wrapper around `allocate_hello_ms` that persists without blocking the caller.
     pub async fn allocate_hello_ms_async(
         self: &Arc<Self>,
         host_id: DeviceId,
         now_ms: u64,
     ) -> Result<u64, RemoteTransportError> {
-        let store = Arc::clone(self);
-        run_blocking(move || store.allocate_hello_ms(&host_id, now_ms))
-            .await
-            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
+        self.mutate_and_persist_async(move |hosts| {
+            allocate_hello_ms_in_vec(hosts, &host_id, now_ms)
+        })
+        .await
     }
 
     pub fn apply_host_hello(
@@ -357,27 +565,78 @@ impl PairedHostStore {
         connected_at_ms: u64,
     ) -> Result<Option<PairedHostRecord>, RemoteTransportError> {
         self.mutate_and_persist(|hosts| {
-            let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
-                return (false, None);
-            };
-            existing.apply_host_hello(hello, connected_at_ms);
-            (true, Some(existing.clone()))
+            apply_host_hello_in_vec(hosts, host_id, hello, connected_at_ms)
         })
     }
 
-    /// Async wrapper around `apply_host_hello` that offloads encryption and atomic disk
-    /// persistence to the active blocking pool.
+    /// Async wrapper around `apply_host_hello` that persists without blocking the caller.
     pub async fn apply_host_hello_async(
         self: &Arc<Self>,
         host_id: DeviceId,
         hello: RemoteHostHello,
         connected_at_ms: u64,
     ) -> Result<Option<PairedHostRecord>, RemoteTransportError> {
-        let store = Arc::clone(self);
-        run_blocking(move || store.apply_host_hello(&host_id, &hello, connected_at_ms))
-            .await
-            .map_err(|err| RemoteTransportError::Storage(format!("store worker failed: {err}")))?
+        self.mutate_and_persist_async(move |hosts| {
+            apply_host_hello_in_vec(hosts, &host_id, &hello, connected_at_ms)
+        })
+        .await
     }
+}
+
+fn upsert_record_in_vec(hosts: &mut Vec<PairedHostRecord>, record: PairedHostRecord) -> (bool, ()) {
+    if let Some(existing) = hosts.iter_mut().find(|h| h.host_id == record.host_id) {
+        *existing = record;
+    } else {
+        hosts.push(record);
+    }
+
+    (true, ())
+}
+
+fn remove_record_from_vec(hosts: &mut Vec<PairedHostRecord>, host_id: &DeviceId) -> (bool, bool) {
+    let before = hosts.len();
+    hosts.retain(|h| &h.host_id != host_id);
+    let removed = hosts.len() != before;
+    (removed, removed)
+}
+
+fn rename_record_in_vec(
+    hosts: &mut [PairedHostRecord],
+    host_id: &DeviceId,
+    name: String,
+) -> (bool, bool) {
+    let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+        return (false, false);
+    };
+    existing.host_name = name;
+    (true, true)
+}
+
+fn allocate_hello_ms_in_vec(
+    hosts: &mut [PairedHostRecord],
+    host_id: &DeviceId,
+    now_ms: u64,
+) -> (bool, u64) {
+    let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+        return (false, allocate_monotonic_hello_ms(0, now_ms));
+    };
+
+    let next = allocate_monotonic_hello_ms(existing.last_sent_hello_ms, now_ms);
+    existing.last_sent_hello_ms = next;
+    (true, next)
+}
+
+fn apply_host_hello_in_vec(
+    hosts: &mut [PairedHostRecord],
+    host_id: &DeviceId,
+    hello: &RemoteHostHello,
+    connected_at_ms: u64,
+) -> (bool, Option<PairedHostRecord>) {
+    let Some(existing) = hosts.iter_mut().find(|h| &h.host_id == host_id) else {
+        return (false, None);
+    };
+    existing.apply_host_hello(hello, connected_at_ms);
+    (true, Some(existing.clone()))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RemoteTransportError> {

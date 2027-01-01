@@ -8,6 +8,7 @@ mod actions;
 mod bots_section;
 mod context_menus;
 mod quota_button;
+mod remote_peers_button;
 mod row_chrome;
 mod row_status;
 mod scrollbar;
@@ -36,11 +37,12 @@ use nmd_ui::{
 
 use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
+use self::remote_peers_button::SidebarRemotePeersButton;
 use self::token_usage_button::SidebarTokenUsageButton;
 use crate::app_runtime::now_ms;
 use crate::app_state::{
-    ActiveSurface, AppState, ChatSummary, ResolvedTabSlot, SidebarSlice, TerminalSummary,
-    WorkspaceTabRef, next_relative_time_refresh_delay_ms, relative_time_bucket,
+    ActiveSurface, AppState, ChatSummary, HostTarget, ResolvedTabSlot, SidebarSlice,
+    TerminalSummary, WorkspaceTabRef, next_relative_time_refresh_delay_ms, relative_time_bucket,
     resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
@@ -198,6 +200,7 @@ pub(crate) struct SidebarView {
     context_menu: AnimatedPresence<SidebarContextMenu>,
     bots_section: Option<Entity<SidebarBotsSection>>,
     workspaces_header: Entity<CollapsibleSectionHeader>,
+    remote_peers_button: Entity<SidebarRemotePeersButton>,
     quota_button: Entity<SidebarQuotaButton>,
     token_usage_button: Entity<SidebarTokenUsageButton>,
     window_visible: bool,
@@ -310,6 +313,8 @@ impl SidebarView {
 
         let workspaces_header =
             cx.new(|cx| CollapsibleSectionHeader::new(workspaces_header_config, true, cx));
+        let remote_peers_button =
+            cx.new(|cx| SidebarRemotePeersButton::new(store.clone(), overlays.clone(), cx));
         let quota_button =
             cx.new(|cx| SidebarQuotaButton::new(store.clone(), overlays.clone(), cx));
         let token_usage_button =
@@ -389,6 +394,7 @@ impl SidebarView {
             context_menu: AnimatedPresence::closed(),
             bots_section,
             workspaces_header,
+            remote_peers_button,
             quota_button,
             token_usage_button,
             window_visible,
@@ -659,6 +665,10 @@ impl Render for SidebarView {
             .cursor_pointer()
             .hover(move |style| style.bg(hover_surface))
             .on_click(move |_event, _window, cx| {
+                let remote_peers = store_feed.read(cx).remote_peers_store().clone();
+                remote_peers.update(cx, |rp, cx| {
+                    rp.set_active_target(HostTarget::Local, cx);
+                });
                 store_feed.update(cx, |store, cx| {
                     store.set_surface(ActiveSurface::Feed, cx);
                 });
@@ -765,6 +775,10 @@ impl Render for SidebarView {
                             .cursor_pointer()
                             .hover(move |style| style.bg(new_chat_hover_bg))
                             .on_click(cx.listener(|this, _event, _window, cx| {
+                                let remote_peers = this.store.read(cx).remote_peers_store().clone();
+                                remote_peers.update(cx, |rp, cx| {
+                                    rp.set_active_target(HostTarget::Local, cx);
+                                });
                                 this.store.update(cx, |store, cx| {
                                     store.set_surface(ActiveSurface::NewChat, cx);
                                 });
@@ -819,6 +833,7 @@ impl Render for SidebarView {
                     )
                     .child(
                         h_stack(4.0)
+                            .child(self.remote_peers_button.clone())
                             .child(self.token_usage_button.clone())
                             .child(self.quota_button.clone()),
                     ),

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::slice;
 
 use nmd_base::id::{
-    BackgroundTaskId, BlobId, ExternalChatId, HtmlRenderId, McpServerId, ProviderId, SubagentId,
-    TerminalId, TerminalProfileId, TranscriptItemId,
+    BackgroundTaskId, BlobId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId, ProviderId,
+    SubagentId, TerminalId, TerminalProfileId, TranscriptItemId,
 };
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BackgroundTaskType, ChatTurnMetrics,
@@ -13,7 +13,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::fixtures::{assistant_msg_at, html_tool_call_at};
 use nmd_protocol::provider::{DiscoveredProviderModel, ProviderType};
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
+use nmd_protocol::remote::{
+    RemoteCapabilityScopes, RemoteDevicePlatform, RemotePushEnvironment, RemotePushType,
+};
 use nmd_protocol::trust::RepoScriptFileDigest;
 use nmd_protocol::workspace::ExternalChatSource;
 use nmd_storage::mcp::{
@@ -24,8 +26,8 @@ use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecordUpdate, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
-    StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert, TerminalPlacement,
-    TerminalRecord,
+    StoredRemoteHostConfig, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
+    StoredWebTransportCert, TerminalPlacement, TerminalRecord,
 };
 use nmd_storage::secret_cipher::SecretCipher;
 use nmd_storage::{CURRENT_SCHEMA_VERSION, Database, StorageError};
@@ -763,6 +765,43 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
                 .name,
             "iPhone Pro"
         );
+
+        let read_only = RemoteCapabilityScopes::read_only();
+        assert!(db.update_remote_paired_device_scopes(&device.device_id, read_only)?);
+        assert!(!db.update_remote_paired_device_scopes(&device.device_id, read_only)?);
+        assert_eq!(
+            db.read()
+                .get_remote_paired_device(&device.device_id)?
+                .unwrap()
+                .scopes,
+            read_only
+        );
+
+        let outbound = StoredRemoteOutboundPeer {
+            host_id: DeviceId::from("1111222233334444"),
+            host_public_key_b64: "pub-peer-host".to_string(),
+            host_name: "Studio Mac".to_string(),
+            platform: RemoteDevicePlatform::Macos,
+            app_version: "3.9.0".to_string(),
+            lan_addresses: vec!["192.168.1.25:47470".to_string()],
+            lan_wt_cert_hashes: Vec::new(),
+            lan_wss_urls: vec!["wss://studio.local/v3".to_string()],
+            relay_url: Some("https://relay.example.com".to_string()),
+            relay_fallback_urls: vec!["https://relay-fb.example.com".to_string()],
+            relay_access_key_enc: Some(vec![1, 2, 3, 4]),
+            paired_at_ms: 500,
+            last_connected_at_ms: 600,
+            last_sent_hello_ms: 601,
+        };
+        db.upsert_remote_outbound_peer(&outbound)?;
+
+        assert_eq!(
+            db.read().get_remote_outbound_peer(&outbound.host_id)?,
+            Some(outbound.clone())
+        );
+        assert_eq!(db.read().list_remote_outbound_peers()?.len(), 1);
+        assert!(db.delete_remote_outbound_peer(&outbound.host_id)?);
+        assert!(db.read().list_remote_outbound_peers()?.is_empty());
 
         Ok(())
     })

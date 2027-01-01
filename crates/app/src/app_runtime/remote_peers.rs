@@ -1,0 +1,831 @@
+//! Single-owner Tokio actor managing outbound desktop-to-desktop remote peer connections,
+//! LAN mDNS discovery, mutual pairing synchronization, and multi-host catalog/feed projection.
+
+use std::collections::{HashMap, HashSet};
+use std::future::pending;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::now_ms;
+use nmd_platform::dirs::current_os_tag;
+use nmd_protocol::chat::ChatSnapshot;
+use nmd_remote::{
+    ClientHostEvent, ClientIdentityMeta, DiscoveredLanHost, HostConnectionState,
+    InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome, NetworkPreference,
+    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
+    pair_mutual_with_uri,
+};
+use nmd_remote_core::protocol::{
+    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+};
+use nmd_remote_core::sync::{
+    CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
+};
+use nmd_storage::Database;
+use nmd_storage::secret_cipher::SecretCipher;
+use serde_json::Value;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::sleep;
+use tracing::{debug, info, warn};
+
+use crate::app_identity::APP_VERSION;
+
+const CMD_QUEUE_CAP: usize = 64;
+const EVENT_BUS_CAP: usize = 256;
+
+/// Projected read-only summary for one paired remote computer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesktopRemotePeerEntry {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub connection_state: HostConnectionState,
+    pub syncing: bool,
+    pub lan_addresses: Vec<String>,
+    pub has_relay: bool,
+    pub is_mutual: bool,
+    pub workspaces: Vec<RemoteWorkspaceSummary>,
+    pub providers: Vec<RemoteProviderSummary>,
+    pub chats: Vec<RemoteChatSummary>,
+    pub bots_enabled: bool,
+    pub bots: Vec<RemoteBotSummary>,
+}
+
+/// Owned cross-host Task Feed item projected for desktop display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesktopMergedFeedItem {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub entry: RemoteFeedEntry,
+}
+
+/// Lock-free snapshot broadcast from [`DesktopRemoteClientManager`] to GPUI `RemotePeersStore`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DesktopRemotePeersSnapshot {
+    pub peers: Vec<DesktopRemotePeerEntry>,
+    pub feed: Vec<DesktopMergedFeedItem>,
+    pub discovered_lan_hosts: Vec<DiscoveredLanHost>,
+    pub inbound: InboundConnectionSnapshot,
+}
+
+enum PeerActorCommand {
+    PairWithUri {
+        uri: String,
+        reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    },
+    PairCompleted {
+        outcome: Box<MutualPairingOutcome>,
+        mutual_inbound_saved: bool,
+        reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    },
+    ForgetPeer {
+        host_id: DeviceId,
+        reply: oneshot::Sender<Result<bool, RemoteTransportError>>,
+    },
+    RetryPeer {
+        host_id: DeviceId,
+    },
+    RefreshPeer {
+        host_id: DeviceId,
+    },
+    Request {
+        host_id: DeviceId,
+        command: Box<RemoteCommand>,
+        reply: oneshot::Sender<Result<Value, RemoteTransportError>>,
+    },
+    DisconnectAllInbound {
+        reply: oneshot::Sender<usize>,
+    },
+    CatalogInput(CatalogSyncInput),
+    Shutdown,
+}
+
+/// Handle to the single-owner Tokio actor orchestrating outbound desktop peer connections.
+#[derive(Clone)]
+pub struct DesktopRemoteClientManager {
+    cmd_tx: mpsc::Sender<PeerActorCommand>,
+    snapshot_rx: watch::Receiver<DesktopRemotePeersSnapshot>,
+}
+
+impl DesktopRemoteClientManager {
+    /// Starts the desktop peer client actor sharing `host_service`'s canonical `DeviceKey`.
+    pub async fn start(
+        host_service: RemoteHostService,
+        db: Database,
+        cipher: Arc<SecretCipher>,
+        allow_mdns: bool,
+    ) -> Result<Self, RemoteTransportError> {
+        let host_key = host_service.device_key();
+        let store =
+            Arc::new(PairedHostStore::open_sqlite(db.clone(), cipher, host_key.clone()).await?);
+        let status = host_service.status().await;
+
+        let identity = ClientIdentityMeta {
+            device_name: status.device_name,
+            platform: current_desktop_platform(),
+            app_version: APP_VERSION.to_string(),
+        };
+
+        let lan_browser = if allow_mdns {
+            LanBrowser::start()
+        } else {
+            None
+        };
+
+        let inbound_rx = host_service.subscribe_inbound_connections();
+        let mutual_rx = host_service.subscribe_mutual_peers();
+        let initial_inbound = inbound_rx.borrow().clone();
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(CMD_QUEUE_CAP);
+        let (snapshot_tx, snapshot_rx) = watch::channel(DesktopRemotePeersSnapshot {
+            inbound: initial_inbound,
+            ..DesktopRemotePeersSnapshot::default()
+        });
+
+        let actor_cmd_tx = cmd_tx.clone();
+
+        tokio::spawn(async move {
+            let mut actor = PeerManagerActor::new(
+                host_service,
+                db,
+                store,
+                identity,
+                lan_browser,
+                actor_cmd_tx,
+                snapshot_tx,
+            );
+            actor.run(cmd_rx, inbound_rx, mutual_rx).await;
+        });
+
+        Ok(Self {
+            cmd_tx,
+            snapshot_rx,
+        })
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<DesktopRemotePeersSnapshot> {
+        self.snapshot_rx.clone()
+    }
+
+    pub fn snapshot(&self) -> DesktopRemotePeersSnapshot {
+        self.snapshot_rx.borrow().clone()
+    }
+
+    pub async fn pair_with_uri(
+        &self,
+        uri: String,
+    ) -> Result<MutualPairingOutcome, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PeerActorCommand::PairWithUri { uri, reply })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub async fn forget_peer(&self, host_id: DeviceId) -> Result<bool, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PeerActorCommand::ForgetPeer { host_id, reply })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub fn retry_peer(&self, host_id: DeviceId) {
+        let _ = self
+            .cmd_tx
+            .try_send(PeerActorCommand::RetryPeer { host_id });
+    }
+
+    pub fn refresh_peer(&self, host_id: DeviceId) {
+        let _ = self
+            .cmd_tx
+            .try_send(PeerActorCommand::RefreshPeer { host_id });
+    }
+
+    pub async fn request(
+        &self,
+        host_id: DeviceId,
+        command: RemoteCommand,
+    ) -> Result<Value, RemoteTransportError> {
+        let (reply, rx) = oneshot::channel();
+
+        self.cmd_tx
+            .send(PeerActorCommand::Request {
+                host_id,
+                command: Box::new(command),
+                reply,
+            })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+
+        rx.await
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+    }
+
+    pub async fn get_chat_snapshot(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        page_size: Option<u32>,
+    ) -> Result<ChatSnapshot, RemoteTransportError> {
+        let value = self
+            .request(
+                host_id,
+                RemoteCommand::ChatGetCachedView { chat_id, page_size },
+            )
+            .await?;
+
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
+    pub async fn disconnect_all_inbound(&self) -> usize {
+        let (reply, rx) = oneshot::channel();
+
+        if self
+            .cmd_tx
+            .send(PeerActorCommand::DisconnectAllInbound { reply })
+            .await
+            .is_err()
+        {
+            return 0;
+        }
+
+        rx.await.unwrap_or(0)
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.try_send(PeerActorCommand::Shutdown);
+    }
+}
+
+struct PeerManagerActor {
+    host_service: RemoteHostService,
+    db: Database,
+    store: Arc<PairedHostStore>,
+    identity: ClientIdentityMeta,
+    lan_browser: Option<LanBrowser>,
+    clients: HashMap<DeviceId, RemoteHostClient>,
+    catalog: HostCatalogSyncEngine,
+    events_tx: broadcast::Sender<ClientHostEvent>,
+    cmd_tx: mpsc::Sender<PeerActorCommand>,
+    snapshot_tx: watch::Sender<DesktopRemotePeersSnapshot>,
+    inbound_ids: HashSet<DeviceId>,
+    discovered_lan: HashMap<DeviceId, DiscoveredLanHost>,
+    inbound_snapshot: InboundConnectionSnapshot,
+}
+
+impl PeerManagerActor {
+    fn new(
+        host_service: RemoteHostService,
+        db: Database,
+        store: Arc<PairedHostStore>,
+        identity: ClientIdentityMeta,
+        lan_browser: Option<LanBrowser>,
+        cmd_tx: mpsc::Sender<PeerActorCommand>,
+        snapshot_tx: watch::Sender<DesktopRemotePeersSnapshot>,
+    ) -> Self {
+        let (events_tx, _) = broadcast::channel(EVENT_BUS_CAP);
+
+        Self {
+            host_service,
+            db,
+            store,
+            identity,
+            lan_browser,
+            clients: HashMap::new(),
+            catalog: HostCatalogSyncEngine::new(),
+            events_tx,
+            cmd_tx,
+            snapshot_tx,
+            inbound_ids: HashSet::new(),
+            discovered_lan: HashMap::new(),
+            inbound_snapshot: InboundConnectionSnapshot::default(),
+        }
+    }
+
+    async fn run(
+        &mut self,
+        mut cmd_rx: mpsc::Receiver<PeerActorCommand>,
+        mut inbound_rx: watch::Receiver<InboundConnectionSnapshot>,
+        mut mutual_rx: broadcast::Receiver<DeviceId>,
+    ) {
+        self.refresh_inbound_ids().await;
+        self.inbound_snapshot = inbound_rx.borrow_and_update().clone();
+
+        for record in self.store.list() {
+            self.ensure_client_spawned(&record);
+        }
+
+        let mut events_rx = self.events_tx.subscribe();
+        let mut browser_rx = self.lan_browser.as_ref().map(LanBrowser::subscribe);
+
+        if let Some(rx) = browser_rx.as_mut() {
+            self.apply_discovered_lan(rx.borrow_and_update().clone());
+        }
+
+        self.publish_snapshot();
+
+        loop {
+            tokio::select! {
+                biased;
+
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(PeerActorCommand::Shutdown) | None => break,
+                        Some(other) => self.handle_command(other).await,
+                    }
+                }
+
+                changed = inbound_rx.changed() => {
+                    if changed.is_ok() {
+                        self.inbound_snapshot = inbound_rx.borrow_and_update().clone();
+                        self.refresh_inbound_ids().await;
+                        self.publish_snapshot();
+                    }
+                }
+
+                mutual = mutual_rx.recv() => {
+                    match mutual {
+                        Ok(peer_id) => {
+                            info!(peer = %peer_id.as_str(), "mutual peer paired into host; reloading outbound peers");
+
+                            if let Ok(records) = self.store.reload_from_sqlite_async().await {
+                                self.refresh_inbound_ids().await;
+                                for record in records {
+                                    self.ensure_client_spawned(&record);
+                                }
+                                self.publish_snapshot();
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if let Ok(records) = self.store.reload_from_sqlite_async().await {
+                                self.refresh_inbound_ids().await;
+                                for record in records {
+                                    self.ensure_client_spawned(&record);
+                                }
+                                self.publish_snapshot();
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {}
+                    }
+                }
+
+                ev = events_rx.recv() => {
+                    match ev {
+                        Ok(ClientHostEvent::StateChanged { host_id, state }) => {
+                            self.step_catalog(CatalogSyncInput::ConnectionStateChanged { host_id, state });
+                        }
+                        Ok(ClientHostEvent::HostUpdated { .. }) => {
+                            self.publish_snapshot();
+                        }
+                        Ok(ClientHostEvent::RemoteEvent { host_id, event }) => {
+                            self.step_catalog(CatalogSyncInput::IncomingEvent { host_id, event });
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            self.step_catalog(CatalogSyncInput::EventBusLagged);
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+
+                lan_changed = wait_browser_changed(&mut browser_rx), if browser_rx.is_some() => {
+                    if lan_changed
+                        && let Some(rx) = browser_rx.as_mut()
+                    {
+                        self.apply_discovered_lan(rx.borrow_and_update().clone());
+                        self.publish_snapshot();
+                    }
+                }
+            }
+        }
+
+        for (_, client) in self.clients.drain() {
+            client.shutdown();
+        }
+
+        if let Some(browser) = self.lan_browser.take() {
+            browser.shutdown().await;
+        }
+    }
+
+    async fn handle_command(&mut self, cmd: PeerActorCommand) {
+        match cmd {
+            PeerActorCommand::PairWithUri { uri, reply } => {
+                self.spawn_pair_with_uri(uri, reply);
+            }
+            PeerActorCommand::PairCompleted {
+                outcome,
+                mutual_inbound_saved,
+                reply,
+            } => {
+                if mutual_inbound_saved {
+                    self.inbound_ids
+                        .insert(outcome.outbound_host.host_id.clone());
+                }
+
+                self.ensure_client_spawned(&outcome.outbound_host);
+                self.publish_snapshot();
+                let _ = reply.send(Ok(*outcome));
+            }
+            PeerActorCommand::ForgetPeer { host_id, reply } => {
+                if let Some(client) = self.clients.remove(&host_id) {
+                    client.shutdown();
+                }
+
+                self.step_catalog(CatalogSyncInput::ForgetHost {
+                    host_id: host_id.clone(),
+                });
+                let res = self.store.remove_async(host_id).await;
+                self.publish_snapshot();
+                let _ = reply.send(res);
+            }
+            PeerActorCommand::RetryPeer { host_id } => {
+                if let Some(client) = self.clients.get(&host_id) {
+                    client.retry_now();
+                }
+            }
+            PeerActorCommand::RefreshPeer { host_id } => {
+                self.step_catalog(CatalogSyncInput::UserRefreshHost { host_id });
+            }
+            PeerActorCommand::Request {
+                host_id,
+                command,
+                reply,
+            } => {
+                let Some(client) = self.clients.get(&host_id).cloned() else {
+                    let _ = reply.send(Err(RemoteTransportError::Config(
+                        "Remote computer is not paired".into(),
+                    )));
+                    return;
+                };
+
+                tokio::spawn(async move {
+                    let res = client.request(*command).await;
+                    let _ = reply.send(res);
+                });
+            }
+            PeerActorCommand::DisconnectAllInbound { reply } => {
+                let count = self.host_service.disconnect_all_inbound();
+                let _ = reply.send(count);
+            }
+            PeerActorCommand::CatalogInput(input) => {
+                self.step_catalog(input);
+            }
+            PeerActorCommand::Shutdown => {}
+        }
+    }
+
+    fn spawn_pair_with_uri(
+        &self,
+        uri: String,
+        reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
+    ) {
+        let host_service = self.host_service.clone();
+        let store = Arc::clone(&self.store);
+        let identity = self.identity.clone();
+        let cmd_tx = self.cmd_tx.clone();
+
+        tokio::spawn(async move {
+            let host_offer = host_service.build_host_offer().await;
+            let device_key = host_service.device_key();
+
+            let outcome =
+                match pair_mutual_with_uri(&device_key, &identity, Some(host_offer), &uri).await {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        let _ = reply.send(Err(err));
+                        return;
+                    }
+                };
+
+            if let Err(err) = store.upsert_async(outcome.outbound_host.clone()).await {
+                let _ = reply.send(Err(err));
+                return;
+            }
+
+            let mut mutual_inbound_saved = false;
+
+            if outcome.mutual_accepted {
+                if let Err(err) = host_service
+                    .register_mutual_inbound_peer(
+                        &outcome.host_public_key,
+                        &outcome.host_hello,
+                        now_ms(),
+                    )
+                    .await
+                {
+                    warn!(
+                        host = %outcome.outbound_host.host_id.as_str(),
+                        error = %err,
+                        "failed persisting mutual inbound peer record"
+                    );
+                } else {
+                    mutual_inbound_saved = true;
+                }
+            }
+
+            if let Err(err) = cmd_tx
+                .send(PeerActorCommand::PairCompleted {
+                    outcome: Box::new(outcome),
+                    mutual_inbound_saved,
+                    reply,
+                })
+                .await
+                && let PeerActorCommand::PairCompleted { outcome, reply, .. } = err.0
+            {
+                let _ = reply.send(Ok(*outcome));
+            }
+        });
+    }
+
+    fn ensure_client_spawned(&mut self, record: &PairedHostRecord) {
+        if record.host_id == self.host_service.host_id() {
+            return;
+        }
+
+        if let Some(existing) = self.clients.get(&record.host_id) {
+            existing.retry_now();
+            return;
+        }
+
+        let client = RemoteHostClient::spawn(
+            record.host_id.clone(),
+            self.host_service.device_key(),
+            self.identity.clone(),
+            Arc::clone(&self.store),
+            NetworkPreference::Auto,
+            self.events_tx.clone(),
+        );
+
+        if let Some(lan) = self.discovered_lan.get(&record.host_id) {
+            client.update_discovered_lan_addresses(lan.lan_addresses.clone());
+        }
+
+        self.clients.insert(record.host_id.clone(), client);
+        self.step_catalog(CatalogSyncInput::RegisterHost {
+            host_id: record.host_id.clone(),
+        });
+    }
+
+    fn apply_discovered_lan(&mut self, discovered: HashMap<DeviceId, DiscoveredLanHost>) {
+        let local_id = self.host_service.host_id();
+        self.discovered_lan = discovered
+            .into_iter()
+            .filter(|(id, _)| *id != local_id)
+            .collect();
+
+        for (host_id, client) in &self.clients {
+            let addrs = self
+                .discovered_lan
+                .get(host_id)
+                .map(|entry| entry.lan_addresses.clone())
+                .unwrap_or_default();
+            client.update_discovered_lan_addresses(addrs);
+        }
+    }
+
+    fn step_catalog(&mut self, input: CatalogSyncInput) {
+        let effects = self.catalog.step(input);
+        let mut should_publish = false;
+
+        for effect in effects {
+            match effect {
+                CatalogSyncEffect::ReadHostCache { host_id } => {
+                    let tx = self.cmd_tx.clone();
+
+                    let _ = tx.try_send(PeerActorCommand::CatalogInput(
+                        CatalogSyncInput::CacheLoaded {
+                            host_id,
+                            cached: None,
+                        },
+                    ));
+                }
+                CatalogSyncEffect::WriteHostCache { .. }
+                | CatalogSyncEffect::EvictHostCache { .. }
+                | CatalogSyncEffect::EvictChatCache { .. } => {}
+                CatalogSyncEffect::ScheduleHostReadyFallback {
+                    host_id,
+                    generation,
+                    delay_ms,
+                } => {
+                    let tx = self.cmd_tx.clone();
+
+                    tokio::spawn(async move {
+                        sleep(Duration::from_millis(delay_ms)).await;
+
+                        let _ = tx
+                            .send(PeerActorCommand::CatalogInput(
+                                CatalogSyncInput::HostReadyFallbackTimerFired {
+                                    host_id,
+                                    generation,
+                                },
+                            ))
+                            .await;
+                    });
+                }
+                CatalogSyncEffect::SendRpc {
+                    req_id,
+                    host_id,
+                    command,
+                } => {
+                    let Some(client) = self.clients.get(&host_id).cloned() else {
+                        continue;
+                    };
+
+                    let tx = self.cmd_tx.clone();
+
+                    tokio::spawn(async move {
+                        let cmd = *command;
+                        let is_host_info = matches!(cmd, RemoteCommand::HostInfo);
+                        let is_feed = matches!(cmd, RemoteCommand::FeedSnapshot);
+                        let raw = client.request(cmd).await;
+
+                        if is_host_info {
+                            let result: SyncRpcResult<Box<RemoteHostInfo>> = match raw {
+                                Ok(val) => match serde_json::from_value::<RemoteHostInfo>(val) {
+                                    Ok(info) => SyncRpcResult::Ok {
+                                        data: Box::new(info),
+                                    },
+                                    Err(err) => SyncRpcResult::Err {
+                                        error: SyncRpcError {
+                                            message: err.to_string(),
+                                            channel_closed: false,
+                                        },
+                                    },
+                                },
+                                Err(err) => SyncRpcResult::Err {
+                                    error: map_transport_sync_error(&err),
+                                },
+                            };
+
+                            let _ = tx
+                                .send(PeerActorCommand::CatalogInput(
+                                    CatalogSyncInput::HostInfoResponse {
+                                        host_id,
+                                        req_id,
+                                        result,
+                                    },
+                                ))
+                                .await;
+                        } else if is_feed {
+                            let result: SyncRpcResult<Vec<RemoteFeedEntry>> = match raw {
+                                Ok(val) => {
+                                    match serde_json::from_value::<Vec<RemoteFeedEntry>>(val) {
+                                        Ok(entries) => SyncRpcResult::Ok { data: entries },
+                                        Err(err) => SyncRpcResult::Err {
+                                            error: SyncRpcError {
+                                                message: err.to_string(),
+                                                channel_closed: false,
+                                            },
+                                        },
+                                    }
+                                }
+                                Err(err) => SyncRpcResult::Err {
+                                    error: map_transport_sync_error(&err),
+                                },
+                            };
+
+                            let _ = tx
+                                .send(PeerActorCommand::CatalogInput(
+                                    CatalogSyncInput::FeedSnapshotResponse {
+                                        host_id,
+                                        req_id,
+                                        result,
+                                    },
+                                ))
+                                .await;
+                        }
+                    });
+                }
+                CatalogSyncEffect::RetryConnection { host_id } => {
+                    if let Some(client) = self.clients.get(&host_id) {
+                        client.retry_now();
+                    }
+                }
+                CatalogSyncEffect::EmitCatalogChanged { .. } => {
+                    should_publish = true;
+                }
+            }
+        }
+
+        if should_publish {
+            self.publish_snapshot();
+        }
+    }
+
+    async fn refresh_inbound_ids(&mut self) {
+        match self.db.read(|db| db.list_remote_paired_devices()).await {
+            Ok(list) => {
+                self.inbound_ids = list.into_iter().map(|d| d.device_id).collect();
+            }
+            Err(err) => {
+                debug!(error = %err, "failed refreshing inbound paired device ids");
+            }
+        }
+    }
+
+    fn publish_snapshot(&self) {
+        let records = self.store.list();
+        let mut host_names = HashMap::with_capacity(records.len());
+        let mut peers = Vec::with_capacity(records.len());
+
+        for record in records {
+            host_names.insert(record.host_id.clone(), record.host_name.clone());
+            let entry = self.catalog.host(&record.host_id);
+
+            let connection_state = self
+                .clients
+                .get(&record.host_id)
+                .map(RemoteHostClient::state)
+                .unwrap_or(HostConnectionState::Disconnected);
+
+            peers.push(DesktopRemotePeerEntry {
+                is_mutual: self.inbound_ids.contains(&record.host_id),
+                host_id: record.host_id.clone(),
+                host_name: record.host_name,
+                platform: record.platform,
+                app_version: record.app_version,
+                connection_state,
+                syncing: entry.is_some_and(|e| e.is_syncing()),
+                lan_addresses: record.lan_addresses,
+                has_relay: record.relay.is_some(),
+                workspaces: entry.map(|e| e.workspaces.clone()).unwrap_or_default(),
+                providers: entry.map(|e| e.providers.clone()).unwrap_or_default(),
+                chats: entry.map(|e| e.chats.clone()).unwrap_or_default(),
+                bots_enabled: entry.is_some_and(|e| e.bots_enabled),
+                bots: entry.map(|e| e.bots.clone()).unwrap_or_default(),
+            });
+        }
+
+        peers.sort_by(|a, b| {
+            a.host_name
+                .cmp(&b.host_name)
+                .then(a.host_id.cmp(&b.host_id))
+        });
+
+        let feed: Vec<DesktopMergedFeedItem> = self
+            .catalog
+            .merged_feed(&host_names)
+            .into_iter()
+            .map(|item| DesktopMergedFeedItem {
+                host_id: item.host_id.clone(),
+                host_name: item.host_name.to_string(),
+                entry: item.entry.clone(),
+            })
+            .collect();
+
+        let mut discovered_lan_hosts: Vec<DiscoveredLanHost> =
+            self.discovered_lan.values().cloned().collect();
+        discovered_lan_hosts.sort_by(|a, b| a.name.cmp(&b.name).then(a.host_id.cmp(&b.host_id)));
+
+        let next = DesktopRemotePeersSnapshot {
+            peers,
+            feed,
+            discovered_lan_hosts,
+            inbound: self.inbound_snapshot.clone(),
+        };
+
+        self.snapshot_tx.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+    }
+}
+
+async fn wait_browser_changed(
+    rx: &mut Option<watch::Receiver<HashMap<DeviceId, DiscoveredLanHost>>>,
+) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => pending().await,
+    }
+}
+
+fn map_transport_sync_error(err: &RemoteTransportError) -> SyncRpcError {
+    SyncRpcError {
+        message: err.to_string(),
+        channel_closed: matches!(err, RemoteTransportError::ChannelClosed(_)),
+    }
+}
+
+fn current_desktop_platform() -> RemoteDevicePlatform {
+    match current_os_tag() {
+        "macos" => RemoteDevicePlatform::Macos,
+        "windows" => RemoteDevicePlatform::Windows,
+        "linux" => RemoteDevicePlatform::Linux,
+        _ => RemoteDevicePlatform::Other,
+    }
+}

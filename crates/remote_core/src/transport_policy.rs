@@ -355,6 +355,8 @@ mod tests {
             lan_wt_cert_hashes,
             lan_wss_urls,
             relay,
+            capabilities: Vec::new(),
+            mutual_accepted: false,
         }
     }
 

@@ -8,6 +8,8 @@ mod media_push;
 mod streams;
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use nmd_base::error::DomainErrorCode;
 use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
@@ -15,8 +17,8 @@ use nmd_chat::error::ChatError;
 use nmd_protocol::chat::{PermissionDecision, QuestionDecision, StoredComposerDraft, UrlDecision};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote_core::protocol::{
-    PromptSubmitIntent, RemoteCommand, RemoteError, RemoteErrorCode, RemoteHostConfigUpdate,
-    RemoteResponseResult, UrlElicitationAction,
+    PromptSubmitIntent, RemoteCapabilityScopes, RemoteCommand, RemoteError, RemoteErrorCode,
+    RemoteHostConfigUpdate, RemoteResponseResult, UrlElicitationAction,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -25,9 +27,9 @@ use tokio::task::JoinHandle;
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
-/// Per-connection subscription handles and in-flight binary upload metadata.
-#[derive(Default)]
+/// Per-connection subscription handles, live device scopes, and in-flight binary upload metadata.
 pub(super) struct RpcSessionState {
+    pub(super) scopes: Arc<AtomicU32>,
     pub(super) attached_chats: HashMap<ChatId, JoinHandle<()>>,
     pub(super) attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>>,
     pub(super) attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>>,
@@ -35,6 +37,20 @@ pub(super) struct RpcSessionState {
 }
 
 impl RpcSessionState {
+    pub(super) fn new(scopes: Arc<AtomicU32>) -> Self {
+        Self {
+            scopes,
+            attached_chats: HashMap::new(),
+            attached_subagents: HashMap::new(),
+            attached_bgtasks: HashMap::new(),
+            pending_uploads: HashMap::new(),
+        }
+    }
+
+    pub(super) fn current_scopes(&self) -> RemoteCapabilityScopes {
+        RemoteCapabilityScopes::from_bits_truncate(self.scopes.load(Ordering::Relaxed))
+    }
+
     pub(super) fn abort_all(self) {
         for (_, task) in self.attached_chats {
             task.abort();
@@ -74,6 +90,17 @@ impl RemoteHostService {
         command: RemoteCommand,
         session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
+        if let Some(required) = command.required_scope() {
+            let granted = session.current_scopes();
+
+            if !granted.contains(required) {
+                return Err(RemoteError::new(
+                    RemoteErrorCode::Forbidden,
+                    format!("Device lacks required permission: {}", required.as_str()),
+                ));
+            }
+        }
+
         let rt = &self.inner.runtime;
 
         match command {

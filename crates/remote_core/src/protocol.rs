@@ -1,7 +1,10 @@
 //! v3 remote control protocol messages shared between desktop host, mobile, and web clients.
 
 pub use nmd_protocol::chat::ChatFeedBucket as RemoteFeedBucket;
-pub use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
+pub use nmd_protocol::remote::{
+    RemoteCapabilityScope, RemoteCapabilityScopes, RemoteDevicePlatform, RemotePushEnvironment,
+    RemotePushType,
+};
 
 use std::collections::BTreeMap;
 
@@ -38,6 +41,18 @@ pub const REMOTE_DEFAULT_LAN_PORT: u16 = 47470;
 pub const REMOTE_DEFAULT_WEB_APP_URL: &str = "https://nmd.f32.io";
 pub const REMOTE_PAIRING_SCHEME: &str = "nmd";
 pub const REMOTE_MDNS_SERVICE_TYPE: &str = "_niumadev._tcp.local.";
+
+/// Negotiated remote feature capability flags exchanged in `RemoteClientHello` / `RemoteHostHello`.
+pub const REMOTE_CAP_MUX_V1: &str = "mux.v1";
+
+pub const REMOTE_CAP_MUTUAL_V1: &str = "mutual.v1";
+pub const REMOTE_CAP_FS_V1: &str = "fs.v1";
+pub const REMOTE_CAP_GIT_V1: &str = "git.v1";
+pub const REMOTE_CAP_WORKBENCH_V1: &str = "workbench.v1";
+pub const REMOTE_CAP_DUPLEX_V1: &str = "duplex.v1";
+
+/// Reserved capability flag for future interactive PTY remote streaming.
+pub const REMOTE_CAP_TERMINAL_V1: &str = "terminal.v1";
 
 pub fn is_valid_remote_device_id(value: &str) -> bool {
     value.len() == 16
@@ -94,6 +109,36 @@ impl RemoteRelayHint {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePairingMode {
+    /// Standard one-way pairing (e.g. mobile/web client pairing with a desktop host).
+    #[default]
+    Unidirectional,
+    /// Symmetric desktop-to-desktop pairing where both sides persist each other atomically.
+    Mutual,
+}
+
+/// Initiator's own host endpoint offer included in `RemoteClientHello` during mutual pairing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostOffer {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wt_cert_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wss_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RemoteRelayHint>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +148,10 @@ pub struct RemoteClientHello {
     pub app_version: String,
     pub protocol_version: u32,
     pub hello_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_offer: Option<RemoteHostOffer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +170,10 @@ pub struct RemoteHostHello {
     pub lan_wss_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RemoteRelayHint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mutual_accepted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +242,8 @@ pub struct RemotePairedDeviceSummary {
     pub active_connections: u32,
     pub push_enabled: bool,
     pub push_kinds: Vec<RemotePushType>,
+    #[serde(default)]
+    pub scopes: RemoteCapabilityScopes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +255,8 @@ pub struct RemoteActivePairing {
     pub web_pairing_url: Option<String>,
     pub expires_at_ms: u64,
     pub remaining_attempts: u32,
+    #[serde(default)]
+    pub mode: RemotePairingMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1064,6 +1121,80 @@ pub enum RemoteCommand {
 }
 
 impl RemoteCommand {
+    /// Returns the capability scope required to execute this command, or `None` for read-only
+    /// inspection, live stream attachment, and per-device push lifecycle commands.
+    pub const fn required_scope(&self) -> Option<RemoteCapabilityScope> {
+        match self {
+            Self::Ping
+            | Self::HostInfo
+            | Self::WorkspaceList
+            | Self::ProviderList
+            | Self::ProviderGetQuotas
+            | Self::ProviderRefreshQuota { .. }
+            | Self::FeedSnapshot
+            | Self::ChatList { .. }
+            | Self::ChatLoad { .. }
+            | Self::ChatGetCachedView { .. }
+            | Self::ChatAttach { .. }
+            | Self::ChatLoadPage { .. }
+            | Self::ChatDetach { .. }
+            | Self::ChatOutline { .. }
+            | Self::SubagentAttach { .. }
+            | Self::SubagentLoadPage { .. }
+            | Self::SubagentDetach { .. }
+            | Self::BackgroundTaskAttach { .. }
+            | Self::BackgroundTaskDetach { .. }
+            | Self::BlobGet { .. }
+            | Self::HtmlRenderGet { .. }
+            | Self::BotList
+            | Self::BotGetDetail { .. }
+            | Self::PushRegister { .. }
+            | Self::PushUnregister => None,
+
+            Self::WorkspaceSearchFiles { .. } => Some(RemoteCapabilityScope::WorkspaceFsRead),
+            Self::HostRename { .. } => Some(RemoteCapabilityScope::WorkbenchAdmin),
+
+            Self::ChatCreate { .. }
+            | Self::ChatRename { .. }
+            | Self::ChatHibernate { .. }
+            | Self::ChatClose { .. }
+            | Self::ChatArchive { .. }
+            | Self::ChatUnarchive { .. }
+            | Self::ChatDelete { .. }
+            | Self::ChatFork { .. }
+            | Self::ChatRewind { .. }
+            | Self::ChatMarkRead { .. }
+            | Self::PromptSubmit { .. }
+            | Self::TurnCancel { .. }
+            | Self::QueueSteer { .. }
+            | Self::QueueRemove { .. }
+            | Self::QueueUpdate { .. }
+            | Self::QueueReorder { .. }
+            | Self::QueueSetEditing { .. }
+            | Self::QueuePause { .. }
+            | Self::QueueResume { .. }
+            | Self::QueueClear { .. }
+            | Self::ConfigSet { .. }
+            | Self::ModeSet { .. }
+            | Self::DraftSet { .. }
+            | Self::PermissionRespond { .. }
+            | Self::QuestionRespond { .. }
+            | Self::UrlElicitationRespond { .. }
+            | Self::ArtifactReview { .. }
+            | Self::SubagentStop { .. }
+            | Self::BackgroundTaskStop { .. }
+            | Self::BlobPutInit { .. } => Some(RemoteCapabilityScope::ChatControl),
+
+            Self::BotOpenHomeChat { .. }
+            | Self::BotSetPaused { .. }
+            | Self::BotAnswerItem { .. }
+            | Self::BotUpdateItemStatus { .. }
+            | Self::BotSetAutomationEnabled { .. }
+            | Self::BotRunAutomationNow { .. }
+            | Self::BotCancelAutomationRun { .. } => Some(RemoteCapabilityScope::BotControl),
+        }
+    }
+
     #[inline(never)]
     fn from_json_map(mut map: Map<String, Value>) -> Result<Self, serde_json::Error> {
         let op = take_tag(&mut map, "op")?;

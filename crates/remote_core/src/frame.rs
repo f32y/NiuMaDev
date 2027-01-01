@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::from_utf8;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
@@ -18,7 +19,20 @@ pub const BINARY_CHUNK_HEADER_LEN: usize = 24;
 pub const MAX_BINARY_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 pub const BINARY_CHUNK_DATA_CAP: usize = MAX_FRAME_PAYLOAD - BINARY_CHUNK_HEADER_LEN;
 
-/// Multiplexed frame kind. Kinds `0x10..=0x15` are reserved for future non-control streams.
+pub const STREAM_WINDOW_UPDATE_LEN: usize = 4;
+pub const STREAM_CLOSE_MAX_REASON_BYTES: usize = 4096;
+pub const STREAM_CLOSE_OK: u16 = 0;
+pub const STREAM_CLOSE_CANCELLED: u16 = 1;
+pub const STREAM_CLOSE_ERROR: u16 = 2;
+pub const DEFAULT_STREAM_WINDOW_BYTES: u32 = 1024 * 1024;
+pub const STREAM_WINDOW_REFILL_THRESHOLD: u32 = 256 * 1024;
+
+/// Multiplexed frame kind.
+///
+/// Kinds `0x01..=0x04` are control-channel frames sent on `stream == 0`.
+/// Kinds `0x10..=0x13` are multiplexed data-stream frames sent on `stream > 0`
+/// (serving streaming file transfers today and reserved for future interactive PTY streams).
+/// Kinds `0x14..=0x15` remain reserved for future stream extensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum FrameType {
@@ -26,6 +40,10 @@ pub enum FrameType {
     Ping = 0x02,
     Pong = 0x03,
     BinaryChunk = 0x04,
+    StreamData = 0x10,
+    StreamWindowUpdate = 0x11,
+    StreamClose = 0x12,
+    StreamControl = 0x13,
 }
 
 impl FrameType {
@@ -35,7 +53,197 @@ impl FrameType {
             0x02 => Ok(Self::Ping),
             0x03 => Ok(Self::Pong),
             0x04 => Ok(Self::BinaryChunk),
+            0x10 => Ok(Self::StreamData),
+            0x11 => Ok(Self::StreamWindowUpdate),
+            0x12 => Ok(Self::StreamClose),
+            0x13 => Ok(Self::StreamControl),
             _ => Err(RemoteCoreError::Malformed("unsupported frame kind")),
+        }
+    }
+
+    pub const fn is_multiplexed_stream(self) -> bool {
+        matches!(
+            self,
+            Self::StreamData | Self::StreamWindowUpdate | Self::StreamClose | Self::StreamControl
+        )
+    }
+}
+
+/// Encodes a 4-byte credit window increment for [`FrameType::StreamWindowUpdate`].
+pub fn encode_stream_window_update(credit_bytes: u32) -> [u8; STREAM_WINDOW_UPDATE_LEN] {
+    credit_bytes.to_le_bytes()
+}
+
+/// Decodes a 4-byte credit window increment from [`FrameType::StreamWindowUpdate`].
+pub fn decode_stream_window_update(payload: &[u8]) -> Result<u32, RemoteCoreError> {
+    let bytes: [u8; STREAM_WINDOW_UPDATE_LEN] = payload
+        .try_into()
+        .map_err(|_| RemoteCoreError::Malformed("invalid stream window update length"))?;
+    let credit = u32::from_le_bytes(bytes);
+
+    if credit == 0 {
+        return Err(RemoteCoreError::Malformed(
+            "stream window update credit must be non-zero",
+        ));
+    }
+
+    Ok(credit)
+}
+
+/// Decoded payload for [`FrameType::StreamClose`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamClosePayload {
+    pub code: u16,
+    pub reason: String,
+}
+
+impl StreamClosePayload {
+    pub fn ok() -> Self {
+        Self {
+            code: STREAM_CLOSE_OK,
+            reason: String::new(),
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, RemoteCoreError> {
+        let reason_bytes = self.reason.as_bytes();
+
+        if reason_bytes.len() > STREAM_CLOSE_MAX_REASON_BYTES {
+            return Err(RemoteCoreError::PayloadTooLarge {
+                actual: reason_bytes.len(),
+                limit: STREAM_CLOSE_MAX_REASON_BYTES,
+            });
+        }
+
+        let mut out = Vec::with_capacity(2 + reason_bytes.len());
+        out.extend_from_slice(&self.code.to_le_bytes());
+        out.extend_from_slice(reason_bytes);
+
+        Ok(out)
+    }
+
+    pub fn decode(payload: &[u8]) -> Result<Self, RemoteCoreError> {
+        if payload.len() < 2 {
+            return Err(RemoteCoreError::Malformed("stream close payload too short"));
+        }
+
+        let reason_bytes = &payload[2..];
+
+        if reason_bytes.len() > STREAM_CLOSE_MAX_REASON_BYTES {
+            return Err(RemoteCoreError::PayloadTooLarge {
+                actual: reason_bytes.len(),
+                limit: STREAM_CLOSE_MAX_REASON_BYTES,
+            });
+        }
+
+        let code = u16::from_le_bytes([payload[0], payload[1]]);
+        let reason = from_utf8(reason_bytes)
+            .map_err(|_| RemoteCoreError::Malformed("stream close reason is not valid UTF-8"))?
+            .to_string();
+
+        Ok(Self { code, reason })
+    }
+}
+
+/// Pure sans-I/O credit-based flow controller for one bidirectional multiplexed stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamFlowController {
+    send_credit: u32,
+    recv_window: u32,
+    recv_remaining: u32,
+    pending_recv_refill: u32,
+    refill_threshold: u32,
+}
+
+impl Default for StreamFlowController {
+    fn default() -> Self {
+        Self::new(DEFAULT_STREAM_WINDOW_BYTES, STREAM_WINDOW_REFILL_THRESHOLD)
+    }
+}
+
+impl StreamFlowController {
+    pub fn new(initial_window_bytes: u32, refill_threshold: u32) -> Self {
+        let window = initial_window_bytes.max(1);
+        let threshold = refill_threshold.clamp(1, window);
+
+        Self {
+            send_credit: window,
+            recv_window: window,
+            recv_remaining: window,
+            pending_recv_refill: 0,
+            refill_threshold: threshold,
+        }
+    }
+
+    pub const fn send_credit(&self) -> u32 {
+        self.send_credit
+    }
+
+    pub const fn recv_remaining(&self) -> u32 {
+        self.recv_remaining
+    }
+
+    /// Consumes up to `requested` bytes of outbound send credit, returning how many bytes may be
+    /// transmitted right now (`0` when stalled awaiting a peer `StreamWindowUpdate`).
+    pub fn take_send_budget(&mut self, requested: usize) -> usize {
+        let grant = requested.min(self.send_credit as usize);
+        self.send_credit -= grant as u32;
+        grant
+    }
+
+    /// Applies an inbound `StreamWindowUpdate` credit grant from the remote peer.
+    pub fn apply_remote_credit(&mut self, credit_bytes: u32) -> Result<u32, RemoteCoreError> {
+        if credit_bytes == 0 {
+            return Err(RemoteCoreError::Malformed(
+                "stream window update credit must be non-zero",
+            ));
+        }
+
+        self.send_credit =
+            self.send_credit
+                .checked_add(credit_bytes)
+                .ok_or(RemoteCoreError::ReassemblyLimit(
+                    "stream send credit overflow",
+                ))?;
+
+        Ok(self.send_credit)
+    }
+
+    /// Accounts for an inbound `StreamData` chunk against our advertised receive window.
+    pub fn record_received(&mut self, byte_len: usize) -> Result<(), RemoteCoreError> {
+        let len = u32::try_from(byte_len).map_err(|_| {
+            RemoteCoreError::ReassemblyLimit("stream data chunk exceeds receive window")
+        })?;
+
+        if len > self.recv_remaining {
+            return Err(RemoteCoreError::ReassemblyLimit(
+                "peer exceeded stream receive window",
+            ));
+        }
+
+        self.recv_remaining -= len;
+
+        Ok(())
+    }
+
+    /// Marks `byte_len` received bytes as consumed by the application and returns a
+    /// `StreamWindowUpdate` credit increment once accumulated freed space reaches `refill_threshold`.
+    pub fn release_consumed(&mut self, byte_len: usize) -> Option<u32> {
+        let len = u32::try_from(byte_len).unwrap_or(u32::MAX);
+        let max_releasable = self
+            .recv_window
+            .saturating_sub(self.recv_remaining)
+            .saturating_sub(self.pending_recv_refill);
+        let accepted = len.min(max_releasable);
+        self.pending_recv_refill = self.pending_recv_refill.saturating_add(accepted);
+
+        if self.pending_recv_refill >= self.refill_threshold {
+            let grant = self.pending_recv_refill;
+            self.pending_recv_refill = 0;
+            self.recv_remaining = self.recv_remaining.saturating_add(grant);
+            Some(grant)
+        } else {
+            None
         }
     }
 }
@@ -549,5 +757,39 @@ mod tests {
         let done = assembler.push_chunk(&chunks[1], now).unwrap().unwrap();
         assert_eq!(done.0, 77);
         assert_eq!(done.1, payload);
+    }
+
+    #[test]
+    fn stream_flow_controller_enforces_window_and_refills() {
+        let mut fc = StreamFlowController::new(100, 40);
+        assert_eq!(fc.take_send_budget(60), 60);
+        assert_eq!(fc.take_send_budget(60), 40);
+        assert_eq!(fc.take_send_budget(10), 0);
+
+        assert_eq!(fc.apply_remote_credit(50).unwrap(), 50);
+        assert_eq!(fc.take_send_budget(30), 30);
+
+        fc.record_received(60).unwrap();
+        assert_eq!(fc.recv_remaining(), 40);
+        assert!(fc.record_received(50).is_err());
+
+        // Consuming below threshold buffers refill; crossing threshold emits refill credit.
+        assert_eq!(fc.release_consumed(20), None);
+        assert_eq!(fc.release_consumed(25), Some(45));
+        assert_eq!(fc.recv_remaining(), 85);
+    }
+
+    #[test]
+    fn stream_window_and_close_payload_roundtrip() {
+        let encoded = encode_stream_window_update(65_536);
+        assert_eq!(decode_stream_window_update(&encoded).unwrap(), 65_536);
+        assert!(decode_stream_window_update(&encode_stream_window_update(0)).is_err());
+
+        let close = StreamClosePayload {
+            code: STREAM_CLOSE_CANCELLED,
+            reason: "user cancelled".to_string(),
+        };
+        let raw = close.encode().unwrap();
+        assert_eq!(StreamClosePayload::decode(&raw).unwrap(), close);
     }
 }

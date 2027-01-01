@@ -11,7 +11,9 @@ use gpui::{
 use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
 use nmd_i18n::{UiLocale, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus};
-use nmd_ui::{TextInputView, Theme, ToastTone};
+use nmd_remote::HostConnectionState;
+use nmd_remote_core::protocol::{RemoteConnectionPath, RemoteDevicePlatform};
+use nmd_ui::{TextInputView, Theme, ToastTone, UiTone};
 
 use crate::app_state::{AppState, ProviderModelNotice};
 use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
@@ -351,5 +353,42 @@ pub(super) fn format_compact_byte_size(bytes: f64) -> String {
         format!("{:.0} KB", bytes / KIB)
     } else {
         format!("{bytes:.0} B")
+    }
+}
+
+/// Returns the user-facing display label for a remote device platform.
+pub(crate) const fn remote_platform_label(platform: RemoteDevicePlatform) -> &'static str {
+    match platform {
+        RemoteDevicePlatform::Ios => "iOS",
+        RemoteDevicePlatform::Ipados => "iPadOS",
+        RemoteDevicePlatform::Macos => "macOS",
+        RemoteDevicePlatform::Windows => "Windows",
+        RemoteDevicePlatform::Linux => "Linux",
+        RemoteDevicePlatform::Web => "Web",
+        RemoteDevicePlatform::Other => "Device",
+    }
+}
+
+/// Maps a remote peer's [`HostConnectionState`] to a consistent badge label and semantic tone.
+pub(crate) const fn remote_peer_connection_badge(
+    state: &HostConnectionState,
+) -> (&'static str, UiTone) {
+    match state {
+        HostConnectionState::Online {
+            path: RemoteConnectionPath::Lan,
+        } => ("LAN", UiTone::Ok),
+        HostConnectionState::Online {
+            path: RemoteConnectionPath::Relay,
+        } => ("Relay", UiTone::Accent),
+        HostConnectionState::Online { .. } => ("Online", UiTone::Ok),
+        HostConnectionState::Connecting | HostConnectionState::Reconnecting => {
+            ("Connecting", UiTone::Warn)
+        }
+        HostConnectionState::Refused => ("Revoked", UiTone::Danger),
+        HostConnectionState::VersionMismatch { .. } => ("Version Mismatch", UiTone::Danger),
+        HostConnectionState::Unreachable { .. } => ("Unreachable", UiTone::Warn),
+        HostConnectionState::Offline | HostConnectionState::Disconnected => {
+            ("Offline", UiTone::Neutral)
+        }
     }
 }

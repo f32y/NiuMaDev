@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui_tokio::run_blocking;
@@ -10,12 +11,13 @@ use nmd_base::id::DeviceId;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_platform::dirs::current_os_tag;
 use nmd_remote_core::protocol::{
-    REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing, RemoteConnectionPath,
-    RemoteDevicePlatform, RemoteEvent, RemoteHostConfigUpdate, RemoteHostStatus,
-    RemotePairedDeviceSummary, RemoteRelayConfigSummary, RemoteRelayHint,
+    REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL, RemoteActivePairing,
+    RemoteCapabilityScopes, RemoteConnectionPath, RemoteDevicePlatform, RemoteEvent,
+    RemoteHostConfigUpdate, RemoteHostHello, RemoteHostOffer, RemoteHostStatus,
+    RemotePairedDeviceSummary, RemotePairingMode, RemoteRelayConfigSummary, RemoteRelayHint,
 };
-use nmd_remote_core::{DeviceKey, decode_public_key_b64};
-use nmd_storage::records::StoredRemoteHostConfig;
+use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
+use nmd_storage::records::{StoredRemoteHostConfig, StoredRemotePairedDevice};
 use zeroize::Zeroizing;
 
 use crate::error::RemoteTransportError;
@@ -114,6 +116,7 @@ impl RemoteHostService {
                     active_connections,
                     push_enabled: row.push_token.is_some() && !row.push_types.is_empty(),
                     push_kinds: row.push_types,
+                    scopes: row.scopes,
                 }
             })
             .collect();
@@ -297,6 +300,16 @@ impl RemoteHostService {
 
     /// Starts a new 5-minute single-use `nmd://pair?v=3&...` (and Web `#pair=...`) pairing session.
     pub async fn start_pairing(&self) -> Result<RemoteActivePairing, RemoteTransportError> {
+        self.start_pairing_with_mode(RemotePairingMode::Unidirectional)
+            .await
+    }
+
+    /// Starts a new 5-minute single-use pairing session with an explicit pairing mode
+    /// (`Unidirectional` for mobile/web or `Mutual` for computer-to-computer pairing).
+    pub async fn start_pairing_with_mode(
+        &self,
+        mode: RemotePairingMode,
+    ) -> Result<RemoteActivePairing, RemoteTransportError> {
         let cfg = self.load_stored_config().await;
 
         if !cfg.enabled {
@@ -337,7 +350,7 @@ impl RemoteHostService {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(REMOTE_DEFAULT_WEB_APP_URL);
 
-        let active = self.inner.pairing.lock().start(
+        let active = self.inner.pairing.lock().start_with_mode(
             self.host_id(),
             *self.inner.host_key.public_bytes(),
             cfg.device_name,
@@ -346,13 +359,89 @@ impl RemoteHostService {
             cfg.lan_wss_urls,
             relay,
             web_origin,
+            mode,
         )?;
 
         Ok(active)
     }
 
+    /// Builds this host's current `RemoteHostOffer` to send during outbound mutual pairing.
+    pub async fn build_host_offer(&self) -> RemoteHostOffer {
+        let hello = self.build_host_hello(false).await;
+
+        RemoteHostOffer {
+            host_id: hello.host_id,
+            host_name: hello.host_name,
+            platform: hello.platform,
+            app_version: hello.app_version,
+            lan_addresses: hello.lan_addresses,
+            lan_wt_cert_hashes: hello.lan_wt_cert_hashes,
+            lan_wss_urls: hello.lan_wss_urls,
+            relay: hello.relay,
+        }
+    }
+
+    /// Persists the remote computer as an authorized inbound paired device on this host after an
+    /// outbound mutual pairing handshake succeeds (`host_hello.mutual_accepted == true`).
+    pub async fn register_mutual_inbound_peer(
+        &self,
+        host_public_key: &[u8; 32],
+        host_hello: &RemoteHostHello,
+        now: u64,
+    ) -> Result<(), RemoteTransportError> {
+        let record = StoredRemotePairedDevice {
+            device_id: host_hello.host_id.clone(),
+            public_key_b64: encode_public_key_b64(host_public_key),
+            name: sanitize_device_name(&host_hello.host_name),
+            platform: host_hello.platform,
+            app_version: host_hello.app_version.clone(),
+            paired_at_ms: now,
+            last_seen_at_ms: now,
+            last_hello_ms: 0,
+            push_endpoint: None,
+            push_token: None,
+            push_environment: None,
+            push_key_enc: None,
+            push_types: Vec::new(),
+            scopes: RemoteCapabilityScopes::personal_default(),
+        };
+
+        self.inner
+            .runtime
+            .db()
+            .write(move |db| db.upsert_remote_paired_device(&record))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(err.to_string()))
+    }
+
     pub fn cancel_pairing(&self) {
         self.inner.pairing.lock().cancel();
+    }
+
+    /// Updates the in-app capability scopes for a paired device, applying immediately to any
+    /// currently open channels for that device without requiring a reconnect.
+    pub async fn set_device_scopes(
+        &self,
+        device_id: &DeviceId,
+        scopes: RemoteCapabilityScopes,
+    ) -> Result<bool, RemoteTransportError> {
+        let dev_id = device_id.clone();
+
+        let updated = self
+            .inner
+            .runtime
+            .db()
+            .write(move |db| db.update_remote_paired_device_scopes(&dev_id, scopes))
+            .await
+            .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
+
+        if let Some(list) = self.inner.clients.lock().get(device_id) {
+            for client in list {
+                client.scopes.store(scopes.bits(), Ordering::Relaxed);
+            }
+        }
+
+        Ok(updated)
     }
 
     /// Revokes a paired device, immediately closing all its sockets with `4403`.
@@ -365,6 +454,8 @@ impl RemoteHostService {
                     .channel
                     .close(WS_CLOSE_DEVICE_REVOKED, "device revoked");
             }
+
+            self.publish_inbound_connections();
         }
 
         let dev_id = device_id.clone();

@@ -844,3 +844,63 @@ async fn resolved_platform_font_defaults_ignore_system_font_catalog_updates(
 
     runtime.shutdown().await;
 }
+
+#[gpui::test]
+async fn remote_peers_store_isolates_target_switching_from_app_state_revisions(
+    cx: &mut TestAppContext,
+) {
+    use nmd_base::id::DeviceId;
+
+    use crate::app_state::HostTarget;
+    use crate::app_state::stores::RemoteSurfaceKind;
+
+    let (_dir, runtime, store) = open_store(cx, false);
+    cx.run_until_parked();
+
+    let (data_rev_before, settings_rev_before, remote_peers) = store.read_with(cx, |s, _| {
+        (
+            s.data_revision(),
+            s.settings_revision(),
+            s.remote_peers_store().clone(),
+        )
+    });
+
+    let peer_id = DeviceId::from("0123456789abcdef");
+
+    let rp_rev_0 = remote_peers.read_with(cx, |rp, _| {
+        assert_eq!(rp.active_target(), &HostTarget::Local);
+        assert_eq!(rp.active_surface(), RemoteSurfaceKind::Chat);
+        rp.revision()
+    });
+
+    let changed = remote_peers.update(cx, |rp, cx| {
+        rp.set_active_target(HostTarget::Remote(peer_id.clone()), cx)
+    });
+    assert!(changed);
+
+    // No-op switch must not bump revision again.
+    let rp_rev_1 = remote_peers.read_with(cx, |rp, _| rp.revision());
+    assert!(rp_rev_1 > rp_rev_0);
+    let noop = remote_peers.update(cx, |rp, cx| {
+        rp.set_active_target(HostTarget::Remote(peer_id.clone()), cx)
+    });
+    assert!(!noop);
+    assert_eq!(remote_peers.read_with(cx, |rp, _| rp.revision()), rp_rev_1);
+
+    let surface_changed = remote_peers.update(cx, |rp, cx| {
+        rp.set_active_surface(RemoteSurfaceKind::Bot, cx)
+    });
+    assert!(surface_changed);
+    assert_eq!(
+        remote_peers.read_with(cx, |rp, _| rp.active_surface()),
+        RemoteSurfaceKind::Bot
+    );
+
+    // AppState core revisions must remain completely untouched by remote peer UI state changes.
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.data_revision(), data_rev_before);
+        assert_eq!(s.settings_revision(), settings_rev_before);
+    });
+
+    runtime.shutdown().await;
+}

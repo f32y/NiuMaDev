@@ -3,11 +3,15 @@
 pub use self::bots::{BotAutomationsStore, BotItemsStore};
 pub use self::provider_health::ProviderHealthStore;
 pub use self::quota::QuotaStore;
+#[cfg(test)]
+pub use self::remote_peers::RemoteSurfaceKind;
+pub use self::remote_peers::{HostTarget, RemotePeersStore};
 pub use self::token_usage::TokenUsageStore;
 
 mod bots;
 mod provider_health;
 mod quota;
+mod remote_peers;
 mod token_usage;
 
 use std::collections::BTreeMap;
@@ -22,7 +26,7 @@ use nmd_protocol::state::FrameRateLimit;
 use nmd_protocol::token_usage::TokenUsageSnapshot;
 use tokio::sync::watch;
 
-use crate::app_runtime::AppRuntime;
+use crate::app_runtime::{AppRuntime, DesktopRemotePeersSnapshot};
 
 const PERIODIC_INITIAL_DELAY: Duration = Duration::from_secs(2);
 const PERIODIC_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -275,6 +279,7 @@ impl_watch_store_accessors! {
     BotAutomationsStore => snapshot -> &Arc<BotAutomationsSnapshot>;
     TokenUsageStore => snapshot -> &TokenUsageSnapshot;
     QuotaStore => quotas -> &BTreeMap<ProviderId, ProviderQuotaSnapshot>;
+    RemotePeersStore => snapshot -> &DesktopRemotePeersSnapshot;
 }
 
 pub(super) fn spawn_watch_loop<T, V>(

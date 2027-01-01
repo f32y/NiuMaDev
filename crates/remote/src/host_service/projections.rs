@@ -14,9 +14,9 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteBotSummary, RemoteChatSummary, RemoteError, RemoteErrorCode,
-    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello, RemoteHostInfo, RemoteProviderSummary,
-    RemoteWorkspaceSummary,
+    REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1, REMOTE_PROTOCOL_MAJOR, RemoteBotSummary,
+    RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker, RemoteFeedEntry,
+    RemoteHostHello, RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
 
@@ -26,7 +26,7 @@ use crate::host_service::rpc::chat_err;
 use crate::lan_wt::advertised_cert_hashes;
 
 impl RemoteHostService {
-    pub(super) async fn build_host_hello(&self) -> RemoteHostHello {
+    pub(super) async fn build_host_hello(&self, mutual_accepted: bool) -> RemoteHostHello {
         let cfg = self.load_stored_config().await;
 
         let (bound, lan_wt_active) = {
@@ -53,6 +53,11 @@ impl RemoteHostService {
             lan_wt_cert_hashes,
             lan_wss_urls: cfg.lan_wss_urls.clone(),
             relay: self.decrypt_relay_hint(&cfg),
+            capabilities: vec![
+                REMOTE_CAP_MUX_V1.to_string(),
+                REMOTE_CAP_MUTUAL_V1.to_string(),
+            ],
+            mutual_accepted,
         }
     }
 

@@ -169,7 +169,16 @@ pub enum ControlSignal {
 
 struct ControlHandle {
     id: u64,
+    connected_at_ms: u64,
     tx: mpsc::Sender<ControlSignal>,
+}
+
+/// Summary of an online host currently registered on this relay for a given owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineHostEntry {
+    pub host_id: String,
+    pub connected_at_ms: u64,
 }
 
 #[derive(Default)]
@@ -208,10 +217,17 @@ impl RelayHub {
         let control_id = self.next_control_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(64);
 
+        let connected_at_ms = nmd_base::now_ms();
+
         let previous = {
             let mut rooms = self.rooms.lock();
             let room = rooms.entry(host_id.to_string()).or_default();
-            room.control.replace(ControlHandle { id: control_id, tx })
+
+            room.control.replace(ControlHandle {
+                id: control_id,
+                connected_at_ms,
+                tx,
+            })
         };
 
         if let Some(old) = previous {
@@ -232,6 +248,37 @@ impl RelayHub {
                 rooms.remove(host_id);
             }
         }
+    }
+
+    /// Returns all currently connected hosts belonging to `owner` (sorted by `host_id`).
+    pub fn online_hosts_for_owner(
+        &self,
+        bindings: &BindingStore,
+        owner: &str,
+    ) -> Vec<OnlineHostEntry> {
+        let mut online: Vec<OnlineHostEntry> = {
+            let rooms = self.rooms.lock();
+
+            rooms
+                .iter()
+                .filter_map(|(host_id, room)| {
+                    let ctrl = room.control.as_ref()?;
+
+                    if bindings.verify_owner(host_id, owner) {
+                        Some(OnlineHostEntry {
+                            host_id: host_id.clone(),
+                            connected_at_ms: ctrl.connected_at_ms,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        online.sort_by(|a, b| a.host_id.cmp(&b.host_id));
+
+        online
     }
 
     pub fn register_pending_client(&self, host_id: &str) -> Option<PendingClientRegistration> {

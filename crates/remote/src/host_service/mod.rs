@@ -9,7 +9,7 @@ mod transport;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::{ChatId, DeviceId};
@@ -21,11 +21,11 @@ use nmd_protocol::workspace::ChatType;
 use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
     RemoteBinaryTransferMeta, RemoteBotSummary, RemoteConnectionPath, RemoteControlMessage,
-    RemoteError, RemoteEvent, RemoteRelayStatus,
+    RemoteDevicePlatform, RemoteError, RemoteEvent, RemoteRelayStatus,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::time::sleep;
 
 use self::config::load_or_create_host_identity;
@@ -49,8 +49,69 @@ const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 struct ConnectedClient {
     conn_id: u64,
+    name: String,
+    platform: RemoteDevicePlatform,
     path: RemoteConnectionPath,
     channel: EncryptedChannel,
+    scopes: Arc<AtomicU32>,
+}
+
+/// Summary of one currently connected inbound remote client for status-bar visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundConnectedDevice {
+    pub device_id: DeviceId,
+    pub name: String,
+    pub platform: RemoteDevicePlatform,
+    pub path: RemoteConnectionPath,
+    pub connections: u32,
+}
+
+/// Snapshot of active inbound remote clients published over a lock-free `watch` channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InboundConnectionSnapshot {
+    pub connected_devices: Vec<InboundConnectedDevice>,
+}
+
+/// Interactive confirmation request emitted to the host UI when a peer requests mutual pairing.
+pub struct PairingApprovalRequest {
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub sas_code: String,
+    pub mutual: bool,
+    pub respond: oneshot::Sender<bool>,
+}
+
+/// Composable desktop services injected into [`RemoteHostService`].
+///
+/// Additional in-app service domains (such as workspace filesystem/Git services or a future
+/// `TerminalRuntimeRegistry`) attach here without changing host startup call sites.
+#[derive(Clone)]
+pub struct HostServices {
+    pub chat: Arc<ChatRuntime>,
+    pub bot_service: Option<BotRuntimeService>,
+    pub bot_scheduler: Option<AutomationSchedulerService>,
+}
+
+impl HostServices {
+    pub fn new(chat: Arc<ChatRuntime>) -> Self {
+        Self {
+            chat,
+            bot_service: None,
+            bot_scheduler: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_bots(
+        mut self,
+        service: Option<BotRuntimeService>,
+        scheduler: Option<AutomationSchedulerService>,
+    ) -> Self {
+        self.bot_service = service;
+        self.bot_scheduler = scheduler;
+        self
+    }
 }
 
 pub(crate) struct PendingBlobUpload {
@@ -114,6 +175,9 @@ struct HostInner {
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
     _push_dispatcher: PushDispatcher,
     bot_service_tx: watch::Sender<Option<BoundBotServices>>,
+    inbound_connections_tx: watch::Sender<InboundConnectionSnapshot>,
+    mutual_peer_tx: broadcast::Sender<DeviceId>,
+    pairing_approver: Mutex<Option<mpsc::Sender<PairingApprovalRequest>>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -145,6 +209,27 @@ impl RemoteHostService {
         bind_ip_override: Option<IpAddr>,
         allow_mdns: bool,
     ) -> Result<Self, RemoteTransportError> {
+        Self::start_with_services(
+            HostServices::new(runtime),
+            app_version,
+            bind_ip_override,
+            allow_mdns,
+        )
+        .await
+    }
+
+    /// Starts the host service from a composable [`HostServices`] bundle.
+    pub async fn start_with_services(
+        services: HostServices,
+        app_version: String,
+        bind_ip_override: Option<IpAddr>,
+        allow_mdns: bool,
+    ) -> Result<Self, RemoteTransportError> {
+        let runtime = services.chat;
+        let initial_bots = services.bot_service.map(|service| BoundBotServices {
+            service,
+            scheduler: services.bot_scheduler,
+        });
         let host_key = load_or_create_host_identity(&runtime).await?;
         let host_id = host_key.device_id();
         let (lan_incoming_tx, mut lan_incoming_rx) = mpsc::channel::<IncomingLanSocket>(64);
@@ -153,7 +238,10 @@ impl RemoteHostService {
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let (bot_service_tx, mut bot_service_rx) = watch::channel::<Option<BoundBotServices>>(None);
+        let (bot_service_tx, mut bot_service_rx) =
+            watch::channel::<Option<BoundBotServices>>(initial_bots);
+        let (inbound_connections_tx, _) = watch::channel(InboundConnectionSnapshot::default());
+        let (mutual_peer_tx, _) = broadcast::channel(32);
         let push_dispatcher = PushDispatcher::start(Arc::clone(&runtime), host_id);
 
         let inner = Arc::new(HostInner {
@@ -182,6 +270,9 @@ impl RemoteHostService {
             relay_incoming_tx,
             _push_dispatcher: push_dispatcher,
             bot_service_tx,
+            inbound_connections_tx,
+            mutual_peer_tx,
+            pairing_approver: Mutex::new(None),
             shutdown_tx,
         });
         let service = Self { inner };
@@ -418,6 +509,84 @@ impl RemoteHostService {
         self.inner.host_key.device_id()
     }
 
+    /// Returns this host's canonical static X25519 identity key so the desktop client role
+    /// shares the exact same `DeviceId` when connecting outbound to peer computers.
+    pub fn device_key(&self) -> DeviceKey {
+        self.inner.host_key.clone()
+    }
+
+    /// Subscribes to live inbound connection count/device snapshots for the desktop status bar.
+    pub fn subscribe_inbound_connections(&self) -> watch::Receiver<InboundConnectionSnapshot> {
+        self.inner.inbound_connections_tx.subscribe()
+    }
+
+    /// Subscribes to notifications whenever a peer completes mutual pairing into this host.
+    pub fn subscribe_mutual_peers(&self) -> broadcast::Receiver<DeviceId> {
+        self.inner.mutual_peer_tx.subscribe()
+    }
+
+    /// Installs or clears an interactive approval channel for incoming mutual pairing requests.
+    pub fn set_pairing_approver(&self, approver: Option<mpsc::Sender<PairingApprovalRequest>>) {
+        *self.inner.pairing_approver.lock() = approver;
+    }
+
+    /// Immediately disconnects all active inbound remote clients without revoking their pairing.
+    pub fn disconnect_all_inbound(&self) -> usize {
+        let removed: Vec<ConnectedClient> = {
+            let mut clients = self.inner.clients.lock();
+            clients.drain().flat_map(|(_, list)| list).collect()
+        };
+
+        let count = removed.len();
+
+        for client in removed {
+            client.channel.close(1000, "disconnected by host");
+        }
+
+        self.publish_inbound_connections();
+
+        count
+    }
+
+    pub(super) fn publish_inbound_connections(&self) {
+        let mut connected_devices: Vec<InboundConnectedDevice> = {
+            let clients = self.inner.clients.lock();
+
+            clients
+                .iter()
+                .filter_map(|(device_id, list)| {
+                    let first = list.first()?;
+
+                    let path = if list.iter().any(|c| c.path == RemoteConnectionPath::Lan) {
+                        RemoteConnectionPath::Lan
+                    } else {
+                        RemoteConnectionPath::Relay
+                    };
+
+                    Some(InboundConnectedDevice {
+                        device_id: device_id.clone(),
+                        name: first.name.clone(),
+                        platform: first.platform,
+                        path,
+                        connections: list.len() as u32,
+                    })
+                })
+                .collect()
+        };
+
+        connected_devices.sort_by(|a, b| a.device_id.as_str().cmp(b.device_id.as_str()));
+        let next = InboundConnectionSnapshot { connected_devices };
+
+        self.inner.inbound_connections_tx.send_if_modified(|cur| {
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
+        });
+    }
+
     /// Returns the actual bound LAN TCP socket address if the LAN listener is active.
     pub fn bound_lan_addr(&self) -> Option<SocketAddr> {
         self.inner.transport.lock().bound_lan_addr
@@ -563,5 +732,7 @@ impl RemoteHostService {
         for ch in channels {
             ch.close(code, reason);
         }
+
+        self.publish_inbound_connections();
     }
 }

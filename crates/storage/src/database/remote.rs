@@ -1,4 +1,5 @@
 use nmd_base::id::DeviceId;
+use nmd_protocol::remote::RemoteCapabilityScopes;
 use rusqlite::{Result as SqliteResult, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
-    StoredRemotePairedDevice, StoredWebTransportCert,
+    StoredRemoteOutboundPeer, StoredRemotePairedDevice, StoredWebTransportCert,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +101,17 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
     Ok(device)
 }
 
+fn map_remote_outbound_peer_row(row: &Row<'_>) -> SqliteResult<StoredRemoteOutboundPeer> {
+    let mut c = RowCursor::new(row);
+    let mut peer: StoredRemoteOutboundPeer = c.json()?;
+    peer.paired_at_ms = c.u64_ms()?;
+    peer.last_connected_at_ms = c.u64_ms()?;
+    peer.last_sent_hello_ms = c.u64_ms()?;
+    peer.relay_access_key_enc = c.next()?;
+
+    Ok(peer)
+}
+
 impl DbRead<'_> {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
         query_opt(
@@ -150,6 +162,35 @@ impl DbRead<'_> {
              FROM remote_paired_devices WHERE public_key_b64 = ?1",
             [public_key_b64],
             map_remote_paired_device_row,
+        )
+    }
+
+    pub fn list_remote_outbound_peers(
+        &self,
+    ) -> Result<Vec<StoredRemoteOutboundPeer>, StorageError> {
+        query_all(
+            self.raw(),
+            "SELECT payload_json, paired_at_ms, last_connected_at_ms, last_sent_hello_ms,
+                    relay_access_key_enc
+             FROM remote_outbound_peers
+             ORDER BY last_connected_at_ms DESC, paired_at_ms DESC",
+            [],
+            map_remote_outbound_peer_row,
+        )
+    }
+
+    pub fn get_remote_outbound_peer(
+        &self,
+        host_id: &DeviceId,
+    ) -> Result<Option<StoredRemoteOutboundPeer>, StorageError> {
+        query_opt(
+            self.raw(),
+            "SELECT payload_json, paired_at_ms, last_connected_at_ms, last_sent_hello_ms,
+                    relay_access_key_enc
+             FROM remote_outbound_peers
+             WHERE host_id = ?1",
+            [host_id.as_str()],
+            map_remote_outbound_peer_row,
         )
     }
 }
@@ -318,6 +359,20 @@ impl DbWrite<'_> {
         })
     }
 
+    pub fn update_remote_paired_device_scopes(
+        &mut self,
+        device_id: &DeviceId,
+        scopes: RemoteCapabilityScopes,
+    ) -> Result<bool, StorageError> {
+        self.mutate_paired_device(device_id, |device| {
+            if device.scopes == scopes {
+                return false;
+            }
+            device.scopes = scopes;
+            true
+        })
+    }
+
     pub fn delete_remote_paired_device(
         &mut self,
         device_id: &DeviceId,
@@ -326,6 +381,65 @@ impl DbWrite<'_> {
             self.raw(),
             "DELETE FROM remote_paired_devices WHERE device_id = ?1",
             [device_id.as_str()],
+        )
+    }
+
+    pub fn upsert_remote_outbound_peer(
+        &mut self,
+        peer: &StoredRemoteOutboundPeer,
+    ) -> Result<(), StorageError> {
+        let payload_json = serde_json::to_string(peer)?;
+
+        exec_cached(
+            self.raw(),
+            "INSERT INTO remote_outbound_peers (
+               host_id, host_public_key_b64, paired_at_ms, last_connected_at_ms,
+               last_sent_hello_ms, relay_access_key_enc, payload_json
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(host_id) DO UPDATE SET
+               host_public_key_b64 = excluded.host_public_key_b64,
+               last_connected_at_ms = excluded.last_connected_at_ms,
+               last_sent_hello_ms = excluded.last_sent_hello_ms,
+               relay_access_key_enc = excluded.relay_access_key_enc,
+               payload_json = excluded.payload_json",
+            params![
+                peer.host_id.as_str(),
+                peer.host_public_key_b64,
+                u64_to_i64(peer.paired_at_ms),
+                u64_to_i64(peer.last_connected_at_ms),
+                u64_to_i64(peer.last_sent_hello_ms),
+                peer.relay_access_key_enc.as_deref(),
+                payload_json,
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn replace_remote_outbound_peers(
+        &mut self,
+        peers: &[StoredRemoteOutboundPeer],
+    ) -> Result<(), StorageError> {
+        self.transaction(|tx| {
+            tx.raw().execute("DELETE FROM remote_outbound_peers", [])?;
+
+            for peer in peers {
+                tx.upsert_remote_outbound_peer(peer)?;
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn delete_remote_outbound_peer(
+        &mut self,
+        host_id: &DeviceId,
+    ) -> Result<bool, StorageError> {
+        exec_changed(
+            self.raw(),
+            "DELETE FROM remote_outbound_peers WHERE host_id = ?1",
+            [host_id.as_str()],
         )
     }
 }

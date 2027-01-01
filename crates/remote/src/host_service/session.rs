@@ -1,7 +1,7 @@
 //! Incoming connection handshakes (pairing and Noise encrypted channels) and live stream forwarders.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
@@ -9,22 +9,30 @@ use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatDelta, SubagentStreamEvent};
 use nmd_remote_core::protocol::{
-    RemoteClientHello, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
+    RemoteCapabilityScopes, RemoteClientHello, RemoteConnectionPath, RemoteControlMessage,
+    RemoteEvent, RemotePairingMode,
 };
 use nmd_remote_core::transport_policy::{
     HANDSHAKE_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PAIRING_FAILED,
 };
-use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_public_key_b64};
-use nmd_storage::records::{RemoteDeviceHandshakeUpdate, StoredRemotePairedDevice};
-use tokio::sync::broadcast;
+use nmd_remote_core::{
+    NoiseHandshake, PrefaceType, STREAM_CLOSE_ERROR, derive_device_id, encode_public_key_b64,
+};
+use nmd_storage::records::{
+    RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
+};
+use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::host_service::config::sanitize_device_name;
 use crate::host_service::rpc::RpcSessionState;
-use crate::host_service::{ConnectedClient, RemoteHostService, now_ms};
+use crate::host_service::{ConnectedClient, PairingApprovalRequest, RemoteHostService, now_ms};
+use crate::utils::OUTBOUND_RELAY_KEY_AAD;
 use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
+
+const PAIRING_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl RemoteHostService {
     pub(super) async fn handle_incoming_socket(
@@ -54,7 +62,7 @@ impl RemoteHostService {
     }
 
     pub(super) async fn handle_pairing_handshake(&self, mut sock: HostSocket, prologue: &[u8]) {
-        let Some(psk) = self.inner.pairing.lock().current_psk() else {
+        let Some((psk, pairing_mode)) = self.inner.pairing.lock().current_session() else {
             let _ = sock
                 .send_close(WS_CLOSE_PAIRING_FAILED, "no active pairing")
                 .await;
@@ -104,12 +112,60 @@ impl RemoteHostService {
         };
 
         let device_id = derive_device_id(&client_pub);
+        let client_pub_b64 = encode_public_key_b64(&client_pub);
+        let device_name = sanitize_device_name(&client_hello.device_name);
+
+        // Cryptographically bind the initiator's mutual host offer to its authenticated Noise key.
+        let mutual_offer = match (pairing_mode, client_hello.host_offer.as_ref()) {
+            (RemotePairingMode::Mutual, Some(offer)) if offer.host_id == device_id => Some(offer),
+            _ => None,
+        };
+
+        // When an interactive approver is installed on desktop, require host confirmation with
+        // the 6-digit SAS code before accepting mutual computer-to-computer pairing.
+        let approver = if mutual_offer.is_some() {
+            self.inner.pairing_approver.lock().clone()
+        } else {
+            None
+        };
+
+        if let Some(approver) = approver {
+            let sas_code = handshake.pairing_sas_code();
+            let (resp_tx, resp_rx) = oneshot::channel();
+
+            let req = PairingApprovalRequest {
+                device_id: device_id.clone(),
+                device_name: device_name.clone(),
+                platform: client_hello.platform,
+                sas_code,
+                mutual: true,
+                respond: resp_tx,
+            };
+
+            let approved = if approver.send(req).await.is_ok() {
+                timeout(PAIRING_APPROVAL_TIMEOUT, resp_rx)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+
+            if !approved {
+                let _ = sock
+                    .send_close(WS_CLOSE_PAIRING_FAILED, "pairing rejected")
+                    .await;
+                return;
+            }
+        }
+
         let now = now_ms();
 
         let record = StoredRemotePairedDevice {
             device_id: device_id.clone(),
-            public_key_b64: encode_public_key_b64(&client_pub),
-            name: sanitize_device_name(&client_hello.device_name),
+            public_key_b64: client_pub_b64.clone(),
+            name: device_name,
             platform: client_hello.platform,
             app_version: client_hello.app_version,
             paired_at_ms: now,
@@ -120,20 +176,73 @@ impl RemoteHostService {
             push_environment: None,
             push_key_enc: None,
             push_types: Vec::new(),
+            scopes: RemoteCapabilityScopes::personal_default(),
         };
+
+        let outbound_peer = if let Some(offer) = mutual_offer {
+            let (relay_url, relay_fallback_urls, relay_access_key_enc) = match offer.relay.as_ref()
+            {
+                Some(relay) if !relay.url.trim().is_empty() => {
+                    let enc = match self
+                        .inner
+                        .runtime
+                        .cipher()
+                        .encrypt_with_aad(&relay.access_key, OUTBOUND_RELAY_KEY_AAD)
+                    {
+                        Ok(enc) => Some(enc),
+                        Err(err) => {
+                            warn!(error = %err, "failed encrypting mutual peer relay key");
+                            return;
+                        }
+                    };
+
+                    (Some(relay.url.clone()), relay.fallback_urls.clone(), enc)
+                }
+                _ => (None, Vec::new(), None),
+            };
+
+            Some(StoredRemoteOutboundPeer {
+                host_id: offer.host_id.clone(),
+                host_public_key_b64: client_pub_b64,
+                host_name: sanitize_device_name(&offer.host_name),
+                platform: offer.platform,
+                app_version: offer.app_version.clone(),
+                lan_addresses: offer.lan_addresses.clone(),
+                lan_wt_cert_hashes: offer.lan_wt_cert_hashes.clone(),
+                lan_wss_urls: offer.lan_wss_urls.clone(),
+                relay_url,
+                relay_fallback_urls,
+                relay_access_key_enc,
+                paired_at_ms: now,
+                last_connected_at_ms: now,
+                last_sent_hello_ms: 0,
+            })
+        } else {
+            None
+        };
+
+        let mutual_accepted = outbound_peer.is_some();
 
         if let Err(err) = self
             .inner
             .runtime
             .db()
-            .write(move |db| db.upsert_remote_paired_device(&record))
+            .write(move |db| {
+                db.transaction(|tx| {
+                    tx.upsert_remote_paired_device(&record)?;
+                    if let Some(peer) = outbound_peer.as_ref() {
+                        tx.upsert_remote_outbound_peer(peer)?;
+                    }
+                    Ok(())
+                })
+            })
             .await
         {
             warn!(error = %err, "failed to save paired device");
             return;
         }
 
-        let host_hello = self.build_host_hello().await;
+        let host_hello = self.build_host_hello(mutual_accepted).await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
@@ -147,7 +256,12 @@ impl RemoteHostService {
 
         self.inner.pairing.lock().consume_success();
         let _ = sock.send_close(1000, "paired").await;
-        info!(device = %device_id.as_str(), "paired remote device");
+
+        if mutual_accepted {
+            let _ = self.inner.mutual_peer_tx.send(device_id.clone());
+        }
+
+        info!(device = %device_id.as_str(), mutual = mutual_accepted, "paired remote device");
     }
 
     pub(super) async fn handle_channel_handshake(
@@ -224,10 +338,13 @@ impl RemoteHostService {
             return;
         }
 
+        let client_name = sanitize_device_name(&client_hello.device_name);
+        let client_platform = client_hello.platform;
+
         let handshake_update = RemoteDeviceHandshakeUpdate {
             device_id: paired.device_id.clone(),
-            name: sanitize_device_name(&client_hello.device_name),
-            platform: client_hello.platform,
+            name: client_name.clone(),
+            platform: client_platform,
             app_version: client_hello.app_version,
             last_seen_at_ms: now_ms(),
             last_hello_ms: client_hello.hello_ms,
@@ -266,7 +383,7 @@ impl RemoteHostService {
             }
         }
 
-        let host_hello = self.build_host_hello().await;
+        let host_hello = self.build_host_hello(false).await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
@@ -284,6 +401,7 @@ impl RemoteHostService {
         let (channel, mut rx) = spawn_encrypted_socket(sock, transport);
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let device_id = paired.device_id;
+        let scopes = Arc::new(AtomicU32::new(paired.scopes.bits()));
 
         {
             let mut clients = self.inner.clients.lock();
@@ -293,10 +411,15 @@ impl RemoteHostService {
                 .or_default()
                 .push(ConnectedClient {
                     conn_id,
+                    name: client_name,
+                    platform: client_platform,
                     path,
                     channel: channel.clone(),
+                    scopes: Arc::clone(&scopes),
                 });
         }
+
+        self.publish_inbound_connections();
 
         // Send initial host readiness snapshot immediately after handshake.
         let ready = RemoteControlMessage::Event {
@@ -306,8 +429,8 @@ impl RemoteHostService {
         };
         let _ = channel.send_control(&ready);
 
-        // Per-connection subscription handles and pending binary uploads.
-        let mut session = RpcSessionState::default();
+        // Per-connection subscription handles, live scopes, and pending binary uploads.
+        let mut session = RpcSessionState::new(scopes);
 
         while let Some(inbound) = rx.recv().await {
             match inbound {
@@ -329,6 +452,15 @@ impl RemoteHostService {
                         self.finish_blob_upload(meta, bytes).await;
                     }
                 }
+                ChannelInbound::StreamData { stream, .. }
+                | ChannelInbound::StreamControl { stream, .. } => {
+                    // Reject unbound multiplexed data streams until a stream handler
+                    // (such as file transfer or PTY attach) binds `stream`.
+                    let _ = channel
+                        .send_stream_close(stream, STREAM_CLOSE_ERROR, "stream not bound")
+                        .await;
+                }
+                ChannelInbound::StreamWindowUpdate { .. } | ChannelInbound::StreamClose { .. } => {}
                 ChannelInbound::Closed(_) => break,
             }
         }
@@ -345,6 +477,8 @@ impl RemoteHostService {
                 }
             }
         }
+
+        self.publish_inbound_connections();
     }
 }
 

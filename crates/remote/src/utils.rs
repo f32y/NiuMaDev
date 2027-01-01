@@ -4,6 +4,10 @@ use url::Url;
 
 use crate::error::RemoteTransportError;
 
+/// Shared AAD used to encrypt outbound peer relay access keys in `remote_outbound_peers`.
+#[cfg(feature = "host")]
+pub(crate) const OUTBOUND_RELAY_KEY_AAD: &[u8] = b"remote:outbound_relay_access_key";
+
 /// Converts an `http(s)://` or `ws(s)://` relay base URL into a normalized `ws(s)://origin` string.
 pub fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
     let mut parsed = Url::parse(raw_url.trim())

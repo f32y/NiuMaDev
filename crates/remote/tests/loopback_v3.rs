@@ -15,16 +15,19 @@ use nmd_relay_server::auth::sha256_hex;
 use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
-    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, pair_with_uri,
+    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
+    pair_with_uri,
 };
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostConfigUpdate,
-    RemoteHostHello, RemoteHostInfo, RemoteRelayStatus, RemoteResponseResult,
+    REMOTE_PROTOCOL_MAJOR, RemoteCapabilityScopes, RemoteClientHello, RemoteCommand,
+    RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteErrorCode, RemoteEvent,
+    RemoteHostConfigUpdate, RemoteHostHello, RemoteHostInfo, RemoteRelayHint, RemoteRelayStatus,
+    RemoteResponseResult,
 };
 use nmd_remote_core::{
-    DeviceKey, FrameReassembler, FrameType, NoiseHandshake, PairingUri, Preface, PrefaceType,
-    build_noise_prologue, decode_frame, encode_frames,
+    DecodedTransportPacket, DeviceKey, EncryptedFrameCodec, FrameReassembler, FrameType,
+    NoiseHandshake, PairingUri, Preface, PrefaceType, STREAM_CLOSE_OK, StreamClosePayload,
+    build_noise_prologue, decode_frame, encode_frames, encode_stream_window_update,
 };
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -383,6 +386,8 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         app_version: "3.0.0-web".to_string(),
         protocol_version: REMOTE_PROTOCOL_MAJOR,
         hello_ms,
+        capabilities: Vec::new(),
+        host_offer: None,
     };
 
     // 1. Pair over WebTransport using Noise IKpsk1 + RemoteDevicePlatform::Web.
@@ -1072,4 +1077,542 @@ async fn end_to_end_v3_bot_detail_items_and_automations_rpcs() {
     env.host.shutdown();
     scheduler.shutdown().await;
     bot_service.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_device_scopes_enforce_read_only_without_reconnecting() {
+    let env = TestRemoteHost::start().await;
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Scope Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(free_loopback_port()),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let active_pairing = env.host.start_pairing().await.unwrap();
+    let client_dir = tempdir().unwrap();
+    let secrets =
+        ClientSecretStore::open_with_key(client_dir.path().to_path_buf(), [0x44u8; 32]).unwrap();
+    let store = Arc::new(PairedHostStore::open(secrets).unwrap());
+    let client_key = store.load_or_create_device_key().unwrap();
+    let client_device_id = client_key.device_id();
+
+    let identity = ClientIdentityMeta {
+        device_name: "MacBook Pro".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.9.0-test".to_string(),
+    };
+
+    let paired = pair_with_uri(&client_key, &identity, &active_pairing.pairing_uri)
+        .await
+        .unwrap();
+    store.upsert(paired.clone()).unwrap();
+
+    let (events_tx, mut events_rx) = broadcast::channel(64);
+
+    let client = RemoteHostClient::spawn(
+        paired.host_id.clone(),
+        client_key,
+        identity,
+        Arc::clone(&store),
+        NetworkPreference::LanOnly,
+        events_tx,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan),
+        "client did not come online over LAN",
+    )
+    .await;
+
+    // Default personal scopes permit mutations such as HostRename.
+    let renamed = client
+        .request(RemoteCommand::HostRename {
+            name: "Renamed Once".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(renamed["hostName"], "Renamed Once");
+
+    // Switching the paired device to read-only takes effect immediately on the open channel.
+    assert!(
+        env.host
+            .set_device_scopes(&client_device_id, RemoteCapabilityScopes::read_only())
+            .await
+            .unwrap()
+    );
+
+    let err = client
+        .request(RemoteCommand::HostRename {
+            name: "Should Be Blocked".to_string(),
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden RPC error, got {err:?}"
+    );
+
+    // Read-only commands continue succeeding on the same channel.
+    let ping = client.request(RemoteCommand::Ping).await.unwrap();
+    assert_eq!(ping["ok"], true);
+    let info: RemoteHostInfo =
+        serde_json::from_value(client.request(RemoteCommand::HostInfo).await.unwrap()).unwrap();
+    assert_eq!(info.host_name, "Renamed Once");
+
+    // Restoring personal scopes immediately re-enables mutations.
+    assert!(
+        env.host
+            .set_device_scopes(
+                &client_device_id,
+                RemoteCapabilityScopes::personal_default()
+            )
+            .await
+            .unwrap()
+    );
+
+    let renamed_again = client
+        .request(RemoteCommand::HostRename {
+            name: "Renamed Twice".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(renamed_again["hostName"], "Renamed Twice");
+
+    drop(client);
+    env.host.shutdown();
+}
+
+#[tokio::test]
+async fn sqlite_paired_peer_store_shares_canonical_host_identity_and_persists_records() {
+    let env = TestRemoteHost::start().await;
+    let host_key = env.host.device_key();
+
+    let store = Arc::new(
+        PairedHostStore::open_sqlite(
+            env.db.clone(),
+            Arc::clone(env.runtime.cipher()),
+            host_key.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(
+        store.load_or_create_device_key().unwrap().device_id(),
+        env.host.host_id()
+    );
+
+    let peer_key = DeviceKey::generate().unwrap();
+
+    let record = PairedHostRecord {
+        host_id: peer_key.device_id(),
+        host_public_key_b64: peer_key.public_key_b64(),
+        host_name: "Office Desktop".to_string(),
+        platform: RemoteDevicePlatform::Windows,
+        app_version: "3.9.0".to_string(),
+        lan_addresses: vec!["10.0.0.12:47470".to_string()],
+        lan_wt_cert_hashes: Vec::new(),
+        lan_wss_urls: vec!["wss://office.lan/v3".to_string()],
+        relay: Some(RemoteRelayHint {
+            url: "https://relay.example.com".to_string(),
+            access_key: "super-secret-key".to_string(),
+            fallback_urls: vec!["https://relay-fb.example.com".to_string()],
+        }),
+        paired_at_ms: 1000,
+        last_connected_at_ms: 1000,
+        last_sent_hello_ms: 1000,
+    };
+
+    store.upsert_async(record.clone()).await.unwrap();
+    let next_hello = store
+        .allocate_hello_ms_async(record.host_id.clone(), 900)
+        .await
+        .unwrap();
+    assert_eq!(next_hello, 1001);
+
+    // Reopening from SQLite decrypts relay access key and preserves monotonic hello_ms.
+    let reopened =
+        PairedHostStore::open_sqlite(env.db.clone(), Arc::clone(env.runtime.cipher()), host_key)
+            .await
+            .unwrap();
+    let loaded = reopened
+        .get(&record.host_id)
+        .expect("reloaded outbound peer");
+
+    assert_eq!(loaded.host_name, "Office Desktop");
+    assert_eq!(loaded.last_sent_hello_ms, 1001);
+    assert_eq!(loaded.lan_wss_urls, vec!["wss://office.lan/v3"]);
+    assert_eq!(
+        loaded.relay.as_ref().map(|r| r.access_key.as_str()),
+        Some("super-secret-key")
+    );
+
+    env.host.shutdown();
+}
+
+#[test]
+fn multiplexed_stream_codec_roundtrips_nonzero_streams_and_rejects_mismatched_streams() {
+    let client_key = DeviceKey::generate().unwrap();
+    let host_key = DeviceKey::generate().unwrap();
+    let offer = Preface::channel_offer().encode();
+    let answer = Preface::channel_offer().encode();
+    let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &answer).unwrap();
+
+    let mut initiator =
+        NoiseHandshake::initiator_ik(&client_key, host_key.public_bytes(), &prologue).unwrap();
+    let mut responder = NoiseHandshake::responder_ik(&host_key, &prologue).unwrap();
+    let msg1 = initiator.write_message(b"{}").unwrap();
+    let _ = responder.read_message(&msg1).unwrap();
+    let msg2 = responder.write_message(b"{}").unwrap();
+    let _ = initiator.read_message(&msg2).unwrap();
+
+    let mut tx = EncryptedFrameCodec::new(initiator.into_transport().unwrap());
+    let mut rx = EncryptedFrameCodec::new(responder.into_transport().unwrap());
+
+    // Stream frame types are rejected on stream 0, and control frames are rejected on stream > 0.
+    assert!(tx.encrypt_framed(FrameType::StreamData, b"bad").is_err());
+    assert!(
+        tx.encrypt_stream_framed(0, FrameType::StreamData, b"bad")
+            .is_err()
+    );
+    assert!(
+        tx.encrypt_stream_framed(1, FrameType::ControlJson, b"{}")
+            .is_err()
+    );
+
+    // Multiplexed stream frames on stream 1 round-trip cleanly alongside control frames on stream 0.
+    let data_pkts = tx
+        .encrypt_stream_framed(1, FrameType::StreamData, b"chunk-payload")
+        .unwrap();
+
+    let win_pkts = tx
+        .encrypt_stream_framed(
+            1,
+            FrameType::StreamWindowUpdate,
+            &encode_stream_window_update(32_768),
+        )
+        .unwrap();
+
+    let ctrl_pkts = tx
+        .encrypt_stream_framed(1, FrameType::StreamControl, br#"{"cols":120,"rows":40}"#)
+        .unwrap();
+
+    let close_raw = StreamClosePayload {
+        code: STREAM_CLOSE_OK,
+        reason: "done".to_string(),
+    }
+    .encode()
+    .unwrap();
+
+    let close_pkts = tx
+        .encrypt_stream_framed(1, FrameType::StreamClose, &close_raw)
+        .unwrap();
+
+    assert_eq!(
+        rx.decrypt_packet_at_ms(&data_pkts[0], 10).unwrap(),
+        DecodedTransportPacket::StreamData {
+            stream: 1,
+            bytes: b"chunk-payload".to_vec(),
+        }
+    );
+    assert_eq!(
+        rx.decrypt_packet_at_ms(&win_pkts[0], 11).unwrap(),
+        DecodedTransportPacket::StreamWindowUpdate {
+            stream: 1,
+            credit_bytes: 32_768,
+        }
+    );
+    assert_eq!(
+        rx.decrypt_packet_at_ms(&ctrl_pkts[0], 12).unwrap(),
+        DecodedTransportPacket::StreamControl {
+            stream: 1,
+            bytes: br#"{"cols":120,"rows":40}"#.to_vec(),
+        }
+    );
+    assert_eq!(
+        rx.decrypt_packet_at_ms(&close_pkts[0], 13).unwrap(),
+        DecodedTransportPacket::StreamClose {
+            stream: 1,
+            code: STREAM_CLOSE_OK,
+            reason: "done".to_string(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn mutual_pairing_with_sas_approval_enables_bidirectional_control_and_kill_switch() {
+    use nmd_remote::{PairingApprovalRequest, pair_mutual_with_uri};
+    use nmd_remote_core::protocol::RemotePairingMode;
+    use tokio::sync::mpsc;
+
+    let env_a = TestRemoteHost::start().await;
+    let env_b = TestRemoteHost::start().await;
+
+    let port_a = free_loopback_port();
+    let port_b = free_loopback_port();
+
+    env_a
+        .host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Studio Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port_a),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    env_b
+        .host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Office Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port_b),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let key_a = env_a.host.device_key();
+    let key_b = env_b.host.device_key();
+    let id_a = env_a.host.host_id();
+    let id_b = env_b.host.host_id();
+
+    let store_a = Arc::new(
+        PairedHostStore::open_sqlite(
+            env_a.db.clone(),
+            Arc::clone(env_a.runtime.cipher()),
+            key_a.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let store_b = Arc::new(
+        PairedHostStore::open_sqlite(
+            env_b.db.clone(),
+            Arc::clone(env_b.runtime.cipher()),
+            key_b.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let meta_a = ClientIdentityMeta {
+        device_name: "Studio Mac".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.9.0-test".to_string(),
+    };
+
+    let meta_b = ClientIdentityMeta {
+        device_name: "Office Mac".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.9.0-test".to_string(),
+    };
+
+    // 1. Rejection path: Host A rejects incoming SAS approval request -> pairing fails, nothing persisted.
+    let (approve_tx, mut approve_rx) = mpsc::channel::<PairingApprovalRequest>(4);
+    env_a.host.set_pairing_approver(Some(approve_tx));
+
+    let rejected_pairing = env_a
+        .host
+        .start_pairing_with_mode(RemotePairingMode::Mutual)
+        .await
+        .unwrap();
+    assert_eq!(rejected_pairing.mode, RemotePairingMode::Mutual);
+
+    let offer_b = env_b.host.build_host_offer().await;
+
+    let reject_task = tokio::spawn(async move {
+        let req = timeout(Duration::from_secs(5), approve_rx.recv())
+            .await
+            .expect("approval request arrived")
+            .expect("approval channel open");
+        assert!(req.mutual);
+        assert_eq!(req.sas_code.len(), 7);
+        assert_eq!(req.sas_code.as_bytes()[3], b'-');
+        let _ = req.respond.send(false);
+
+        approve_rx
+    });
+
+    let err = pair_mutual_with_uri(
+        &key_b,
+        &meta_b,
+        Some(offer_b.clone()),
+        &rejected_pairing.pairing_uri,
+    )
+    .await
+    .unwrap_err();
+
+    let mut approve_rx = reject_task.await.unwrap();
+
+    assert!(
+        matches!(
+            err,
+            RemoteTransportError::ClosedAfterPreface | RemoteTransportError::ChannelClosed(_)
+        ),
+        "expected ClosedAfterPreface or ChannelClosed on pairing rejection, got {err:?}"
+    );
+    assert!(env_a.host.status().await.paired_devices.is_empty());
+    assert!(
+        env_a
+            .db
+            .read(|db| db.list_remote_outbound_peers())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. Approval path: Host A approves mutual pairing -> both sides store each other cleanly.
+    let mut mutual_rx_a = env_a.host.subscribe_mutual_peers();
+
+    let mutual_pairing = env_a
+        .host
+        .start_pairing_with_mode(RemotePairingMode::Mutual)
+        .await
+        .unwrap();
+
+    let approve_task = tokio::spawn(async move {
+        let req = timeout(Duration::from_secs(5), approve_rx.recv())
+            .await
+            .expect("approval request arrived")
+            .expect("approval channel open");
+        assert!(req.mutual);
+        assert_eq!(req.sas_code.len(), 7);
+        assert_eq!(req.sas_code.as_bytes()[3], b'-');
+        let _ = req.respond.send(true);
+    });
+
+    let outcome = pair_mutual_with_uri(&key_b, &meta_b, Some(offer_b), &mutual_pairing.pairing_uri)
+        .await
+        .unwrap();
+    approve_task.await.unwrap();
+
+    assert!(outcome.mutual_accepted);
+    assert_eq!(outcome.outbound_host.host_id, id_a);
+
+    // Host A broadcast the new mutual outbound peer and atomically persisted both inbound & outbound rows.
+    let notified_peer = timeout(Duration::from_secs(3), mutual_rx_a.recv())
+        .await
+        .expect("mutual peer broadcast received")
+        .unwrap();
+    assert_eq!(notified_peer, id_b);
+
+    store_a.reload_from_sqlite_async().await.unwrap();
+    let peer_b_on_a = store_a
+        .get(&id_b)
+        .expect("Host B persisted as outbound peer on A");
+    assert_eq!(peer_b_on_a.host_name, "Office Mac");
+
+    // Host B persists both outbound record (A) and inbound paired device (A).
+    store_b
+        .upsert_async(outcome.outbound_host.clone())
+        .await
+        .unwrap();
+
+    env_b
+        .host
+        .register_mutual_inbound_peer(
+            &outcome.host_public_key,
+            &outcome.host_hello,
+            outcome.outbound_host.paired_at_ms,
+        )
+        .await
+        .unwrap();
+
+    // 3. Bidirectional control: B -> A AND A -> B both connect and execute RPCs!
+    let inbound_rx_a = env_a.host.subscribe_inbound_connections();
+
+    let (client_b_to_a, mut events_b_to_a) = TestRemoteHost::spawn_client(
+        &outcome.outbound_host,
+        key_b.clone(),
+        meta_b.clone(),
+        Arc::clone(&store_b),
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_b_to_a,
+        |st| matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan),
+        "B -> A online over LAN",
+    )
+    .await;
+
+    let renamed_a = client_b_to_a
+        .request(RemoteCommand::HostRename {
+            name: "Studio Mac (Controlled by B)".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(renamed_a["hostName"], "Studio Mac (Controlled by B)");
+
+    let (client_a_to_b, mut events_a_to_b) = TestRemoteHost::spawn_client(
+        &peer_b_on_a,
+        key_a.clone(),
+        meta_a.clone(),
+        Arc::clone(&store_a),
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_a_to_b,
+        |st| matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan),
+        "A -> B online over LAN",
+    )
+    .await;
+
+    let renamed_b = client_a_to_b
+        .request(RemoteCommand::HostRename {
+            name: "Office Mac (Controlled by A)".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(renamed_b["hostName"], "Office Mac (Controlled by A)");
+
+    // 4. Inbound connection tracking + Kill Switch disconnects all inbound clients without revoking.
+    assert!(
+        inbound_rx_a
+            .borrow()
+            .connected_devices
+            .iter()
+            .any(|dev| dev.device_id == id_b),
+        "Host A inbound snapshot must list Host B"
+    );
+
+    let disconnected = env_a.host.disconnect_all_inbound();
+    assert_eq!(disconnected, 1);
+    assert!(
+        inbound_rx_a.borrow().connected_devices.is_empty(),
+        "Kill Switch must clear inbound snapshot immediately"
+    );
+
+    assert!(
+        env_a
+            .host
+            .status()
+            .await
+            .paired_devices
+            .iter()
+            .any(|d| d.device_id == id_b),
+        "Kill Switch must keep device paired without revoking"
+    );
+
+    drop(client_b_to_a);
+    drop(client_a_to_b);
+    env_a.host.shutdown();
+    env_b.host.shutdown();
 }

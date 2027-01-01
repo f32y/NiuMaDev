@@ -15,16 +15,17 @@ use nmd_base::id::{BlobId, DeviceId, HtmlRenderId};
 use nmd_base::now_ms;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteClientHello,
-    RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteDevicePlatform, RemoteEvent,
-    RemoteHostHello, RemoteRelayHint, RemoteResponseResult,
+    REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta,
+    RemoteBlobPutResult, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteHostHello, RemoteHostOffer,
+    RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
     ConnectionRetryPolicy, DialFailureKind, ordered_relay_urls,
 };
 use nmd_remote_core::transport_policy::{
-    DialErrorKind, EARLY_BINARY_BUFFER_CAP, LAN_DIAL_TIMEOUT_MS, LAN_HEAD_START_MS,
-    RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
+    DialErrorKind, EARLY_BINARY_BUFFER_CAP, HANDSHAKE_TIMEOUT_MS, LAN_DIAL_TIMEOUT_MS,
+    LAN_HEAD_START_MS, RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
     RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, WsCloseKind, allocate_monotonic_hello_ms,
     classify_ws_close_code, dial_error_priority,
 };
@@ -48,8 +49,8 @@ use crate::error::RemoteTransportError;
 use crate::store::{PairedHostRecord, PairedHostStore};
 use crate::utils::to_ws_origin;
 use crate::ws_channel::{
-    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx, client_handshake,
-    spawn_encrypted_channel,
+    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx,
+    client_handshake_with_timeout, spawn_encrypted_channel,
 };
 
 const LAN_HEAD_START: Duration = Duration::from_millis(LAN_HEAD_START_MS);
@@ -59,6 +60,7 @@ const RELAY_DIAL_TIMEOUT: Duration = Duration::from_millis(RELAY_DIAL_TIMEOUT_MS
 const RELAY_OPEN_TIMEOUT: Duration = Duration::from_millis(RELAY_OPEN_TIMEOUT_MS);
 const RPC_TIMEOUT: Duration = Duration::from_millis(RPC_TIMEOUT_MS);
 const LAN_UPGRADE_INTERVAL: Duration = Duration::from_millis(RELAY_TO_LAN_UPGRADE_INTERVAL_MS);
+const MUTUAL_PAIRING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(65);
 
 type RpcWaiter = oneshot::Sender<Result<Value, RemoteTransportError>>;
 
@@ -99,15 +101,33 @@ pub struct ClientIdentityMeta {
 }
 
 impl ClientIdentityMeta {
-    fn to_client_hello(&self, hello_ms: u64) -> RemoteClientHello {
+    fn to_client_hello(
+        &self,
+        hello_ms: u64,
+        host_offer: Option<RemoteHostOffer>,
+    ) -> RemoteClientHello {
         RemoteClientHello {
             device_name: self.device_name.clone(),
             platform: self.platform,
             app_version: self.app_version.clone(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             hello_ms,
+            capabilities: vec![
+                REMOTE_CAP_MUX_V1.to_string(),
+                REMOTE_CAP_MUTUAL_V1.to_string(),
+            ],
+            host_offer,
         }
     }
+}
+
+/// Result of a desktop-to-desktop pairing attempt (which may complete as mutual or one-way).
+#[derive(Clone, Debug)]
+pub struct MutualPairingOutcome {
+    pub outbound_host: PairedHostRecord,
+    pub host_public_key: [u8; 32],
+    pub host_hello: RemoteHostHello,
+    pub mutual_accepted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +169,7 @@ struct ClientInner {
     store: Arc<PairedHostStore>,
     preference: AtomicU8,
     state: Mutex<HostConnectionState>,
+    discovered_lan_addresses: Mutex<Vec<String>>,
     last_winning_relay_url: Mutex<Option<String>>,
     active: Mutex<Option<ActiveChannelHandle>>,
     waiters: Mutex<PendingWaiters>,
@@ -173,6 +194,7 @@ struct HandshakeParams {
     host_public_key: [u8; 32],
     psk: Option<[u8; 32]>,
     client_hello: RemoteClientHello,
+    timeout: Duration,
 }
 
 impl HandshakeParams {
@@ -182,12 +204,13 @@ impl HandshakeParams {
         path: RemoteConnectionPath,
         relay_url: Option<String>,
     ) -> Result<HandshakenStream, RemoteTransportError> {
-        let (ws, transport, host_hello) = client_handshake(
+        let (ws, transport, host_hello) = client_handshake_with_timeout(
             ws,
             &self.device_key,
             &self.host_public_key,
             self.psk.as_ref(),
             &self.client_hello,
+            self.timeout,
         )
         .await?;
 
@@ -198,6 +221,7 @@ impl HandshakeParams {
 struct DialTarget<'a> {
     host_id: &'a DeviceId,
     lan_addresses: &'a [String],
+    lan_wss_urls: &'a [String],
     relay: Option<&'a RemoteRelayHint>,
     preferred_relay_url: Option<&'a str>,
     preference: NetworkPreference,
@@ -209,13 +233,38 @@ pub async fn pair_with_uri(
     identity: &ClientIdentityMeta,
     uri_str: &str,
 ) -> Result<PairedHostRecord, RemoteTransportError> {
+    let outcome = pair_mutual_with_uri(device_key, identity, None, uri_str).await?;
+    Ok(outcome.outbound_host)
+}
+
+/// Pairs with a desktop host, optionally attaching this desktop's `RemoteHostOffer` when the
+/// pairing URI requests `RemotePairingMode::Mutual` so both computers trust each other in one step.
+pub async fn pair_mutual_with_uri(
+    device_key: &DeviceKey,
+    identity: &ClientIdentityMeta,
+    host_offer: Option<RemoteHostOffer>,
+    uri_str: &str,
+) -> Result<MutualPairingOutcome, RemoteTransportError> {
     let uri = PairingUri::parse(uri_str)?;
     let now = now_ms();
     let hello_ms = allocate_monotonic_hello_ms(0, now);
 
+    let effective_offer = if uri.mode == RemotePairingMode::Mutual {
+        host_offer
+    } else {
+        None
+    };
+
+    let timeout_dur = if effective_offer.is_some() {
+        MUTUAL_PAIRING_HANDSHAKE_TIMEOUT
+    } else {
+        Duration::from_millis(HANDSHAKE_TIMEOUT_MS)
+    };
+
     let target = DialTarget {
         host_id: &uri.host_id,
         lan_addresses: &uri.lan_addresses,
+        lan_wss_urls: &uri.lan_wss_urls,
         relay: uri.relay.as_ref(),
         preferred_relay_url: None,
         preference: NetworkPreference::Auto,
@@ -225,17 +274,21 @@ pub async fn pair_with_uri(
         device_key: device_key.clone(),
         host_public_key: uri.host_public_key,
         psk: Some(uri.psk),
-        client_hello: identity.to_client_hello(hello_ms),
+        client_hello: identity.to_client_hello(hello_ms, effective_offer),
+        timeout: timeout_dur,
     };
 
     let (_, _, host_hello, _, _) = race_dial_and_handshake(&target, &params).await?;
+    let mutual_accepted = host_hello.mutual_accepted;
+    let outbound_host =
+        PairedHostRecord::from_pairing(&uri.host_public_key, &host_hello, now, hello_ms);
 
-    Ok(PairedHostRecord::from_pairing(
-        &uri.host_public_key,
-        &host_hello,
-        now,
-        hello_ms,
-    ))
+    Ok(MutualPairingOutcome {
+        outbound_host,
+        host_public_key: uri.host_public_key,
+        host_hello,
+        mutual_accepted,
+    })
 }
 
 /// Persistent client actor managing one paired desktop host.
@@ -265,6 +318,7 @@ impl RemoteHostClient {
             store,
             preference: AtomicU8::new(preference as u8),
             state: Mutex::new(HostConnectionState::Disconnected),
+            discovered_lan_addresses: Mutex::new(Vec::new()),
             last_winning_relay_url: Mutex::new(None),
             active: Mutex::new(None),
             waiters: Mutex::new(PendingWaiters::default()),
@@ -341,7 +395,8 @@ impl RemoteHostClient {
             device_key: self.inner.device_key.clone(),
             host_public_key,
             psk: None,
-            client_hello: self.inner.identity.to_client_hello(hello_ms),
+            client_hello: self.inner.identity.to_client_hello(hello_ms, None),
+            timeout: Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
         })
     }
 
@@ -395,6 +450,67 @@ impl RemoteHostClient {
         bump_watch(&self.inner.dial_reset_tx);
         bump_watch(&self.inner.lan_probe_tx);
         self.inner.wake_notify.notify_one();
+    }
+
+    /// Updates live LAN candidate addresses discovered via mDNS and triggers a Relay->LAN probe
+    /// or reconnect wakeup when candidates change.
+    pub fn update_discovered_lan_addresses(&self, addresses: Vec<String>) {
+        let mut normalized = Vec::with_capacity(addresses.len());
+
+        for addr in addresses {
+            let trimmed = addr.trim();
+            if !trimmed.is_empty() && !normalized.iter().any(|existing| existing == trimmed) {
+                normalized.push(trimmed.to_string());
+            }
+        }
+
+        let changed = {
+            let mut slot = self.inner.discovered_lan_addresses.lock();
+
+            if *slot == normalized {
+                false
+            } else {
+                *slot = normalized;
+                true
+            }
+        };
+
+        if !changed {
+            return;
+        }
+
+        debug!(
+            host = %self.inner.host_id.as_str(),
+            "updated mDNS-discovered LAN candidates"
+        );
+
+        let on_relay = self
+            .inner
+            .active
+            .lock()
+            .as_ref()
+            .is_some_and(|handle| handle.path == RemoteConnectionPath::Relay);
+
+        if on_relay {
+            bump_watch(&self.inner.lan_probe_tx);
+        } else if !matches!(self.state(), HostConnectionState::Online { .. }) {
+            bump_watch(&self.inner.dial_reset_tx);
+            self.inner.wake_notify.notify_one();
+        }
+    }
+
+    fn effective_lan_addresses(&self, persisted: &[String]) -> Vec<String> {
+        let discovered = self.inner.discovered_lan_addresses.lock().clone();
+        let mut merged = Vec::with_capacity(discovered.len() + persisted.len());
+
+        for addr in discovered.into_iter().chain(persisted.iter().cloned()) {
+            let trimmed = addr.trim();
+            if !trimmed.is_empty() && !merged.iter().any(|existing| existing == trimmed) {
+                merged.push(trimmed.to_string());
+            }
+        }
+
+        merged
     }
 
     pub fn retry_now(&self) {
@@ -591,10 +707,12 @@ impl RemoteHostClient {
                 );
 
                 let preferred_relay = client.inner.last_winning_relay_url.lock().clone();
+                let lan_addresses = client.effective_lan_addresses(&record.lan_addresses);
 
                 let target = DialTarget {
                     host_id: &record.host_id,
-                    lan_addresses: &record.lan_addresses,
+                    lan_addresses: &lan_addresses,
+                    lan_wss_urls: &record.lan_wss_urls,
                     relay: record.relay.as_ref(),
                     preferred_relay_url: preferred_relay.as_deref(),
                     preference: pref,
@@ -831,6 +949,12 @@ impl RemoteHostClient {
                         Some(ChannelInbound::Binary { transfer_id, bytes }) => {
                             client.deliver_binary(transfer_id, bytes);
                         }
+                        Some(
+                            ChannelInbound::StreamData { .. }
+                            | ChannelInbound::StreamWindowUpdate { .. }
+                            | ChannelInbound::StreamClose { .. }
+                            | ChannelInbound::StreamControl { .. },
+                        ) => {}
                         Some(ChannelInbound::Closed(reason)) => {
                             info!(
                                 host = %client.inner.host_id.as_str(),
@@ -875,8 +999,9 @@ impl RemoteHostClient {
         }
 
         let record = self.inner.store.get(&self.inner.host_id)?;
+        let lan_addresses = self.effective_lan_addresses(&record.lan_addresses);
 
-        if record.lan_addresses.is_empty() {
+        if lan_addresses.is_empty() && record.lan_wss_urls.is_empty() {
             return None;
         }
 
@@ -885,7 +1010,8 @@ impl RemoteHostClient {
 
         let target = DialTarget {
             host_id: &record.host_id,
-            lan_addresses: &record.lan_addresses,
+            lan_addresses: &lan_addresses,
+            lan_wss_urls: &record.lan_wss_urls,
             relay: None,
             preferred_relay_url: None,
             preference: NetworkPreference::LanOnly,
@@ -1047,8 +1173,8 @@ async fn race_dial_and_handshake(
     target: &DialTarget<'_>,
     params: &HandshakeParams,
 ) -> Result<HandshakenStream, RemoteTransportError> {
-    let try_lan =
-        target.preference != NetworkPreference::RelayOnly && !target.lan_addresses.is_empty();
+    let has_lan_candidates = !target.lan_addresses.is_empty() || !target.lan_wss_urls.is_empty();
+    let try_lan = target.preference != NetworkPreference::RelayOnly && has_lan_candidates;
 
     let relay_urls: Vec<String> = if target.preference != NetworkPreference::LanOnly {
         target
@@ -1070,6 +1196,21 @@ async fn race_dial_and_handshake(
     if try_lan {
         for addr in target.lan_addresses {
             let ws_url = format!("ws://{addr}/v3");
+            let params = params.clone();
+
+            join_set.spawn(async move {
+                CandidateResult::Lan(dial_lan_and_handshake(&ws_url, &params).await)
+            });
+        }
+
+        for raw_wss in target.lan_wss_urls {
+            let trimmed = raw_wss.trim();
+
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let ws_url = normalize_lan_wss_url(trimmed);
             let params = params.clone();
 
             join_set.spawn(async move {
@@ -1325,6 +1466,16 @@ fn transport_error_kind(err: &RemoteTransportError) -> DialErrorKind {
             DialErrorKind::Timeout
         }
         _ => DialErrorKind::Transport,
+    }
+}
+
+fn normalize_lan_wss_url(raw: &str) -> String {
+    let base = to_ws_origin(raw).unwrap_or_else(|_| raw.trim().trim_end_matches('/').to_string());
+
+    if base.ends_with("/v3") {
+        base
+    } else {
+        format!("{base}/v3")
     }
 }
 

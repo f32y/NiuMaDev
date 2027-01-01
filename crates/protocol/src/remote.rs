@@ -64,6 +64,153 @@ impl_str_enum!(RemotePushEnvironment, parse => Option {
     Production => "production",
 });
 
+/// Individual in-app capability scopes granted to a paired remote device.
+///
+/// Personal devices default to all active in-app scopes ([`RemoteCapabilityScopes::personal_default`]),
+/// and individual devices can be switched to read-only observation at any time.
+/// `TerminalRead` and `TerminalExec` are reserved for future interactive PTY support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteCapabilityScope {
+    ChatControl,
+    BotControl,
+    WorkspaceFsRead,
+    WorkspaceFsWrite,
+    WorkbenchAdmin,
+    TerminalRead,
+    TerminalExec,
+}
+
+impl RemoteCapabilityScope {
+    pub const ALL: [Self; 7] = [
+        Self::ChatControl,
+        Self::BotControl,
+        Self::WorkspaceFsRead,
+        Self::WorkspaceFsWrite,
+        Self::WorkbenchAdmin,
+        Self::TerminalRead,
+        Self::TerminalExec,
+    ];
+
+    pub const fn bit(self) -> u32 {
+        match self {
+            Self::ChatControl => 1 << 0,
+            Self::BotControl => 1 << 1,
+            Self::WorkspaceFsRead => 1 << 2,
+            Self::WorkspaceFsWrite => 1 << 3,
+            Self::WorkbenchAdmin => 1 << 4,
+            Self::TerminalRead => 1 << 5,
+            Self::TerminalExec => 1 << 6,
+        }
+    }
+}
+
+impl_str_enum!(RemoteCapabilityScope, parse => Option {
+    ChatControl => "chat_control",
+    BotControl => "bot_control",
+    WorkspaceFsRead => "workspace_fs_read",
+    WorkspaceFsWrite => "workspace_fs_write",
+    WorkbenchAdmin => "workbench_admin",
+    TerminalRead => "terminal_read",
+    TerminalExec => "terminal_exec",
+});
+
+/// Bitmask set of [`RemoteCapabilityScope`] values granted to a paired remote device.
+///
+/// Serializes as a deterministic JSON array of snake_case scope names and ignores unknown
+/// future scope names on deserialization for forward compatibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(with = "Vec<RemoteCapabilityScope>"))]
+pub struct RemoteCapabilityScopes(u32);
+
+impl RemoteCapabilityScopes {
+    const ALL_KNOWN_MASK: u32 = RemoteCapabilityScope::ChatControl.bit()
+        | RemoteCapabilityScope::BotControl.bit()
+        | RemoteCapabilityScope::WorkspaceFsRead.bit()
+        | RemoteCapabilityScope::WorkspaceFsWrite.bit()
+        | RemoteCapabilityScope::WorkbenchAdmin.bit()
+        | RemoteCapabilityScope::TerminalRead.bit()
+        | RemoteCapabilityScope::TerminalExec.bit();
+
+    const PERSONAL_DEFAULT_MASK: u32 = RemoteCapabilityScope::ChatControl.bit()
+        | RemoteCapabilityScope::BotControl.bit()
+        | RemoteCapabilityScope::WorkspaceFsRead.bit()
+        | RemoteCapabilityScope::WorkspaceFsWrite.bit()
+        | RemoteCapabilityScope::WorkbenchAdmin.bit();
+
+    /// Read-only observation: allows listing, viewing, and attaching to live streams without mutations.
+    pub const fn read_only() -> Self {
+        Self(0)
+    }
+
+    /// Default full in-app control set for personal devices (excludes reserved future PTY bits).
+    pub const fn personal_default() -> Self {
+        Self(Self::PERSONAL_DEFAULT_MASK)
+    }
+
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self(bits & Self::ALL_KNOWN_MASK)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_read_only(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, scope: RemoteCapabilityScope) -> bool {
+        (self.0 & scope.bit()) != 0
+    }
+
+    #[must_use]
+    pub const fn with(self, scope: RemoteCapabilityScope) -> Self {
+        Self(self.0 | scope.bit())
+    }
+
+    #[must_use]
+    pub const fn without(self, scope: RemoteCapabilityScope) -> Self {
+        Self(self.0 & !scope.bit())
+    }
+
+    pub fn to_vec(self) -> Vec<RemoteCapabilityScope> {
+        RemoteCapabilityScope::ALL
+            .into_iter()
+            .filter(|&scope| self.contains(scope))
+            .collect()
+    }
+}
+
+impl Default for RemoteCapabilityScopes {
+    fn default() -> Self {
+        Self::personal_default()
+    }
+}
+
+impl Serialize for RemoteCapabilityScopes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_vec().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteCapabilityScopes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let names = Vec::<String>::deserialize(deserializer)?;
+        let mut mask = 0u32;
+
+        for name in names {
+            if let Some(scope) = RemoteCapabilityScope::parse(&name) {
+                mask |= scope.bit();
+            }
+        }
+
+        Ok(Self::from_bits_truncate(mask))
+    }
+}
+
 pub const MINUTES_PER_DAY: u16 = 24 * 60;
 pub const DEFAULT_QUIET_HOURS_START_MINUTE: u16 = 23 * 60;
 pub const DEFAULT_QUIET_HOURS_END_MINUTE: u16 = 8 * 60;
@@ -294,5 +441,39 @@ mod tests {
 
         // Tuesday (1) 06:00 -> active (yesterday was Monday)
         assert!(cfg.is_active_at(1, 6 * 60));
+    }
+
+    #[test]
+    fn capability_scopes_roundtrip_and_ignore_unknown_future_names() {
+        let default_scopes = RemoteCapabilityScopes::personal_default();
+        assert!(default_scopes.contains(RemoteCapabilityScope::ChatControl));
+        assert!(default_scopes.contains(RemoteCapabilityScope::BotControl));
+        assert!(default_scopes.contains(RemoteCapabilityScope::WorkspaceFsRead));
+        assert!(default_scopes.contains(RemoteCapabilityScope::WorkspaceFsWrite));
+        assert!(default_scopes.contains(RemoteCapabilityScope::WorkbenchAdmin));
+        assert!(!default_scopes.contains(RemoteCapabilityScope::TerminalRead));
+        assert!(!default_scopes.contains(RemoteCapabilityScope::TerminalExec));
+
+        let read_only = RemoteCapabilityScopes::read_only();
+        assert!(read_only.is_read_only());
+        assert!(!read_only.contains(RemoteCapabilityScope::ChatControl));
+
+        let with_pty = read_only
+            .with(RemoteCapabilityScope::TerminalRead)
+            .with(RemoteCapabilityScope::TerminalExec);
+        assert!(with_pty.contains(RemoteCapabilityScope::TerminalRead));
+        assert!(with_pty.contains(RemoteCapabilityScope::TerminalExec));
+
+        let json = serde_json::to_string(&default_scopes).expect("serialize scopes");
+        let parsed: RemoteCapabilityScopes = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, default_scopes);
+
+        // Forward compatibility: unknown future scope names are silently ignored.
+        let forward: RemoteCapabilityScopes =
+            serde_json::from_str(r#"["chat_control", "future_unknown_scope", "terminal_read"]"#)
+                .expect("deserialize with unknown scope");
+        assert!(forward.contains(RemoteCapabilityScope::ChatControl));
+        assert!(forward.contains(RemoteCapabilityScope::TerminalRead));
+        assert!(!forward.contains(RemoteCapabilityScope::WorkbenchAdmin));
     }
 }

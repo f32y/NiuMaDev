@@ -3,11 +3,14 @@
 pub use crate::base32::{decode_crockford, encode_crockford_lower, format_grouped_device_id};
 pub use crate::error::RemoteCoreError;
 pub use crate::frame::{
-    BINARY_CHUNK_HEADER_LEN, BinaryChunkHeader, BinaryTransferAssembler, FLAG_MORE,
-    FRAME_HEADER_LEN, FrameReassembler, FrameType, MAX_BINARY_TRANSFER_BYTES,
-    MAX_FRAGMENTS_PER_MESSAGE, MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES, MAX_PENDING_STREAMS,
-    MAX_TOTAL_PENDING_BYTES, RawFrame, decode_binary_chunk, decode_frame, encode_binary_chunks,
-    encode_frames,
+    BINARY_CHUNK_HEADER_LEN, BinaryChunkHeader, BinaryTransferAssembler,
+    DEFAULT_STREAM_WINDOW_BYTES, FLAG_MORE, FRAME_HEADER_LEN, FrameReassembler, FrameType,
+    MAX_BINARY_TRANSFER_BYTES, MAX_FRAGMENTS_PER_MESSAGE, MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES,
+    MAX_PENDING_STREAMS, MAX_TOTAL_PENDING_BYTES, RawFrame, STREAM_CLOSE_CANCELLED,
+    STREAM_CLOSE_ERROR, STREAM_CLOSE_MAX_REASON_BYTES, STREAM_CLOSE_OK,
+    STREAM_WINDOW_REFILL_THRESHOLD, STREAM_WINDOW_UPDATE_LEN, StreamClosePayload,
+    StreamFlowController, decode_binary_chunk, decode_frame, decode_stream_window_update,
+    encode_binary_chunks, encode_frames, encode_stream_window_update,
 };
 pub use crate::grouper::{
     BackgroundTaskGroupRow, DiffLine, DiffLineType, FileDiffSummary, GroupedRow, SubagentGroupRow,
@@ -19,7 +22,7 @@ pub use crate::identity::{
 };
 pub use crate::noise::{
     MAX_NOISE_MESSAGE, MAX_NOISE_PLAINTEXT, NOISE_PATTERN_IK, NOISE_PATTERN_IKPSK1, NoiseHandshake,
-    NoiseTransport,
+    NoiseTransport, derive_pairing_sas_code,
 };
 pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{

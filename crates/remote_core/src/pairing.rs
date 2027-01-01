@@ -10,7 +10,8 @@ use zeroize::Zeroize;
 use crate::error::RemoteCoreError;
 use crate::identity::{derive_device_id, slice_to_key};
 use crate::protocol::{
-    REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemoteRelayHint, is_valid_remote_device_id,
+    REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemotePairingMode, RemoteRelayHint,
+    is_valid_remote_device_id,
 };
 
 pub const PAIRING_PSK_LEN: usize = 32;
@@ -26,6 +27,7 @@ pub struct PairingUri {
     pub lan_wt_cert_hashes: Vec<String>,
     pub lan_wss_urls: Vec<String>,
     pub relay: Option<RemoteRelayHint>,
+    pub mode: RemotePairingMode,
 }
 
 impl Drop for PairingUri {
@@ -121,6 +123,10 @@ impl PairingUri {
             }
         }
 
+        if self.mode == RemotePairingMode::Mutual {
+            uri.push_str("&mode=mutual");
+        }
+
         Ok(uri)
     }
 
@@ -173,6 +179,7 @@ impl PairingUri {
         let mut relay_url: Option<String> = None;
         let mut relay_fallbacks_raw: Option<String> = None;
         let mut relay_key: Option<String> = None;
+        let mut mode = RemotePairingMode::Unidirectional;
 
         for (key, value) in parsed.query_pairs() {
             match key.as_ref() {
@@ -193,6 +200,9 @@ impl PairingUri {
                 "r" => relay_url = Some(value.into_owned()),
                 "rf" => relay_fallbacks_raw = Some(value.into_owned()),
                 "rk" => relay_key = Some(value.into_owned()),
+                "mode" if value == "mutual" => {
+                    mode = RemotePairingMode::Mutual;
+                }
                 _ => {}
             }
         }
@@ -317,6 +327,7 @@ impl PairingUri {
             lan_wt_cert_hashes,
             lan_wss_urls,
             relay,
+            mode,
         })
     }
 }
@@ -419,15 +430,24 @@ mod tests {
                 access_key: "secret-key-123".to_string(),
                 fallback_urls: vec!["https://relay.example.com".to_string()],
             }),
+            mode: RemotePairingMode::Unidirectional,
         };
         let uri = original.to_uri().unwrap();
+
         assert!(uri.starts_with("nmd://pair?v=3&"));
+        assert!(!uri.contains("mode=mutual"));
 
         let parsed = PairingUri::parse(&uri).unwrap();
         assert_eq!(parsed, original);
         let web_url = original.to_web_url("https://nmd.f32.io").unwrap();
         assert!(web_url.starts_with("https://nmd.f32.io/#pair="));
         assert_eq!(PairingUri::parse(&web_url).unwrap(), original);
+
+        let mut mutual = original.clone();
+        mutual.mode = RemotePairingMode::Mutual;
+        let mutual_uri = mutual.to_uri().unwrap();
+        assert!(mutual_uri.contains("&mode=mutual"));
+        assert_eq!(PairingUri::parse(&mutual_uri).unwrap(), mutual);
         let tampered = uri.replace(original.host_id.as_str(), "0000000000000000");
         assert!(PairingUri::parse(&tampered).is_err());
         let wrong_scheme = uri.replacen("nmd://", "niumaterm://", 1);

@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::database::{RemoteHostConfigPayload, RowCursor, StoredWtCertPayload};
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 17;
+pub const CURRENT_SCHEMA_VERSION: u32 = 18;
 
 pub const SEARCH_INDEX_BACKFILL_STATE_KEY: &str = "search_index_backfill_v1";
 pub const RECAP_STATS_BACKFILL_STATE_KEY: &str = "recap_stats_backfill_v1";
@@ -121,6 +121,7 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "external_chat_cache",
     "remote_host_config",
     "remote_paired_devices",
+    "remote_outbound_peers",
     "bots",
     "bot_items",
     "bot_item_events",
@@ -245,6 +246,20 @@ const REMOTE_PAIRED_DEVICES_SCHEMA: TableSchema = TableSchema {
       payload_json    TEXT NOT NULL",
     indexes_sql: "CREATE INDEX idx_remote_devices_last_seen
       ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);",
+};
+
+const REMOTE_OUTBOUND_PEERS_SCHEMA: TableSchema = TableSchema {
+    name: "remote_outbound_peers",
+    body_sql: "
+      host_id              TEXT PRIMARY KEY,
+      host_public_key_b64  TEXT NOT NULL UNIQUE,
+      paired_at_ms         INTEGER NOT NULL,
+      last_connected_at_ms INTEGER NOT NULL,
+      last_sent_hello_ms   INTEGER NOT NULL DEFAULT 0,
+      relay_access_key_enc BLOB,
+      payload_json         TEXT NOT NULL",
+    indexes_sql: "CREATE INDEX idx_remote_outbound_peers_last_connected
+      ON remote_outbound_peers(last_connected_at_ms DESC, paired_at_ms DESC);",
 };
 
 const BOTS_SCHEMA: TableSchema = TableSchema {
@@ -668,6 +683,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     step(14, 15, true, apply_v14_to_v15_migration),
     step(15, 16, true, apply_v15_to_v16_migration),
     step(16, 17, false, apply_v16_to_v17_migration),
+    step(17, 18, false, apply_v17_to_v18_migration),
 ];
 
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
@@ -883,6 +899,7 @@ fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
         &CHAT_BACKGROUND_TASKS_SCHEMA,
         &REMOTE_HOST_CONFIG_SCHEMA,
         &REMOTE_PAIRED_DEVICES_SCHEMA,
+        &REMOTE_OUTBOUND_PEERS_SCHEMA,
         &BOTS_SCHEMA,
         &BOT_AUTOMATIONS_SCHEMA,
         &BOT_AUTOMATION_RUNS_SCHEMA,
@@ -1339,4 +1356,8 @@ fn apply_v16_to_v17_migration(conn: &Connection) -> Result<(), StorageError> {
 
         Ok(())
     })
+}
+
+fn apply_v17_to_v18_migration(conn: &Connection) -> Result<(), StorageError> {
+    REMOTE_OUTBOUND_PEERS_SCHEMA.create_if_not_exists(conn)
 }

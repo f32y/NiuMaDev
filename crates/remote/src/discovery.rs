@@ -8,8 +8,7 @@
 use std::collections::HashSet;
 use std::future::pending;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::str::from_utf8;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::time::{Duration, Instant};
 
 use nmd_base::id::DeviceId;
@@ -24,22 +23,13 @@ use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval, sleep, 
 use tracing::{debug, warn};
 
 use crate::lan::{LanIpv4Interface, enumerate_lan_ipv4_interfaces};
+use crate::mdns_codec::{
+    CLASS_CACHE_FLUSH, CLASS_IN, MAX_DNS_PACKET_BYTES, MDNS_MULTICAST_TTL, MDNS_MULTICAST_V4,
+    MDNS_MULTICAST_V6, MDNS_PORT, QCLASS_UNICAST_RESPONSE, TYPE_A, TYPE_ANY, TYPE_PTR, TYPE_SRV,
+    TYPE_TXT, encode_dns_name, parse_dns_name,
+};
 
-const MDNS_PORT: u16 = 5353;
-const MDNS_MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
-const MDNS_MULTICAST_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
-const MDNS_MULTICAST_TTL: u32 = 255;
 const DNS_SD_META_QUERY: &str = "_services._dns-sd._udp.local.";
-
-const TYPE_A: u16 = 1;
-const TYPE_PTR: u16 = 12;
-const TYPE_TXT: u16 = 16;
-const TYPE_SRV: u16 = 33;
-const TYPE_ANY: u16 = 255;
-
-const CLASS_IN: u16 = 1;
-const CLASS_CACHE_FLUSH: u16 = 0x8000;
-const QCLASS_UNICAST_RESPONSE: u16 = 0x8000;
 const DNS_FLAG_RESPONSE_AA: u16 = 0x8400;
 
 const TTL_SHARED_PTR: u32 = 4500;
@@ -47,12 +37,8 @@ const TTL_UNIQUE_RECORD: u32 = 120;
 const TTL_LEGACY_UNICAST: u32 = 10;
 const TTL_GOODBYE: u32 = 0;
 
-const MAX_DNS_PACKET_BYTES: usize = 2048;
-const MAX_DNS_NAME_BYTES: usize = 255;
-const MAX_DNS_LABEL_BYTES: usize = 63;
 const MAX_TXT_ENTRY_BYTES: usize = 255;
 const MAX_QUESTIONS_PER_PACKET: usize = 64;
-const MAX_COMPRESSION_JUMPS: usize = 16;
 
 const INITIAL_ANNOUNCE_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 const INTERFACE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -885,81 +871,6 @@ fn match_question(
     (0, None)
 }
 
-fn parse_dns_name(packet: &[u8], start: usize, out: &mut String) -> Option<usize> {
-    out.clear();
-
-    let mut pos = start;
-    let mut end_pos = None;
-    let mut jumps = 0usize;
-
-    loop {
-        let len_byte = *packet.get(pos)?;
-
-        if len_byte == 0 {
-            if end_pos.is_none() {
-                end_pos = Some(pos + 1);
-            }
-            break;
-        }
-
-        match len_byte & 0xC0 {
-            0xC0 => {
-                let next_byte = *packet.get(pos + 1)?;
-                let ptr = (((len_byte & 0x3F) as usize) << 8) | (next_byte as usize);
-
-                if ptr >= packet.len() || jumps >= MAX_COMPRESSION_JUMPS {
-                    return None;
-                }
-                if end_pos.is_none() {
-                    end_pos = Some(pos + 2);
-                }
-
-                pos = ptr;
-                jumps += 1;
-            }
-            0x00 => {
-                let label_len = len_byte as usize;
-                let label_start = pos + 1;
-                let label_end = label_start.checked_add(label_len)?;
-                let label_bytes = packet.get(label_start..label_end)?;
-
-                if out.len() + label_len + 1 > MAX_DNS_NAME_BYTES {
-                    return None;
-                }
-
-                let label = from_utf8(label_bytes).ok()?;
-                out.push_str(label);
-                out.push('.');
-                pos = label_end;
-            }
-            _ => return None,
-        }
-    }
-
-    end_pos
-}
-
-fn encode_dns_name(name: &str) -> Option<Vec<u8>> {
-    let trimmed = name.trim_end_matches('.');
-    let mut out = Vec::with_capacity(trimmed.len() + 2);
-
-    for label in trimmed.split('.') {
-        if label.is_empty() || label.len() > MAX_DNS_LABEL_BYTES {
-            return None;
-        }
-        out.push(label.len() as u8);
-        out.extend_from_slice(label.as_bytes());
-    }
-
-    out.push(0);
-
-    if out.len() > MAX_DNS_NAME_BYTES {
-        return None;
-    }
-
-    Some(out)
-}
-
 fn encode_txt_rdata(entries: &[(&str, &str)]) -> Vec<u8> {
     let mut out = Vec::new();
 
@@ -1188,6 +1099,8 @@ fn write_rr(
 
 #[cfg(test)]
 mod tests {
+    use std::str::from_utf8;
+
     use super::*;
 
     fn test_spec() -> ServiceRecordSpec {

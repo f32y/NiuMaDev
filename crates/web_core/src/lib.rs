@@ -520,6 +520,54 @@ impl WasmTransport {
 
                 Ok(obj.into())
             }
+            DecodedTransportPacket::StreamData { stream, bytes } => {
+                let obj = Object::new();
+                Reflect::set(&obj, &"kind".into(), &"stream_data".into())?;
+                Reflect::set(&obj, &"stream".into(), &(stream as f64).into())?;
+
+                Reflect::set(
+                    &obj,
+                    &"bytes".into(),
+                    &Uint8Array::from(bytes.as_slice()).into(),
+                )?;
+
+                Ok(obj.into())
+            }
+            DecodedTransportPacket::StreamWindowUpdate {
+                stream,
+                credit_bytes,
+            } => {
+                let obj = Object::new();
+                Reflect::set(&obj, &"kind".into(), &"stream_window_update".into())?;
+                Reflect::set(&obj, &"stream".into(), &(stream as f64).into())?;
+                Reflect::set(&obj, &"creditBytes".into(), &(credit_bytes as f64).into())?;
+                Ok(obj.into())
+            }
+            DecodedTransportPacket::StreamClose {
+                stream,
+                code,
+                reason,
+            } => {
+                let obj = Object::new();
+                Reflect::set(&obj, &"kind".into(), &"stream_close".into())?;
+                Reflect::set(&obj, &"stream".into(), &(stream as f64).into())?;
+                Reflect::set(&obj, &"code".into(), &(code as f64).into())?;
+                Reflect::set(&obj, &"reason".into(), &reason.into())?;
+                Ok(obj.into())
+            }
+            DecodedTransportPacket::StreamControl { stream, bytes } => {
+                let obj = Object::new();
+                Reflect::set(&obj, &"kind".into(), &"stream_control".into())?;
+                Reflect::set(&obj, &"stream".into(), &(stream as f64).into())?;
+
+                Reflect::set(
+                    &obj,
+                    &"bytes".into(),
+                    &Uint8Array::from(bytes.as_slice()).into(),
+                )?;
+
+                Ok(obj.into())
+            }
         }
     }
 }
@@ -1142,6 +1190,8 @@ mod tests {
             app_version: "3.0.0-web".to_string(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             hello_ms: 1_700_000_000_000,
+            capabilities: Vec::new(),
+            host_offer: None,
         };
 
         let msg1 = client_hs
@@ -1167,6 +1217,8 @@ mod tests {
             lan_wt_cert_hashes: vec![URL_SAFE_NO_PAD.encode([0x33u8; 32])],
             lan_wss_urls: Vec::new(),
             relay: None,
+            capabilities: Vec::new(),
+            mutual_accepted: false,
         };
 
         let msg2 = host_hs

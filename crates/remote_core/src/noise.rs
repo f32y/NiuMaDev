@@ -122,10 +122,32 @@ impl NoiseHandshake {
         self.state.is_handshake_finished()
     }
 
+    /// Returns the current Noise handshake transcript hash (`h`), which matches on both
+    /// initiator and responder immediately after msg1 is exchanged and can be used to derive
+    /// a human-verifiable Short Authentication String (SAS).
+    pub fn handshake_hash(&self) -> &[u8] {
+        self.state.get_handshake_hash()
+    }
+
+    /// Derives a formatted 6-digit Short Authentication String (`XXX-XXX`) from the current
+    /// Noise handshake transcript hash.
+    pub fn pairing_sas_code(&self) -> String {
+        derive_pairing_sas_code(self.handshake_hash())
+    }
+
     pub fn into_transport(self) -> Result<NoiseTransport, RemoteCoreError> {
         let state = self.state.into_transport_mode()?;
         Ok(NoiseTransport { state })
     }
+}
+
+/// Derives a 6-digit Short Authentication String (`XXX-XXX`) from a Noise handshake hash.
+pub fn derive_pairing_sas_code(handshake_hash: &[u8]) -> String {
+    let mut prefix = [0u8; 4];
+    let len = handshake_hash.len().min(4);
+    prefix[..len].copy_from_slice(&handshake_hash[..len]);
+    let code = u32::from_be_bytes(prefix) % 1_000_000;
+    format!("{:03}-{:03}", code / 1000, code % 1000)
 }
 
 /// Post-handshake Noise transport cipher state.
@@ -194,6 +216,8 @@ mod tests {
         let recv1 = resp.read_message(&msg1).unwrap();
         assert_eq!(recv1, b"client-hello");
         assert_eq!(resp.remote_static_public().unwrap(), *client.public_bytes());
+        assert_eq!(init.pairing_sas_code(), resp.pairing_sas_code());
+        assert_eq!(init.pairing_sas_code().len(), 7);
 
         let msg2 = resp.write_message(b"host-hello").unwrap();
         let recv2 = init.read_message(&msg2).unwrap();

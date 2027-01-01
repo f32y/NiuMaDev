@@ -25,7 +25,10 @@ use nmd_remote_core::transport_policy::{WsCloseKind, classify_ws_close_code};
 #[cfg(feature = "client")]
 use nmd_remote_core::{ClientHandshakeMachine, DeviceKey, HandshakeError};
 #[cfg(any(feature = "client", feature = "host"))]
-use nmd_remote_core::{DecodedTransportPacket, EncryptedFrameCodec, FrameType, NoiseTransport};
+use nmd_remote_core::{
+    DecodedTransportPacket, EncryptedFrameCodec, FrameType, NoiseTransport, StreamClosePayload,
+    encode_stream_window_update,
+};
 #[cfg(feature = "host")]
 use nmd_remote_core::{Preface, PrefaceType, build_noise_prologue, negotiate_preface};
 use tokio::net::TcpStream;
@@ -59,7 +62,16 @@ const KEEPALIVE_IDLE: Duration = Duration::from_millis(KEEPALIVE_IDLE_MS);
 const KEEPALIVE_PONG_TIMEOUT: Duration = Duration::from_millis(KEEPALIVE_PONG_TIMEOUT_MS);
 
 #[cfg(any(feature = "client", feature = "host"))]
-const OUTBOUND_QUEUE_CAP: usize = 256;
+const OUTBOUND_HIGH_QUEUE_CAP: usize = 256;
+
+#[cfg(any(feature = "client", feature = "host"))]
+const OUTBOUND_MEDIUM_QUEUE_CAP: usize = 256;
+
+#[cfg(any(feature = "client", feature = "host"))]
+const OUTBOUND_BULK_QUEUE_CAP: usize = 128;
+
+#[cfg(any(feature = "client", feature = "host"))]
+const INBOUND_QUEUE_CAP: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelCloseReason {
@@ -75,21 +87,75 @@ pub enum ChannelCloseReason {
 #[derive(Debug)]
 pub enum ChannelInbound {
     Control(Box<RemoteControlMessage>),
-    Binary { transfer_id: u64, bytes: Vec<u8> },
+    Binary {
+        transfer_id: u64,
+        bytes: Vec<u8>,
+    },
+    StreamData {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
+    StreamWindowUpdate {
+        stream: u32,
+        credit_bytes: u32,
+    },
+    StreamClose {
+        stream: u32,
+        code: u16,
+        reason: String,
+    },
+    StreamControl {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
     Closed(ChannelCloseReason),
 }
 
 #[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
-enum OutboundPacket {
+enum HighOutboundPacket {
     Control(Arc<[u8]>),
-    Binary { transfer_id: u64, bytes: Vec<u8> },
+    /// Legacy stream-0 `BinaryChunk` transfers must stay strictly FIFO with stream-0
+    /// `ControlJson` so follow-up RPCs referencing an uploaded blob cannot overtake its bytes.
+    Binary {
+        transfer_id: u64,
+        bytes: Vec<u8>,
+    },
     Close(u16, String),
 }
 
-/// Handle to a running encrypted WebSocket channel with strict FIFO frame ordering.
+#[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
+enum MediumOutboundPacket {
+    Control {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
+    WindowUpdate {
+        stream: u32,
+        credit_bytes: u32,
+    },
+    Close {
+        stream: u32,
+        code: u16,
+        reason: String,
+    },
+}
+
+#[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
+enum BulkOutboundPacket {
+    StreamData { stream: u32, bytes: Vec<u8> },
+}
+
+/// Handle to a running encrypted transport channel with 3-tier priority scheduling:
+///
+/// 1. High priority: stream-0 control RPC/events, legacy stream-0 binary transfers (FIFO with
+///    control), and close frames.
+/// 2. Medium priority: multiplexed stream control, credit window updates, and stream close.
+/// 3. Bulk priority: multiplexed `stream > 0` data chunks (never starves control or keepalive).
 #[derive(Clone)]
 pub struct EncryptedChannel {
-    out_tx: mpsc::Sender<OutboundPacket>,
+    high_tx: mpsc::Sender<HighOutboundPacket>,
+    medium_tx: mpsc::Sender<MediumOutboundPacket>,
+    bulk_tx: mpsc::Sender<BulkOutboundPacket>,
 }
 
 pub struct EncryptedChannelRx {
@@ -104,8 +170,8 @@ impl EncryptedChannel {
     }
 
     pub fn send_control_preencoded(&self, json: Arc<[u8]>) -> Result<(), RemoteTransportError> {
-        self.out_tx
-            .try_send(OutboundPacket::Control(json))
+        self.high_tx
+            .try_send(HighOutboundPacket::Control(json))
             .map_err(|_| {
                 RemoteTransportError::ChannelClosed("outbound queue full or closed".into())
             })
@@ -117,8 +183,8 @@ impl EncryptedChannel {
     ) -> Result<(), RemoteTransportError> {
         let json =
             serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
-        self.out_tx
-            .send(OutboundPacket::Control(Arc::from(json)))
+        self.high_tx
+            .send(HighOutboundPacket::Control(Arc::from(json)))
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
     }
@@ -128,16 +194,68 @@ impl EncryptedChannel {
         transfer_id: u64,
         bytes: Vec<u8>,
     ) -> Result<(), RemoteTransportError> {
-        self.out_tx
-            .send(OutboundPacket::Binary { transfer_id, bytes })
+        self.high_tx
+            .send(HighOutboundPacket::Binary { transfer_id, bytes })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+    }
+
+    pub async fn send_stream_data(
+        &self,
+        stream: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), RemoteTransportError> {
+        self.bulk_tx
+            .send(BulkOutboundPacket::StreamData { stream, bytes })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+    }
+
+    pub async fn send_stream_control(
+        &self,
+        stream: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), RemoteTransportError> {
+        self.medium_tx
+            .send(MediumOutboundPacket::Control { stream, bytes })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+    }
+
+    pub async fn send_stream_window_update(
+        &self,
+        stream: u32,
+        credit_bytes: u32,
+    ) -> Result<(), RemoteTransportError> {
+        self.medium_tx
+            .send(MediumOutboundPacket::WindowUpdate {
+                stream,
+                credit_bytes,
+            })
+            .await
+            .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+    }
+
+    pub async fn send_stream_close(
+        &self,
+        stream: u32,
+        code: u16,
+        reason: impl Into<String>,
+    ) -> Result<(), RemoteTransportError> {
+        self.medium_tx
+            .send(MediumOutboundPacket::Close {
+                stream,
+                code,
+                reason: reason.into(),
+            })
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
     }
 
     pub fn close(&self, code: u16, reason: impl Into<String>) {
         let _ = self
-            .out_tx
-            .try_send(OutboundPacket::Close(code, reason.into()));
+            .high_tx
+            .try_send(HighOutboundPacket::Close(code, reason.into()));
     }
 }
 
@@ -330,8 +448,11 @@ pub(crate) fn spawn_encrypted_socket(
     mut sock: RawTransportSocket,
     transport: NoiseTransport,
 ) -> (EncryptedChannel, EncryptedChannelRx) {
-    let (out_tx, mut out_rx) = mpsc::channel::<OutboundPacket>(OUTBOUND_QUEUE_CAP);
-    let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(OUTBOUND_QUEUE_CAP);
+    let (high_tx, mut high_rx) = mpsc::channel::<HighOutboundPacket>(OUTBOUND_HIGH_QUEUE_CAP);
+    let (medium_tx, mut medium_rx) =
+        mpsc::channel::<MediumOutboundPacket>(OUTBOUND_MEDIUM_QUEUE_CAP);
+    let (bulk_tx, mut bulk_rx) = mpsc::channel::<BulkOutboundPacket>(OUTBOUND_BULK_QUEUE_CAP);
+    let (in_tx, in_rx) = mpsc::channel::<ChannelInbound>(INBOUND_QUEUE_CAP);
 
     tokio::spawn(async move {
         let mut codec = EncryptedFrameCodec::new(transport);
@@ -348,7 +469,12 @@ pub(crate) fn spawn_encrypted_socket(
 
             let wait = next_timer.saturating_duration_since(now);
 
+            // Biased priority scheduling: keepalive & inbound frames are serviced first,
+            // followed strictly by High (Control/Close) > Medium (StreamControl/Window/Close)
+            // > Bulk (StreamData/Binary) so bulk transfers never starve control or keepalive.
             tokio::select! {
+                biased;
+
                 _ = sleep(wait) => {
                     if ping_sent_at.is_some() {
                         let _ = sock.send_close(WS_CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout").await;
@@ -367,9 +493,9 @@ pub(crate) fn spawn_encrypted_socket(
                     ping_sent_at = Some(Instant::now());
                 }
 
-                outbound = out_rx.recv() => {
+                outbound = high_rx.recv() => {
                     match outbound {
-                        Some(OutboundPacket::Control(json)) => {
+                        Some(HighOutboundPacket::Control(json)) => {
                             let packets = match codec.encrypt_framed(FrameType::ControlJson, &json) {
                                 Ok(packets) => packets,
                                 Err(err) => break ChannelCloseReason::ProtocolError(err.to_string()),
@@ -379,7 +505,7 @@ pub(crate) fn spawn_encrypted_socket(
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }
-                        Some(OutboundPacket::Binary { transfer_id, bytes }) => {
+                        Some(HighOutboundPacket::Binary { transfer_id, bytes }) => {
                             let packets = match codec.encrypt_binary(transfer_id, &bytes) {
                                 Ok(packets) => packets,
                                 Err(err) => break ChannelCloseReason::ProtocolError(err.to_string()),
@@ -389,7 +515,7 @@ pub(crate) fn spawn_encrypted_socket(
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }
-                        Some(OutboundPacket::Close(code, reason)) => {
+                        Some(HighOutboundPacket::Close(code, reason)) => {
                             let _ = sock.send_close(code, &reason).await;
                             break ChannelCloseReason::Normal;
                         }
@@ -447,6 +573,38 @@ pub(crate) fn spawn_encrypted_socket(
                                         break ChannelCloseReason::Normal;
                                     }
                                 }
+                                DecodedTransportPacket::StreamData { stream, bytes } => {
+                                    if in_tx.send(ChannelInbound::StreamData { stream, bytes }).await.is_err() {
+                                        break ChannelCloseReason::Normal;
+                                    }
+                                }
+                                DecodedTransportPacket::StreamWindowUpdate { stream, credit_bytes } => {
+                                    if in_tx
+                                        .send(ChannelInbound::StreamWindowUpdate { stream, credit_bytes })
+                                        .await
+                                        .is_err()
+                                    {
+                                        break ChannelCloseReason::Normal;
+                                    }
+                                }
+                                DecodedTransportPacket::StreamClose { stream, code, reason } => {
+                                    if in_tx
+                                        .send(ChannelInbound::StreamClose { stream, code, reason })
+                                        .await
+                                        .is_err()
+                                    {
+                                        break ChannelCloseReason::Normal;
+                                    }
+                                }
+                                DecodedTransportPacket::StreamControl { stream, bytes } => {
+                                    if in_tx
+                                        .send(ChannelInbound::StreamControl { stream, bytes })
+                                        .await
+                                        .is_err()
+                                    {
+                                        break ChannelCloseReason::Normal;
+                                    }
+                                }
                             }
                         }
                         RawChannelEvent::Ping(data) => {
@@ -469,6 +627,61 @@ pub(crate) fn spawn_encrypted_socket(
                         }
                     }
                 }
+
+                outbound = medium_rx.recv() => {
+                    let Some(packet) = outbound else {
+                        let _ = sock.send_close(1000, "closed").await;
+                        break ChannelCloseReason::Normal;
+                    };
+
+                    let encoded = match packet {
+                        MediumOutboundPacket::Control { stream, bytes } => {
+                            codec.encrypt_stream_framed(stream, FrameType::StreamControl, &bytes)
+                        }
+                        MediumOutboundPacket::WindowUpdate { stream, credit_bytes } => {
+                            let payload = encode_stream_window_update(credit_bytes);
+                            codec.encrypt_stream_framed(stream, FrameType::StreamWindowUpdate, &payload)
+                        }
+                        MediumOutboundPacket::Close { stream, code, reason } => {
+                            StreamClosePayload { code, reason }
+                                .encode()
+                                .and_then(|payload| {
+                                    codec.encrypt_stream_framed(stream, FrameType::StreamClose, &payload)
+                                })
+                        }
+                    };
+
+                    let packets = match encoded {
+                        Ok(packets) => packets,
+                        Err(err) => break ChannelCloseReason::ProtocolError(err.to_string()),
+                    };
+
+                    if let Err(err) = send_encrypted_packets(&mut sock, packets).await {
+                        break ChannelCloseReason::Transport(err.to_string());
+                    }
+                }
+
+                outbound = bulk_rx.recv() => {
+                    let Some(packet) = outbound else {
+                        let _ = sock.send_close(1000, "closed").await;
+                        break ChannelCloseReason::Normal;
+                    };
+
+                    let encoded = match packet {
+                        BulkOutboundPacket::StreamData { stream, bytes } => {
+                            codec.encrypt_stream_framed(stream, FrameType::StreamData, &bytes)
+                        }
+                    };
+
+                    let packets = match encoded {
+                        Ok(packets) => packets,
+                        Err(err) => break ChannelCloseReason::ProtocolError(err.to_string()),
+                    };
+
+                    if let Err(err) = send_encrypted_packets(&mut sock, packets).await {
+                        break ChannelCloseReason::Transport(err.to_string());
+                    }
+                }
             }
         };
 
@@ -479,7 +692,14 @@ pub(crate) fn spawn_encrypted_socket(
         let _ = in_tx.send(ChannelInbound::Closed(close_reason)).await;
     });
 
-    (EncryptedChannel { out_tx }, EncryptedChannelRx { in_rx })
+    (
+        EncryptedChannel {
+            high_tx,
+            medium_tx,
+            bulk_tx,
+        },
+        EncryptedChannelRx { in_rx },
+    )
 }
 
 /// Spawns encrypted reader/writer tasks over an already handshaken WebSocket stream.
@@ -532,6 +752,27 @@ pub async fn client_handshake(
     psk: Option<&[u8; 32]>,
     client_hello: &RemoteClientHello,
 ) -> Result<(RemoteWsStream, NoiseTransport, RemoteHostHello), RemoteTransportError> {
+    client_handshake_with_timeout(
+        ws,
+        local_key,
+        host_public_key,
+        psk,
+        client_hello,
+        HANDSHAKE_TIMEOUT,
+    )
+    .await
+}
+
+/// Runs the client handshake with an explicit timeout (extended during interactive mutual pairing).
+#[cfg(feature = "client")]
+pub async fn client_handshake_with_timeout(
+    ws: RemoteWsStream,
+    local_key: &DeviceKey,
+    host_public_key: &[u8; 32],
+    psk: Option<&[u8; 32]>,
+    client_hello: &RemoteClientHello,
+    timeout_dur: Duration,
+) -> Result<(RemoteWsStream, NoiseTransport, RemoteHostHello), RemoteTransportError> {
     let mut sock = RawTransportSocket::Ws(Box::new(ws));
 
     let map_handshake_err = |err: HandshakeError| match err {
@@ -548,7 +789,7 @@ pub async fn client_handshake(
         }
     };
 
-    timeout(HANDSHAKE_TIMEOUT, async move {
+    timeout(timeout_dur, async move {
         let mut machine =
             ClientHandshakeMachine::new(local_key.clone(), *host_public_key, psk.copied());
 
@@ -645,4 +886,95 @@ async fn recv_wt_event(wt: &mut IncomingWebTransportStream) -> RawChannelEvent {
     }
 
     RawChannelEvent::Binary(payload)
+}
+
+#[cfg(all(test, feature = "client", feature = "host"))]
+mod tests {
+    use nmd_remote_core::protocol::RemoteCommand;
+    use nmd_remote_core::{DeviceKey, NoiseHandshake, Preface, PrefaceType, build_noise_prologue};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, connect_async};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn priority_scheduler_delivers_control_and_stream_control_before_queued_bulk_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let accept_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            accept_async(MaybeTlsStream::Plain(tcp)).await.unwrap()
+        });
+
+        let (client_ws, _) = connect_async(format!("ws://{addr}/")).await.unwrap();
+        let server_ws = accept_task.await.unwrap();
+
+        let client_key = DeviceKey::generate().unwrap();
+        let host_key = DeviceKey::generate().unwrap();
+        let offer = Preface::channel_offer().encode();
+        let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &offer).unwrap();
+
+        let mut initiator =
+            NoiseHandshake::initiator_ik(&client_key, host_key.public_bytes(), &prologue).unwrap();
+        let mut responder = NoiseHandshake::responder_ik(&host_key, &prologue).unwrap();
+        let m1 = initiator.write_message(b"{}").unwrap();
+        let _ = responder.read_message(&m1).unwrap();
+        let m2 = responder.write_message(b"{}").unwrap();
+        let _ = initiator.read_message(&m2).unwrap();
+
+        let (tx, _client_rx) =
+            spawn_encrypted_channel(client_ws, initiator.into_transport().unwrap());
+        let (_server_tx, mut server_rx) = spawn_encrypted_socket(
+            RawTransportSocket::Ws(Box::new(server_ws)),
+            responder.into_transport().unwrap(),
+        );
+
+        // Enqueue multiple bulk chunks, then medium stream control, then high-priority control.
+        for idx in 0..8u8 {
+            tx.send_stream_data(1, vec![idx; 4096]).await.unwrap();
+        }
+
+        tx.send_stream_control(1, b"resize".to_vec()).await.unwrap();
+
+        tx.send_control(&RemoteControlMessage::Request {
+            id: "prio-1".to_string(),
+            command: Box::new(RemoteCommand::Ping),
+        })
+        .unwrap();
+
+        let mut seen = Vec::new();
+
+        for _ in 0..10 {
+            let msg = timeout(Duration::from_secs(5), server_rx.recv())
+                .await
+                .expect("receive within timeout")
+                .expect("channel open");
+            seen.push(msg);
+        }
+
+        let control_pos = seen
+            .iter()
+            .position(|m| matches!(m, ChannelInbound::Control(_)))
+            .expect("control delivered");
+        let stream_ctrl_pos = seen
+            .iter()
+            .position(|m| matches!(m, ChannelInbound::StreamControl { stream: 1, .. }))
+            .expect("stream control delivered");
+        let last_bulk_pos = seen
+            .iter()
+            .rposition(|m| matches!(m, ChannelInbound::StreamData { stream: 1, .. }))
+            .expect("bulk delivered");
+
+        assert!(
+            control_pos < last_bulk_pos,
+            "control frame ({control_pos}) should preempt trailing bulk data ({last_bulk_pos})"
+        );
+        assert!(
+            stream_ctrl_pos < last_bulk_pos,
+            "stream control ({stream_ctrl_pos}) should preempt trailing bulk data ({last_bulk_pos})"
+        );
+
+        tx.close(1000, "done");
+    }
 }

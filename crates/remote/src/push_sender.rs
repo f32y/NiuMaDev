@@ -432,8 +432,8 @@ mod tests {
         use nmd_chat::host_events::HostAttentionType;
         use nmd_chat::runtime::ChatRuntimeConfig;
         use nmd_protocol::remote::{
-            MobilePushQuietHoursUpdate, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteDevicePlatform,
-            RemotePushEnvironment,
+            MobilePushQuietHoursUpdate, QUIET_HOURS_WEEKDAYS_WORKDAYS, RemoteCapabilityScopes,
+            RemoteDevicePlatform, RemotePushEnvironment,
         };
         use nmd_storage::Database;
         use nmd_storage::blob_store::BlobStore;
@@ -518,6 +518,7 @@ mod tests {
                     push_environment: Some(RemotePushEnvironment::Production),
                     push_key_enc: Some(enc_key),
                     push_types: vec![RemotePushType::TurnFinished],
+                    scopes: RemoteCapabilityScopes::personal_default(),
                 })?;
 
                 db.update_preferences(

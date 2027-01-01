@@ -13,7 +13,9 @@ use nmd_protocol::chat::{
     effective_chat_title,
 };
 use nmd_protocol::provider::ProviderType;
-use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushType};
+use nmd_protocol::remote::{
+    RemoteCapabilityScopes, RemoteDevicePlatform, RemotePushEnvironment, RemotePushType,
+};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::{ChatLifecycle, ChatType, ExternalChatSource, WorkspaceType};
 use serde::{Deserialize, Serialize};
@@ -481,6 +483,8 @@ pub struct StoredRemotePairedDevice {
     pub push_key_enc: Option<Vec<u8>>,
     #[serde(default)]
     pub push_types: Vec<RemotePushType>,
+    #[serde(default = "RemoteCapabilityScopes::personal_default")]
+    pub scopes: RemoteCapabilityScopes,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -505,8 +509,37 @@ impl StoredRemotePairedDevice {
             push_environment: None,
             push_key_enc: None,
             push_types: Vec::new(),
+            scopes: RemoteCapabilityScopes::personal_default(),
         }
     }
+}
+
+/// Persisted outbound remote host paired by the desktop client for computer-to-computer control.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredRemoteOutboundPeer {
+    pub host_id: DeviceId,
+    pub host_public_key_b64: String,
+    pub host_name: String,
+    pub platform: RemoteDevicePlatform,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub lan_addresses: Vec<String>,
+    #[serde(default)]
+    pub lan_wt_cert_hashes: Vec<String>,
+    #[serde(default)]
+    pub lan_wss_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_fallback_urls: Vec<String>,
+    #[serde(skip)]
+    pub relay_access_key_enc: Option<Vec<u8>>,
+    pub paired_at_ms: u64,
+    pub last_connected_at_ms: u64,
+    #[serde(default)]
+    pub last_sent_hello_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

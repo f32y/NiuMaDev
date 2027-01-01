@@ -9,8 +9,8 @@ use zeroize::Zeroize;
 
 use crate::error::RemoteCoreError;
 use crate::frame::{
-    BinaryTransferAssembler, FrameReassembler, FrameType, decode_frame, encode_binary_chunks,
-    encode_frames,
+    BinaryTransferAssembler, FrameReassembler, FrameType, StreamClosePayload, decode_frame,
+    decode_stream_window_update, encode_binary_chunks, encode_frames,
 };
 use crate::identity::DeviceKey;
 use crate::noise::{NoiseHandshake, NoiseTransport};
@@ -136,7 +136,27 @@ pub enum DecodedTransportPacket {
     ControlJson(Vec<u8>),
     Ping(Vec<u8>),
     Pong,
-    Binary { transfer_id: u64, bytes: Vec<u8> },
+    Binary {
+        transfer_id: u64,
+        bytes: Vec<u8>,
+    },
+    StreamData {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
+    StreamWindowUpdate {
+        stream: u32,
+        credit_bytes: u32,
+    },
+    StreamClose {
+        stream: u32,
+        code: u16,
+        reason: String,
+    },
+    StreamControl {
+        stream: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Post-handshake Noise cipher combined with multiplexed frame and binary-transfer reassemblers.
@@ -160,7 +180,35 @@ impl EncryptedFrameCodec {
         ty: FrameType,
         payload: &[u8],
     ) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
+        if ty.is_multiplexed_stream() {
+            return Err(RemoteCoreError::Malformed(
+                "stream frame kind requires non-zero stream id",
+            ));
+        }
+
         let frames = encode_frames(0, ty, payload)?;
+        let mut out = Vec::with_capacity(frames.len());
+
+        for plain in frames {
+            out.push(self.noise.encrypt(&plain)?);
+        }
+
+        Ok(out)
+    }
+
+    pub fn encrypt_stream_framed(
+        &mut self,
+        stream: u32,
+        ty: FrameType,
+        payload: &[u8],
+    ) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
+        if stream == 0 || !ty.is_multiplexed_stream() {
+            return Err(RemoteCoreError::Malformed(
+                "multiplexed stream frame requires non-zero stream id and stream kind",
+            ));
+        }
+
+        let frames = encode_frames(stream, ty, payload)?;
         let mut out = Vec::with_capacity(frames.len());
 
         for plain in frames {
@@ -230,20 +278,58 @@ impl EncryptedFrameCodec {
             &[u8],
         ) -> Result<Option<(u64, Vec<u8>)>, RemoteCoreError>,
     ) -> Result<DecodedTransportPacket, RemoteCoreError> {
-        if stream != 0 {
-            return Err(RemoteCoreError::Malformed("unexpected frame stream"));
-        }
-
-        match ty {
-            FrameType::Ping => Ok(DecodedTransportPacket::Ping(payload)),
-            FrameType::Pong => Ok(DecodedTransportPacket::Pong),
-            FrameType::ControlJson => Ok(DecodedTransportPacket::ControlJson(payload)),
-            FrameType::BinaryChunk => match push_binary(&mut self.binary_assembler, &payload)? {
-                Some((transfer_id, bytes)) => {
-                    Ok(DecodedTransportPacket::Binary { transfer_id, bytes })
+        if stream == 0 {
+            match ty {
+                FrameType::Ping => Ok(DecodedTransportPacket::Ping(payload)),
+                FrameType::Pong => Ok(DecodedTransportPacket::Pong),
+                FrameType::ControlJson => Ok(DecodedTransportPacket::ControlJson(payload)),
+                FrameType::BinaryChunk => {
+                    match push_binary(&mut self.binary_assembler, &payload)? {
+                        Some((transfer_id, bytes)) => {
+                            Ok(DecodedTransportPacket::Binary { transfer_id, bytes })
+                        }
+                        None => Ok(DecodedTransportPacket::Incomplete),
+                    }
                 }
-                None => Ok(DecodedTransportPacket::Incomplete),
-            },
+                FrameType::StreamData
+                | FrameType::StreamWindowUpdate
+                | FrameType::StreamClose
+                | FrameType::StreamControl => Err(RemoteCoreError::Malformed(
+                    "multiplexed stream frame received on stream 0",
+                )),
+            }
+        } else {
+            match ty {
+                FrameType::StreamData => Ok(DecodedTransportPacket::StreamData {
+                    stream,
+                    bytes: payload,
+                }),
+                FrameType::StreamWindowUpdate => {
+                    let credit_bytes = decode_stream_window_update(&payload)?;
+                    Ok(DecodedTransportPacket::StreamWindowUpdate {
+                        stream,
+                        credit_bytes,
+                    })
+                }
+                FrameType::StreamClose => {
+                    let close = StreamClosePayload::decode(&payload)?;
+                    Ok(DecodedTransportPacket::StreamClose {
+                        stream,
+                        code: close.code,
+                        reason: close.reason,
+                    })
+                }
+                FrameType::StreamControl => Ok(DecodedTransportPacket::StreamControl {
+                    stream,
+                    bytes: payload,
+                }),
+                FrameType::ControlJson
+                | FrameType::Ping
+                | FrameType::Pong
+                | FrameType::BinaryChunk => {
+                    Err(RemoteCoreError::Malformed("unexpected frame stream"))
+                }
+            }
         }
     }
 }

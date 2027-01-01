@@ -19,8 +19,8 @@ pub use self::slices::{
     StatusBarPrefsSlice, TopbarSlice,
 };
 pub use self::stores::{
-    BotAutomationsStore, BotItemsStore, ProviderHealthStore, QuotaStore, TokenUsageStore,
-    WindowRuntimeState,
+    BotAutomationsStore, BotItemsStore, HostTarget, ProviderHealthStore, QuotaStore,
+    RemotePeersStore, TokenUsageStore, WindowRuntimeState,
 };
 pub use self::theme_locale::{
     detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,
@@ -322,6 +322,7 @@ struct DomainStores {
     usage: Entity<TokenUsageStore>,
     bot_items: Entity<BotItemsStore>,
     bot_automations: Entity<BotAutomationsStore>,
+    remote_peers: Entity<RemotePeersStore>,
     window: Entity<WindowRuntimeState>,
 }
 
@@ -333,6 +334,7 @@ impl DomainStores {
             usage: cx.new(|_| TokenUsageStore::new(runtime.clone())),
             bot_items: cx.new(|_| BotItemsStore::new()),
             bot_automations: cx.new(|_| BotAutomationsStore::new()),
+            remote_peers: cx.new(|_| RemotePeersStore::new(runtime.clone())),
             window: cx.new(|_| WindowRuntimeState::new(prefs.frame_rate_limit)),
         }
     }
@@ -347,6 +349,8 @@ impl DomainStores {
         self.bot_items
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
         self.bot_automations
+            .update(cx, |s, cx| s.set_window_visible(visible, cx));
+        self.remote_peers
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
         self.health
             .update(cx, |s, cx| s.set_window_visible(visible, cx));
@@ -731,6 +735,7 @@ impl AppState {
         pub fn token_usage_store(&self) -> &Entity<TokenUsageStore> { &self.stores.usage }
         pub fn bot_items_store(&self) -> &Entity<BotItemsStore> { &self.stores.bot_items }
         pub fn bot_automations_store(&self) -> &Entity<BotAutomationsStore> { &self.stores.bot_automations }
+        pub fn remote_peers_store(&self) -> &Entity<RemotePeersStore> { &self.stores.remote_peers }
         pub fn provider_health_store(&self) -> &Entity<ProviderHealthStore> { &self.stores.health }
         pub fn window_runtime(&self) -> &Entity<WindowRuntimeState> { &self.stores.window }
         pub fn workspaces(&self) -> &[WorkspaceConfig] { &self.workspaces }
@@ -882,6 +887,9 @@ impl AppState {
                     .quota
                     .update(cx, |s, cx| s.start_watchers(app_weak, cx));
                 self.stores.usage.update(cx, |s, cx| s.start_watchers(cx));
+                self.stores
+                    .remote_peers
+                    .update(cx, |s, cx| s.start_watchers(cx));
 
                 if self.cfg.prefs.bots_enabled {
                     if self.runtime.bot_service().is_some() {

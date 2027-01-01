@@ -260,7 +260,7 @@ async fn handle_request(
     if method == Method::OPTIONS
         && matches!(
             path.as_str(),
-            "/health" | "/v3/ticket" | "/v3/webpush/vapid-key" | "/v3/webpush"
+            "/health" | "/v3/ticket" | "/v3/hosts" | "/v3/webpush/vapid-key" | "/v3/webpush"
         )
     {
         return build_response(StatusCode::NO_CONTENT, None, &cors, Bytes::new());
@@ -335,6 +335,28 @@ async fn handle_request(
             StatusCode::OK,
             &cors,
             serde_json::to_value(issued).expect("ticket JSON"),
+            Some((CACHE_CONTROL, HeaderValue::from_static("no-store"))),
+        );
+    }
+
+    if path == "/v3/hosts" {
+        if method != Method::GET {
+            return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
+        }
+        let Some(user) = auth.access_keys.authenticate_bearer(req.headers()) else {
+            ctx.rate_limiter.record_failed_auth(client_ip);
+            return text_response(StatusCode::UNAUTHORIZED, &cors, "unauthorized");
+        };
+        if !ctx.rate_limiter.allow_auth_burst(client_ip) {
+            return text_response(StatusCode::TOO_MANY_REQUESTS, &cors, "too many requests");
+        }
+
+        let hosts = ctx.hub.online_hosts_for_owner(&ctx.bindings, &user);
+
+        return json_response(
+            StatusCode::OK,
+            &cors,
+            serde_json::json!({ "hosts": hosts }),
             Some((CACHE_CONTROL, HeaderValue::from_static("no-store"))),
         );
     }

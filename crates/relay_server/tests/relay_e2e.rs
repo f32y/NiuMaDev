@@ -9,7 +9,7 @@ use nmd_relay_server::{
 };
 use serde_json::Value;
 use tempfile::tempdir;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -399,5 +399,133 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
         other => panic!("expected Close(1009), got {other:?}"),
     }
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
+    const BOB_ACCESS_KEY: &str = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
+    const ALICE_HOST_2: &str = "1111222233334444";
+    const BOB_HOST: &str = "9999888877776666";
+
+    let access_keys = format!(
+        r#"{{"alice":"{}","bob":"{}"}}"#,
+        sha256_hex(TEST_ACCESS_KEY.as_bytes()),
+        sha256_hex(BOB_ACCESS_KEY.as_bytes()),
+    );
+
+    let server = RelayServer::bind(RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        access_keys: AccessKeysSource::InlineJson(access_keys),
+        ticket_secret: Some("unit-test-ticket-secret".to_string()),
+        cors_origins: Some("https://nmd.f32.io".to_string()),
+        trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+        bindings_path: None,
+        accept_timeout: Duration::from_secs(5),
+    })
+    .await
+    .expect("bind relay server");
+
+    let http_base = format!("http://{}", server.local_addr());
+    let ws_base = format!("ws://{}", server.local_addr());
+    let http = reqwest::Client::new();
+
+    // Unauthenticated request returns 401.
+    let unauth = http
+        .get(format!("{http_base}/v3/hosts"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // Connect two hosts for alice and one host for bob.
+    let connect_host = |host_id: &str, access_key: &str, host_token: &str| {
+        let mut req = format!("{ws_base}/v3/host/{host_id}")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {access_key}")).unwrap(),
+        );
+        req.headers_mut()
+            .insert("x-host-token", HeaderValue::from_str(host_token).unwrap());
+
+        connect_async(req)
+    };
+
+    let (mut alice_ws_1, _) = connect_host(TEST_HOST_ID, TEST_ACCESS_KEY, TEST_HOST_TOKEN)
+        .await
+        .unwrap();
+
+    let (mut alice_ws_2, _) = connect_host(
+        ALICE_HOST_2,
+        TEST_ACCESS_KEY,
+        "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+    )
+    .await
+    .unwrap();
+
+    let (mut bob_ws, _) = connect_host(
+        BOB_HOST,
+        BOB_ACCESS_KEY,
+        "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+    )
+    .await
+    .unwrap();
+
+    // Alice only sees her own two hosts, never Bob's host.
+    let resp = http
+        .get(format!("{http_base}/v3/hosts"))
+        .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+
+    let alice_ids: Vec<&str> = body["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert!(entry["connectedAtMs"].as_u64().unwrap() > 0);
+            entry["hostId"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(alice_ids, vec![TEST_HOST_ID, ALICE_HOST_2]);
+
+    // Disconnect one of Alice's hosts and confirm it drops from /v3/hosts.
+    let _ = alice_ws_1.close(None).await;
+    drop(alice_ws_1);
+
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let resp = http
+                .get(format!("{http_base}/v3/hosts"))
+                .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
+                .send()
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+
+            let ids: Vec<String> = body["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| e["hostId"].as_str().map(ToString::to_string))
+                .collect();
+
+            if ids == vec![ALICE_HOST_2.to_string()] {
+                break;
+            }
+
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("disconnected host should disappear from /v3/hosts");
+
+    let _ = alice_ws_2.close(None).await;
+    let _ = bob_ws.close(None).await;
     server.shutdown().await;
 }

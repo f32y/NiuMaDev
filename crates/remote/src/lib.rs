@@ -2,12 +2,19 @@
 
 #[cfg(feature = "client")]
 pub use crate::client::{
-    ClientHostEvent, ClientIdentityMeta, HostConnectionState, NetworkPreference, RemoteHostClient,
-    pair_with_uri,
+    ClientHostEvent, ClientIdentityMeta, HostConnectionState, MutualPairingOutcome,
+    NetworkPreference, RemoteHostClient, pair_mutual_with_uri, pair_with_uri,
 };
+#[cfg(any(feature = "client", feature = "host"))]
+pub use crate::discovery_browser::{DiscoveredLanHost, LanBrowser};
 pub use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
-pub use crate::host_service::RemoteHostService;
+pub use crate::host_service::{
+    HostServices, InboundConnectedDevice, InboundConnectionSnapshot, PairingApprovalRequest,
+    RemoteHostService,
+};
+#[cfg(all(feature = "client", feature = "host"))]
+pub use crate::store::SqlitePairedPeerStore;
 #[cfg(feature = "client")]
 pub use crate::store::{ClientSecretStore, PairedHostRecord, PairedHostStore};
 pub use crate::ws_channel::{
@@ -20,6 +27,8 @@ pub use crate::ws_channel::{
 pub mod client;
 #[cfg(feature = "host")]
 pub mod discovery;
+#[cfg(any(feature = "client", feature = "host"))]
+pub mod discovery_browser;
 pub mod error;
 #[cfg(feature = "host")]
 pub mod host_service;
@@ -39,3 +48,6 @@ pub mod ws_channel;
 
 #[cfg(any(feature = "client", feature = "host"))]
 pub(crate) mod utils;
+
+#[cfg(any(feature = "client", feature = "host"))]
+mod mdns_codec;
