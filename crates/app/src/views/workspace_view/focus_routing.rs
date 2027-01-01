@@ -6,6 +6,7 @@ use nmd_app_core::{CancelTurnTarget, RightSidebarFocusAction, plan_cancel_turn_t
 use nmd_base::id::ChatId;
 use nmd_i18n::tr;
 use nmd_protocol::chat::RewoundPromptDraft;
+use nmd_remote_core::protocol::RemoteCommand;
 
 use crate::app_state::ActiveSurface;
 use crate::shortcuts::is_escape_bound_to_stop_generation;
@@ -365,6 +366,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.last_slice.active_surface != ActiveSurface::Workspace {
+            return false;
+        }
+
+        if let Some((host_id, chat_id)) = self.active_remote_chat_key() {
+            if self.composer.read(cx).is_running() {
+                self.run_remote_chat_command(host_id, RemoteCommand::TurnCancel { chat_id }, cx);
+                return true;
+            }
             return false;
         }
 

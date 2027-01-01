@@ -20,7 +20,7 @@ pub use self::slices::{
 };
 pub use self::stores::{
     BotAutomationsStore, BotItemsStore, HostTarget, ProviderHealthStore, QuotaStore,
-    RemotePeersStore, RemoteSurfaceKind, TokenUsageStore, WindowRuntimeState,
+    RemotePeersStore, TokenUsageStore, WindowRuntimeState,
 };
 pub use self::theme_locale::{
     detect_os_system_locale, sync_ui_labels, text_rendering_mode_for_antialiasing,

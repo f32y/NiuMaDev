@@ -80,16 +80,6 @@ pub struct InboundConnectionSnapshot {
     pub connected_devices: Vec<InboundConnectedDevice>,
 }
 
-/// Interactive confirmation request emitted to the host UI when a peer requests mutual pairing.
-pub struct PairingApprovalRequest {
-    pub device_id: DeviceId,
-    pub device_name: String,
-    pub platform: RemoteDevicePlatform,
-    pub sas_code: String,
-    pub mutual: bool,
-    pub respond: oneshot::Sender<bool>,
-}
-
 /// Composable desktop services injected into [`RemoteHostService`].
 ///
 /// Additional in-app service domains (such as workspace filesystem/Git services or a future
@@ -194,7 +184,6 @@ struct HostInner {
     inbound_connections_tx: watch::Sender<InboundConnectionSnapshot>,
     mutual_peer_tx: broadcast::Sender<DeviceId>,
     relay_config_rev_tx: watch::Sender<u64>,
-    pairing_approver: Mutex<Option<mpsc::Sender<PairingApprovalRequest>>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -293,7 +282,6 @@ impl RemoteHostService {
             inbound_connections_tx,
             mutual_peer_tx,
             relay_config_rev_tx,
-            pairing_approver: Mutex::new(None),
             shutdown_tx,
         });
         let service = Self { inner };
@@ -561,11 +549,6 @@ impl RemoteHostService {
         }
 
         self.decrypt_relay_hint(&cfg)
-    }
-
-    /// Installs or clears an interactive approval channel for incoming mutual pairing requests.
-    pub fn set_pairing_approver(&self, approver: Option<mpsc::Sender<PairingApprovalRequest>>) {
-        *self.inner.pairing_approver.lock() = approver;
     }
 
     /// Immediately disconnects all active inbound remote clients without revoking their pairing.

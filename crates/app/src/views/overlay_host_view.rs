@@ -9,17 +9,12 @@
 use std::time::Instant;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window, px,
 };
-use nmd_base::id::DeviceId;
 use nmd_chat_ui::{ImageActionNotice, ImageLightboxEvent, ImageLightboxView};
 use nmd_i18n::tr;
-use nmd_remote_core::format_grouped_device_id;
-use nmd_ui::{
-    ActiveTheme, AnimatedPresence, ConfirmDialog, ConfirmTone, OverlayHost, OverlayLayer,
-    OverlayMotion, StyledExt, ToastViewport, text_el, v_stack,
-};
+use nmd_ui::{AnimatedPresence, OverlayHost, OverlayLayer, OverlayMotion, ToastViewport};
 
 use crate::app_state::AppState;
 use crate::update::UpdaterController;
@@ -34,7 +29,7 @@ use crate::views::shell_overlays::{
     ActiveDialog, ActiveDialogType, OverlayToastExt, ShellOverlayState,
 };
 use crate::views::update_card::render_update_notification_card;
-use crate::views::view_helpers::{observe_theme_locale, remote_platform_label};
+use crate::views::view_helpers::observe_theme_locale;
 use crate::views::workspace_history_dialog::{HistoryDialogMode, WorkspaceHistoryDialog};
 use crate::views::workspace_view::WorkspaceView;
 use crate::window::TITLEBAR_HEIGHT;
@@ -75,7 +70,6 @@ pub(crate) struct ShellOverlayHostView {
     last_open_dialog: Option<ActiveDialogType>,
     image_lightbox_was_mounted: bool,
     confirm_was_open: bool,
-    last_pending_pairing: Option<(DeviceId, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,23 +201,6 @@ impl ShellOverlayHostView {
 
         let toast_queue = overlays.read(cx).toasts.clone();
         let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
-        let remote_peers_store = store.read(cx).remote_peers_store().clone();
-        let initial_pending_pairing = remote_peers_store
-            .read(cx)
-            .pending_approval()
-            .map(|req| (req.device_id.clone(), req.sas_code.clone()));
-
-        let remote_peers_sub = cx.observe(&remote_peers_store, |this, rp, cx| {
-            let next_pending = rp
-                .read(cx)
-                .pending_approval()
-                .map(|req| (req.device_id.clone(), req.sas_code.clone()));
-
-            if this.last_pending_pairing != next_pending {
-                this.last_pending_pairing = next_pending;
-                cx.notify();
-            }
-        });
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
@@ -266,13 +243,11 @@ impl ShellOverlayHostView {
             last_open_dialog: initial_dialog.as_ref().map(ActiveDialog::ty),
             image_lightbox_was_mounted: initial_lightbox_mounted,
             confirm_was_open: initial_confirm_open,
-            last_pending_pairing: initial_pending_pairing,
             _subscriptions: vec![
                 store_sub,
                 updater_sub,
                 overlay_sub,
                 toast_sub,
-                remote_peers_sub,
                 theme_sub,
                 locale_sub,
             ],
@@ -583,67 +558,6 @@ impl Render for ShellOverlayHostView {
             host = host.mount(
                 OverlayLayer::Confirm,
                 self.render_confirm_overlay(target, is_open, cx),
-            );
-        }
-
-        let remote_peers = self.store.read(cx).remote_peers_store().clone();
-
-        let pending_pairing = remote_peers.read(cx).pending_approval().map(|req| {
-            (
-                req.device_name.clone(),
-                req.device_id.clone(),
-                req.platform,
-                req.sas_code.clone(),
-                req.mutual,
-            )
-        });
-
-        if let Some((device_name, device_id, platform, sas_code, mutual)) = pending_pairing {
-            let theme = cx.theme().clone();
-            let grouped_id = format_grouped_device_id(device_id.as_str());
-            let platform_label = remote_platform_label(platform);
-
-            let title = if mutual {
-                "Approve Mutual Computer Pairing"
-            } else {
-                "Approve Device Pairing"
-            };
-
-            let message = format!(
-                "{device_name} ({platform_label}, {grouped_id}) wants to pair with this computer. Verify that the security code matches on both devices."
-            );
-            let rp_approve = remote_peers.clone();
-            let rp_reject = remote_peers;
-
-            let sas_body = v_stack(6.0)
-                .w_full()
-                .items_center()
-                .pad_xy(12.0, 12.0)
-                .surface(8.0, theme.border_subtle, theme.bg_control)
-                .child(text_el(11.0, theme.fg_muted, "Verification Code (SAS)"))
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.fg_primary)
-                        .child(sas_code),
-                );
-
-            host = host.mount(
-                OverlayLayer::Confirm,
-                ConfirmDialog::new("remote-pairing-approval", title, message)
-                    .open(true)
-                    .tone(ConfirmTone::Neutral)
-                    .confirm_label("Approve")
-                    .cancel_label("Reject")
-                    .custom_body(sas_body)
-                    .on_confirm(move |_window, cx| {
-                        rp_approve.update(cx, |rp, cx| rp.resolve_pairing_approval(true, cx));
-                    })
-                    .on_cancel(move |_window, cx| {
-                        rp_reject.update(cx, |rp, cx| rp.resolve_pairing_approval(false, cx));
-                    }),
             );
         }
 

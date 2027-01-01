@@ -21,7 +21,6 @@ mod overlay_host_view;
 mod picker_helpers;
 mod quick_search_dialog;
 mod quota_helpers;
-mod remote_peer_view;
 mod right_sidebar;
 mod settings_about;
 mod settings_appearance;
@@ -88,7 +87,6 @@ use self::new_chat_view::NewChatView;
 #[cfg(not(test))]
 use self::onboarding_dialog::OnboardingMode;
 use self::overlay_host_view::{OverlayHostEvent, ShellOverlayHostInit, ShellOverlayHostView};
-use self::remote_peer_view::RemotePeerView;
 use self::sidebar_view::{SidebarEvent, SidebarView};
 use self::topbar_view::{TopbarEvent, TopbarLeftCluster, TopbarRightCluster, TopbarView};
 use crate::app_runtime::{AppRuntime, ShellStateSnapshot};
@@ -130,8 +128,6 @@ pub struct MainView {
     workspace_view: Entity<WorkspaceView>,
     feed_view: Entity<FeedView>,
     new_chat_view: Entity<NewChatView>,
-    remote_peer_view: Option<Entity<RemotePeerView>>,
-    remote_target_active: bool,
     overlay_host: Entity<ShellOverlayHostView>,
     animate_sidebar: bool,
     allow_window_close: Rc<Cell<bool>>,
@@ -280,20 +276,6 @@ impl MainView {
                 }
 
                 this.layout_slice = next;
-                cx.notify();
-            }
-        });
-
-        let remote_peers_store = store.read(cx).remote_peers_store().clone();
-        let remote_target_active = matches!(
-            remote_peers_store.read(cx).active_target(),
-            HostTarget::Remote(_)
-        );
-
-        let remote_peers_sub = cx.observe(&remote_peers_store, |this, rp, cx| {
-            let is_remote = matches!(rp.read(cx).active_target(), HostTarget::Remote(_));
-            if this.remote_target_active != is_remote {
-                this.remote_target_active = is_remote;
                 cx.notify();
             }
         });
@@ -539,13 +521,16 @@ impl MainView {
                 window,
                 |this, _sidebar, event, window, cx| match event {
                     SidebarEvent::ChatTabClicked => {
-                        if this.remote_target_active {
-                            let remote_peers = this.store.read(cx).remote_peers_store().clone();
-                            remote_peers.update(cx, |rp, cx| {
-                                rp.set_active_target(HostTarget::Local, cx);
-                            });
-                        }
+                        let remote_peers = this.store.read(cx).remote_peers_store().clone();
+                        remote_peers.update(cx, |rp, cx| {
+                            rp.set_active_target(HostTarget::Local, cx);
+                        });
 
+                        this.workspace_view.update(cx, |workspace, cx| {
+                            workspace.schedule_focus_composer_on_interaction(cx);
+                        });
+                    }
+                    SidebarEvent::RemoteChatTabClicked => {
                         this.workspace_view.update(cx, |workspace, cx| {
                             workspace.schedule_focus_composer_on_interaction(cx);
                         });
@@ -599,15 +584,12 @@ impl MainView {
             workspace_view,
             feed_view,
             new_chat_view,
-            remote_peer_view: None,
-            remote_target_active,
             overlay_host,
             animate_sidebar: false,
             allow_window_close,
             window_bounds_save_task: None,
             _subscriptions: vec![
                 store_sub,
-                remote_peers_sub,
                 sidebar_sub,
                 topbar_sub,
                 overlay_host_sub,
@@ -786,12 +768,6 @@ impl Focusable for MainView {
 
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.remote_target_active && self.remote_peer_view.is_none() {
-            let store = self.store.clone();
-            let overlays = self.overlays.clone();
-            self.remote_peer_view = Some(cx.new(|cx| RemotePeerView::new(store, overlays, cx)));
-        }
-
         let theme = cx.theme();
         let sidebar_open = self.layout_slice.sidebar_open;
         let sidebar_width = self.layout_slice.sidebar_width_px as f32;
@@ -839,41 +815,27 @@ impl Render for MainView {
                     .into_any_element()
             });
 
-        let main_slot = if self.remote_target_active {
-            let remote_view = self
-                .remote_peer_view
-                .clone()
-                .expect("remote_peer_view initialized when remote_target_active");
-
-            v_flex()
+        let main_slot = match active_surface {
+            ActiveSurface::Workspace => div()
                 .flex_min_w_0()
                 .min_h_0()
                 .size_full()
-                .child(PaneSlot::fill(remote_view))
-                .into_any_element()
-        } else {
-            match active_surface {
-                ActiveSurface::Workspace => div()
-                    .flex_min_w_0()
-                    .min_h_0()
-                    .size_full()
-                    .child(self.workspace_view.clone())
-                    .into_any_element(),
-                ActiveSurface::Feed => v_flex()
-                    .flex_min_w_0()
-                    .min_h_0()
-                    .size_full()
-                    .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
-                    .child(PaneSlot::fill(self.feed_view.clone()))
-                    .into_any_element(),
-                ActiveSurface::NewChat => v_flex()
-                    .flex_min_w_0()
-                    .min_h_0()
-                    .size_full()
-                    .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
-                    .child(PaneSlot::fill(self.new_chat_view.clone()))
-                    .into_any_element(),
-            }
+                .child(self.workspace_view.clone())
+                .into_any_element(),
+            ActiveSurface::Feed => v_flex()
+                .flex_min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+                .child(PaneSlot::fill(self.feed_view.clone()))
+                .into_any_element(),
+            ActiveSurface::NewChat => v_flex()
+                .flex_min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
+                .child(PaneSlot::fill(self.new_chat_view.clone()))
+                .into_any_element(),
         };
 
         let body = div()
@@ -912,10 +874,6 @@ impl Render for MainView {
             .track_focus(&self.focus_handle)
             .key_context("Workspace")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.remote_target_active {
-                    return;
-                }
-
                 let surface = this.layout_slice.active_surface;
 
                 if surface == ActiveSurface::Feed {

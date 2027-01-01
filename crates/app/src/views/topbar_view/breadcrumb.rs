@@ -7,7 +7,7 @@ use gpui::{
 };
 use nmd_i18n::tr;
 use nmd_terminal_ui::{render_terminal_status_badges, terminal_profile_icon};
-use nmd_ui::{ActiveTheme, Icon, StyledExt, h_stack};
+use nmd_ui::{ActiveTheme, Icon, IconName, StyledExt, h_stack};
 
 use crate::app_state::{ActiveSurface, TopbarSlice, display_chat_title};
 use crate::views::app_actions::{apply_chat_rename, apply_terminal_rename};
@@ -134,6 +134,51 @@ impl TopbarView {
                 )
                 .child(div().text_color(theme.fg_muted).child("/"))
                 .child(div().text_color(theme.fg_primary).child(section_label));
+        }
+
+        if let Some(remote) = &self.remote_breadcrumb {
+            container = container.child(
+                h_stack(6.0)
+                    .flex_shrink_0()
+                    .text_color(if remote.workspace_name.is_some() {
+                        theme.fg_muted
+                    } else {
+                        theme.fg_primary
+                    })
+                    .child(
+                        Icon::new(IconName::Monitor)
+                            .size(px(13.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(remote.host_name.clone()),
+            );
+
+            if let Some(ws_name) = &remote.workspace_name {
+                container = container
+                    .child(div().text_color(theme.fg_muted).child("/"))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.fg_muted)
+                            .child(ws_name.clone()),
+                    );
+            }
+
+            if let Some(raw_title) = &remote.chat_title {
+                let chat_title = display_chat_title(raw_title, cx);
+
+                container = container
+                    .child(div().text_color(theme.fg_muted).child("/"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.fg_primary)
+                            .child(chat_title),
+                    );
+            }
+
+            return container;
         }
 
         let Some(ws_name) = slice.workspace_name.clone() else {

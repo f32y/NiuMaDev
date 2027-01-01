@@ -13,7 +13,7 @@ use nmd_terminal_ui::terminal_profile_icon;
 use nmd_ui::{ActiveTheme, Icon, IconName, StyledExt, h_stack, tooltip_text};
 
 use crate::app_state::{
-    ActiveSurface, ChatSummary, TerminalSummary, WorkspaceTabRef, display_chat_title,
+    ActiveSurface, ChatSummary, HostTarget, TerminalSummary, WorkspaceTabRef, display_chat_title,
     format_relative_time, terminal_display_title,
 };
 use crate::utils::resolve_chat_provider_logo;
@@ -216,6 +216,7 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
+            && !self.is_remote_target_active()
             && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
         let is_editing = self
             .inline_rename
@@ -411,6 +412,7 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
+            && !self.is_remote_target_active()
             && self.last_slice.active_terminal_id.as_ref() == Some(&term.id);
         let is_editing = self
             .inline_rename
@@ -502,6 +504,9 @@ impl SidebarView {
                 }
 
                 window.prevent_default();
+                this.remote_peers.update(cx, |rp, cx| {
+                    rp.set_active_target(HostTarget::Local, cx);
+                });
                 this.store
                     .update(cx, |store, cx| store.select_terminal(&term_id_left, cx));
             },

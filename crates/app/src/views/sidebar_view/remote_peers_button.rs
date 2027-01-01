@@ -18,7 +18,7 @@ use nmd_ui::{
     wrap_hover_popover,
 };
 
-use crate::app_state::{AppState, HostTarget, RemotePeersStore};
+use crate::app_state::{ActiveSurface, AppState, HostTarget, RemotePeersStore};
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::view_helpers::remote_peer_connection_badge;
@@ -99,6 +99,9 @@ impl SidebarRemotePeersButton {
         self.popover.close_immediately(cx);
         self.remote_peers.update(cx, |rp, cx| {
             rp.set_active_target(target, cx);
+        });
+        self.store.update(cx, |store, cx| {
+            store.set_surface(ActiveSurface::Workspace, cx);
         });
     }
 

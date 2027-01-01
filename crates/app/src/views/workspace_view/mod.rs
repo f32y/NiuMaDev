@@ -12,6 +12,7 @@ mod external_sync;
 mod focus_routing;
 mod git_poller;
 mod prompt_pipeline;
+mod remote_host;
 mod session_warming;
 mod sheets;
 mod terminals;
@@ -26,7 +27,7 @@ use gpui::{
     Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
 use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
-use nmd_base::id::{ChatId, ProviderId, SubagentId, TerminalId, WorkspaceId};
+use nmd_base::id::{ChatId, DeviceId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, MinimapView,
@@ -37,7 +38,8 @@ use nmd_i18n::UiLocale;
 use nmd_protocol::chat::{ChatPhase, SlashCommand, ViewSlots};
 use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
-use nmd_protocol::workspace::ExternalChatSyncState;
+use nmd_protocol::workspace::{ExternalChatSyncState, WorkspaceGitBranch};
+use nmd_remote::HostConnectionState;
 #[cfg(test)]
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
@@ -53,9 +55,9 @@ use self::terminals::HostedTerminal;
 use self::trust_modal_host::WorkspaceTrustModalHost;
 use crate::app_runtime::AppRuntime;
 use crate::app_state::{
-    ActiveContentSlice, ActiveSurface, AppState, ChatSummary, RIGHT_PANEL_DEFAULT_RATIO,
-    RightPanelSizing, SideChatEntry, TerminalSummary, WindowRuntimeState,
-    resolve_right_panel_split_bounds,
+    ActiveContentSlice, ActiveSurface, AppState, ChatSummary, HostTarget,
+    RIGHT_PANEL_DEFAULT_RATIO, RemotePeersStore, RightPanelSizing, SideChatEntry, TerminalSummary,
+    WindowRuntimeState, resolve_right_panel_split_bounds,
 };
 use crate::memory_diagnostics::WorkspaceUiMemorySnapshot;
 use crate::views::app_actions::{AppActions, PendingTrustCheck, emit_err_toast};
@@ -110,6 +112,7 @@ struct WorkspaceRevisions {
     right_panel: u64,
     right_panel_width: u64,
     provider_models_refreshing: u64,
+    remote_peers: u64,
 }
 
 struct RightPanelUi {
@@ -151,6 +154,7 @@ impl RightPanelUi {
 
 pub(crate) struct WorkspaceView {
     store: Entity<AppState>,
+    remote_peers: Entity<RemotePeersStore>,
     overlays: Entity<ShellOverlayState>,
     topbar: Entity<TopbarView>,
     last_slice: ActiveContentSlice,
@@ -172,6 +176,7 @@ pub(crate) struct WorkspaceView {
     earlier_find_load_task: Option<(ChatId, Task<()>)>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
+    remote_cached_views: HashMap<(DeviceId, ChatId), CachedChatEntry>,
     hosted_terminals: HashMap<TerminalId, HostedTerminal>,
     pending_terminal_pastes: HashMap<TerminalId, String>,
     revs: WorkspaceRevisions,
@@ -181,6 +186,11 @@ pub(crate) struct WorkspaceView {
     last_external_sync_check_at: Option<Instant>,
     workspace_commands_cache: RefCell<HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>>,
     active_chat_id: Option<ChatId>,
+    active_remote_host: Option<DeviceId>,
+    active_remote_chat: Option<(DeviceId, ChatId)>,
+    active_remote_peer_online: bool,
+    active_remote_branch: Option<WorkspaceGitBranch>,
+    active_remote_empty_summary: Option<(String, HostConnectionState, bool)>,
     subagent_sheet: AnimatedPresence<(ChatId, Entity<SubagentSheet>, Subscription)>,
     background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
     last_git_cwd: Option<String>,
@@ -202,6 +212,18 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Self {
         let provider_health_store = store.read(cx).provider_health_store().clone();
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+
+        let (active_remote_host, remote_peers_rev) = {
+            let rp = remote_peers.read(cx);
+
+            let host = match rp.active_target() {
+                HostTarget::Remote(id) => Some(id.clone()),
+                HostTarget::Local => None,
+            };
+
+            (host, rp.revision())
+        };
 
         let (last_slice, revs, right_panel_sizing, window_runtime_entity) = {
             let s = store.read(cx);
@@ -214,6 +236,7 @@ impl WorkspaceView {
                 right_panel: s.right_panel_revision(),
                 right_panel_width: s.right_panel_width_revision(),
                 provider_models_refreshing: provider_health_store.read(cx).refreshing_revision(),
+                remote_peers: remote_peers_rev,
             };
 
             (
@@ -260,6 +283,9 @@ impl WorkspaceView {
         let _subscriptions = vec![
             cx.observe(&store, |this, store, cx| {
                 this.handle_store_update(store, cx)
+            }),
+            cx.observe(&remote_peers, |this, _, cx| {
+                this.handle_remote_peers_update(cx);
             }),
             cx.observe(&window_runtime_entity, |this, rt, cx| {
                 this.sync_window_runtime(*rt.read(cx), cx);
@@ -352,6 +378,7 @@ impl WorkspaceView {
 
         let mut pane = Self {
             store,
+            remote_peers,
             overlays,
             topbar,
             last_slice,
@@ -378,6 +405,7 @@ impl WorkspaceView {
             earlier_find_load_task: None,
             composer_height,
             cached_views: HashMap::new(),
+            remote_cached_views: HashMap::new(),
             hosted_terminals: HashMap::new(),
             pending_terminal_pastes: HashMap::new(),
             revs,
@@ -387,6 +415,11 @@ impl WorkspaceView {
             last_external_sync_check_at: None,
             workspace_commands_cache: RefCell::new(HashMap::new()),
             active_chat_id: None,
+            active_remote_host,
+            active_remote_chat: None,
+            active_remote_peer_online: false,
+            active_remote_branch: None,
+            active_remote_empty_summary: None,
             subagent_sheet: AnimatedPresence::closed(),
             background_task_sheet: None,
             last_git_cwd: None,
@@ -507,15 +540,31 @@ impl WorkspaceView {
             }
 
             if !structural_unchanged {
-                self.sync_active_chat(entered_workspace, cx);
-                self.sync_active_terminals(cx);
-                synced_chat = true;
+                if self.is_remote_mode() {
+                    let chat_width = self.last_slice.chat_width;
 
-                if monitoring_enabled_now {
-                    self.check_external_sync_in_background(true, cx);
+                    let panes: Vec<_> = self
+                        .remote_cached_views
+                        .values()
+                        .map(|e| e.pane.clone())
+                        .collect();
+
+                    for pane in panes {
+                        pane.update(cx, |p, cx| p.set_chat_width(chat_width, cx));
+                    }
+
+                    cx.notify();
+                } else {
+                    self.sync_active_chat(entered_workspace, cx);
+                    self.sync_active_terminals(cx);
+                    synced_chat = true;
+
+                    if monitoring_enabled_now {
+                        self.check_external_sync_in_background(true, cx);
+                    }
+
+                    cx.notify();
                 }
-
-                cx.notify();
             }
         } else {
             self.prune_composer_drafts(cx);
@@ -574,7 +623,12 @@ impl WorkspaceView {
     }
 
     fn sync_window_runtime(&mut self, rt: WindowRuntimeState, cx: &mut Context<Self>) {
-        let panes: Vec<_> = self.cached_views.values().map(|e| e.pane.clone()).collect();
+        let panes: Vec<_> = self
+            .cached_views
+            .values()
+            .chain(self.remote_cached_views.values())
+            .map(|e| e.pane.clone())
+            .collect();
 
         if !self.window_runtime.sync_views(rt, &panes, cx) {
             return;
@@ -601,7 +655,13 @@ impl WorkspaceView {
 
     fn propagate_auto_load_external_images(&self, cx: &mut Context<Self>) {
         let enabled = self.last_slice.auto_load_external_images;
-        let panes: Vec<_> = self.cached_views.values().map(|e| e.pane.clone()).collect();
+
+        let panes: Vec<_> = self
+            .cached_views
+            .values()
+            .chain(self.remote_cached_views.values())
+            .map(|e| e.pane.clone())
+            .collect();
 
         for pane in panes {
             pane.update(cx, |p, cx| p.set_auto_load_external_images(enabled, cx));
@@ -631,6 +691,10 @@ impl WorkspaceView {
     }
 
     pub(super) fn active_chat_pane(&self) -> Option<Entity<ChatView>> {
+        if let Some(key) = &self.active_remote_chat {
+            return self.remote_cached_views.get(key).map(|e| e.pane.clone());
+        }
+
         self.active_chat_id
             .as_ref()
             .and_then(|id| self.cached_views.get(id))
@@ -638,6 +702,15 @@ impl WorkspaceView {
     }
 
     pub(super) fn cached_pane_weak(&self, chat_id: &ChatId) -> Option<WeakEntity<ChatView>> {
+        if let Some(key) = &self.active_remote_chat
+            && &key.1 == chat_id
+        {
+            return self
+                .remote_cached_views
+                .get(key)
+                .map(|e| e.pane.downgrade());
+        }
+
         self.cached_views.get(chat_id).map(|e| e.pane.downgrade())
     }
 
@@ -1371,7 +1444,9 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_right = self.right_panel.open && self.last_slice.active_terminal.is_none();
+        let is_remote = self.is_remote_mode();
+        let show_right =
+            !is_remote && self.right_panel.open && self.last_slice.active_terminal.is_none();
 
         let outer = div()
             .relative()
@@ -1397,19 +1472,29 @@ impl Render for WorkspaceView {
                 .child(self.trust_modal.clone());
         }
 
-        let body = match (
-            &self.last_slice.active_terminal,
-            &self.last_slice.active_chat,
-        ) {
-            (Some(term), _) if term.hibernated => self
-                .render_hibernated_terminal(term, self.last_slice.active_workspace.as_ref(), cx)
-                .into_any_element(),
-            (Some(term), _) => self.render_active_terminal(term, cx).into_any_element(),
-            (None, None) => self.render_welcome(cx).into_any_element(),
-            (None, Some(chat)) if chat.hibernated => self
-                .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
-                .into_any_element(),
-            (None, Some(chat)) => self.render_active_chat(chat, window, cx).into_any_element(),
+        let body = if let Some(remote_host_id) = &self.active_remote_host {
+            if let Some((host_id, chat_id)) = &self.active_remote_chat {
+                self.render_remote_active_chat(host_id, chat_id, cx)
+                    .into_any_element()
+            } else {
+                self.render_remote_empty_state(remote_host_id, cx)
+                    .into_any_element()
+            }
+        } else {
+            match (
+                &self.last_slice.active_terminal,
+                &self.last_slice.active_chat,
+            ) {
+                (Some(term), _) if term.hibernated => self
+                    .render_hibernated_terminal(term, self.last_slice.active_workspace.as_ref(), cx)
+                    .into_any_element(),
+                (Some(term), _) => self.render_active_terminal(term, cx).into_any_element(),
+                (None, None) => self.render_welcome(cx).into_any_element(),
+                (None, Some(chat)) if chat.hibernated => self
+                    .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
+                    .into_any_element(),
+                (None, Some(chat)) => self.render_active_chat(chat, window, cx).into_any_element(),
+            }
         };
 
         let canvas_body = div()

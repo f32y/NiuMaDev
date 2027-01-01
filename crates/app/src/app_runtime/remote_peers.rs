@@ -3,27 +3,28 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::pending;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_base::id::{ChatId, DeviceId, WorkspaceId};
+use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_base::now_ms;
 use nmd_chat::agent_client::BoxFuture;
+use nmd_chat_ui::PreparsedChatSnapshot;
 use nmd_platform::dirs::current_os_tag;
-use nmd_protocol::chat::ChatSnapshot;
+use nmd_protocol::chat::{ChatDelta, ChatSnapshot, ConversationOutline};
 use nmd_remote::{
-    ClientHostEvent, ClientIdentityMeta, DirectPairTarget, DiscoveredLanHost, FileTransferSummary,
-    HostConnectionState, InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome,
-    NetworkPreference, PairedHostRecord, PairedHostStore, RelayOnlineHost, RemoteDelegationBackend,
+    ClientHostEvent, ClientIdentityMeta, DirectPairTarget, DiscoveredLanHost, HostConnectionState,
+    InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome, NetworkPreference,
+    PairedHostRecord, PairedHostStore, RelayOnlineHost, RemoteDelegationBackend,
     RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
     RemoteHostClient, RemoteHostService, RemoteTransportError, fetch_relay_online_hosts,
     pair_direct_mutual, pair_mutual_with_uri,
 };
 use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
-    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform,
-    RemoteFeedEntry, RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteAttachResult, RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteConnectionPath,
+    RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry, RemoteHostInfo, RemoteProviderSummary,
+    RemoteWorkspaceSummary,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -32,14 +33,16 @@ use nmd_storage::Database;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 use tracing::{debug, info, warn};
 
 use crate::app_identity::APP_VERSION;
+use crate::app_runtime::{AttachedChat, PreparedHistoryPage, RecoveredChatStream};
 
 const CMD_QUEUE_CAP: usize = 64;
 const EVENT_BUS_CAP: usize = 256;
+const CHAT_DELTA_BUS_CAP: usize = 256;
 const DISCOVERY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Projected read-only summary for one paired remote computer.
@@ -86,7 +89,6 @@ pub struct DesktopDiscoveredPeerEntry {
 pub struct OutgoingDirectPairingState {
     pub host_id: DeviceId,
     pub host_name: String,
-    pub sas_code: Option<String>,
 }
 
 /// Lock-free snapshot broadcast from [`DesktopRemoteClientManager`] to GPUI `RemotePeersStore`.
@@ -109,10 +111,6 @@ enum PeerActorCommand {
         reply: oneshot::Sender<Result<MutualPairingOutcome, RemoteTransportError>>,
     },
     CancelOutgoingPairing,
-    OutgoingPairingSas {
-        generation: u64,
-        sas_code: String,
-    },
     OutgoingPairingFinished {
         generation: u64,
     },
@@ -144,19 +142,14 @@ enum PeerActorCommand {
         command: Box<RemoteCommand>,
         reply: oneshot::Sender<Result<Value, RemoteTransportError>>,
     },
-    DownloadWorkspaceFile {
+    SubscribeChatDeltas {
         host_id: DeviceId,
-        workspace_id: WorkspaceId,
-        relative_path: String,
-        dest_path: PathBuf,
-        reply: oneshot::Sender<Result<FileTransferSummary, RemoteTransportError>>,
+        chat_id: ChatId,
+        reply: oneshot::Sender<broadcast::Receiver<ChatDelta>>,
     },
-    UploadWorkspaceFile {
+    DetachChat {
         host_id: DeviceId,
-        workspace_id: WorkspaceId,
-        relative_path: String,
-        src_path: PathBuf,
-        reply: oneshot::Sender<Result<FileTransferSummary, RemoteTransportError>>,
+        chat_id: ChatId,
     },
     DisconnectAllInbound {
         reply: oneshot::Sender<usize>,
@@ -340,52 +333,171 @@ impl DesktopRemoteClientManager {
         serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
     }
 
-    pub async fn download_workspace_file(
+    async fn subscribe_chat_deltas(
         &self,
         host_id: DeviceId,
-        workspace_id: WorkspaceId,
-        relative_path: String,
-        dest_path: PathBuf,
-    ) -> Result<FileTransferSummary, RemoteTransportError> {
+        chat_id: ChatId,
+    ) -> Result<broadcast::Receiver<ChatDelta>, RemoteTransportError> {
         let (reply, rx) = oneshot::channel();
 
         self.cmd_tx
-            .send(PeerActorCommand::DownloadWorkspaceFile {
+            .send(PeerActorCommand::SubscribeChatDeltas {
                 host_id,
-                workspace_id,
-                relative_path,
-                dest_path,
+                chat_id,
                 reply,
             })
             .await
             .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
 
         rx.await
-            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))
     }
 
-    pub async fn upload_workspace_file(
+    pub async fn attach_chat(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        page_size: usize,
+    ) -> Result<AttachedChat, RemoteTransportError> {
+        let patches_rx = self
+            .subscribe_chat_deltas(host_id.clone(), chat_id.clone())
+            .await?;
+
+        let value = self
+            .request(
+                host_id.clone(),
+                RemoteCommand::ChatAttach {
+                    chat_id: chat_id.clone(),
+                    since_revision: None,
+                    page_size: Some(page_size as u32),
+                },
+            )
+            .await?;
+
+        let attach_res: RemoteAttachResult =
+            serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))?;
+
+        let snapshot = match attach_res {
+            RemoteAttachResult::Snapshot { snapshot } => *snapshot,
+            RemoteAttachResult::Catchup { .. } => {
+                self.get_chat_snapshot(host_id, chat_id, Some(page_size as u32))
+                    .await?
+            }
+        };
+
+        let prepared_snapshot = spawn_blocking(move || PreparsedChatSnapshot::new(snapshot))
+            .await
+            .map_err(|err| RemoteTransportError::ChannelClosed(err.to_string()))?;
+
+        Ok(AttachedChat {
+            prepared_snapshot,
+            patches_rx,
+        })
+    }
+
+    pub async fn recover_chat_stream(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        from_revision: u64,
+        page_size: usize,
+    ) -> Result<RecoveredChatStream, RemoteTransportError> {
+        let patches_rx = self
+            .subscribe_chat_deltas(host_id.clone(), chat_id.clone())
+            .await?;
+
+        let value = self
+            .request(
+                host_id,
+                RemoteCommand::ChatAttach {
+                    chat_id,
+                    since_revision: Some(from_revision),
+                    page_size: Some(page_size as u32),
+                },
+            )
+            .await?;
+
+        let attach_res: RemoteAttachResult =
+            serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))?;
+
+        match attach_res {
+            RemoteAttachResult::Catchup { deltas, .. } => Ok(RecoveredChatStream::Patches(deltas)),
+            RemoteAttachResult::Snapshot { snapshot } => {
+                let prepared_snapshot =
+                    spawn_blocking(move || PreparsedChatSnapshot::new(*snapshot))
+                        .await
+                        .map_err(|err| RemoteTransportError::ChannelClosed(err.to_string()))?;
+
+                Ok(RecoveredChatStream::Snapshot(Box::new(AttachedChat {
+                    prepared_snapshot,
+                    patches_rx,
+                })))
+            }
+        }
+    }
+
+    pub fn detach_chat(&self, host_id: DeviceId, chat_id: ChatId) {
+        let _ = self
+            .cmd_tx
+            .try_send(PeerActorCommand::DetachChat { host_id, chat_id });
+    }
+
+    pub async fn load_history_page(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        before_index: usize,
+        page_size: usize,
+    ) -> Result<PreparedHistoryPage, RemoteTransportError> {
+        let value = self
+            .request(
+                host_id,
+                RemoteCommand::ChatLoadPage {
+                    chat_id,
+                    before_index: before_index as u32,
+                    page_size: Some(page_size as u32),
+                },
+            )
+            .await?;
+
+        let snapshot: ChatSnapshot =
+            serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))?;
+
+        spawn_blocking(move || PreparedHistoryPage::from_snapshot(snapshot))
+            .await
+            .map_err(|err| RemoteTransportError::ChannelClosed(err.to_string()))
+    }
+
+    pub async fn create_chat(
         &self,
         host_id: DeviceId,
         workspace_id: WorkspaceId,
-        relative_path: String,
-        src_path: PathBuf,
-    ) -> Result<FileTransferSummary, RemoteTransportError> {
-        let (reply, rx) = oneshot::channel();
-
-        self.cmd_tx
-            .send(PeerActorCommand::UploadWorkspaceFile {
+        provider_id: ProviderId,
+    ) -> Result<RemoteChatSummary, RemoteTransportError> {
+        let value = self
+            .request(
                 host_id,
-                workspace_id,
-                relative_path,
-                src_path,
-                reply,
-            })
-            .await
-            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager stopped".into()))?;
+                RemoteCommand::ChatCreate {
+                    workspace_id,
+                    provider_id,
+                    title: None,
+                },
+            )
+            .await?;
 
-        rx.await
-            .map_err(|_| RemoteTransportError::ChannelClosed("peer manager dropped".into()))?
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
+    pub async fn outline(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+    ) -> Result<ConversationOutline, RemoteTransportError> {
+        let value = self
+            .request(host_id, RemoteCommand::ChatOutline { chat_id })
+            .await?;
+
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
     }
 
     pub async fn disconnect_all_inbound(&self) -> usize {
@@ -416,6 +528,7 @@ struct PeerManagerActor {
     lan_browser: Option<LanBrowser>,
     http_client: reqwest::Client,
     clients: HashMap<DeviceId, RemoteHostClient>,
+    chat_deltas: HashMap<(DeviceId, ChatId), broadcast::Sender<ChatDelta>>,
     catalog: HostCatalogSyncEngine,
     events_tx: broadcast::Sender<ClientHostEvent>,
     cmd_tx: mpsc::Sender<PeerActorCommand>,
@@ -451,6 +564,7 @@ impl PeerManagerActor {
             lan_browser,
             http_client: reqwest::Client::new(),
             clients: HashMap::new(),
+            chat_deltas: HashMap::new(),
             catalog: HostCatalogSyncEngine::new(),
             events_tx,
             cmd_tx,
@@ -557,6 +671,18 @@ impl PeerManagerActor {
                             self.publish_snapshot();
                         }
                         Ok(ClientHostEvent::RemoteEvent { host_id, event }) => {
+                            if let RemoteEvent::ChatDelta { ref delta } = *event {
+                                let key = (host_id.clone(), delta.chat_id.clone());
+
+                                if let Some(tx) = self.chat_deltas.get(&key) {
+                                    if tx.receiver_count() == 0 {
+                                        self.chat_deltas.remove(&key);
+                                    } else {
+                                        let _ = tx.send(delta.clone());
+                                    }
+                                }
+                            }
+
                             self.step_catalog(CatalogSyncInput::IncomingEvent { host_id, event });
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -613,17 +739,6 @@ impl PeerManagerActor {
                 self.outgoing_pairing_generation = self.outgoing_pairing_generation.wrapping_add(1);
 
                 if self.outgoing_pairing.take().is_some() {
-                    self.publish_snapshot();
-                }
-            }
-            PeerActorCommand::OutgoingPairingSas {
-                generation,
-                sas_code,
-            } => {
-                if generation == self.outgoing_pairing_generation
-                    && let Some(state) = self.outgoing_pairing.as_mut()
-                {
-                    state.sas_code = Some(sas_code);
                     self.publish_snapshot();
                 }
             }
@@ -730,47 +845,38 @@ impl PeerManagerActor {
                     let _ = reply.send(res);
                 });
             }
-            PeerActorCommand::DownloadWorkspaceFile {
+            PeerActorCommand::SubscribeChatDeltas {
                 host_id,
-                workspace_id,
-                relative_path,
-                dest_path,
+                chat_id,
                 reply,
             } => {
-                let Some(client) = self.clients.get(&host_id).cloned() else {
-                    let _ = reply.send(Err(RemoteTransportError::Config(
-                        "Remote computer is not paired".into(),
-                    )));
-                    return;
-                };
+                let key = (host_id, chat_id);
 
-                tokio::spawn(async move {
-                    let res = client
-                        .download_workspace_file(workspace_id, relative_path, dest_path, None)
-                        .await;
-                    let _ = reply.send(res);
-                });
+                let rx = self
+                    .chat_deltas
+                    .entry(key)
+                    .or_insert_with(|| broadcast::channel(CHAT_DELTA_BUS_CAP).0)
+                    .subscribe();
+                let _ = reply.send(rx);
             }
-            PeerActorCommand::UploadWorkspaceFile {
-                host_id,
-                workspace_id,
-                relative_path,
-                src_path,
-                reply,
-            } => {
-                let Some(client) = self.clients.get(&host_id).cloned() else {
-                    let _ = reply.send(Err(RemoteTransportError::Config(
-                        "Remote computer is not paired".into(),
-                    )));
-                    return;
-                };
+            PeerActorCommand::DetachChat { host_id, chat_id } => {
+                let key = (host_id.clone(), chat_id.clone());
 
-                tokio::spawn(async move {
-                    let res = client
-                        .upload_workspace_file(workspace_id, relative_path, src_path, None)
-                        .await;
-                    let _ = reply.send(res);
-                });
+                if self
+                    .chat_deltas
+                    .get(&key)
+                    .is_some_and(|tx| tx.receiver_count() == 0)
+                {
+                    self.chat_deltas.remove(&key);
+                }
+
+                if let Some(client) = self.clients.get(&host_id).cloned()
+                    && client.state().is_online()
+                {
+                    tokio::spawn(async move {
+                        let _ = client.request(RemoteCommand::ChatDetach { chat_id }).await;
+                    });
+                }
             }
             PeerActorCommand::DisconnectAllInbound { reply } => {
                 let count = self.host_service.disconnect_all_inbound();
@@ -846,7 +952,6 @@ impl PeerManagerActor {
         self.outgoing_pairing = Some(OutgoingDirectPairingState {
             host_id: host_id.clone(),
             host_name,
-            sas_code: None,
         });
 
         self.publish_snapshot();
@@ -891,22 +996,7 @@ impl PeerManagerActor {
                 relay: relay_hint,
             };
 
-            let (sas_tx, sas_rx) = oneshot::channel::<String>();
-            let sas_cmd_tx = cmd_tx.clone();
-
-            tokio::spawn(async move {
-                if let Ok(sas_code) = sas_rx.await {
-                    let _ = sas_cmd_tx
-                        .send(PeerActorCommand::OutgoingPairingSas {
-                            generation,
-                            sas_code,
-                        })
-                        .await;
-                }
-            });
-
-            let result =
-                pair_direct_mutual(&device_key, &identity, host_offer, &target, Some(sas_tx)).await;
+            let result = pair_direct_mutual(&device_key, &identity, host_offer, &target).await;
 
             let _ = cmd_tx
                 .send(PeerActorCommand::OutgoingPairingFinished { generation })

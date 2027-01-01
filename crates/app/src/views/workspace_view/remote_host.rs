@@ -1,0 +1,1003 @@
+//! Native remote-chat hosting inside [`WorkspaceView`].
+//!
+//! Reuses the exact same `ChatView`, `MinimapView`, `ComposerView`, `StatusBar`,
+//! `RunningItemsTrayView`, and `InsetCanvas` pipeline used by local chats, routing live
+//! streaming, prompt submission, cancellation, permissions/questions, queue controls, and
+//! history pagination to the paired remote computer via [`DesktopRemoteClientManager`].
+
+use gpui::{
+    App, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window,
+    div, px,
+};
+use gpui_tokio::Tokio;
+use nmd_app_core::ToastMessage;
+use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, ProviderId, SubagentId, WorkspaceId};
+use nmd_chat_ui::{ChatView, release_owner_media_pins};
+use nmd_protocol::chat::{
+    BlobRef, FileReference, PermissionDecision, QuestionDecision, UrlDecision, ViewSlots,
+};
+use nmd_protocol::workspace::{WorkspaceGitBranch, WorkspaceType};
+use nmd_remote_core::protocol::{
+    ArtifactReviewAction, PromptSubmitIntent, RemoteCommand, UrlElicitationAction,
+};
+use nmd_storage::records::WorkspaceConfig;
+use nmd_ui::{
+    ActiveTheme, Badge, Button, EmptyState, IconName, PaneSlot, UiSize, h_stack, text_el, v_flex,
+    v_stack,
+};
+
+use crate::app_runtime::DesktopRemoteClientManager;
+use crate::app_state::{ActiveSurface, HostTarget};
+use crate::views::app_actions::{PromptPayload, emit_err_toast, push_optimistic_user_message};
+use crate::views::chat_stream::{
+    ChatStreamAttachment, StreamAttachmentEvent, spawn_chat_view,
+    spawn_load_older_remote_history_page,
+};
+use crate::views::composer_view::{ComposerEvent, ComposerSessionState};
+use crate::views::shell_overlays::OverlayToastExt;
+use crate::views::view_helpers::remote_peer_connection_badge;
+use crate::views::workspace_view::chat_session_host::{
+    PromptResponsePayload, clear_panel_prompt_submitting, rollback_optimistic_message,
+};
+use crate::views::workspace_view::{CachedChatEntry, STATUS_BAR_SLOT_HEIGHT, WorkspaceView};
+
+impl WorkspaceView {
+    pub(super) fn is_remote_mode(&self) -> bool {
+        self.active_remote_host.is_some()
+    }
+
+    pub(super) fn active_remote_chat_key(&self) -> Option<(DeviceId, ChatId)> {
+        self.active_remote_chat.clone()
+    }
+
+    pub(super) fn handle_remote_peers_update(&mut self, cx: &mut Context<Self>) {
+        let (rev, target_host, selected_chat) = {
+            let rp = self.remote_peers.read(cx);
+
+            let target_host = match rp.active_target() {
+                HostTarget::Remote(id) => Some(id.clone()),
+                HostTarget::Local => None,
+            };
+
+            (
+                rp.revision(),
+                target_host,
+                rp.selected_remote_chat().cloned(),
+            )
+        };
+
+        if rev == self.revs.remote_peers {
+            return;
+        }
+
+        self.revs.remote_peers = rev;
+
+        let was_remote = self.active_remote_host.is_some();
+        let host_changed = self.active_remote_host != target_host;
+        self.active_remote_host = target_host.clone();
+
+        // Staying completely local: zero workspace mutations or redraws.
+        if !was_remote && target_host.is_none() {
+            return;
+        }
+
+        // Returning from remote back to local workspace.
+        if target_host.is_none() {
+            self.active_remote_chat = None;
+            self.active_remote_peer_online = false;
+            self.active_remote_branch = None;
+            self.active_remote_empty_summary = None;
+            self.sync_active_chat(true, cx);
+            self.sync_active_terminals(cx);
+            cx.notify();
+
+            return;
+        }
+
+        let Some(host_id) = target_host else {
+            return;
+        };
+
+        self.prune_remote_cached_views(cx);
+
+        let next_remote_chat = selected_chat.filter(|(h, _)| h == &host_id);
+        let switched_chat = self.active_remote_chat != next_remote_chat;
+
+        // Local-only terminal drawer and right sidebar stay closed on remote targets.
+        if !was_remote {
+            self.terminal_drawer_open = false;
+            self.animate_terminal_drawer = false;
+            self.right_panel.open = false;
+            self.right_panel.maximized = false;
+            self.right_panel.animate = false;
+            self.right_sidebar
+                .update(cx, |p, cx| p.set_parent_chat(None, cx));
+        }
+
+        let Some((host_id, chat_id)) = next_remote_chat else {
+            let next_empty_summary = self.remote_peers.read(cx).peer(&host_id).map(|peer| {
+                let can_create = peer.connection_state.is_online()
+                    && !peer.workspaces.is_empty()
+                    && !peer.providers.is_empty();
+
+                (
+                    peer.host_name.clone(),
+                    peer.connection_state.clone(),
+                    can_create,
+                )
+            });
+
+            let surface_changed = self.active_remote_chat.is_some()
+                || host_changed
+                || !was_remote
+                || self.active_remote_empty_summary != next_empty_summary;
+
+            if self.active_remote_chat.is_some() || host_changed || !was_remote {
+                self.active_remote_chat = None;
+                self.active_remote_peer_online = false;
+                self.active_remote_branch = None;
+                self.clear_active_chat_surface(true, cx);
+            }
+
+            self.active_remote_empty_summary = next_empty_summary;
+
+            if surface_changed {
+                cx.notify();
+            }
+
+            return;
+        };
+
+        self.active_remote_empty_summary = None;
+
+        if switched_chat && let Some(prev_pane) = self.active_chat_pane() {
+            release_owner_media_pins(prev_pane.entity_id(), cx);
+        }
+
+        let key = (host_id.clone(), chat_id.clone());
+
+        let peer_online = self
+            .remote_peers
+            .read(cx)
+            .peer(&host_id)
+            .is_some_and(|p| p.connection_state.is_online());
+
+        let mut reattached = false;
+
+        if self
+            .remote_cached_views
+            .get(&key)
+            .is_none_or(|entry| peer_online && !entry.stream.is_live())
+        {
+            self.attach_remote_chat_entry(&host_id, &chat_id, cx);
+            reattached = true;
+        }
+
+        self.active_remote_chat = Some(key.clone());
+        self.active_chat_id = Some(chat_id.clone());
+
+        let remote_branch = self.remote_git_branch_for_chat(&host_id, &chat_id, cx);
+        let needs_full_bind = switched_chat || host_changed || !was_remote || reattached;
+        let online_changed = self.active_remote_peer_online != peer_online;
+        let branch_changed = self.active_remote_branch != remote_branch;
+
+        self.active_remote_peer_online = peer_online;
+        self.active_remote_branch = remote_branch.clone();
+
+        if !needs_full_bind && !online_changed && !branch_changed {
+            return;
+        }
+
+        let (chat_width, auto_load) = (
+            self.last_slice.chat_width,
+            self.last_slice.auto_load_external_images,
+        );
+
+        if let Some(pane) = self.remote_cached_views.get(&key).map(|e| e.pane.clone()) {
+            if needs_full_bind {
+                pane.update(cx, |p, cx| {
+                    p.set_chat_width(chat_width, cx);
+                    p.set_auto_load_external_images(auto_load, cx);
+                });
+
+                let (slots, metrics, minimap_state, plan_docked, subagents_docked) = {
+                    let p = pane.read(cx);
+
+                    (
+                        p.slots().clone(),
+                        p.latest_metrics().cloned(),
+                        p.minimap_sync_state(),
+                        p.is_plan_docked(),
+                        p.is_subagents_docked(),
+                    )
+                };
+
+                self.minimap
+                    .update(cx, |m, cx| m.sync_state(minimap_state, cx));
+                self.chat_host.bind_chat(&pane, cx);
+                self.sync_running_items_tray(&chat_id, &slots, subagents_docked, chat_width, cx);
+                self.sync_remote_composer_from_slots(&host_id, &chat_id, &slots, plan_docked, cx);
+
+                self.status_bar.update(cx, |bar, cx| {
+                    bar.set_has_workspace(true, cx);
+                    bar.set_git_branch(remote_branch, cx);
+                    bar.set_phase(slots.phase, cx);
+                    bar.set_metrics(metrics, cx);
+                });
+
+                if (switched_chat || !was_remote)
+                    && self.last_slice.active_surface == ActiveSurface::Workspace
+                {
+                    self.schedule_focus_composer_on_interaction(cx);
+                }
+
+                cx.notify();
+            } else {
+                if online_changed {
+                    let (slots, plan_docked) = {
+                        let p = pane.read(cx);
+                        (p.slots().clone(), p.is_plan_docked())
+                    };
+
+                    self.sync_remote_composer_from_slots(
+                        &host_id,
+                        &chat_id,
+                        &slots,
+                        plan_docked,
+                        cx,
+                    );
+                }
+
+                if branch_changed {
+                    self.status_bar.update(cx, |bar, cx| {
+                        bar.set_git_branch(remote_branch, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn prune_remote_cached_views(&mut self, cx: &App) {
+        let rp = self.remote_peers.read(cx);
+        let snap = rp.snapshot();
+
+        self.remote_cached_views.retain(|(host_id, chat_id), _| {
+            snap.peers
+                .iter()
+                .find(|p| &p.host_id == host_id)
+                .is_some_and(|p| p.chats.iter().any(|c| &c.chat_id == chat_id))
+        });
+    }
+
+    fn remote_git_branch_for_chat(
+        &self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        cx: &App,
+    ) -> Option<WorkspaceGitBranch> {
+        let rp = self.remote_peers.read(cx);
+        let peer = rp.peer(host_id)?;
+        let chat = peer.chats.iter().find(|c| &c.chat_id == chat_id)?;
+        let ws = peer.workspaces.iter().find(|w| w.id == chat.workspace_id)?;
+        let branch = ws.git_branch.as_deref()?.trim();
+
+        if branch.is_empty() {
+            return None;
+        }
+
+        Some(WorkspaceGitBranch {
+            cwd: ws.root_path.clone(),
+            branch: Some(branch.to_string()),
+            detached: false,
+            commit_short: None,
+            commit_full: None,
+        })
+    }
+
+    fn attach_remote_chat_entry(
+        &mut self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (host_id.clone(), chat_id.clone());
+        let chat_width = self.last_slice.chat_width;
+
+        let (workspace_name, workspace_root) = {
+            let rp = self.remote_peers.read(cx);
+
+            let info = rp.peer(host_id).and_then(|peer| {
+                let chat = peer.chats.iter().find(|c| &c.chat_id == chat_id)?;
+                let ws = peer.workspaces.iter().find(|w| w.id == chat.workspace_id)?;
+                Some((
+                    ws.name.clone(),
+                    Some(SharedString::from(ws.root_path.clone())),
+                ))
+            });
+
+            info.unwrap_or_else(|| ("Remote Workspace".to_string(), None))
+        };
+
+        let mut view_config = self.window_runtime.chat_view_config(
+            workspace_root,
+            self.window_handle,
+            self.last_slice.auto_load_external_images,
+        );
+        view_config.side_chat_action_enabled = false;
+
+        let (pane, pane_sub) = if let Some(existing) = self.remote_cached_views.remove(&key) {
+            existing.pane.update(cx, |p, cx| {
+                view_config.apply(p, cx);
+            });
+            (existing.pane, existing._pane_sub)
+        } else {
+            let pane = spawn_chat_view(
+                chat_id.clone(),
+                workspace_name,
+                chat_width,
+                &view_config,
+                cx,
+            );
+            let sub = cx.subscribe(&pane, |this, _, ev, cx| this.handle_chat_view_event(ev, cx));
+            (pane, sub)
+        };
+
+        let stream = if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+            let pane_weak = pane.downgrade();
+            let outline_manager = manager.clone();
+            let outline_host = host_id.clone();
+            let outline_chat = chat_id.clone();
+
+            ChatStreamAttachment::attach_remote(
+                host_id.clone(),
+                chat_id.clone(),
+                &pane,
+                manager,
+                move |this, event, cx| match event {
+                    StreamAttachmentEvent::Attached(meta) => {
+                        if meta.has_unloaded_history {
+                            this.spawn_remote_outline_load(
+                                outline_manager.clone(),
+                                outline_host.clone(),
+                                outline_chat.clone(),
+                                pane_weak.clone(),
+                                cx,
+                            );
+                        }
+
+                        if this.active_remote_chat.as_ref()
+                            == Some(&(outline_host.clone(), outline_chat.clone()))
+                        {
+                            this.handle_remote_slots_changed(
+                                &outline_host,
+                                &outline_chat,
+                                true,
+                                true,
+                                cx,
+                            );
+                        }
+                    }
+                    StreamAttachmentEvent::AttachError(err) => {
+                        emit_err_toast(&this.overlays, ToastMessage::LoadChatFailed, err, cx);
+                    }
+                    StreamAttachmentEvent::Updated => {}
+                },
+                cx,
+            )
+        } else {
+            ChatStreamAttachment::detached()
+        };
+
+        self.remote_cached_views.insert(
+            key,
+            CachedChatEntry {
+                pane,
+                _pane_sub: pane_sub,
+                stream,
+            },
+        );
+    }
+
+    fn spawn_remote_outline_load(
+        &self,
+        manager: DesktopRemoteClientManager,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        pane_weak: WeakEntity<ChatView>,
+        cx: &mut Context<Self>,
+    ) {
+        let task = Tokio::spawn(cx, async move { manager.outline(host_id, chat_id).await });
+
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(outline)) = task.await {
+                let _ = pane_weak.update(cx, |p, cx| p.set_outline_entries(outline.entries, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn sync_remote_composer_from_slots(
+        &mut self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        slots: &ViewSlots,
+        plan_docked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (workspace, provider_id, provider_type, peer_online) = {
+            let rp = self.remote_peers.read(cx);
+
+            if let Some(peer) = rp.peer(host_id) {
+                let chat = peer.chats.iter().find(|c| &c.chat_id == chat_id);
+
+                let ws = chat.and_then(|c| {
+                    peer.workspaces
+                        .iter()
+                        .find(|w| w.id == c.workspace_id)
+                        .map(|w| WorkspaceConfig {
+                            id: w.id.clone(),
+                            name: w.name.clone(),
+                            root_path: w.root_path.clone(),
+                            additional_dirs: Vec::new(),
+                            trust_policy: None,
+                            default_provider_id: None,
+                            workspace_type: WorkspaceType::Standard,
+                            bot_id: None,
+                            temporary: w.temporary,
+                            pinned: false,
+                            created_at_ms: 0,
+                            updated_at_ms: 0,
+                        })
+                });
+
+                let provider_id = chat.map(|c| c.provider_id.clone());
+
+                let provider_type = provider_id.as_ref().and_then(|pid| {
+                    peer.providers
+                        .iter()
+                        .find(|p| &p.id == pid)
+                        .map(|p| p.provider_type)
+                });
+
+                (
+                    ws,
+                    provider_id,
+                    provider_type,
+                    peer.connection_state.is_online(),
+                )
+            } else {
+                (None, None, None, false)
+            }
+        };
+
+        let session = ComposerSessionState {
+            chat_id: Some(chat_id.clone()),
+            workspace,
+            provider_id,
+            provider_type,
+            is_live: peer_online,
+            phase: slots.phase,
+            config_options: slots.config_options.clone(),
+            commands: slots.commands.clone(),
+            supports_images: None,
+            usage: slots.usage,
+            context_composition: slots.context_composition.clone(),
+            session_stats: slots.session_stats,
+            queued_prompts: slots.queued_prompts.clone().unwrap_or_default(),
+            queue_paused_reason: slots.queue_paused_reason,
+            pending_permissions: slots.pending_permissions.clone(),
+            pending_questions: slots.pending_questions.clone().unwrap_or_default(),
+            pending_url_elicitations: slots.pending_url_elicitations.clone().unwrap_or_default(),
+            plan: slots.plan.clone(),
+            plan_docked,
+            last_error: slots.last_error.clone(),
+            last_model_activity_at_ms: slots.last_model_activity_at_ms,
+            auth_reconnecting: false,
+            has_auth_retry_prompt: false,
+            models_refreshing: false,
+        };
+
+        self.composer
+            .update(cx, |composer, cx| composer.sync_session(session, cx));
+    }
+
+    pub(super) fn handle_remote_slots_changed(
+        &mut self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        phase_changed: bool,
+        composer_slots_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (host_id.clone(), chat_id.clone());
+
+        if self.active_remote_chat.as_ref() != Some(&key) {
+            return;
+        }
+
+        let Some(pane) = self.remote_cached_views.get(&key).map(|e| e.pane.clone()) else {
+            return;
+        };
+
+        let (slots, metrics, plan_docked, subagents_docked) = {
+            let p = pane.read(cx);
+
+            (
+                p.slots().clone(),
+                p.latest_metrics().cloned(),
+                p.is_plan_docked(),
+                p.is_subagents_docked(),
+            )
+        };
+
+        if composer_slots_changed {
+            self.sync_remote_composer_from_slots(host_id, chat_id, &slots, plan_docked, cx);
+        }
+
+        if phase_changed || composer_slots_changed {
+            self.sync_running_items_tray(
+                chat_id,
+                &slots,
+                subagents_docked,
+                self.last_slice.chat_width,
+                cx,
+            );
+
+            self.status_bar.update(cx, |bar, cx| {
+                bar.set_phase(slots.phase, cx);
+                bar.set_metrics(metrics, cx);
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn submit_remote_prompt(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        clear_draft_window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        if let Some(window) = clear_draft_window {
+            self.composer.update(cx, |c, cx| c.clear_draft(window, cx));
+        }
+
+        let key = (host_id.clone(), chat_id.clone());
+
+        let optimistic = self.remote_cached_views.get(&key).map(|entry| {
+            let payload = PromptPayload {
+                text: text.clone(),
+                attachments: attachments.clone(),
+                references: references.clone(),
+                steer,
+            };
+
+            push_optimistic_user_message(&entry.pane, &payload, None, cx)
+        });
+
+        let intent = if steer {
+            PromptSubmitIntent::Steer
+        } else {
+            PromptSubmitIntent::Auto
+        };
+
+        let task = Tokio::spawn(cx, async move {
+            manager
+                .request(
+                    host_id,
+                    RemoteCommand::PromptSubmit {
+                        chat_id,
+                        text,
+                        attachments,
+                        references,
+                        intent,
+                    },
+                )
+                .await
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+
+            let err_msg = match res {
+                Ok(Ok(_)) => None,
+                Ok(Err(err)) => Some(err.to_string()),
+                Err(err) => Some(err.to_string()),
+            };
+
+            if let Some(err) = err_msg {
+                let _ = this.update(cx, |this, cx| {
+                    rollback_optimistic_message(optimistic.as_ref(), cx);
+                    this.overlays.toast_err(err, None, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn run_remote_chat_command(
+        &self,
+        host_id: DeviceId,
+        command: RemoteCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let task = Tokio::spawn(cx, async move { manager.request(host_id, command).await });
+
+        cx.spawn(async move |this, cx| {
+            let err_msg = match task.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(err)) => Some(err.to_string()),
+                Err(err) => Some(err.to_string()),
+            };
+
+            if let Some(err) = err_msg {
+                let _ = this.update(cx, |this, cx| {
+                    this.overlays.toast_err(err, None, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn dispatch_remote_prompt_response(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        request_id: &str,
+        payload: PromptResponsePayload,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let kind = payload.kind();
+        let req_id_owned = request_id.to_string();
+
+        let command = match payload {
+            PromptResponsePayload::Permission(decision) => {
+                let option_id = match decision {
+                    PermissionDecision::Selected { option_id } => Some(option_id),
+                    PermissionDecision::Cancelled => None,
+                };
+
+                RemoteCommand::PermissionRespond {
+                    chat_id,
+                    request_id: req_id_owned.clone(),
+                    option_id,
+                }
+            }
+            PromptResponsePayload::Question(decision) => {
+                let answers = match decision {
+                    QuestionDecision::Accepted { answers } => Some(answers),
+                    QuestionDecision::Declined | QuestionDecision::Cancelled => None,
+                };
+
+                RemoteCommand::QuestionRespond {
+                    chat_id,
+                    request_id: req_id_owned.clone(),
+                    answers,
+                }
+            }
+            PromptResponsePayload::Url(decision) => {
+                let action = match decision {
+                    UrlDecision::Accepted => UrlElicitationAction::Accept,
+                    UrlDecision::Declined => UrlElicitationAction::Decline,
+                    UrlDecision::Cancelled => UrlElicitationAction::Cancel,
+                };
+
+                RemoteCommand::UrlElicitationRespond {
+                    chat_id,
+                    request_id: req_id_owned.clone(),
+                    action,
+                }
+            }
+        };
+
+        let panel = self.composer.read(cx).prompt_cards().clone();
+        let task = Tokio::spawn(cx, async move { manager.request(host_id, command).await });
+
+        cx.spawn(async move |this, cx| {
+            let err_msg = match task.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(err)) => Some(err.to_string()),
+                Err(err) => Some(err.to_string()),
+            };
+
+            if let Some(err) = err_msg {
+                let _ = this.update(cx, |this, cx| {
+                    clear_panel_prompt_submitting(kind, &panel, &req_id_owned, cx);
+                    this.overlays.toast_err(err, None, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn dispatch_remote_composer_event(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        event: &ComposerEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let cmd = match event {
+            ComposerEvent::CancelTurn => Some(RemoteCommand::TurnCancel { chat_id }),
+            ComposerEvent::SetConfigOption { config_id, value } => Some(RemoteCommand::ConfigSet {
+                chat_id,
+                config_id: config_id.clone(),
+                value: value.clone(),
+            }),
+            ComposerEvent::SetMode(mode_id) => Some(RemoteCommand::ModeSet {
+                chat_id,
+                mode_id: mode_id.clone(),
+            }),
+            ComposerEvent::RemoveQueuedPrompt(item_id) => Some(RemoteCommand::QueueRemove {
+                chat_id,
+                item_id: item_id.clone(),
+            }),
+            ComposerEvent::PauseQueue => Some(RemoteCommand::QueuePause { chat_id }),
+            ComposerEvent::ResumeQueue => Some(RemoteCommand::QueueResume { chat_id }),
+            ComposerEvent::ClearQueue => Some(RemoteCommand::QueueClear { chat_id }),
+            ComposerEvent::SteerQueuedPrompt(item_id) => Some(RemoteCommand::QueueSteer {
+                chat_id,
+                item_id: item_id.clone(),
+            }),
+            ComposerEvent::UpdateQueuedPrompt { item_id, text, .. } => {
+                Some(RemoteCommand::QueueUpdate {
+                    chat_id,
+                    item_id: item_id.clone(),
+                    text: text.clone(),
+                })
+            }
+            ComposerEvent::SetQueuedPromptEditing {
+                item_id, editing, ..
+            } => Some(RemoteCommand::QueueSetEditing {
+                chat_id,
+                item_id: (*editing).then(|| item_id.clone()),
+            }),
+            _ => None,
+        };
+
+        if let Some(cmd) = cmd {
+            self.run_remote_chat_command(host_id, cmd, cx);
+        }
+    }
+
+    pub(super) fn load_older_remote_history(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        before_index: usize,
+        request_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (host_id.clone(), chat_id.clone());
+
+        let Some(pane_weak) = self
+            .remote_cached_views
+            .get(&key)
+            .map(|e| e.pane.downgrade())
+        else {
+            return;
+        };
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        spawn_load_older_remote_history_page(
+            manager,
+            host_id,
+            pane_weak,
+            chat_id,
+            before_index,
+            request_epoch,
+            cx,
+        );
+    }
+
+    pub(super) fn proceed_remote_artifact(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        artifact_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_remote_chat_command(
+            host_id,
+            RemoteCommand::ArtifactReview {
+                chat_id,
+                artifact_id,
+                action: ArtifactReviewAction::Approve,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn stop_remote_subagent(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_remote_chat_command(
+            host_id,
+            RemoteCommand::SubagentStop {
+                chat_id,
+                subagent_id,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn stop_remote_background_task(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_remote_chat_command(
+            host_id,
+            RemoteCommand::BackgroundTaskStop { chat_id, task_id },
+            cx,
+        );
+    }
+
+    pub(super) fn create_first_remote_chat(
+        &mut self,
+        host_id: DeviceId,
+        workspace_id: WorkspaceId,
+        provider_id: ProviderId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let host_select = host_id.clone();
+
+        let task = Tokio::spawn(cx, async move {
+            manager
+                .create_chat(host_id, workspace_id, provider_id)
+                .await
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(summary)) => {
+                    this.remote_peers.update(cx, |rp, cx| {
+                        rp.select_remote_chat(host_select, summary.chat_id, cx);
+                    });
+                }
+                Ok(Err(err)) => this.overlays.toast_err(err.to_string(), None, cx),
+                Err(err) => this.overlays.toast_err(err.to_string(), None, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_remote_active_chat(
+        &self,
+        host_id: &DeviceId,
+        chat_id: &ChatId,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let key = (host_id.clone(), chat_id.clone());
+        let chat_view = self.remote_cached_views.get(&key).map(|e| e.pane.clone());
+
+        let mut chat_column = v_flex().flex_1().min_h_0().w_full().overflow_hidden();
+
+        if let Some(pane) = chat_view {
+            chat_column = chat_column.child(
+                self.chat_host
+                    .render_stage(pane, Some(self.minimap.clone())),
+            );
+
+            if self.running_items_tray.read(cx).has_items() {
+                chat_column = chat_column.child(self.running_items_tray.clone());
+            }
+        } else {
+            chat_column = chat_column.child(div().flex_1().min_h_0());
+        }
+
+        chat_column
+            .child(PaneSlot::height(
+                self.composer.clone(),
+                self.composer_height,
+            ))
+            .child(PaneSlot::height(
+                self.status_bar.clone(),
+                px(STATUS_BAR_SLOT_HEIGHT),
+            ))
+    }
+
+    pub(super) fn render_remote_empty_state(
+        &self,
+        host_id: &DeviceId,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let peer = self.remote_peers.read(cx).peer(host_id).cloned();
+
+        let Some(peer) = peer else {
+            return EmptyState::new(IconName::Monitor, "Remote computer unavailable")
+                .into_any_element();
+        };
+
+        let (badge_label, badge_tone) = remote_peer_connection_badge(&peer.connection_state);
+
+        let first_ws = peer.workspaces.first().map(|w| w.id.clone());
+
+        let first_provider = peer
+            .providers
+            .iter()
+            .find(|p| p.enabled)
+            .or_else(|| peer.providers.first())
+            .map(|p| p.id.clone());
+
+        let mut actions = h_stack(8.0);
+
+        if let (Some(ws_id), Some(provider_id)) = (first_ws, first_provider)
+            && peer.connection_state.is_online()
+        {
+            let target_host = peer.host_id.clone();
+
+            actions = actions.child(
+                Button::new("remote-empty-new-chat", "New Chat")
+                    .size(UiSize::Sm)
+                    .primary()
+                    .icon(IconName::Plus)
+                    .on_click(cx.listener(move |this, _ev, _window, cx| {
+                        this.create_first_remote_chat(
+                            target_host.clone(),
+                            ws_id.clone(),
+                            provider_id.clone(),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_stack(12.0)
+                    .items_center()
+                    .child(
+                        h_stack(8.0)
+                            .child(
+                                text_el(15.0, theme.fg_primary, peer.host_name.clone())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(Badge::new(badge_label).tone(badge_tone)),
+                    )
+                    .child(text_el(
+                        12.5,
+                        theme.fg_muted,
+                        "Select a conversation from the sidebar or start a new chat on this computer.",
+                    ))
+                    .child(actions),
+            )
+            .into_any_element()
+    }
+}

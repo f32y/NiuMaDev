@@ -1361,10 +1361,9 @@ fn multiplexed_stream_codec_roundtrips_nonzero_streams_and_rejects_mismatched_st
 }
 
 #[tokio::test]
-async fn mutual_pairing_with_sas_approval_enables_bidirectional_control_and_kill_switch() {
-    use nmd_remote::{PairingApprovalRequest, pair_mutual_with_uri};
+async fn mutual_pairing_enables_bidirectional_control_and_kill_switch() {
+    use nmd_remote::pair_mutual_with_uri;
     use nmd_remote_core::protocol::RemotePairingMode;
-    use tokio::sync::mpsc;
 
     let env_a = TestRemoteHost::start().await;
     let env_b = TestRemoteHost::start().await;
@@ -1435,61 +1434,7 @@ async fn mutual_pairing_with_sas_approval_enables_bidirectional_control_and_kill
         app_version: "3.9.0-test".to_string(),
     };
 
-    // 1. Rejection path: Host A rejects incoming SAS approval request -> pairing fails, nothing persisted.
-    let (approve_tx, mut approve_rx) = mpsc::channel::<PairingApprovalRequest>(4);
-    env_a.host.set_pairing_approver(Some(approve_tx));
-
-    let rejected_pairing = env_a
-        .host
-        .start_pairing_with_mode(RemotePairingMode::Mutual)
-        .await
-        .unwrap();
-    assert_eq!(rejected_pairing.mode, RemotePairingMode::Mutual);
-
-    let offer_b = env_b.host.build_host_offer().await;
-
-    let reject_task = tokio::spawn(async move {
-        let req = timeout(Duration::from_secs(5), approve_rx.recv())
-            .await
-            .expect("approval request arrived")
-            .expect("approval channel open");
-        assert!(req.mutual);
-        assert_eq!(req.sas_code.len(), 7);
-        assert_eq!(req.sas_code.as_bytes()[3], b'-');
-        let _ = req.respond.send(false);
-
-        approve_rx
-    });
-
-    let err = pair_mutual_with_uri(
-        &key_b,
-        &meta_b,
-        Some(offer_b.clone()),
-        &rejected_pairing.pairing_uri,
-    )
-    .await
-    .unwrap_err();
-
-    let mut approve_rx = reject_task.await.unwrap();
-
-    assert!(
-        matches!(
-            err,
-            RemoteTransportError::ClosedAfterPreface | RemoteTransportError::ChannelClosed(_)
-        ),
-        "expected ClosedAfterPreface or ChannelClosed on pairing rejection, got {err:?}"
-    );
-    assert!(env_a.host.status().await.paired_devices.is_empty());
-    assert!(
-        env_a
-            .db
-            .read(|db| db.list_remote_outbound_peers())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    // 2. Approval path: Host A approves mutual pairing -> both sides store each other cleanly.
+    // Mutual pairing completes directly without secondary confirmation and persists both sides.
     let mut mutual_rx_a = env_a.host.subscribe_mutual_peers();
 
     let mutual_pairing = env_a
@@ -1497,22 +1442,13 @@ async fn mutual_pairing_with_sas_approval_enables_bidirectional_control_and_kill
         .start_pairing_with_mode(RemotePairingMode::Mutual)
         .await
         .unwrap();
+    assert_eq!(mutual_pairing.mode, RemotePairingMode::Mutual);
 
-    let approve_task = tokio::spawn(async move {
-        let req = timeout(Duration::from_secs(5), approve_rx.recv())
-            .await
-            .expect("approval request arrived")
-            .expect("approval channel open");
-        assert!(req.mutual);
-        assert_eq!(req.sas_code.len(), 7);
-        assert_eq!(req.sas_code.as_bytes()[3], b'-');
-        let _ = req.respond.send(true);
-    });
+    let offer_b = env_b.host.build_host_offer().await;
 
     let outcome = pair_mutual_with_uri(&key_b, &meta_b, Some(offer_b), &mutual_pairing.pairing_uri)
         .await
         .unwrap();
-    approve_task.await.unwrap();
 
     assert!(outcome.mutual_accepted);
     assert_eq!(outcome.outbound_host.host_id, id_a);
@@ -2756,11 +2692,10 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
 
 #[tokio::test]
 async fn duplex_single_channel_asymmetric_nat_bidirectional_rpc_and_scopes() {
-    use nmd_remote::{PairingApprovalRequest, pair_mutual_with_uri};
+    use nmd_remote::pair_mutual_with_uri;
     use nmd_remote_core::encode_public_key_b64;
     use nmd_remote_core::protocol::{RemoteFsReadTextPayload, RemotePairingMode};
     use nmd_storage::records::StoredRemotePairedDevice;
-    use tokio::sync::mpsc;
 
     // Host A accepts inbound LAN connections; Host B simulates a machine behind symmetric NAT
     // (LAN disabled, unreachable directly).
@@ -2802,9 +2737,6 @@ async fn duplex_single_channel_asymmetric_nat_bidirectional_rpc_and_scopes() {
         .await
         .unwrap();
 
-    let (approval_tx, mut approval_rx) = mpsc::channel::<PairingApprovalRequest>(4);
-    env_a.host.set_pairing_approver(Some(approval_tx));
-
     let pairing_a = env_a
         .host
         .start_pairing_with_mode(RemotePairingMode::Mutual)
@@ -2824,18 +2756,9 @@ async fn duplex_single_channel_asymmetric_nat_bidirectional_rpc_and_scopes() {
     let b_offer = env_b.host.build_host_offer().await;
     let pair_uri = pairing_a.pairing_uri.clone();
 
-    let pair_fut = tokio::spawn(async move {
-        pair_mutual_with_uri(&b_key, &b_identity, Some(b_offer), &pair_uri).await
-    });
-
-    let approval = timeout(Duration::from_secs(5), approval_rx.recv())
+    let outcome = pair_mutual_with_uri(&b_key, &b_identity, Some(b_offer), &pair_uri)
         .await
-        .expect("approval request arrived")
-        .expect("approval channel open");
-    assert!(approval.mutual);
-    let _ = approval.respond.send(true);
-
-    let outcome = pair_fut.await.unwrap().unwrap();
+        .unwrap();
     assert!(outcome.mutual_accepted);
 
     // Persist A as an authorized inbound peer on Host B (same as DesktopRemoteClientManager).
@@ -3395,12 +3318,9 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
 async fn relay_discovery_and_direct_mutual_pairing_e2e() {
     use nmd_base::FieldUpdate;
     use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
-    use nmd_remote::{
-        DirectPairTarget, PairingApprovalRequest, fetch_relay_online_hosts, pair_direct_mutual,
-    };
+    use nmd_remote::{DirectPairTarget, fetch_relay_online_hosts, pair_direct_mutual};
     use nmd_remote_core::protocol::{RemoteHostConfigUpdate, RemoteRelayHint};
     use sha2::{Digest, Sha256};
-    use tokio::sync::{mpsc, oneshot};
     use tokio::time::sleep;
 
     const ACCESS_KEY: &str = "direct-pair-e2e-secret-access-key-0123456789";
@@ -3471,10 +3391,6 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
     assert_eq!(found_b.name.as_deref(), Some("Workstation PC"));
     assert!(found_b.platform.is_some());
 
-    // Install interactive approval channel on Host B.
-    let (approval_tx, mut approval_rx) = mpsc::channel::<PairingApprovalRequest>(4);
-    env_b.host.set_pairing_approver(Some(approval_tx));
-
     let identity_a = ClientIdentityMeta {
         device_name: "Mac Studio".to_string(),
         platform: RemoteDevicePlatform::Macos,
@@ -3489,7 +3405,7 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
         access_key: ACCESS_KEY.to_string(),
     };
 
-    // 2. Host ID mismatch over LAN must fail before touching Host B's approver.
+    // 2. Host ID mismatch over LAN must still fail identity binding immediately.
     let b_lan = env_b.host.bound_lan_addr().unwrap().to_string();
 
     let wrong_target = DirectPairTarget {
@@ -3503,7 +3419,6 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
         &identity_a,
         offer_a.clone(),
         &wrong_target,
-        None,
     )
     .await
     .unwrap_err();
@@ -3512,74 +3427,24 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
         matches!(mismatch_err, RemoteTransportError::PairingRejected(_)),
         "expected PairingRejected on host_id mismatch, got {mismatch_err:?}"
     );
-    assert!(approval_rx.try_recv().is_err());
 
-    // 3. Rejection flow over Relay: SAS codes match on both sides, Host B rejects.
+    // 3. Direct mutual pairing over Relay completes in one step and saves both sides.
     let target_b = DirectPairTarget {
         host_id: b_id.clone(),
         lan_addresses: Vec::new(),
         relay: Some(relay_hint.clone()),
     };
 
-    let (reject_sas_tx, reject_sas_rx) = oneshot::channel();
-
-    let reject_task = tokio::spawn({
-        let key_a = env_a.host.device_key();
-        let identity = identity_a.clone();
-        let offer = offer_a.clone();
-        let target = target_b.clone();
-        async move { pair_direct_mutual(&key_a, &identity, offer, &target, Some(reject_sas_tx)).await }
-    });
-
-    let req = timeout(Duration::from_secs(5), approval_rx.recv())
-        .await
-        .expect("host B approval prompt timed out")
-        .expect("approval channel open");
-    let client_sas = timeout(Duration::from_secs(5), reject_sas_rx)
-        .await
-        .expect("client SAS timed out")
-        .expect("client SAS sent");
-
-    assert_eq!(req.device_id, a_id);
-    assert_eq!(req.sas_code, client_sas);
-    assert!(req.mutual);
-    let _ = req.respond.send(false);
-
-    let reject_res = reject_task.await.unwrap();
-    assert!(
-        matches!(reject_res, Err(RemoteTransportError::PairingRejected(_))),
-        "expected PairingRejected when host declines, got {reject_res:?}"
-    );
-
-    // 4. Approval flow over Relay: SAS codes match, Host B approves, both sides save mutual pairing.
     let mut b_mutual_rx = env_b.host.subscribe_mutual_peers();
-    let (ok_sas_tx, ok_sas_rx) = oneshot::channel();
 
-    let approve_task = tokio::spawn({
-        let key_a = env_a.host.device_key();
-        let identity = identity_a.clone();
-        let offer = offer_a.clone();
-        let target = target_b.clone();
-        async move { pair_direct_mutual(&key_a, &identity, offer, &target, Some(ok_sas_tx)).await }
-    });
-
-    let req = timeout(Duration::from_secs(5), approval_rx.recv())
-        .await
-        .expect("host B approval prompt timed out")
-        .expect("approval channel open");
-    let client_sas = timeout(Duration::from_secs(5), ok_sas_rx)
-        .await
-        .expect("client SAS timed out")
-        .expect("client SAS sent");
-
-    assert_eq!(req.device_id, a_id);
-    assert_eq!(req.sas_code, client_sas);
-    let _ = req.respond.send(true);
-
-    let outcome = approve_task
-        .await
-        .unwrap()
-        .expect("direct mutual pairing should succeed");
+    let outcome = pair_direct_mutual(
+        &env_a.host.device_key(),
+        &identity_a,
+        offer_a.clone(),
+        &target_b,
+    )
+    .await
+    .expect("direct mutual pairing should succeed");
     assert!(outcome.mutual_accepted);
     assert_eq!(outcome.outbound_host.host_id, b_id);
     assert_eq!(outcome.outbound_host.host_name, "Workstation PC");

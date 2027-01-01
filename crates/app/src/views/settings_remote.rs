@@ -30,7 +30,7 @@ use nmd_ui::{
 use qrcode::{Color, QrCode};
 
 use crate::app_runtime::{DesktopRemoteClientManager, now_ms};
-use crate::app_state::{AppState, HostTarget};
+use crate::app_state::{ActiveSurface, AppState, HostTarget};
 use crate::views::ShellOverlayState;
 use crate::views::settings_dialog::SettingsSection;
 use crate::views::settings_helpers::{
@@ -550,6 +550,9 @@ impl RemoteSettingsPanel {
         let remote_peers = self.store.read(cx).remote_peers_store().clone();
         remote_peers.update(cx, |rp, cx| {
             rp.set_active_target(HostTarget::Remote(host_id), cx);
+        });
+        self.store.update(cx, |store, cx| {
+            store.set_surface(ActiveSurface::Workspace, cx);
         });
         self.overlays.update(cx, |overlays, cx| {
             overlays.dismiss_dialogs(cx);
@@ -1089,11 +1092,6 @@ impl Render for RemoteSettingsPanel {
             );
 
         if let Some(pending) = outgoing_pairing {
-            let sas_badge = match pending.sas_code.as_deref() {
-                Some(code) => Badge::new(format!("SAS: {code}")).tone(UiTone::Accent),
-                None => Badge::new("Connecting…").tone(UiTone::Warn),
-            };
-
             discovered_group = discovered_group.row(
                 h_between_gap(12.0)
                     .w_full()
@@ -1106,20 +1104,20 @@ impl Render for RemoteSettingsPanel {
                                 text_el(
                                     12.5,
                                     theme.fg_primary,
-                                    format!("Waiting for {} to approve pairing…", pending.host_name),
+                                    format!("Pairing with {}…", pending.host_name),
                                 )
                                 .font_weight(FontWeight::MEDIUM),
                             )
                             .child(text_el(
                                 11.5,
                                 theme.fg_muted,
-                                "Verify the 6-digit SAS code matches on the other computer and click Approve.",
+                                "Establishing encrypted connection over LAN or Relay.",
                             )),
                     )
                     .child(
                         h_stack(6.0)
                             .flex_shrink_0()
-                            .child(sas_badge)
+                            .child(Badge::new("Connecting…").tone(UiTone::Warn))
                             .child(
                                 Button::new("remote-cancel-direct-pair", "Cancel")
                                     .size(UiSize::Xs)

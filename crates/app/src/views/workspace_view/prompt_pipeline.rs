@@ -154,6 +154,25 @@ impl WorkspaceView {
         clear_draft_window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
+        if let Some((host_id, chat_id)) = self.active_remote_chat_key() {
+            if expected_chat_id.is_some_and(|expected| &chat_id != expected) {
+                return;
+            }
+
+            self.submit_remote_prompt(
+                host_id,
+                chat_id,
+                text,
+                attachments,
+                references,
+                steer,
+                clear_draft_window,
+                cx,
+            );
+
+            return;
+        }
+
         let Some(chat) = self.last_slice.active_chat.clone() else {
             return;
         };

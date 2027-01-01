@@ -22,7 +22,7 @@ use nmd_ui::{
     StyledExt, UiSize, h_between_gap, h_stack,
 };
 
-use crate::app_state::{ActiveSurface, AppState, TopbarSlice};
+use crate::app_state::{ActiveSurface, AppState, HostTarget, RemotePeersStore, TopbarSlice};
 use crate::shortcuts::{ACTION_TERMINAL_TOGGLE_DRAWER, tooltip_for_action};
 use crate::views::app_actions::{AppActions, InlineRenameController};
 use crate::views::view_helpers::observe_theme_locale;
@@ -96,6 +96,38 @@ pub(super) enum InlineRenameTarget {
     Terminal(TerminalId),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RemoteBreadcrumbState {
+    pub host_name: String,
+    pub workspace_name: Option<String>,
+    pub chat_title: Option<String>,
+}
+
+impl RemoteBreadcrumbState {
+    fn from_store(rp: &RemotePeersStore) -> Option<Self> {
+        let HostTarget::Remote(host_id) = rp.active_target() else {
+            return None;
+        };
+
+        let peer = rp.peer(host_id)?;
+
+        let selected_chat = rp
+            .selected_remote_chat()
+            .filter(|(h, _)| h == host_id)
+            .and_then(|(_, cid)| peer.chats.iter().find(|c| &c.chat_id == cid));
+
+        let workspace_name = selected_chat
+            .and_then(|c| peer.workspaces.iter().find(|w| w.id == c.workspace_id))
+            .map(|w| w.name.clone());
+
+        Some(Self {
+            host_name: peer.host_name.clone(),
+            workspace_name,
+            chat_title: selected_chat.map(|c| c.title.clone()),
+        })
+    }
+}
+
 /// Main-column titlebar row hosting the breadcrumb, inline rename input, and main-pane
 /// actions (Find in chat, bottom terminal drawer toggle, or standalone terminal controls).
 /// Left/right insets animate in sync with the left and right collapsible sidebars so content
@@ -108,6 +140,9 @@ pub(crate) struct TopbarView {
     last_data_revision: u64,
     last_sidebar_width_revision: u64,
     last_right_panel_revision: u64,
+    last_remote_peers_revision: u64,
+    pub(super) remote_active_target: HostTarget,
+    pub(super) remote_breadcrumb: Option<RemoteBreadcrumbState>,
     pub(super) inline_rename: InlineRenameController<InlineRenameTarget>,
     animate_left_inset: bool,
     animate_right_inset: bool,
@@ -212,10 +247,46 @@ impl TopbarView {
             }
         });
 
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+
+        let (last_remote_peers_revision, remote_active_target, remote_breadcrumb) = {
+            let rp = remote_peers.read(cx);
+
+            (
+                rp.revision(),
+                rp.active_target().clone(),
+                RemoteBreadcrumbState::from_store(rp),
+            )
+        };
+
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rp_ref = rp.read(cx);
+            let rev = rp_ref.revision();
+
+            if rev == this.last_remote_peers_revision {
+                return;
+            }
+
+            this.last_remote_peers_revision = rev;
+            let next_target = rp_ref.active_target();
+            let next_breadcrumb = RemoteBreadcrumbState::from_store(rp_ref);
+
+            if &this.remote_active_target == next_target
+                && this.remote_breadcrumb == next_breadcrumb
+            {
+                return;
+            }
+
+            this.remote_active_target = next_target.clone();
+            this.remote_breadcrumb = next_breadcrumb;
+            cx.notify();
+        });
+
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
         let mut subscriptions = vec![
             store_sub,
+            remote_peers_sub,
             theme_sub,
             locale_sub,
             rename_sub,
@@ -248,6 +319,9 @@ impl TopbarView {
             last_data_revision,
             last_sidebar_width_revision,
             last_right_panel_revision,
+            last_remote_peers_revision,
+            remote_active_target,
+            remote_breadcrumb,
             inline_rename,
             animate_left_inset: false,
             animate_right_inset: false,
@@ -317,7 +391,9 @@ impl Render for TopbarView {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        if slice.active_surface == ActiveSurface::Workspace {
+        if slice.active_surface == ActiveSurface::Workspace
+            && !matches!(self.remote_active_target, HostTarget::Remote(_))
+        {
             if let Some(term) = &slice.active_terminal
                 && !term.hibernated
             {

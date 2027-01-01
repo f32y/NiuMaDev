@@ -77,7 +77,6 @@ const RELAY_DIAL_TIMEOUT: Duration = Duration::from_millis(RELAY_DIAL_TIMEOUT_MS
 const RELAY_OPEN_TIMEOUT: Duration = Duration::from_millis(RELAY_OPEN_TIMEOUT_MS);
 const RPC_TIMEOUT: Duration = Duration::from_millis(RPC_TIMEOUT_MS);
 const LAN_UPGRADE_INTERVAL: Duration = Duration::from_millis(RELAY_TO_LAN_UPGRADE_INTERVAL_MS);
-const MUTUAL_PAIRING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(65);
 const FILE_STREAM_CHUNK_BYTES: usize = 32 * 1024;
 
 static CLIENT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -303,12 +302,6 @@ pub async fn pair_mutual_with_uri(
         None
     };
 
-    let timeout_dur = if effective_offer.is_some() {
-        MUTUAL_PAIRING_HANDSHAKE_TIMEOUT
-    } else {
-        Duration::from_millis(HANDSHAKE_TIMEOUT_MS)
-    };
-
     let target = DialTarget {
         host_id: &uri.host_id,
         lan_addresses: &uri.lan_addresses,
@@ -323,7 +316,7 @@ pub async fn pair_mutual_with_uri(
         host_public_key: uri.host_public_key,
         psk: Some(uri.psk),
         client_hello: identity.to_client_hello(hello_ms, effective_offer, false),
-        timeout: timeout_dur,
+        timeout: Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
     };
 
     let (_, _, host_hello, _, _) = race_dial_and_handshake(&target, &params).await?;
@@ -349,16 +342,11 @@ pub struct DirectPairTarget {
 
 /// Performs a zero-link `Noise_XX` direct mutual pairing handshake against an online computer
 /// discovered via Relay `GET /v3/hosts` or LAN mDNS.
-///
-/// The derived 6-digit SAS code is sent over `sas_tx` immediately after the Noise_XX handshake
-/// completes so the initiator UI can display it while waiting for the remote computer's user to
-/// approve the matching SAS prompt.
 pub async fn pair_direct_mutual(
     device_key: &DeviceKey,
     identity: &ClientIdentityMeta,
     host_offer: RemoteHostOffer,
     target: &DirectPairTarget,
-    sas_tx: Option<oneshot::Sender<String>>,
 ) -> Result<MutualPairingOutcome, RemoteTransportError> {
     let mut ws = dial_direct_pair_socket(target).await?;
     let handshake_step_timeout = Duration::from_millis(HANDSHAKE_TIMEOUT_MS);
@@ -420,17 +408,10 @@ pub async fn pair_direct_mutual(
         .await
         .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
 
-    let sas_code = handshake.pairing_sas_code();
-
-    if let Some(tx) = sas_tx {
-        let _ = tx.send(sas_code);
-    }
-
     let mut transport = handshake.into_transport()?;
 
-    // 3. Await the encrypted approval outcome from the remote computer (65s timeout).
-    let outcome_ct =
-        read_direct_pair_binary(&mut ws, MUTUAL_PAIRING_HANDSHAKE_TIMEOUT, true).await?;
+    // 3. Await the encrypted pairing outcome from the remote computer.
+    let outcome_ct = read_direct_pair_binary(&mut ws, handshake_step_timeout, true).await?;
     let outcome_raw = transport.decrypt(&outcome_ct)?;
 
     let outcome: RemoteDirectPairOutcome = serde_json::from_slice(&outcome_raw).map_err(|err| {

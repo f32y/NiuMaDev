@@ -5,6 +5,7 @@ use nmd_app_core::{LifecycleRequest, TabCloseScope};
 use nmd_i18n::tr;
 use nmd_ui::OverlayMotion;
 
+use crate::app_state::HostTarget;
 use crate::views::app_actions::{
     AppActions, apply_chat_rename, apply_terminal_rename, apply_workspace_rename,
 };
@@ -84,6 +85,15 @@ impl SidebarView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            req,
+            LifecycleRequest::CreateChat { .. } | LifecycleRequest::CreateTerminal { .. }
+        ) {
+            self.remote_peers.update(cx, |rp, cx| {
+                rp.set_active_target(HostTarget::Local, cx);
+            });
+        }
+
         AppActions::with_weak_workspace(&self.store, &self.overlays, &self.workspace, cx)
             .request_lifecycle(req, window);
     }

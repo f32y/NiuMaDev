@@ -89,7 +89,16 @@ impl WorkspaceView {
             ChatViewEvent::StopSubagent {
                 chat_id,
                 subagent_id,
-            } => self.stop_subagent_for_chat(chat_id.clone(), subagent_id.clone(), cx),
+            } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.stop_remote_subagent(host_id, active_chat, subagent_id.clone(), cx);
+                    return;
+                }
+
+                self.stop_subagent_for_chat(chat_id.clone(), subagent_id.clone(), cx);
+            }
             ChatViewEvent::OpenBackgroundTask { chat_id, task_id } => {
                 self.open_background_task_sheet(chat_id.clone(), task_id.clone(), cx);
             }
@@ -97,6 +106,13 @@ impl WorkspaceView {
                 self.load_inline_background_task_output(chat_id.clone(), task_id.clone(), cx);
             }
             ChatViewEvent::StopBackgroundTask { chat_id, task_id } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.stop_remote_background_task(host_id, active_chat, task_id.clone(), cx);
+                    return;
+                }
+
                 self.stop_background_task_for_chat(chat_id.clone(), task_id.clone(), cx);
             }
             ChatViewEvent::ProceedArtifact {
@@ -105,6 +121,13 @@ impl WorkspaceView {
                 title,
                 ..
             } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.proceed_remote_artifact(host_id, active_chat, artifact_id.to_string(), cx);
+                    return;
+                }
+
                 let store = self.store.clone();
                 let mut pending = None;
 
@@ -195,6 +218,20 @@ impl WorkspaceView {
                 before_index,
                 request_epoch,
             } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.load_older_remote_history(
+                        host_id,
+                        active_chat,
+                        *before_index,
+                        *request_epoch,
+                        cx,
+                    );
+
+                    return;
+                }
+
                 let Some(pane_weak) = self.cached_pane_weak(chat_id) else {
                     return;
                 };
@@ -228,14 +265,30 @@ impl WorkspaceView {
                 title_changed,
                 composer_slots_changed,
                 activity_cleared,
-            } => self.handle_slots_changed(
-                chat_id,
-                *phase_changed,
-                *title_changed,
-                *composer_slots_changed,
-                *activity_cleared,
-                cx,
-            ),
+            } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.handle_remote_slots_changed(
+                        &host_id,
+                        &active_chat,
+                        *phase_changed,
+                        *composer_slots_changed,
+                        cx,
+                    );
+
+                    return;
+                }
+
+                self.handle_slots_changed(
+                    chat_id,
+                    *phase_changed,
+                    *title_changed,
+                    *composer_slots_changed,
+                    *activity_cleared,
+                    cx,
+                );
+            }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
                 if self.window_runtime.window_visible
                     && self.active_chat_id.as_ref() == Some(chat_id)
@@ -254,10 +307,10 @@ impl WorkspaceView {
             }
             ChatViewEvent::SubagentsDockedChanged { chat_id, .. } => {
                 if self.active_chat_id.as_ref() == Some(chat_id)
-                    && let Some(entry) = self.cached_views.get(chat_id)
+                    && let Some(pane) = self.active_chat_pane()
                 {
                     let (slots, docked) = {
-                        let p = entry.pane.read(cx);
+                        let p = pane.read(cx);
                         (p.slots().clone(), p.is_subagents_docked())
                     };
 
@@ -781,9 +834,19 @@ impl WorkspaceView {
                 self.handle_select_provider(provider_id, cx);
             }
             ComposerEvent::SetConfigOption { config_id, value } => {
+                if let Some((host_id, chat_id)) = self.active_remote_chat_key() {
+                    self.dispatch_remote_composer_event(host_id, chat_id, event, cx);
+                    return;
+                }
                 self.handle_set_session_option(Some(config_id), value, cx);
             }
-            ComposerEvent::SetMode(mode_id) => self.handle_set_session_option(None, mode_id, cx),
+            ComposerEvent::SetMode(mode_id) => {
+                if let Some((host_id, chat_id)) = self.active_remote_chat_key() {
+                    self.dispatch_remote_composer_event(host_id, chat_id, event, cx);
+                    return;
+                }
+                self.handle_set_session_option(None, mode_id, cx);
+            }
             ComposerEvent::ReconnectAuth => self.reconnect_active_chat_after_auth(cx),
             ComposerEvent::OpenProviderSettings(id) => {
                 self.overlays
@@ -816,6 +879,11 @@ impl WorkspaceView {
                 item_id,
                 editing,
             } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key() {
+                    self.dispatch_remote_composer_event(host_id, active_chat, event, cx);
+                    return;
+                }
+
                 if let Some(target) = chat_id.clone().or_else(|| self.active_chat_id.clone()) {
                     let bridge = self.store.read(cx).runtime().clone();
 
@@ -829,6 +897,18 @@ impl WorkspaceView {
                 }
             }
             _ => {
+                if let Some((host_id, chat_id)) = self.active_remote_chat_key() {
+                    if let Some((req_id, payload)) =
+                        PromptResponsePayload::from_composer_event(event)
+                    {
+                        self.dispatch_remote_prompt_response(host_id, chat_id, req_id, payload, cx);
+                    } else {
+                        self.dispatch_remote_composer_event(host_id, chat_id, event, cx);
+                    }
+
+                    return;
+                }
+
                 if let Some((req_id, payload)) = PromptResponsePayload::from_composer_event(event) {
                     self.dispatch_prompt_response(
                         self.active_chat_id.clone(),

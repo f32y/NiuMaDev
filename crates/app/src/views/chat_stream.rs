@@ -4,14 +4,17 @@
 //! pumping, and incremental lag/gap recovery inside a single drop-cancelling GPUI task.
 
 use std::cell::Cell;
+use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Error;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, SharedString, Task, WeakEntity, Window,
+    AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, SharedString, Task, WeakEntity,
+    Window,
 };
-use nmd_base::id::ChatId;
+use gpui_tokio::Tokio;
+use nmd_base::id::{ChatId, DeviceId};
 use nmd_chat_core::{PrependOutcome, TranscriptStreamKey};
 use nmd_chat_ui::{
     ChatTranscriptHost, ChatView, HtmlDocumentLoader, ImageByteLoader, PreparsedHistoryPage,
@@ -20,8 +23,8 @@ use nmd_chat_ui::{
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 
 use crate::app_runtime::{
-    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, PreparedHistoryPage,
-    RecoveredChatStream,
+    AppRuntime, AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, DesktopRemoteClientManager,
+    HISTORY_PAGE_SIZE, PreparedHistoryPage, RecoveredChatStream,
 };
 use crate::utils::{BroadcastBatch, recv_broadcast_batch};
 
@@ -163,6 +166,40 @@ pub(crate) fn spawn_load_older_history_page<V: 'static>(
     .detach();
 }
 
+/// Loads one older remote main-chat history page off the UI thread and prepends it into
+/// `pane_weak`, clearing the loading indicator on failure for matching `request_epoch`.
+pub(crate) fn spawn_load_older_remote_history_page<V: 'static>(
+    manager: DesktopRemoteClientManager,
+    host_id: DeviceId,
+    pane_weak: WeakEntity<ChatView>,
+    chat_id: ChatId,
+    before_index: usize,
+    request_epoch: u64,
+    cx: &mut Context<V>,
+) {
+    let chat_for_load = chat_id.clone();
+
+    let load_task = Tokio::spawn(cx, async move {
+        manager
+            .load_history_page(host_id, chat_for_load, before_index, HISTORY_PAGE_SIZE)
+            .await
+    });
+
+    cx.spawn(async move |_, cx| {
+        let res = load_task.await;
+        let stream = TranscriptStreamKey::Main(chat_id);
+
+        let _ = pane_weak.update(cx, |pane, cx| match res {
+            Ok(Ok(prepared)) => {
+                let _ =
+                    prepend_history_page(pane, stream, request_epoch, before_index, prepared, cx);
+            }
+            _ => pane.finish_older_history_load(request_epoch, cx),
+        });
+    })
+    .detach();
+}
+
 /// Extracts non-whitespace selection text from `pane` (off-thread when needed) and runs `on_ready`
 /// on `V` with the active `Window` handle when still alive. Returns `true` when extraction ran.
 pub(crate) fn extract_chat_selection_with_window<V: 'static>(
@@ -255,15 +292,122 @@ impl ChatStreamAttachment {
         chat_id: ChatId,
         pane: &Entity<ChatView>,
         bridge: AppRuntime,
-        mut on_event: impl FnMut(&mut V, StreamAttachmentEvent, &mut Context<V>) + 'static,
+        on_event: impl FnMut(&mut V, StreamAttachmentEvent, &mut Context<V>) + 'static,
         cx: &mut Context<V>,
     ) -> Self {
+        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
+
+        Self::attach_with(
+            pane,
+            attach_fut,
+            move |revision, cx| {
+                let fut = cx.update(|cx| {
+                    bridge.recover_chat_stream(&chat_id, revision, DEFAULT_HISTORY_TAIL_SIZE, cx)
+                });
+                async move { fut.await.ok() }
+            },
+            (),
+            on_event,
+            cx,
+        )
+    }
+
+    pub(crate) fn attach_remote<V: 'static>(
+        host_id: DeviceId,
+        chat_id: ChatId,
+        pane: &Entity<ChatView>,
+        manager: DesktopRemoteClientManager,
+        on_event: impl FnMut(&mut V, StreamAttachmentEvent, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self {
+        struct RemoteDetachGuard {
+            manager: DesktopRemoteClientManager,
+            host_id: DeviceId,
+            chat_id: ChatId,
+        }
+
+        impl Drop for RemoteDetachGuard {
+            fn drop(&mut self) {
+                self.manager
+                    .detach_chat(self.host_id.clone(), self.chat_id.clone());
+            }
+        }
+
+        let attach_manager = manager.clone();
+        let attach_host = host_id.clone();
+        let attach_chat = chat_id.clone();
+
+        let attach_task = Tokio::spawn(cx, async move {
+            attach_manager
+                .attach_chat(attach_host, attach_chat, DEFAULT_HISTORY_TAIL_SIZE)
+                .await
+        });
+
+        let attach_fut = async move {
+            match attach_task.await {
+                Ok(Ok(attached)) => Ok(attached),
+                Ok(Err(err)) => Err(err.into()),
+                Err(err) => Err(err.into()),
+            }
+        };
+
+        let detach_guard = RemoteDetachGuard {
+            manager: manager.clone(),
+            host_id: host_id.clone(),
+            chat_id: chat_id.clone(),
+        };
+
+        Self::attach_with(
+            pane,
+            attach_fut,
+            move |revision, cx| {
+                let recover_manager = manager.clone();
+                let recover_host = host_id.clone();
+                let recover_chat = chat_id.clone();
+
+                let recover_task = cx.update(|cx| {
+                    Tokio::spawn(cx, async move {
+                        recover_manager
+                            .recover_chat_stream(
+                                recover_host,
+                                recover_chat,
+                                revision,
+                                DEFAULT_HISTORY_TAIL_SIZE,
+                            )
+                            .await
+                    })
+                });
+
+                async move { recover_task.await.ok().and_then(Result::ok) }
+            },
+            detach_guard,
+            on_event,
+            cx,
+        )
+    }
+
+    fn attach_with<V, FAttach, FRecover, FRecoverFut, G>(
+        pane: &Entity<ChatView>,
+        attach_fut: FAttach,
+        mut recover: FRecover,
+        guard: G,
+        mut on_event: impl FnMut(&mut V, StreamAttachmentEvent, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self
+    where
+        V: 'static,
+        FAttach: Future<Output = Result<AttachedChat, Error>> + 'static,
+        FRecover: FnMut(u64, &mut AsyncApp) -> FRecoverFut + 'static,
+        FRecoverFut: Future<Output = Option<RecoveredChatStream>> + 'static,
+        G: 'static,
+    {
         let attached_live = Rc::new(Cell::new(false));
         let attached_flag = Rc::clone(&attached_live);
         let pane_weak = pane.downgrade();
-        let attach_fut = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE, cx);
 
         let task = cx.spawn(async move |this, cx| {
+            let _guard = guard;
+
             let mut patches_rx = match attach_fut.await {
                 Ok(AttachedChat {
                     prepared_snapshot,
@@ -346,11 +490,7 @@ impl ChatStreamAttachment {
                     break;
                 };
 
-                let recover_fut = cx.update(|cx| {
-                    bridge.recover_chat_stream(&chat_id, revision, DEFAULT_HISTORY_TAIL_SIZE, cx)
-                });
-
-                let Ok(recovered) = recover_fut.await else {
+                let Some(recovered) = recover(revision, cx).await else {
                     continue;
                 };
 

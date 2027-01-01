@@ -13,8 +13,7 @@ pub use crate::discovery_relay::{RelayOnlineHost, fetch_relay_online_hosts};
 pub use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
 pub use crate::host_service::{
-    HostServices, InboundConnectedDevice, InboundConnectionSnapshot, PairingApprovalRequest,
-    RemoteHostService,
+    HostServices, InboundConnectedDevice, InboundConnectionSnapshot, RemoteHostService,
 };
 #[cfg(all(feature = "client", feature = "host"))]
 pub use crate::mcp_tools::{

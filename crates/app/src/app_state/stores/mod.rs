@@ -3,7 +3,7 @@
 pub use self::bots::{BotAutomationsStore, BotItemsStore};
 pub use self::provider_health::ProviderHealthStore;
 pub use self::quota::QuotaStore;
-pub use self::remote_peers::{HostTarget, RemotePeersStore, RemoteSurfaceKind};
+pub use self::remote_peers::{HostTarget, RemotePeersStore};
 pub use self::token_usage::TokenUsageStore;
 
 mod bots;

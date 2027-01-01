@@ -9,6 +9,7 @@ mod bots_section;
 mod context_menus;
 mod quota_button;
 mod remote_peers_button;
+mod remote_section;
 mod row_chrome;
 mod row_status;
 mod scrollbar;
@@ -25,7 +26,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowControlArea,
     canvas, div, px,
 };
-use nmd_base::id::{ChatId, TerminalId, WorkspaceId};
+use nmd_base::id::{ChatId, DeviceId, TerminalId, WorkspaceId};
 use nmd_i18n::{UiLocale, tr};
 use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
@@ -39,11 +40,11 @@ use self::bots_section::SidebarBotsSection;
 use self::quota_button::SidebarQuotaButton;
 use self::remote_peers_button::SidebarRemotePeersButton;
 use self::token_usage_button::SidebarTokenUsageButton;
-use crate::app_runtime::now_ms;
+use crate::app_runtime::{DesktopRemotePeerEntry, now_ms};
 use crate::app_state::{
-    ActiveSurface, AppState, ChatSummary, HostTarget, ResolvedTabSlot, SidebarSlice,
-    TerminalSummary, WorkspaceTabRef, next_relative_time_refresh_delay_ms, relative_time_bucket,
-    resolve_workspace_tab_slots,
+    ActiveSurface, AppState, ChatSummary, HostTarget, RemotePeersStore, ResolvedTabSlot,
+    SidebarSlice, TerminalSummary, WorkspaceTabRef, next_relative_time_refresh_delay_ms,
+    relative_time_bucket, resolve_workspace_tab_slots,
 };
 use crate::utils::schedule_relative_time_refresh;
 use crate::views::app_actions::InlineRenameController;
@@ -180,12 +181,18 @@ pub(super) fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedStri
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SidebarEvent {
     ChatTabClicked,
+    RemoteChatTabClicked,
     NewChatClicked,
     InlineRenameEnded,
 }
 
 pub(crate) struct SidebarView {
     store: Entity<AppState>,
+    remote_peers: Entity<RemotePeersStore>,
+    remote_peers_rev: u64,
+    remote_active_target: HostTarget,
+    remote_selected_chat: Option<(DeviceId, ChatId)>,
+    remote_sidebar_peers: Vec<DesktopRemotePeerEntry>,
     overlays: Entity<ShellOverlayState>,
     workspace: WeakEntity<WorkspaceView>,
     last_slice: SidebarSlice,
@@ -378,8 +385,52 @@ impl SidebarView {
             }
         });
 
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+
+        let (remote_peers_rev, remote_active_target, remote_selected_chat, remote_sidebar_peers) = {
+            let rp = remote_peers.read(cx);
+
+            (
+                rp.revision(),
+                rp.active_target().clone(),
+                rp.selected_remote_chat().cloned(),
+                rp.snapshot().peers.clone(),
+            )
+        };
+
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rp_ref = rp.read(cx);
+            let rev = rp_ref.revision();
+
+            if rev == this.remote_peers_rev {
+                return;
+            }
+
+            this.remote_peers_rev = rev;
+            let next_target = rp_ref.active_target();
+            let next_selected = rp_ref.selected_remote_chat();
+            let next_peers = &rp_ref.snapshot().peers;
+
+            if &this.remote_active_target == next_target
+                && this.remote_selected_chat.as_ref() == next_selected
+                && this.remote_sidebar_peers.as_slice() == next_peers.as_slice()
+            {
+                return;
+            }
+
+            this.remote_active_target = next_target.clone();
+            this.remote_selected_chat = next_selected.cloned();
+            this.remote_sidebar_peers = next_peers.clone();
+            cx.notify();
+        });
+
         let mut view = Self {
             store,
+            remote_peers,
+            remote_peers_rev,
+            remote_active_target,
+            remote_selected_chat,
+            remote_sidebar_peers,
             overlays,
             workspace,
             last_slice,
@@ -402,6 +453,7 @@ impl SidebarView {
             render_count: RenderCounter::new(),
             _subscriptions: vec![
                 store_sub,
+                remote_peers_sub,
                 window_runtime_sub,
                 theme_sub,
                 locale_sub,
@@ -632,6 +684,10 @@ impl Render for SidebarView {
                         .initial_open(section_initial_open),
                     ),
             );
+        }
+
+        for remote_section in self.render_remote_peers_sections(current_ms, cx) {
+            list_content = list_content.child(remote_section);
         }
 
         let feed_selected = self.last_slice.active_surface == ActiveSurface::Feed;

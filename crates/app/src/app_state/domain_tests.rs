@@ -849,10 +849,9 @@ async fn resolved_platform_font_defaults_ignore_system_font_catalog_updates(
 async fn remote_peers_store_isolates_target_switching_from_app_state_revisions(
     cx: &mut TestAppContext,
 ) {
-    use nmd_base::id::DeviceId;
+    use nmd_base::id::{ChatId, DeviceId};
 
     use crate::app_state::HostTarget;
-    use crate::app_state::stores::RemoteSurfaceKind;
 
     let (_dir, runtime, store) = open_store(cx, false);
     cx.run_until_parked();
@@ -869,7 +868,7 @@ async fn remote_peers_store_isolates_target_switching_from_app_state_revisions(
 
     let rp_rev_0 = remote_peers.read_with(cx, |rp, _| {
         assert_eq!(rp.active_target(), &HostTarget::Local);
-        assert_eq!(rp.active_surface(), RemoteSurfaceKind::Chat);
+        assert_eq!(rp.selected_remote_chat(), None);
         rp.revision()
     });
 
@@ -887,14 +886,20 @@ async fn remote_peers_store_isolates_target_switching_from_app_state_revisions(
     assert!(!noop);
     assert_eq!(remote_peers.read_with(cx, |rp, _| rp.revision()), rp_rev_1);
 
-    let surface_changed = remote_peers.update(cx, |rp, cx| {
-        rp.set_active_surface(RemoteSurfaceKind::Bot, cx)
+    let chat_id = ChatId::from("remote-chat-1");
+    let chat_changed = remote_peers.update(cx, |rp, cx| {
+        rp.select_remote_chat(peer_id.clone(), chat_id.clone(), cx)
     });
-    assert!(surface_changed);
+    assert!(chat_changed);
     assert_eq!(
-        remote_peers.read_with(cx, |rp, _| rp.active_surface()),
-        RemoteSurfaceKind::Bot
+        remote_peers.read_with(cx, |rp, _| rp.selected_remote_chat().cloned()),
+        Some((peer_id.clone(), chat_id.clone()))
     );
+
+    let chat_noop = remote_peers.update(cx, |rp, cx| {
+        rp.select_remote_chat(peer_id.clone(), chat_id.clone(), cx)
+    });
+    assert!(!chat_noop);
 
     // AppState core revisions must remain completely untouched by remote peer UI state changes.
     store.read_with(cx, |s, _| {

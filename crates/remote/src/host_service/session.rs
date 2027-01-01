@@ -23,18 +23,17 @@ use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
 };
 use parking_lot::Mutex;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::host_service::config::sanitize_device_name;
 use crate::host_service::rpc::RpcSessionState;
-use crate::host_service::{ConnectedClient, PairingApprovalRequest, RemoteHostService, now_ms};
+use crate::host_service::{ConnectedClient, RemoteHostService, now_ms};
 use crate::utils::OUTBOUND_RELAY_KEY_AAD;
 use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
 
-const PAIRING_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 const DIRECT_PAIR_RATE_WINDOW_MS: u64 = 60_000;
 const DIRECT_PAIR_MAX_ATTEMPTS_PER_WINDOW: usize = 5;
 
@@ -139,45 +138,6 @@ impl RemoteHostService {
             _ => None,
         };
 
-        // When an interactive approver is installed on desktop, require host confirmation with
-        // the 6-digit SAS code before accepting mutual computer-to-computer pairing.
-        let approver = if mutual_offer.is_some() {
-            self.inner.pairing_approver.lock().clone()
-        } else {
-            None
-        };
-
-        if let Some(approver) = approver {
-            let sas_code = handshake.pairing_sas_code();
-            let (resp_tx, resp_rx) = oneshot::channel();
-
-            let req = PairingApprovalRequest {
-                device_id: device_id.clone(),
-                device_name: device_name.clone(),
-                platform: client_hello.platform,
-                sas_code,
-                mutual: true,
-                respond: resp_tx,
-            };
-
-            let approved = if approver.send(req).await.is_ok() {
-                timeout(PAIRING_APPROVAL_TIMEOUT, resp_rx)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-
-            if !approved {
-                let _ = sock
-                    .send_close(WS_CLOSE_PAIRING_FAILED, "pairing rejected")
-                    .await;
-                return;
-            }
-        }
-
         let mutual_accepted = match self
             .persist_paired_device_and_mutual_peer(
                 &device_id,
@@ -222,15 +182,6 @@ impl RemoteHostService {
         mut sock: HostSocket,
         prologue: &[u8],
     ) {
-        // Direct pairing requires an interactive desktop approval UI so unattended hosts cannot
-        // silently accept new peers without human SAS verification.
-        let Some(approver) = self.inner.pairing_approver.lock().clone() else {
-            let _ = sock
-                .send_close(WS_CLOSE_PAIRING_FAILED, "direct pairing unavailable")
-                .await;
-            return;
-        };
-
         let guard_result: Result<DirectPairInFlightGuard, &'static str> = {
             let mut state = self.inner.direct_pair.lock();
             let now = now_ms();
@@ -289,7 +240,7 @@ impl RemoteHostService {
             return;
         }
 
-        // Message 2: <- e, ee, s, es (empty payload; host hello is only revealed after approval).
+        // Message 2: <- e, ee, s, es (empty payload; host hello follows in encrypted reply).
         let Ok(msg2) = handshake.write_message(&[]) else {
             return;
         };
@@ -349,68 +300,9 @@ impl RemoteHostService {
             return;
         };
 
-        let sas_code = handshake.pairing_sas_code();
-
         let Ok(mut transport) = handshake.into_transport() else {
             return;
         };
-
-        let (resp_tx, resp_rx) = oneshot::channel();
-
-        let req = PairingApprovalRequest {
-            device_id: device_id.clone(),
-            device_name: device_name.clone(),
-            platform: client_hello.platform,
-            sas_code,
-            mutual: true,
-            respond: resp_tx,
-        };
-
-        if approver.send(req).await.is_err() {
-            let _ = send_direct_pair_outcome(
-                &mut sock,
-                &mut transport,
-                &RemoteDirectPairOutcome {
-                    accepted: false,
-                    host_hello: None,
-                    reason: Some("host approval unavailable".to_string()),
-                },
-            )
-            .await;
-
-            let _ = sock
-                .send_close(WS_CLOSE_PAIRING_FAILED, "pairing unavailable")
-                .await;
-
-            return;
-        }
-
-        // Wait for local user approval while also releasing promptly if the initiator disconnects.
-        let approved = tokio::select! {
-            decision = timeout(PAIRING_APPROVAL_TIMEOUT, resp_rx) => {
-                decision.ok().and_then(Result::ok).unwrap_or(false)
-            }
-            _ = sock.read_binary_msg(true) => false,
-        };
-
-        if !approved {
-            let _ = send_direct_pair_outcome(
-                &mut sock,
-                &mut transport,
-                &RemoteDirectPairOutcome {
-                    accepted: false,
-                    host_hello: None,
-                    reason: Some("pairing rejected".to_string()),
-                },
-            )
-            .await;
-
-            let _ = sock
-                .send_close(WS_CLOSE_PAIRING_FAILED, "pairing rejected")
-                .await;
-
-            return;
-        }
 
         if let Err(err) = self
             .persist_paired_device_and_mutual_peer(
