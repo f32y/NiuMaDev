@@ -9,17 +9,20 @@ use std::time::Duration;
 
 use nmd_base::id::{ChatId, DeviceId, WorkspaceId};
 use nmd_base::now_ms;
+use nmd_chat::agent_client::BoxFuture;
 use nmd_platform::dirs::current_os_tag;
 use nmd_protocol::chat::ChatSnapshot;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, DiscoveredLanHost, FileTransferSummary,
     HostConnectionState, InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome,
-    NetworkPreference, PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService,
-    RemoteTransportError, pair_mutual_with_uri,
+    NetworkPreference, PairedHostRecord, PairedHostStore, RemoteDelegationBackend,
+    RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
+    RemoteHostClient, RemoteHostService, RemoteTransportError, pair_mutual_with_uri,
 };
+use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
-    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteDevicePlatform, RemoteFeedEntry,
-    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform,
+    RemoteFeedEntry, RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -524,7 +527,27 @@ impl PeerManagerActor {
                 command,
                 reply,
             } => {
-                let Some(client) = self.clients.get(&host_id).cloned() else {
+                let local_id = self.host_service.host_id();
+                let client = self.clients.get(&host_id).cloned();
+                let outbound_online = client
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.state(), HostConnectionState::Online { .. }));
+                let has_duplex = self.host_service.has_duplex_channel(&host_id);
+                let prefer_duplex = has_duplex
+                    && (!outbound_online || !duplex_tie_break_keeps_outbound(&local_id, &host_id));
+
+                if prefer_duplex {
+                    let host_svc = self.host_service.clone();
+
+                    tokio::spawn(async move {
+                        let res = host_svc.request_duplex_peer(&host_id, *command).await;
+                        let _ = reply.send(res);
+                    });
+
+                    return;
+                }
+
+                let Some(client) = client else {
                     let _ = reply.send(Err(RemoteTransportError::Config(
                         "Remote computer is not paired".into(),
                     )));
@@ -670,6 +693,7 @@ impl PeerManagerActor {
             NetworkPreference::Auto,
             self.events_tx.clone(),
         );
+        client.set_duplex_host(Some(self.host_service.clone()));
 
         if let Some(lan) = self.discovered_lan.get(&record.host_id) {
             client.update_discovered_lan_addresses(lan.lan_addresses.clone());
@@ -747,12 +771,22 @@ impl PeerManagerActor {
                     };
 
                     let tx = self.cmd_tx.clone();
+                    let local_id = self.host_service.host_id();
+                    let host_svc = self.host_service.clone();
+                    let prefer_duplex = host_svc.has_duplex_channel(&host_id)
+                        && (!matches!(client.state(), HostConnectionState::Online { .. })
+                            || !duplex_tie_break_keeps_outbound(&local_id, &host_id));
 
                     tokio::spawn(async move {
                         let cmd = *command;
                         let is_host_info = matches!(cmd, RemoteCommand::HostInfo);
                         let is_feed = matches!(cmd, RemoteCommand::FeedSnapshot);
-                        let raw = client.request(cmd).await;
+
+                        let raw = if prefer_duplex {
+                            host_svc.request_duplex_peer(&host_id, cmd).await
+                        } else {
+                            client.request(cmd).await
+                        };
 
                         if is_host_info {
                             let result: SyncRpcResult<Box<RemoteHostInfo>> = match raw {
@@ -932,5 +966,72 @@ fn current_desktop_platform() -> RemoteDevicePlatform {
         "windows" => RemoteDevicePlatform::Windows,
         "linux" => RemoteDevicePlatform::Linux,
         _ => RemoteDevicePlatform::Other,
+    }
+}
+
+impl RemoteDelegationBackend for DesktopRemoteClientManager {
+    fn list_peers(&self) -> Vec<RemoteDelegationPeerInfo> {
+        let snap = self.snapshot();
+
+        snap.peers
+            .into_iter()
+            .map(|peer| {
+                let (online, connection_path) = match peer.connection_state {
+                    HostConnectionState::Online {
+                        path: RemoteConnectionPath::Lan,
+                    } => (true, "lan".to_string()),
+                    HostConnectionState::Online {
+                        path: RemoteConnectionPath::Relay,
+                    } => (true, "relay".to_string()),
+                    HostConnectionState::Online {
+                        path: RemoteConnectionPath::Offline,
+                    } => (false, "offline".to_string()),
+                    HostConnectionState::Connecting | HostConnectionState::Reconnecting => {
+                        (false, "connecting".to_string())
+                    }
+                    HostConnectionState::Offline => (false, "offline".to_string()),
+                    HostConnectionState::Refused => (false, "refused".to_string()),
+                    HostConnectionState::VersionMismatch { .. } => {
+                        (false, "version_mismatch".to_string())
+                    }
+                    HostConnectionState::Unreachable { .. } => (false, "unreachable".to_string()),
+                    HostConnectionState::Disconnected => (false, "disconnected".to_string()),
+                };
+
+                RemoteDelegationPeerInfo {
+                    host_id: peer.host_id,
+                    host_name: peer.host_name,
+                    platform: peer.platform,
+                    online,
+                    connection_path,
+                    workspaces: peer
+                        .workspaces
+                        .into_iter()
+                        .map(|ws| RemoteDelegationWorkspaceRef {
+                            id: ws.id,
+                            name: ws.name,
+                            git_branch: ws.git_branch,
+                        })
+                        .collect(),
+                    providers: peer
+                        .providers
+                        .into_iter()
+                        .map(|p| RemoteDelegationProviderRef {
+                            id: p.id,
+                            name: p.name,
+                            enabled: p.enabled,
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    fn request(
+        &self,
+        host_id: DeviceId,
+        command: RemoteCommand,
+    ) -> BoxFuture<'_, Result<Value, RemoteTransportError>> {
+        Box::pin(async move { DesktopRemoteClientManager::request(self, host_id, command).await })
     }
 }

@@ -1,5 +1,6 @@
 //! Incoming connection handshakes (pairing and Noise encrypted channels) and live stream forwarders.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -9,8 +10,8 @@ use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatDelta, SubagentStreamEvent};
 use nmd_remote_core::protocol::{
-    RemoteCapabilityScopes, RemoteClientHello, RemoteConnectionPath, RemoteControlMessage,
-    RemoteEvent, RemotePairingMode,
+    REMOTE_CAP_DUPLEX_V1, RemoteCapabilityScopes, RemoteClientHello, RemoteConnectionPath,
+    RemoteControlMessage, RemoteEvent, RemotePairingMode,
 };
 use nmd_remote_core::transport_policy::{
     HANDSHAKE_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_PAIRING_FAILED,
@@ -19,6 +20,7 @@ use nmd_remote_core::{NoiseHandshake, PrefaceType, derive_device_id, encode_publ
 use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
 };
+use parking_lot::Mutex;
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -338,6 +340,10 @@ impl RemoteHostService {
 
         let client_name = sanitize_device_name(&client_hello.device_name);
         let client_platform = client_hello.platform;
+        let client_duplex = client_hello
+            .capabilities
+            .iter()
+            .any(|cap| cap == REMOTE_CAP_DUPLEX_V1);
 
         let handshake_update = RemoteDeviceHandshakeUpdate {
             device_id: paired.device_id.clone(),
@@ -400,6 +406,7 @@ impl RemoteHostService {
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let device_id = paired.device_id;
         let scopes = Arc::new(AtomicU32::new(paired.scopes.bits()));
+        let duplex_waiters = Arc::new(Mutex::new(HashMap::new()));
 
         {
             let mut clients = self.inner.clients.lock();
@@ -414,6 +421,8 @@ impl RemoteHostService {
                     path,
                     channel: channel.clone(),
                     scopes: Arc::clone(&scopes),
+                    duplex_enabled: client_duplex,
+                    duplex_waiters: Arc::clone(&duplex_waiters),
                 });
         }
 
@@ -432,8 +441,8 @@ impl RemoteHostService {
 
         while let Some(inbound) = rx.recv().await {
             match inbound {
-                ChannelInbound::Control(msg) => {
-                    if let RemoteControlMessage::Request { id, command } = *msg {
+                ChannelInbound::Control(msg) => match *msg {
+                    RemoteControlMessage::Request { id, command } => {
                         let response = self
                             .handle_rpc_command(&device_id, &channel, *command, &mut session)
                             .await;
@@ -444,7 +453,13 @@ impl RemoteHostService {
                         };
                         let _ = channel.send_control_async(&reply).await;
                     }
-                }
+                    RemoteControlMessage::Response { id, result } => {
+                        if let Some(tx) = duplex_waiters.lock().remove(&id) {
+                            let _ = tx.send(result);
+                        }
+                    }
+                    RemoteControlMessage::Event { .. } => {}
+                },
                 ChannelInbound::Binary { transfer_id, bytes } => {
                     if let Some(meta) = session.pending_uploads.remove(&transfer_id) {
                         self.finish_blob_upload(meta, bytes).await;
@@ -477,6 +492,7 @@ impl RemoteHostService {
         }
 
         session.abort_all();
+        duplex_waiters.lock().clear();
 
         {
             let mut clients = self.inner.clients.lock();

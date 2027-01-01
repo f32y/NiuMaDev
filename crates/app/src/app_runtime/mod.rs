@@ -41,6 +41,7 @@ use nmd_chat::error::ChatError;
 #[cfg(test)]
 use nmd_chat::external_sessions::ExternalScanRootsOverride;
 use nmd_chat::harness::{HarnessRegistry, HarnessRegistryInit};
+use nmd_chat::mcp::BuiltinToolProvider;
 use nmd_chat::provider_ops::PendingChatOptions;
 use nmd_chat::runtime::{
     AgentClientFactory, ChatRuntime, ChatRuntimeConfig, ClientIdentity, CommitMode,
@@ -57,7 +58,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::provider::DiscoveredProviderModel;
 use nmd_protocol::workspace::ChatType;
-use nmd_remote::RemoteHostService;
+use nmd_remote::{RemoteDelegationMcpProvider, RemoteHostService};
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::error::StorageError;
 use nmd_storage::html_render_store::HtmlRenderStore;
@@ -1126,6 +1127,12 @@ impl AppRuntime {
                     .ok(),
                     None => None,
                 };
+
+                if let Some(peers) = remote_peers.as_ref() {
+                    let provider: Arc<dyn BuiltinToolProvider> =
+                        Arc::new(RemoteDelegationMcpProvider::new(Arc::new(peers.clone())));
+                    runtime.register_builtin_tool_provider(provider);
+                }
 
                 Ok((remote_host, remote_peers))
             },

@@ -14,6 +14,15 @@ pub use crate::host_service::{
     RemoteHostService,
 };
 #[cfg(all(feature = "client", feature = "host"))]
+pub use crate::mcp_tools::{
+    REMOTE_BOT_LIST_TOOL_NAME, REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME,
+    REMOTE_CHAT_CREATE_TOOL_NAME, REMOTE_CHAT_READ_TOOL_NAME, REMOTE_CHAT_SEND_TOOL_NAME,
+    REMOTE_FS_LIST_TOOL_NAME, REMOTE_FS_READ_TOOL_NAME, REMOTE_FS_WRITE_TOOL_NAME,
+    REMOTE_GIT_DIFF_TOOL_NAME, REMOTE_GIT_STATUS_TOOL_NAME, REMOTE_LIST_PEERS_TOOL_NAME,
+    REMOTE_SEARCH_CHATS_TOOL_NAME, RemoteDelegationBackend, RemoteDelegationMcpProvider,
+    RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
+};
+#[cfg(all(feature = "client", feature = "host"))]
 pub use crate::store::SqlitePairedPeerStore;
 #[cfg(feature = "client")]
 pub use crate::store::{ClientSecretStore, PairedHostRecord, PairedHostStore};
@@ -36,6 +45,8 @@ pub mod host_service;
 pub mod lan;
 #[cfg(feature = "host")]
 pub mod lan_wt;
+#[cfg(all(feature = "client", feature = "host"))]
+pub mod mcp_tools;
 #[cfg(feature = "host")]
 pub mod pairing;
 #[cfg(feature = "host")]

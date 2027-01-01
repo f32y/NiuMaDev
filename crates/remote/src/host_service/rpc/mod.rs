@@ -51,7 +51,7 @@ pub(crate) struct RpcSessionState {
 }
 
 impl RpcSessionState {
-    pub(super) fn new(scopes: Arc<AtomicU32>) -> Self {
+    pub(crate) fn new(scopes: Arc<AtomicU32>) -> Self {
         Self {
             scopes,
             attached_chats: HashMap::new(),
@@ -74,7 +74,7 @@ impl RpcSessionState {
         RemoteCapabilityScopes::from_bits_truncate(self.scopes.load(Ordering::Relaxed))
     }
 
-    pub(super) fn abort_all(self) {
+    pub(crate) fn abort_all(self) {
         for (_, task) in self.attached_chats {
             task.abort();
         }

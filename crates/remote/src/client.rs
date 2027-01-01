@@ -9,6 +9,8 @@ use std::future::pending;
 use std::io::{Read as _, Result as IoResult};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(feature = "host")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -20,11 +22,12 @@ use nmd_base::id::{BlobId, DeviceId, HtmlRenderId, WorkspaceId};
 use nmd_base::now_ms;
 use nmd_protocol::chat::BlobRef;
 use nmd_remote_core::protocol::{
-    REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1, REMOTE_CAP_MUX_V1,
-    REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta, RemoteBlobPutResult,
-    RemoteClientHello, RemoteCommand, RemoteConnectionPath, RemoteControlMessage,
-    RemoteDevicePlatform, RemoteEvent, RemoteFileTransferDirection, RemoteFileTransferOpenResult,
-    RemoteHostHello, RemoteHostOffer, RemotePairingMode, RemoteRelayHint, RemoteResponseResult,
+    REMOTE_CAP_DUPLEX_V1, REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1,
+    REMOTE_CAP_MUX_V1, REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBinaryTransferMeta,
+    RemoteBlobPutResult, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteEvent, RemoteFileTransferDirection,
+    RemoteFileTransferOpenResult, RemoteHostHello, RemoteHostOffer, RemotePairingMode,
+    RemoteRelayHint, RemoteResponseResult,
 };
 use nmd_remote_core::sync::connection::{
     ConnectionRetryPolicy, DialFailureKind, ordered_relay_urls,
@@ -57,6 +60,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, info, warn};
 
 use crate::error::RemoteTransportError;
+#[cfg(feature = "host")]
+use crate::host_service::{RemoteHostService, RpcSessionState};
 use crate::store::{PairedHostRecord, PairedHostStore};
 use crate::utils::to_ws_origin;
 use crate::ws_channel::{
@@ -134,20 +139,27 @@ impl ClientIdentityMeta {
         &self,
         hello_ms: u64,
         host_offer: Option<RemoteHostOffer>,
+        duplex_enabled: bool,
     ) -> RemoteClientHello {
+        let mut capabilities = vec![
+            REMOTE_CAP_MUX_V1.to_string(),
+            REMOTE_CAP_MUTUAL_V1.to_string(),
+            REMOTE_CAP_FS_V1.to_string(),
+            REMOTE_CAP_GIT_V1.to_string(),
+            REMOTE_CAP_WORKBENCH_V1.to_string(),
+        ];
+
+        if duplex_enabled {
+            capabilities.push(REMOTE_CAP_DUPLEX_V1.to_string());
+        }
+
         RemoteClientHello {
             device_name: self.device_name.clone(),
             platform: self.platform,
             app_version: self.app_version.clone(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             hello_ms,
-            capabilities: vec![
-                REMOTE_CAP_MUX_V1.to_string(),
-                REMOTE_CAP_MUTUAL_V1.to_string(),
-                REMOTE_CAP_FS_V1.to_string(),
-                REMOTE_CAP_GIT_V1.to_string(),
-                REMOTE_CAP_WORKBENCH_V1.to_string(),
-            ],
+            capabilities,
             host_offer,
         }
     }
@@ -213,6 +225,8 @@ struct ClientInner {
     dial_reset_tx: watch::Sender<u64>,
     lan_probe_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
+    #[cfg(feature = "host")]
+    duplex_host: Mutex<Option<RemoteHostService>>,
 }
 
 impl Drop for ClientInner {
@@ -307,7 +321,7 @@ pub async fn pair_mutual_with_uri(
         device_key: device_key.clone(),
         host_public_key: uri.host_public_key,
         psk: Some(uri.psk),
-        client_hello: identity.to_client_hello(hello_ms, effective_offer),
+        client_hello: identity.to_client_hello(hello_ms, effective_offer, false),
         timeout: timeout_dur,
     };
 
@@ -362,6 +376,8 @@ impl RemoteHostClient {
             dial_reset_tx,
             lan_probe_tx,
             shutdown_tx,
+            #[cfg(feature = "host")]
+            duplex_host: Mutex::new(None),
         });
         let client = Self { inner };
         client.spawn_connection_loop(foreground_rx, dial_reset_rx, lan_probe_rx, shutdown_rx);
@@ -371,6 +387,13 @@ impl RemoteHostClient {
 
     pub fn host_id(&self) -> &DeviceId {
         &self.inner.host_id
+    }
+
+    /// Binds a local [`RemoteHostService`] so this outbound client channel negotiates `duplex.v1`
+    /// and serves symmetric reverse RPCs sent by the remote peer over the same Noise connection.
+    #[cfg(feature = "host")]
+    pub fn set_duplex_host(&self, host: Option<RemoteHostService>) {
+        *self.inner.duplex_host.lock() = host;
     }
 
     pub fn state(&self) -> HostConnectionState {
@@ -424,11 +447,19 @@ impl RemoteHostClient {
             .await
             .ok()?;
 
+        #[cfg(feature = "host")]
+        let duplex_enabled = self.inner.duplex_host.lock().is_some();
+        #[cfg(not(feature = "host"))]
+        let duplex_enabled = false;
+
         Some(HandshakeParams {
             device_key: self.inner.device_key.clone(),
             host_public_key,
             psk: None,
-            client_hello: self.inner.identity.to_client_hello(hello_ms, None),
+            client_hello: self
+                .inner
+                .identity
+                .to_client_hello(hello_ms, None, duplex_enabled),
             timeout: Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
         })
     }
@@ -1262,6 +1293,8 @@ impl RemoteHostClient {
         let upgrade_timer = sleep(LAN_UPGRADE_INTERVAL);
         tokio::pin!(upgrade_timer);
         let mut upgrade_task: Option<UpgradeTask> = None;
+        #[cfg(feature = "host")]
+        let mut reverse_session: Option<RpcSessionState> = None;
 
         loop {
             tokio::select! {
@@ -1325,9 +1358,38 @@ impl RemoteHostClient {
                     let client = Self { inner };
 
                     match inbound {
-                        Some(ChannelInbound::Control(msg)) => {
-                            client.handle_control_message(*msg).await;
-                        }
+                        Some(ChannelInbound::Control(msg)) => match *msg {
+                            RemoteControlMessage::Request { id, command } => {
+                                #[cfg(feature = "host")]
+                                {
+                                    let host_opt = client.inner.duplex_host.lock().clone();
+
+                                    if let Some(duplex_host) = host_opt {
+                                        let session = reverse_session.get_or_insert_with(|| {
+                                            RpcSessionState::new(Arc::new(AtomicU32::new(0)))
+                                        });
+
+                                        duplex_host
+                                            .dispatch_duplex_request(
+                                                &client.inner.host_id,
+                                                &channel,
+                                                id,
+                                                *command,
+                                                session,
+                                            )
+                                            .await;
+                                    }
+                                }
+
+                                #[cfg(not(feature = "host"))]
+                                {
+                                    let _ = (id, command);
+                                }
+                            }
+                            other => {
+                                client.handle_control_message(other).await;
+                            }
+                        },
                         Some(ChannelInbound::Binary { transfer_id, bytes }) => {
                             client.deliver_binary(transfer_id, bytes);
                         }
@@ -1387,6 +1449,11 @@ impl RemoteHostClient {
                     }
                 }
             }
+        }
+
+        #[cfg(feature = "host")]
+        if let Some(session) = reverse_session {
+            session.abort_all();
         }
 
         if let Some(task) = upgrade_task {

@@ -1,5 +1,7 @@
 //! Desktop v3 remote host service coordinating LAN WS, mDNS, Relay, pairing, push, and RPCs.
 
+pub(crate) use self::rpc::RpcSessionState;
+
 mod config;
 mod projections;
 mod rpc;
@@ -20,13 +22,15 @@ use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::workspace::ChatType;
 use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
-    RemoteBinaryTransferMeta, RemoteBotSummary, RemoteConnectionPath, RemoteControlMessage,
-    RemoteDevicePlatform, RemoteError, RemoteEvent, RemoteRelayStatus,
+    RemoteBinaryTransferMeta, RemoteBotSummary, RemoteCommand, RemoteConnectionPath,
+    RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
+    RemoteRelayStatus, RemoteResponseResult,
 };
+use nmd_remote_core::transport_policy::RPC_TIMEOUT_MS;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use self::config::load_or_create_host_identity;
 use self::rpc::to_json_value;
@@ -47,6 +51,8 @@ const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const WT_BIND_RETRY_ATTEMPTS: usize = 10;
 const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);
 
+type DuplexRpcWaiters = Arc<Mutex<HashMap<String, oneshot::Sender<RemoteResponseResult>>>>;
+
 struct ConnectedClient {
     conn_id: u64,
     name: String,
@@ -54,6 +60,8 @@ struct ConnectedClient {
     path: RemoteConnectionPath,
     channel: EncryptedChannel,
     scopes: Arc<AtomicU32>,
+    duplex_enabled: bool,
+    duplex_waiters: DuplexRpcWaiters,
 }
 
 /// Summary of one currently connected inbound remote client for status-bar visibility.
@@ -170,6 +178,7 @@ struct HostInner {
     unread_chats: Mutex<HashSet<ChatId>>,
     next_conn_id: AtomicU64,
     next_transfer_id: AtomicU64,
+    next_duplex_req_id: AtomicU64,
     lan_incoming_tx: mpsc::Sender<IncomingLanSocket>,
     lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
@@ -265,6 +274,7 @@ impl RemoteHostService {
             unread_chats: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
             next_transfer_id: AtomicU64::new(1),
+            next_duplex_req_id: AtomicU64::new(1),
             lan_incoming_tx,
             lan_wt_incoming_tx,
             relay_incoming_tx,
@@ -540,12 +550,152 @@ impl RemoteHostService {
         let count = removed.len();
 
         for client in removed {
+            client.duplex_waiters.lock().clear();
             client.channel.close(1000, "disconnected by host");
         }
 
         self.publish_inbound_connections();
 
         count
+    }
+
+    /// Returns `true` when `device_id` currently holds an active inbound `duplex.v1` session
+    /// that can serve reverse RPC requests from this host without opening a second socket.
+    pub fn has_duplex_channel(&self, device_id: &DeviceId) -> bool {
+        self.duplex_connection_path(device_id).is_some()
+    }
+
+    /// Returns the preferred transport path (`LAN` over `Relay`) for an active inbound `duplex.v1`
+    /// session owned by `device_id`, if any.
+    pub fn duplex_connection_path(&self, device_id: &DeviceId) -> Option<RemoteConnectionPath> {
+        let clients = self.inner.clients.lock();
+        let list = clients.get(device_id)?;
+
+        if list
+            .iter()
+            .any(|c| c.duplex_enabled && c.path == RemoteConnectionPath::Lan)
+        {
+            Some(RemoteConnectionPath::Lan)
+        } else if list.iter().any(|c| c.duplex_enabled) {
+            Some(RemoteConnectionPath::Relay)
+        } else {
+            None
+        }
+    }
+
+    /// Sends a symmetric reverse RPC to a peer over its existing inbound `duplex.v1` encrypted
+    /// channel, enabling bidirectional control across asymmetric NAT without a second connection.
+    pub async fn request_duplex_peer(
+        &self,
+        device_id: &DeviceId,
+        command: RemoteCommand,
+    ) -> Result<Value, RemoteTransportError> {
+        let (channel, waiters) = {
+            let clients = self.inner.clients.lock();
+            let list = clients.get(device_id).ok_or_else(|| {
+                RemoteTransportError::ChannelClosed("peer has no active duplex channel".into())
+            })?;
+
+            let chosen = list
+                .iter()
+                .rev()
+                .find(|c| c.duplex_enabled && c.path == RemoteConnectionPath::Lan)
+                .or_else(|| list.iter().rev().find(|c| c.duplex_enabled))
+                .ok_or_else(|| {
+                    RemoteTransportError::ChannelClosed("peer does not support duplex.v1".into())
+                })?;
+
+            (chosen.channel.clone(), Arc::clone(&chosen.duplex_waiters))
+        };
+
+        let seq = self
+            .inner
+            .next_duplex_req_id
+            .fetch_add(1, Ordering::Relaxed);
+        let req_id = format!("h{seq}");
+        let (tx, rx) = oneshot::channel();
+        waiters.lock().insert(req_id.clone(), tx);
+
+        let message = RemoteControlMessage::Request {
+            id: req_id.clone(),
+            command: Box::new(command),
+        };
+
+        if let Err(err) = channel.send_control_async(&message).await {
+            waiters.lock().remove(&req_id);
+            return Err(err);
+        }
+
+        let res = match timeout(Duration::from_millis(RPC_TIMEOUT_MS), rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => {
+                return Err(RemoteTransportError::ChannelClosed(
+                    "duplex channel closed before reply".into(),
+                ));
+            }
+            Err(_) => {
+                waiters.lock().remove(&req_id);
+                return Err(RemoteTransportError::RequestTimeout);
+            }
+        };
+
+        match res {
+            RemoteResponseResult::Ok { data } => Ok(data),
+            RemoteResponseResult::Err { error } => Err(RemoteTransportError::Rpc(error)),
+        }
+    }
+
+    /// Loads the stored capability scope bitmask for `peer_device_id`, returning `None` if that
+    /// peer is not paired to control this host.
+    pub(crate) async fn load_peer_scopes_bits(&self, peer_device_id: &DeviceId) -> Option<u32> {
+        let lookup = peer_device_id.clone();
+
+        self.inner
+            .runtime
+            .db()
+            .read(move |db| db.get_remote_paired_device(&lookup))
+            .await
+            .ok()
+            .flatten()
+            .map(|dev| dev.scopes.bits())
+    }
+
+    /// Dispatches a reverse `duplex.v1` RPC received over an outbound client channel against this
+    /// local host service while enforcing the peer's live stored capability scopes.
+    pub(crate) async fn dispatch_duplex_request(
+        &self,
+        peer_device_id: &DeviceId,
+        channel: &EncryptedChannel,
+        id: String,
+        command: RemoteCommand,
+        session: &mut RpcSessionState,
+    ) {
+        let Some(live_bits) = self.load_peer_scopes_bits(peer_device_id).await else {
+            let reply = RemoteControlMessage::Response {
+                id,
+                result: RemoteResponseResult::Err {
+                    error: RemoteError::new(
+                        RemoteErrorCode::Forbidden,
+                        "Peer is not authorized to control this host",
+                    ),
+                },
+            };
+            let _ = channel.send_control_async(&reply).await;
+
+            return;
+        };
+
+        session.scopes.store(live_bits, Ordering::Relaxed);
+
+        let response = self
+            .handle_rpc_command(peer_device_id, channel, command, session)
+            .await;
+
+        let reply = RemoteControlMessage::Response {
+            id,
+            result: response,
+        };
+        let _ = channel.send_control_async(&reply).await;
     }
 
     pub(super) fn publish_inbound_connections(&self) {

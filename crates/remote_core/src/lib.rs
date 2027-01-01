@@ -60,7 +60,8 @@ pub use crate::transport_policy::{
     WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH,
     WsCloseClassification, WsCloseKind, allocate_monotonic_hello_ms, classify_ws_close,
     classify_ws_close_code, classify_ws_close_to_retry_failure, dial_error_priority,
-    is_terminal_ws_close_code, merge_host_hello_endpoints, pick_higher_priority_failure,
+    duplex_stream_id_is_initiator, duplex_tie_break_keeps_outbound, is_terminal_ws_close_code,
+    merge_host_hello_endpoints, pick_higher_priority_failure,
 };
 
 pub mod base32;

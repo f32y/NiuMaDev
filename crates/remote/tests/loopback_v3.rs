@@ -2753,3 +2753,640 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
     env.host.shutdown();
     bot_service.shutdown().await;
 }
+
+#[tokio::test]
+async fn duplex_single_channel_asymmetric_nat_bidirectional_rpc_and_scopes() {
+    use nmd_remote::{PairingApprovalRequest, pair_mutual_with_uri};
+    use nmd_remote_core::encode_public_key_b64;
+    use nmd_remote_core::protocol::{RemoteFsReadTextPayload, RemotePairingMode};
+    use nmd_storage::records::StoredRemotePairedDevice;
+    use tokio::sync::mpsc;
+
+    // Host A accepts inbound LAN connections; Host B simulates a machine behind symmetric NAT
+    // (LAN disabled, unreachable directly).
+    let env_a = TestRemoteHost::start().await;
+    let env_b = TestRemoteHost::start().await;
+
+    let _chat_a = env_a
+        .seed_workspace_and_chat("ws-a", "Host A Repo", "Chat A")
+        .await;
+    let chat_b = env_b
+        .seed_workspace_and_chat("ws-b", "Host B Repo", "Chat B")
+        .await;
+
+    let port_a = free_loopback_port();
+
+    env_a
+        .host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Host A".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port_a),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    // Host B keeps LAN disabled so Host A cannot dial B directly.
+    env_b
+        .host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Host B NAT".to_string()),
+            lan_enabled: Some(false),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let (approval_tx, mut approval_rx) = mpsc::channel::<PairingApprovalRequest>(4);
+    env_a.host.set_pairing_approver(Some(approval_tx));
+
+    let pairing_a = env_a
+        .host
+        .start_pairing_with_mode(RemotePairingMode::Mutual)
+        .await
+        .unwrap();
+
+    let b_key = env_b.host.device_key();
+    let b_id = env_b.host.host_id();
+    let a_id = env_a.host.host_id();
+
+    let b_identity = ClientIdentityMeta {
+        device_name: "Host B NAT".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.0.0".to_string(),
+    };
+
+    let b_offer = env_b.host.build_host_offer().await;
+    let pair_uri = pairing_a.pairing_uri.clone();
+
+    let pair_fut = tokio::spawn(async move {
+        pair_mutual_with_uri(&b_key, &b_identity, Some(b_offer), &pair_uri).await
+    });
+
+    let approval = timeout(Duration::from_secs(5), approval_rx.recv())
+        .await
+        .expect("approval request arrived")
+        .expect("approval channel open");
+    assert!(approval.mutual);
+    let _ = approval.respond.send(true);
+
+    let outcome = pair_fut.await.unwrap().unwrap();
+    assert!(outcome.mutual_accepted);
+
+    // Persist A as an authorized inbound peer on Host B (same as DesktopRemoteClientManager).
+    let a_pub_b64 = encode_public_key_b64(&outcome.host_public_key);
+
+    let a_record = StoredRemotePairedDevice {
+        device_id: a_id.clone(),
+        public_key_b64: a_pub_b64,
+        name: "Host A".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "3.0.0".to_string(),
+        paired_at_ms: 100,
+        last_seen_at_ms: 100,
+        last_hello_ms: 0,
+        push_endpoint: None,
+        push_token: None,
+        push_environment: None,
+        push_key_enc: None,
+        push_types: Vec::new(),
+        scopes: RemoteCapabilityScopes::personal_default(),
+    };
+
+    env_b
+        .db
+        .write(move |db| db.upsert_remote_paired_device(&a_record))
+        .await
+        .unwrap();
+
+    // ONLY Host B dials Host A, binding its local RemoteHostService for duplex.v1!
+    let store_b = Arc::new(
+        PairedHostStore::open_sqlite(
+            env_b.db.clone(),
+            Arc::clone(env_b.runtime.cipher()),
+            env_b.host.device_key(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    store_b
+        .upsert_async(outcome.outbound_host.clone())
+        .await
+        .unwrap();
+
+    let (events_tx, mut events_rx) = broadcast::channel(64);
+
+    let client_b = RemoteHostClient::spawn(
+        a_id.clone(),
+        env_b.host.device_key(),
+        ClientIdentityMeta {
+            device_name: "Host B NAT".to_string(),
+            platform: RemoteDevicePlatform::Macos,
+            app_version: "3.0.0".to_string(),
+        },
+        store_b,
+        NetworkPreference::LanOnly,
+        events_tx,
+    );
+    client_b.set_duplex_host(Some(env_b.host.clone()));
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "client_b online over duplex channel",
+    )
+    .await;
+
+    assert!(env_a.host.has_duplex_channel(&b_id));
+
+    // 1. Forward RPC (B -> A) and Reverse RPC (A -> B) work simultaneously over the single channel!
+    let (fwd_info, rev_info) = tokio::join!(
+        client_b.request(RemoteCommand::HostInfo),
+        env_a
+            .host
+            .request_duplex_peer(&b_id, RemoteCommand::HostInfo),
+    );
+    let fwd: RemoteHostInfo = serde_json::from_value(fwd_info.unwrap()).unwrap();
+    let rev: RemoteHostInfo = serde_json::from_value(rev_info.unwrap()).unwrap();
+    assert_eq!(fwd.host_name, "Host A");
+    assert_eq!(rev.host_name, "Host B NAT");
+
+    // 2. Host A writes and reads a file inside Host B's workspace over B's single outbound socket!
+    env_a
+        .host
+        .request_duplex_peer(
+            &b_id,
+            RemoteCommand::FsWriteText {
+                workspace_id: chat_b.workspace_id.clone(),
+                relative_path: "duplex_note.txt".to_string(),
+                content: "written from Host A across NAT\n".to_string(),
+                expected_sha256: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let read_back: RemoteFsReadTextPayload = serde_json::from_value(
+        env_a
+            .host
+            .request_duplex_peer(
+                &b_id,
+                RemoteCommand::FsReadText {
+                    workspace_id: chat_b.workspace_id.clone(),
+                    relative_path: "duplex_note.txt".to_string(),
+                    max_bytes: None,
+                },
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read_back.text, "written from Host A across NAT\n");
+
+    // 3. Host B downgrades Host A to read-only: reverse duplex write immediately returns Forbidden!
+    env_b
+        .host
+        .set_device_scopes(&a_id, RemoteCapabilityScopes::read_only())
+        .await
+        .unwrap();
+
+    let ro_err = env_a
+        .host
+        .request_duplex_peer(
+            &b_id,
+            RemoteCommand::FsWriteText {
+                workspace_id: chat_b.workspace_id,
+                relative_path: "blocked.txt".to_string(),
+                content: "nope".to_string(),
+                expected_sha256: None,
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(ro_err, RemoteTransportError::Rpc(ref rpc) if rpc.code == RemoteErrorCode::Forbidden),
+        "expected Forbidden on reverse duplex write in read-only mode, got {ro_err:?}"
+    );
+
+    // Read-only ping from A -> B still works.
+    let rev_ping = env_a
+        .host
+        .request_duplex_peer(&b_id, RemoteCommand::Ping)
+        .await
+        .unwrap();
+    assert_eq!(rev_ping["ok"], true);
+
+    drop(client_b);
+    env_b.host.shutdown();
+    env_a.host.shutdown();
+}
+
+#[tokio::test]
+async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_bot_modes() {
+    use std::fs;
+    use std::process::Command as StdCommand;
+
+    use nmd_base::id::{ChatId, DeviceId};
+    use nmd_bot::{
+        AutomationSchedulerConfig, AutomationSchedulerService, BotRuntimeService, BotServiceConfig,
+        CreateBotAutomationRequest, CreateBotInput,
+    };
+    use nmd_chat::agent_client::BoxFuture;
+    use nmd_chat::mcp::{BotMcpContext, BuiltinMcpGrant, BuiltinToolProvider};
+    use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode, BotSessionMode};
+    use nmd_remote::{
+        REMOTE_BOT_LIST_TOOL_NAME, REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME,
+        REMOTE_CHAT_CREATE_TOOL_NAME, REMOTE_CHAT_READ_TOOL_NAME, REMOTE_CHAT_SEND_TOOL_NAME,
+        REMOTE_FS_LIST_TOOL_NAME, REMOTE_FS_READ_TOOL_NAME, REMOTE_FS_WRITE_TOOL_NAME,
+        REMOTE_GIT_DIFF_TOOL_NAME, REMOTE_GIT_STATUS_TOOL_NAME, REMOTE_LIST_PEERS_TOOL_NAME,
+        REMOTE_SEARCH_CHATS_TOOL_NAME, RemoteDelegationBackend, RemoteDelegationMcpProvider,
+        RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
+    };
+    use serde_json::{Map, Value, json};
+
+    struct TestDelegationBackend {
+        peers: Vec<RemoteDelegationPeerInfo>,
+        client: Option<RemoteHostClient>,
+    }
+
+    impl RemoteDelegationBackend for TestDelegationBackend {
+        fn list_peers(&self) -> Vec<RemoteDelegationPeerInfo> {
+            self.peers.clone()
+        }
+
+        fn request(
+            &self,
+            _host_id: DeviceId,
+            command: RemoteCommand,
+        ) -> BoxFuture<'_, Result<Value, RemoteTransportError>> {
+            let client = self.client.clone();
+
+            Box::pin(async move {
+                let Some(client) = client else {
+                    return Err(RemoteTransportError::Config("no peer connected".into()));
+                };
+                client.request(command).await
+            })
+        }
+    }
+
+    let grant_normal = BuiltinMcpGrant {
+        chat_id: ChatId::from("local-chat"),
+        workspace_roots: Vec::new(),
+        allow_file_read: true,
+        bot_context: None,
+    };
+
+    // 0. When no remote peers are paired, zero tools are advertised.
+    let empty_provider = RemoteDelegationMcpProvider::new(Arc::new(TestDelegationBackend {
+        peers: Vec::new(),
+        client: None,
+    }));
+    assert!(empty_provider.list_tools(&grant_normal).is_empty());
+
+    // Start remote Host B with a git repo, chat, Bot, and Automation.
+    let env = TestRemoteHost::start().await;
+    let repo_dir = env.dir.path().join("mcp-repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let st = StdCommand::new("git")
+            .current_dir(&repo_dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "mcp@niumadev.local"]);
+    run_git(&["config", "user.name", "MCP Test"]);
+    fs::write(repo_dir.join("README.md"), "base line\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-m", "init"]);
+
+    let seeded_chat = env
+        .seed_workspace_at_path_and_chat("ws-mcp", "MCP Repo", &repo_dir, "Migration Design")
+        .await;
+    let provider_id = seeded_chat.provider_id.clone().unwrap();
+    let ws_id = seeded_chat.workspace_id.clone();
+
+    let bot_service = BotRuntimeService::start(BotServiceConfig {
+        db: env.db.clone(),
+        chat_runtime: Arc::clone(&env.runtime),
+        bots_root: env.dir.path().join("bots"),
+    })
+    .await
+    .unwrap();
+
+    let scheduler = AutomationSchedulerService::start(AutomationSchedulerConfig::new(
+        env.db.clone(),
+        Arc::clone(&env.runtime),
+        bot_service.clone(),
+    ))
+    .await
+    .unwrap();
+
+    env.host
+        .set_bot_services(Some(bot_service.clone()), Some(scheduler.clone()));
+
+    let created_bot = bot_service
+        .create_bot(CreateBotInput {
+            name: "Remote Ops".to_string(),
+            description: None,
+            provider_id: provider_id.clone(),
+            model_override: None,
+            thought_level_override: None,
+            permission_mode: None,
+            avatar_emoji: None,
+            avatar_color: None,
+        })
+        .await
+        .unwrap();
+
+    let automation = bot_service
+        .create_automation(CreateBotAutomationRequest {
+            bot_id: created_bot.bot.id.clone(),
+            name: "Health Sweep".to_string(),
+            prompt: "Run health check".to_string(),
+            schedule: BotAutomationSchedule::Hourly { minute: 15 },
+            timezone: Some("UTC".to_string()),
+            target_mode: BotAutomationTargetMode::HomeChat,
+            precheck: None,
+            pipeline: None,
+            enabled: true,
+            missed_run_grace_ms: None,
+        })
+        .await
+        .unwrap();
+
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("Worker Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x43u8; 32], "Coordinator Mac", &pairing.pairing_uri)
+        .await;
+    let host_id = paired_record.host_id.clone();
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "mcp client online",
+    )
+    .await;
+
+    let provider = RemoteDelegationMcpProvider::new(Arc::new(TestDelegationBackend {
+        peers: vec![RemoteDelegationPeerInfo {
+            host_id: host_id.clone(),
+            host_name: "Worker Mac".to_string(),
+            platform: RemoteDevicePlatform::Macos,
+            online: true,
+            connection_path: "lan".to_string(),
+            workspaces: vec![RemoteDelegationWorkspaceRef {
+                id: ws_id.clone(),
+                name: "MCP Repo".to_string(),
+                git_branch: Some("main".to_string()),
+            }],
+            providers: vec![RemoteDelegationProviderRef {
+                id: provider_id.clone(),
+                name: "Mock".to_string(),
+                enabled: true,
+            }],
+        }],
+        client: Some(client.clone()),
+    }));
+
+    // Verify full 12 tools for standard chats, 8 read-only tools for read-only Bot mode.
+    assert_eq!(provider.list_tools(&grant_normal).len(), 12);
+
+    let grant_readonly_bot = BuiltinMcpGrant {
+        chat_id: ChatId::from("bot-chat"),
+        workspace_roots: Vec::new(),
+        allow_file_read: true,
+        bot_context: Some(BotMcpContext {
+            bot_id: created_bot.bot.id.clone(),
+            mode: BotSessionMode::ReadOnly,
+            is_worker_session: false,
+        }),
+    };
+    assert_eq!(provider.list_tools(&grant_readonly_bot).len(), 8);
+
+    let call = |name: &'static str, body: Value, grant: BuiltinMcpGrant| {
+        let map: Map<String, Value> = body.as_object().cloned().unwrap_or_default();
+        let prov = &provider;
+
+        async move {
+            prov.call_tool(name, map, &grant)
+                .await
+                .expect("tool handled")
+        }
+    };
+
+    // Read-only Bot mode rejects write tools cleanly.
+    let ro_write = call(
+        REMOTE_FS_WRITE_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "workspace_id": ws_id.as_str(),
+            "relative_path": "blocked.txt",
+            "content": "nope"
+        }),
+        grant_readonly_bot,
+    )
+    .await;
+    assert_eq!(ro_write.is_error, Some(true));
+
+    // Exercise all 12 tools end-to-end!
+    let r1 = call(REMOTE_LIST_PEERS_TOOL_NAME, json!({}), grant_normal.clone()).await;
+    assert_ne!(r1.is_error, Some(true));
+    assert_eq!(
+        r1.structured_content.as_ref().unwrap()["peers"][0]["hostName"],
+        "Worker Mac"
+    );
+
+    let r2 = call(
+        REMOTE_SEARCH_CHATS_TOOL_NAME,
+        json!({ "host_id": host_id.as_str(), "query": "Migration" }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r2.is_error, Some(true));
+    assert!(
+        !r2.structured_content.as_ref().unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let r3 = call(
+        REMOTE_FS_WRITE_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "workspace_id": ws_id.as_str(),
+            "relative_path": "README.md",
+            "content": "base line\nadded by remote MCP\n"
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r3.is_error, Some(true));
+
+    let r4 = call(
+        REMOTE_FS_LIST_TOOL_NAME,
+        json!({ "host_id": host_id.as_str(), "workspace_id": ws_id.as_str() }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r4.is_error, Some(true));
+
+    let r5 = call(
+        REMOTE_FS_READ_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "workspace_id": ws_id.as_str(),
+            "relative_path": "README.md"
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+
+    assert_eq!(
+        r5.structured_content.as_ref().unwrap()["text"],
+        "base line\nadded by remote MCP\n"
+    );
+
+    let r6 = call(
+        REMOTE_GIT_STATUS_TOOL_NAME,
+        json!({ "host_id": host_id.as_str(), "workspace_id": ws_id.as_str() }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_eq!(r6.structured_content.as_ref().unwrap()["branch"], "main");
+
+    let r7 = call(
+        REMOTE_GIT_DIFF_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "workspace_id": ws_id.as_str(),
+            "path": "README.md"
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+
+    assert!(
+        r7.structured_content.as_ref().unwrap()["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+added by remote MCP")
+    );
+
+    let r8 = call(
+        REMOTE_CHAT_CREATE_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "workspace_id": ws_id.as_str(),
+            "provider_id": provider_id.as_str(),
+            "title": "Delegated Task"
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+
+    let new_chat_id = r8.structured_content.as_ref().unwrap()["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let r9 = call(
+        REMOTE_CHAT_SEND_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "chat_id": new_chat_id,
+            "text": "Summarize README.md"
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r9.is_error, Some(true));
+
+    let r10 = call(
+        REMOTE_CHAT_READ_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "chat_id": new_chat_id,
+            "max_messages": 10
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r10.is_error, Some(true));
+    assert_eq!(
+        r10.structured_content.as_ref().unwrap()["chatId"],
+        new_chat_id
+    );
+
+    let r11 = call(
+        REMOTE_BOT_LIST_TOOL_NAME,
+        json!({ "host_id": host_id.as_str() }),
+        grant_normal.clone(),
+    )
+    .await;
+
+    assert_eq!(
+        r11.structured_content.as_ref().unwrap()[0]["name"],
+        "Remote Ops"
+    );
+
+    let r12 = call(
+        REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "automation_id": automation.id.as_str()
+        }),
+        grant_normal,
+    )
+    .await;
+    assert_ne!(r12.is_error, Some(true));
+    assert!(
+        r12.structured_content.as_ref().unwrap()["runId"]
+            .as_str()
+            .is_some()
+    );
+
+    drop(client);
+    env.host.shutdown();
+    scheduler.shutdown().await;
+    bot_service.shutdown().await;
+}

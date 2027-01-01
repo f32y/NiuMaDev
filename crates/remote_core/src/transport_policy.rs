@@ -1,6 +1,7 @@
 //! Pure v3 remote transport policy: WebSocket close codes, timing constants,
 //! dial error ranking, host endpoint merging, and monotonic `hello_ms` allocation.
 
+use nmd_base::id::DeviceId;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -332,6 +333,19 @@ pub const fn allocate_monotonic_hello_ms(last_sent_hello_ms: u64, now_ms: u64) -
     if now_ms >= min_next { now_ms } else { min_next }
 }
 
+/// Deterministic tie-break when two desktop computers dial each other simultaneously on a
+/// `duplex.v1` link: the peer with the lexicographically smaller `DeviceId` keeps its outbound
+/// connection while the larger peer yields and reuses the single inbound full-duplex channel.
+pub fn duplex_tie_break_keeps_outbound(local_id: &DeviceId, remote_id: &DeviceId) -> bool {
+    local_id.as_str() < remote_id.as_str()
+}
+
+/// Returns `true` when a non-zero multiplexed stream ID belongs to the connection initiator's
+/// odd-numbered ID space (`1, 3, 5, ...`), reserving even IDs (`2, 4, 6, ...`) for the responder.
+pub const fn duplex_stream_id_is_initiator(stream_id: u32) -> bool {
+    stream_id > 0 && (stream_id & 1) == 1
+}
+
 #[cfg(test)]
 mod tests {
     use nmd_base::id::DeviceId;
@@ -404,5 +418,20 @@ mod tests {
         assert_eq!(merged_full.lan_wt_cert_hashes, vec!["hash-new"]);
         assert_eq!(merged_full.lan_wss_urls, vec!["wss://new.example/v3"]);
         assert_eq!(merged_full.relay, None);
+    }
+
+    #[test]
+    fn duplex_tie_break_is_antisymmetric_and_stream_ids_split_space() {
+        let a = DeviceId::from("000000000000000a");
+        let b = DeviceId::from("000000000000000b");
+
+        assert!(duplex_tie_break_keeps_outbound(&a, &b));
+        assert!(!duplex_tie_break_keeps_outbound(&b, &a));
+        assert!(!duplex_tie_break_keeps_outbound(&a, &a));
+
+        assert!(!duplex_stream_id_is_initiator(0));
+        assert!(duplex_stream_id_is_initiator(1));
+        assert!(!duplex_stream_id_is_initiator(2));
+        assert!(duplex_stream_id_is_initiator(3));
     }
 }
