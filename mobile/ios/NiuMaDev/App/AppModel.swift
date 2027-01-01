@@ -892,7 +892,8 @@ final class AppModel {
             try core.fsListDirJson(
                 hostId: hostId,
                 workspaceId: workspaceId,
-                relativePath: relativePath
+                relativePath: relativePath.isEmpty ? nil : relativePath,
+                showHidden: false
             )
         }.value
 

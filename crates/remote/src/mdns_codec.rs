@@ -1,7 +1,9 @@
 //! Shared RFC 6762 / RFC 6763 mDNS packet constants and DNS name codec used by both the host
 //! announcer ([`crate::discovery`]) and the client browser ([`crate::discovery_browser`]).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv4Addr;
+#[cfg(feature = "host")]
+use std::net::Ipv6Addr;
 use std::str::from_utf8;
 
 pub(crate) const MDNS_PORT: u16 = 5353;

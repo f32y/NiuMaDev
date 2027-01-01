@@ -20,6 +20,7 @@ use nmd_remote_core::{DeviceKey, decode_public_key_b64, encode_public_key_b64};
 use nmd_storage::{Database, records::StoredRemoteOutboundPeer, secret_cipher::SecretCipher};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "host")]
 use tokio::sync::Mutex as AsyncMutex;
 use zeroize::{Zeroize, Zeroizing};
 
