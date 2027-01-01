@@ -43,7 +43,7 @@ Ensure `zig` is on `PATH`, then build and run:
 cargo run --bin NiuMaDev
 ```
 
-To build a portable release archive:
+To build a portable release archive (automatically stamps the release version when `HEAD` has a `vx.y.z` tag, or builds a dev build otherwise; pass `--build-only` to skip zipping):
 
 ```powershell
 python scripts/package-windows.py --locked
@@ -59,16 +59,14 @@ cargo run --bin NiuMaDev
 ### macOS
 
 ```sh
-cargo build --locked -p nmd_app --bin NiuMaDev
-python3 scripts/bundle-macos.py --profile debug --out target/macos
+python3 scripts/package-macos.py --profile debug --out-dir target/macos --locked
 open target/macos/NiuMaDev.app
 ```
 
-The bundle includes the icon at standard and Retina resolutions and is ad-hoc signed for local use. For an optimized release build:
+The bundle includes the icon at standard and Retina resolutions and is ad-hoc signed for local use. For an optimized release build (automatically stamps the release version when `HEAD` has a `vx.y.z` tag, or builds a dev build otherwise; pass `--build-only` to skip assembling `.app`):
 
 ```sh
-cargo build --locked --release -p nmd_app --bin NiuMaDev
-python3 scripts/bundle-macos.py --profile release --out dist
+python3 scripts/package-macos.py --profile release --out-dir dist --locked
 ```
 
 ### Web Remote PWA & iOS Companion

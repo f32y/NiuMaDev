@@ -160,10 +160,10 @@ jobs:
           tar -xJf "$archive" -C "$sparkle"
           echo "SPARKLE_DIR=$sparkle" >> "$GITHUB_ENV"
 
-      - name: Build release binary
+      - name: Build and package NiuMaDev.app
         env:
-          CARGO_RESOLVER_FEATURE_UNIFICATION: selected
-          NIUMADEV_VERSION: ${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
           NMD_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           SCCACHE_BUCKET: ${{ vars.R2_CACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ vars.R2_CACHE_ENDPOINT }}
@@ -181,7 +181,13 @@ jobs:
             trap 'sccache --show-stats || true' EXIT
           fi
 
-          cargo build --release --locked --offline -p nmd_app --bin NiuMaDev
+          python3 scripts/package-macos.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --profile release \
+            --out-dir dist \
+            --locked \
+            --offline
 
       - id: ghostty-save
         name: Save libghostty-vt cache to R2
@@ -214,12 +220,6 @@ jobs:
             --target-gb 3.0 \
             --ghostty-key="${{ steps.ghostty-cache.outputs.key }}" \
             --ghostty-sha256="${{ steps.ghostty-save.outputs.sha256 || steps.ghostty-cache.outputs.sha256 }}"
-
-      - name: Assemble NiuMaDev.app bundle
-        env:
-          VERSION: ${{ inputs.version }}
-          TAG: ${{ inputs.tag }}
-        run: python3 scripts/bundle-macos.py --profile release --out dist --version "$VERSION" --label "$TAG"
 
       - name: Stamp Sparkle distribution metadata
         env:

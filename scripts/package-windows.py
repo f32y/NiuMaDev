@@ -13,34 +13,21 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
-from release_version_common import resolve_version_from_git_tag
+from release_version_common import (
+    cargo_profile_args,
+    prepare_cargo_env,
+    resolve_build_version,
+    run_cargo_build,
+)
 
 
 def die(message: str) -> None:
     sys.stderr.write(f"error: {message}\n")
     raise SystemExit(1)
-
-
-def resolve_default_version(repo_root: Path) -> str:
-    try:
-        return resolve_version_from_git_tag(repo_root)
-    except RuntimeError as exc:
-        die(str(exc))
-        raise AssertionError("unreachable")
-
-
-def run_cargo(args: list[str], cwd: Path, env: dict[str, str]) -> None:
-    print(f"Running: cargo {' '.join(args)}")
-    cargo = shutil.which("cargo", path=env.get("PATH")) or "cargo"
-    proc = subprocess.run([cargo, *args], cwd=cwd, env=env, check=False)
-    if proc.returncode != 0:
-        die(f"cargo build failed with exit code {proc.returncode}")
 
 
 def sha256_file(path: Path) -> str:
@@ -56,22 +43,44 @@ def main() -> int:
     parser.add_argument(
         "--version",
         default="",
-        help="SemVer version to stamp (default: latest reachable git vx.y.z tag)",
+        help="SemVer version to stamp (default: HEAD vx.y.z tag if present, otherwise dev build)",
     )
-    parser.add_argument("--tag", default="", help="release tag used in archive names (default: v<version>)")
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="release tag used in archive names (default: v<version> or dev)",
+    )
     parser.add_argument("--profile", default="release", help="Cargo build profile (default: release)")
     parser.add_argument("--arch", default="x86_64", help="target architecture label (default: x86_64)")
     parser.add_argument("--binary", default="", help="explicit path to NiuMaDev.exe")
     parser.add_argument("--out-dir", default="dist", help="output directory (default: dist)")
+    parser.add_argument(
+        "--build-only",
+        action="store_true",
+        help="build NiuMaDev.exe and NmdShellExt.dll without creating the .zip archive",
+    )
     parser.add_argument("--skip-build", action="store_true", help="skip cargo build steps")
     parser.add_argument("--locked", action="store_true", help="pass --locked to cargo build")
     parser.add_argument("--offline", action="store_true", help="pass --offline to cargo build")
     args = parser.parse_args()
 
+    if args.build_only and args.skip_build:
+        die("--build-only and --skip-build cannot be combined")
+
     repo_root = Path(__file__).resolve().parent.parent
-    raw_version = args.version.strip() or resolve_default_version(repo_root)
-    clean_version = raw_version.lstrip("v")
-    tag = args.tag.strip() or f"v{clean_version}"
+    try:
+        build_ver = resolve_build_version(
+            repo_root,
+            explicit_version=args.version,
+            explicit_tag=args.tag,
+        )
+    except ValueError as exc:
+        die(str(exc))
+        raise AssertionError("unreachable")
+
+    clean_version = build_ver.version
+    tag = build_ver.tag
+    print(f"Version: {clean_version} (tag={tag}, source={build_ver.source})")
 
     target_root = (
         Path(os.environ["CARGO_TARGET_DIR"])
@@ -80,40 +89,31 @@ def main() -> int:
     )
 
     if not args.skip_build:
-        build_env = dict(os.environ)
-        build_env["NIUMADEV_VERSION"] = clean_version
-
-        profile_args: list[str] = []
-        if args.profile == "release":
-            profile_args.append("--release")
-        elif args.profile != "debug":
-            profile_args.extend(["--profile", args.profile])
-        if args.locked:
-            profile_args.append("--locked")
-        if args.offline:
-            profile_args.append("--offline")
-
-        run_cargo(
-            [
-                "build",
-                # Keep Windows release packaging limited to the selected package feature graph.
-                "--config",
-                'resolver.feature-unification="selected"',
-                "-p",
-                "nmd_app",
-                "-p",
-                "nmd_shell_extension",
-                *profile_args,
-            ],
-            repo_root,
-            build_env,
+        build_env = prepare_cargo_env(build_ver)
+        profile_args = cargo_profile_args(
+            args.profile,
+            locked=args.locked,
+            offline=args.offline,
         )
+        cargo_args = ["build"]
+        if args.profile != "debug":
+            # Keep Windows release packaging limited to the selected package feature graph.
+            cargo_args.extend(["--config", 'resolver.feature-unification="selected"'])
+        cargo_args.extend(["-p", "nmd_app", "-p", "nmd_shell_extension", *profile_args])
+
+        rc = run_cargo_build(cargo_args, cwd=repo_root, env=build_env)
+        if rc != 0:
+            die(f"cargo build failed with exit code {rc}")
 
     binary = Path(args.binary) if args.binary.strip() else target_root / args.profile / "NiuMaDev.exe"
     if not binary.is_absolute():
         binary = repo_root / binary
     if not binary.is_file():
         die(f"executable not found at {binary}")
+
+    if args.build_only:
+        print(f"Built: {binary}")
+        return 0
 
     package_name = f"NiuMaDev-windows-{args.arch}-{tag}"
     out_path = Path(args.out_dir)

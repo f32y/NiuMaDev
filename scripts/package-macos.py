@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Assemble NiuMaDev.app around a built macOS binary and Sparkle.framework.
+"""Build NiuMaDev for macOS and assemble NiuMaDev.app with Sparkle.framework.
+
+Builds NiuMaDev via Cargo (unless --skip-build is passed) and packages
+NiuMaDev.app (unless --build-only is passed). Version resolution checks
+explicit --version first, then an exact vx.y.z tag on HEAD, and otherwise
+falls back to an unstamped dev build (0.1.0).
 
 The signing identity defaults to `-` (ad-hoc) for local testing. Distribution
 builds re-sign with a Developer ID identity and notarize before shipping.
@@ -16,7 +21,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from release_version_common import resolve_version_from_git_tag
+from release_version_common import (
+    DEV_BUILD_LABEL,
+    cargo_profile_args,
+    prepare_cargo_env,
+    resolve_build_version,
+    run_cargo_build,
+)
 
 ICONSET_SPECS = (
     (16, "16x16"),
@@ -59,19 +70,28 @@ def run_checked(
     return proc
 
 
-def resolve_default_version(repo_root: Path) -> str:
-    try:
-        return resolve_version_from_git_tag(repo_root)
-    except RuntimeError as exc:
-        die(str(exc))
-        raise AssertionError("unreachable")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--version",
+        default="",
+        help="SemVer version to stamp (default: HEAD vx.y.z tag if present, otherwise dev build)",
+    )
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="release tag used for NMDVersionLabel (default: v<version> or Dev Build)",
+    )
+    parser.add_argument("--label", default="", help="explicit NMDVersionLabel override")
     parser.add_argument("--profile", default="release", help="Cargo profile directory (default: release)")
-    parser.add_argument("--binary", default="", help="path to built NiuMaDev executable")
-    parser.add_argument("--out", default="dist", help="output directory for NiuMaDev.app (default: dist)")
+    parser.add_argument("--binary", default="", help="explicit path to built NiuMaDev executable")
+    parser.add_argument(
+        "--out-dir",
+        "--out",
+        dest="out_dir",
+        default="dist",
+        help="output directory for NiuMaDev.app (default: dist)",
+    )
     parser.add_argument(
         "--identifier",
         default=os.environ.get("NMD_BUNDLE_ID", "io.f32.NiuMaDev"),
@@ -83,23 +103,71 @@ def main() -> int:
         help="path to .icns or source PNG icon",
     )
     parser.add_argument("--sign", default="-", help="codesign identity (default: -)")
-    parser.add_argument("--version", default="", help="CFBundleShortVersionString override")
-    parser.add_argument("--label", default="", help="NMDVersionLabel override")
+    parser.add_argument(
+        "--build-only",
+        action="store_true",
+        help="build the NiuMaDev binary without assembling NiuMaDev.app",
+    )
+    parser.add_argument("--skip-build", action="store_true", help="skip cargo build steps")
+    parser.add_argument("--locked", action="store_true", help="pass --locked to cargo build")
+    parser.add_argument("--offline", action="store_true", help="pass --offline to cargo build")
     args = parser.parse_args()
+
+    if args.build_only and args.skip_build:
+        die("--build-only and --skip-build cannot be combined")
 
     root = Path(__file__).resolve().parent.parent
     min_macos = "13.0"
+
+    try:
+        build_ver = resolve_build_version(
+            root,
+            explicit_version=args.version,
+            explicit_tag=args.tag,
+        )
+    except ValueError as exc:
+        die(str(exc))
+        raise AssertionError("unreachable")
+
+    print(f"Version: {build_ver.version} (tag={build_ver.tag}, source={build_ver.source})")
 
     target_root = (
         Path(os.environ["CARGO_TARGET_DIR"])
         if os.environ.get("CARGO_TARGET_DIR")
         else root / "target"
     )
-    binary = Path(args.binary) if args.binary else target_root / args.profile / "NiuMaDev"
+
+    if not args.skip_build:
+        extra_env: dict[str, str] = {}
+        if not os.environ.get("MACOSX_DEPLOYMENT_TARGET"):
+            # Match CI's deployment target so locally built binaries link against macOS 13+ APIs.
+            extra_env["MACOSX_DEPLOYMENT_TARGET"] = min_macos
+
+        build_env = prepare_cargo_env(build_ver, extra_env=extra_env)
+        profile_args = cargo_profile_args(
+            args.profile,
+            locked=args.locked,
+            offline=args.offline,
+        )
+        cargo_args = ["build"]
+        if args.profile != "debug":
+            # Keep macOS release packaging limited to the selected package feature graph.
+            cargo_args.extend(["--config", 'resolver.feature-unification="selected"'])
+        cargo_args.extend(["-p", "nmd_app", "--bin", "NiuMaDev", *profile_args])
+
+        rc = run_cargo_build(cargo_args, cwd=root, env=build_env)
+        if rc != 0:
+            die(f"cargo build failed with exit code {rc}")
+
+    binary = Path(args.binary) if args.binary.strip() else target_root / args.profile / "NiuMaDev"
     if not binary.is_absolute():
         binary = root / binary
     if not binary.is_file() or not os.access(binary, os.X_OK):
         die(f"no executable at {binary}; build it first")
+
+    if args.build_only:
+        print(f"Built: {binary}")
+        return 0
 
     archs_raw = run_checked(["lipo", "-archs", str(binary)], capture_output=True).stdout.strip()
     if "arm64" not in archs_raw.split():
@@ -107,17 +175,14 @@ def main() -> int:
 
     # CFBundleShortVersionString must start with numeric dotted components;
     # strip prerelease/build suffixes while keeping the full label in NMDVersionLabel.
-    env_version = os.environ.get("NIUMADEV_VERSION", "").strip()
-    release_version = (
-        ""
-        if (args.version and (args.label or env_version))
-        else resolve_default_version(root)
+    short_version = re.sub(r"[-+].*$", "", build_ver.version)
+    version_label = (
+        args.label.strip()
+        or args.tag.strip()
+        or (DEV_BUILD_LABEL if build_ver.is_dev else build_ver.tag)
     )
-    raw_version = args.version or env_version or release_version
-    short_version = re.sub(r"[-+].*$", "", raw_version.removeprefix("v"))
-    version_label = args.label or env_version or f"v{release_version}"
 
-    out_dir = Path(args.out)
+    out_dir = Path(args.out_dir)
     if not out_dir.is_absolute():
         out_dir = root / out_dir
     app = out_dir / "NiuMaDev.app"
@@ -201,7 +266,7 @@ def main() -> int:
         run_checked(["codesign", "--force", "--sign", args.sign, str(app)])
     run_checked(["codesign", "--verify", "--strict", str(app)])
 
-    print(args.out.rstrip("/") + "/NiuMaDev.app")
+    print(args.out_dir.rstrip("/") + "/NiuMaDev.app")
     return 0
 
 
