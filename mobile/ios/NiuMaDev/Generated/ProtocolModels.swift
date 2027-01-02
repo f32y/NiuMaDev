@@ -5943,6 +5943,12 @@ struct RemoteHostInfo: Codable, Hashable, Sendable {
     let catalogCursor: RemoteCatalogCursor?
 }
 
+struct RemoteInitialChatAttach: Codable, Hashable, Sendable {
+    let chatId: String
+    let sinceRevision: UInt64?
+    let pageSize: UInt32?
+}
+
 enum RemoteItemDetailField: RawRepresentable, Codable, Hashable, Sendable {
     case input
     case output
@@ -6197,6 +6203,11 @@ struct RemoteRelayHint: Codable, Hashable, Sendable {
     let url: String
     let accessKey: String
     let fallbackUrls: [String]?
+}
+
+struct RemoteResumeCursor: Codable, Hashable, Sendable {
+    let sessionId: String
+    let lastAckedSeq: UInt64
 }
 
 struct RemoteTranscriptItemDetail: Codable, Hashable, Sendable {

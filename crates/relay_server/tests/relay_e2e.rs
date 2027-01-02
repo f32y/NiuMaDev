@@ -8,6 +8,7 @@ use http::HeaderValue;
 use nmd_relay_server::auth::sha256_hex;
 use nmd_relay_server::{
     AccessKeysSource, CLOSE_HOST_OFFLINE, MAX_RELAY_FRAME_BYTES, RelayServer, RelayServerConfig,
+    RelayWebTransportConfig, RelayWebTransportTls,
 };
 use serde_json::Value;
 use tempfile::tempdir;
@@ -17,6 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use wtransport::tls::Sha256Digest;
+use wtransport::{ClientConfig, Endpoint, VarInt};
 
 const TEST_HOST_ID: &str = "0123456789abcdef";
 const TEST_ACCESS_KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -39,6 +42,7 @@ async fn start_test_server(
         trusted_proxies: RelayServerConfig::default_trusted_proxies(),
         bindings_path,
         accept_timeout,
+        webtransport: None,
     })
     .await
     .expect("bind relay server")
@@ -67,13 +71,16 @@ async fn health_cors_push_501_and_ticket_flow() {
 
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
     assert_eq!(body["ok"], true);
-    assert_eq!(body["version"], 3);
+    assert_eq!(body["version"], 4);
     assert_eq!(body["capabilities"]["webpush"], false);
     assert_eq!(body["capabilities"]["apns"], false);
+    assert_eq!(body["capabilities"]["standby"], true);
+    assert_eq!(body["capabilities"]["piggyback"], true);
+    assert_eq!(body["capabilities"]["webtransport"], false);
 
     // 2. OPTIONS preflight
     let preflight = http
-        .request(reqwest::Method::OPTIONS, format!("{base}/v3/ticket"))
+        .request(reqwest::Method::OPTIONS, format!("{base}/v4/ticket"))
         .header("origin", "https://nmd.f32.io")
         .send()
         .await
@@ -89,21 +96,21 @@ async fn health_cors_push_501_and_ticket_flow() {
 
     // 3. Push endpoints return 501 so clients auto-route push to CF Worker
     let vapid = http
-        .get(format!("{base}/v3/webpush/vapid-key"))
+        .get(format!("{base}/v4/webpush/vapid-key"))
         .header("origin", "https://nmd.f32.io")
         .send()
         .await
         .unwrap();
     assert_eq!(vapid.status(), 501);
-    let apns = http.post(format!("{base}/v3/push")).send().await.unwrap();
+    let apns = http.post(format!("{base}/v4/push")).send().await.unwrap();
     assert_eq!(apns.status(), 501);
 
     // 4. Ticket requires valid Bearer
-    let unauth = http.post(format!("{base}/v3/ticket")).send().await.unwrap();
+    let unauth = http.post(format!("{base}/v4/ticket")).send().await.unwrap();
     assert_eq!(unauth.status(), 401);
 
     let ticket_resp = http
-        .post(format!("{base}/v3/ticket"))
+        .post(format!("{base}/v4/ticket"))
         .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
         .header("origin", "https://nmd.f32.io")
         .send()
@@ -125,7 +132,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     let ws_base = format!("ws://{}", server.local_addr());
 
     // 1. Connect host control socket
-    let mut ctrl_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
+    let mut ctrl_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     ctrl_req.headers_mut().insert(
@@ -152,7 +159,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     assert_eq!(pong, Message::Text(r#"{"t":"pong"}"#.into()));
 
     // 3. Another host with wrong token must get 403
-    let mut hijack_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
+    let mut hijack_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     hijack_req.headers_mut().insert(
@@ -178,7 +185,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
 
     let ticket_json: Value = serde_json::from_slice(
         &http
-            .post(format!("{http_base}/v3/ticket"))
+            .post(format!("{http_base}/v4/ticket"))
             .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
             .send()
             .await
@@ -190,7 +197,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     .unwrap();
     let ticket = ticket_json["ticket"].as_str().unwrap();
 
-    let mut client_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
+    let mut client_req = format!("{ws_base}/v4/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     client_req
@@ -198,7 +205,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
         .insert("origin", HeaderValue::from_static("https://nmd.f32.io"));
     client_req.headers_mut().insert(
         "sec-websocket-protocol",
-        HeaderValue::from_str(&format!("nmd.v3, nmd-ticket.{ticket}")).unwrap(),
+        HeaderValue::from_str(&format!("nmd.v4, nmd-ticket.{ticket}")).unwrap(),
     );
 
     let (mut client_ws, client_resp) = connect_async(client_req).await.unwrap();
@@ -208,7 +215,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
             .headers()
             .get("sec-websocket-protocol")
             .and_then(|v| v.to_str().ok()),
-        Some("nmd.v3")
+        Some("nmd.v4")
     );
 
     // 5. Host receives {"t":"conn","id":...}
@@ -227,7 +234,7 @@ async fn full_relay_control_ticket_accept_and_bidirectional_bridge() {
     let conn_id = conn_json["id"].as_str().unwrap().to_string();
 
     // 6. Host connects /accept/{connId}
-    let mut accept_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}/accept/{conn_id}")
+    let mut accept_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}/accept/{conn_id}")
         .into_client_request()
         .unwrap();
     accept_req.headers_mut().insert(
@@ -307,7 +314,7 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     let ws_base = format!("ws://{}", server.local_addr());
 
     // Host control connects
-    let mut ctrl_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}")
+    let mut ctrl_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     ctrl_req.headers_mut().insert(
@@ -320,7 +327,7 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     let (mut ctrl_ws, _) = connect_async(ctrl_req).await.unwrap();
 
     // 1. Client times out if host never calls /accept
-    let mut client1_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
+    let mut client1_req = format!("{ws_base}/v4/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     client1_req.headers_mut().insert(
@@ -344,7 +351,7 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
     }
 
     // 2. Oversize frame (> 128 KiB) triggers Close(1009)
-    let mut client2_req = format!("{ws_base}/v3/client/{TEST_HOST_ID}")
+    let mut client2_req = format!("{ws_base}/v4/client/{TEST_HOST_ID}")
         .into_client_request()
         .unwrap();
     client2_req.headers_mut().insert(
@@ -367,7 +374,7 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
         other => panic!("expected conn frame, got {other:?}"),
     };
 
-    let mut accept_req = format!("{ws_base}/v3/host/{TEST_HOST_ID}/accept/{conn_id}")
+    let mut accept_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}/accept/{conn_id}")
         .into_client_request()
         .unwrap();
     accept_req.headers_mut().insert(
@@ -405,7 +412,7 @@ async fn oversize_frame_closes_with_1009_and_accept_timeout_closes_with_4404() {
 }
 
 #[tokio::test]
-async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
+async fn v4_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
     const BOB_ACCESS_KEY: &str = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
     const ALICE_HOST_2: &str = "1111222233334444";
     const BOB_HOST: &str = "9999888877776666";
@@ -424,6 +431,7 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
         trusted_proxies: RelayServerConfig::default_trusted_proxies(),
         bindings_path: None,
         accept_timeout: Duration::from_secs(5),
+        webtransport: None,
     })
     .await
     .expect("bind relay server");
@@ -434,7 +442,7 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
 
     // Unauthenticated request returns 401.
     let unauth = http
-        .get(format!("{http_base}/v3/hosts"))
+        .get(format!("{http_base}/v4/hosts"))
         .send()
         .await
         .unwrap();
@@ -446,7 +454,7 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
                         host_token: &str,
                         host_name: Option<&str>,
                         platform: Option<&str>| {
-        let mut req = format!("{ws_base}/v3/host/{host_id}")
+        let mut req = format!("{ws_base}/v4/host/{host_id}")
             .into_client_request()
             .unwrap();
         req.headers_mut().insert(
@@ -502,7 +510,7 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
 
     // Alice only sees her own two hosts, never Bob's host.
     let resp = http
-        .get(format!("{http_base}/v3/hosts"))
+        .get(format!("{http_base}/v4/hosts"))
         .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
         .send()
         .await
@@ -532,14 +540,14 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
         ]
     );
 
-    // Disconnect one of Alice's hosts and confirm it drops from /v3/hosts.
+    // Disconnect one of Alice's hosts and confirm it drops from /v4/hosts.
     let _ = alice_ws_1.close(None).await;
     drop(alice_ws_1);
 
     timeout(Duration::from_secs(2), async {
         loop {
             let resp = http
-                .get(format!("{http_base}/v3/hosts"))
+                .get(format!("{http_base}/v4/hosts"))
                 .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
                 .send()
                 .await
@@ -561,9 +569,276 @@ async fn v3_hosts_lists_owner_online_hosts_and_tracks_disconnects() {
         }
     })
     .await
-    .expect("disconnected host should disappear from /v3/hosts");
+    .expect("disconnected host should disappear from /v4/hosts");
 
     let _ = alice_ws_2.close(None).await;
     let _ = bob_ws.close(None).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn warm_standby_pool_and_piggybacked_handshake_deliver_zero_rtt_host_handoff() {
+    let server = start_test_server(None, Duration::from_secs(5)).await;
+    let ws_base = format!("ws://{}", server.local_addr());
+
+    // 1. Host opens control socket and pre-registers one warm standby socket.
+    let mut ctrl_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}")
+        .into_client_request()
+        .unwrap();
+    ctrl_req.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
+    );
+    ctrl_req
+        .headers_mut()
+        .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
+    let (mut ctrl_ws, _) = connect_async(ctrl_req).await.unwrap();
+
+    let mut standby_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}/standby")
+        .into_client_request()
+        .unwrap();
+    standby_req.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
+    );
+    standby_req
+        .headers_mut()
+        .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
+    let (mut standby_ws, _) = connect_async(standby_req).await.unwrap();
+
+    // Standby keepalive ping/pong works while idle.
+    standby_ws
+        .send(Message::Text(r#"{"t":"ping"}"#.into()))
+        .await
+        .unwrap();
+
+    let pong = timeout(Duration::from_secs(2), standby_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Message::Text(r#"{"t":"pong"}"#.into()));
+
+    // 2. Client connects with piggybacked init packet in X-NMD-Handshake header.
+    let piggyback_bytes = b"NMDR\x01\x04\x04fake-noise-msg1-payload";
+    let mut client_req = format!("{ws_base}/v4/client/{TEST_HOST_ID}")
+        .into_client_request()
+        .unwrap();
+    client_req.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
+    );
+    client_req.headers_mut().insert(
+        "x-nmd-handshake",
+        HeaderValue::from_str(&URL_SAFE_NO_PAD.encode(piggyback_bytes)).unwrap(),
+    );
+
+    let (mut client_ws, _) = connect_async(client_req).await.unwrap();
+
+    // 3. Standby socket receives the piggybacked binary frame immediately without /accept.
+    let got_init = timeout(Duration::from_secs(2), standby_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_init, Message::Binary(piggyback_bytes.to_vec().into()));
+
+    // 4. Client receives open frame with hs=true so it skips resending init packet.
+    let open_msg = timeout(Duration::from_secs(2), client_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let open_json: Value = match open_msg {
+        Message::Text(text) => serde_json::from_str(&text).unwrap(),
+        other => panic!("expected open frame, got {other:?}"),
+    };
+
+    assert_eq!(open_json["t"], "open");
+    assert_eq!(open_json["hs"], true);
+
+    // 5. Control socket receives replenish signal instead of conn.
+    let replenish_msg = timeout(Duration::from_secs(2), ctrl_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let replenish_json: Value = match replenish_msg {
+        Message::Text(text) => serde_json::from_str(&text).unwrap(),
+        other => panic!("expected replenish frame, got {other:?}"),
+    };
+
+    assert_eq!(replenish_json["t"], "replenish");
+
+    // 6. Host replies with msg2 directly over the bridged standby socket.
+    standby_ws
+        .send(Message::Binary(b"noise-msg2-reply".to_vec().into()))
+        .await
+        .unwrap();
+
+    let got_msg2 = timeout(Duration::from_secs(2), client_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        got_msg2,
+        Message::Binary(b"noise-msg2-reply".to_vec().into())
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn webtransport_client_bridges_to_host_standby_over_quic() {
+    let access_keys = format!(
+        r#"{{"alice":"{}"}}"#,
+        sha256_hex(TEST_ACCESS_KEY.as_bytes())
+    );
+
+    let server = RelayServer::bind(RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        access_keys: AccessKeysSource::InlineJson(access_keys),
+        ticket_secret: Some("unit-test-ticket-secret".to_string()),
+        cors_origins: Some("https://nmd.f32.io".to_string()),
+        trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+        bindings_path: None,
+        accept_timeout: Duration::from_secs(5),
+        webtransport: Some(RelayWebTransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            tls: RelayWebTransportTls::SelfSigned {
+                subject_alt_names: vec!["localhost".to_string(), "127.0.0.1".to_string()],
+            },
+        }),
+    })
+    .await
+    .expect("bind relay server with webtransport");
+
+    let http_base = format!("http://{}", server.local_addr());
+    let ws_base = format!("ws://{}", server.local_addr());
+    let wt_addr = server.wt_local_addr().expect("wt addr");
+    let cert_hash_b64 = server.wt_cert_sha256_b64url().expect("wt cert hash");
+
+    // 1. /health advertises webtransport capability, port, and cert hash.
+    let http = reqwest::Client::new();
+
+    let health: Value = serde_json::from_slice(
+        &http
+            .get(format!("{http_base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(health["capabilities"]["webtransport"], true);
+    assert_eq!(health["webtransportPort"], wt_addr.port());
+    assert_eq!(health["wtCertHashes"][0], cert_hash_b64);
+
+    // 2. Host connects control + standby socket.
+    let mut ctrl_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}")
+        .into_client_request()
+        .unwrap();
+    ctrl_req.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
+    );
+    ctrl_req
+        .headers_mut()
+        .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
+    let (_ctrl_ws, _) = connect_async(ctrl_req).await.unwrap();
+
+    let mut standby_req = format!("{ws_base}/v4/host/{TEST_HOST_ID}/standby")
+        .into_client_request()
+        .unwrap();
+    standby_req.headers_mut().insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {TEST_ACCESS_KEY}")).unwrap(),
+    );
+    standby_req
+        .headers_mut()
+        .insert("x-host-token", HeaderValue::from_static(TEST_HOST_TOKEN));
+    let (mut standby_ws, _) = connect_async(standby_req).await.unwrap();
+
+    // Ensure standby registration completes before dialing WebTransport.
+    standby_ws
+        .send(Message::Text(r#"{"t":"ping"}"#.into()))
+        .await
+        .unwrap();
+    let _ = timeout(Duration::from_secs(2), standby_ws.next())
+        .await
+        .unwrap();
+
+    // 3. Mint ticket and connect WebTransport client over QUIC.
+    let ticket_json: Value = serde_json::from_slice(
+        &http
+            .post(format!("{http_base}/v4/ticket"))
+            .header("authorization", format!("Bearer {TEST_ACCESS_KEY}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let ticket = ticket_json["ticket"].as_str().unwrap();
+
+    let hash_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(cert_hash_b64)
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    let wt_cfg = ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([Sha256Digest::new(hash_bytes)])
+        .build();
+    let endpoint = Endpoint::client(wt_cfg).unwrap();
+    let wt_url = format!(
+        "https://127.0.0.1:{}/v4/client/{TEST_HOST_ID}?ticket={ticket}",
+        wt_addr.port()
+    );
+    let conn = endpoint.connect(&wt_url).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
+
+    // 4. Send 4-byte LE length-prefixed binary frame from WT client -> host standby WS.
+    let payload = b"hello-over-quic-relay";
+    send.write_all(&(payload.len() as u32).to_le_bytes())
+        .await
+        .unwrap();
+    send.write_all(payload).await.unwrap();
+
+    let got_host = timeout(Duration::from_secs(2), standby_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_host, Message::Binary(payload.to_vec().into()));
+
+    // 5. Host standby WS -> WT client.
+    let reply = b"reply-from-host";
+    standby_ws
+        .send(Message::Binary(reply.to_vec().into()))
+        .await
+        .unwrap();
+
+    let mut len_buf = [0u8; 4];
+    timeout(Duration::from_secs(2), recv.read_exact(&mut len_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply_len = u32::from_le_bytes(len_buf) as usize;
+    let mut got_reply = vec![0u8; reply_len];
+    recv.read_exact(&mut got_reply).await.unwrap();
+    assert_eq!(got_reply, reply);
+
+    conn.close(VarInt::from_u32(1000), b"done");
     server.shutdown().await;
 }

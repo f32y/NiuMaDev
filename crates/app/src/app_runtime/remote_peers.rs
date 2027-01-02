@@ -1071,6 +1071,9 @@ impl PeerManagerActor {
 
                             self.step_catalog(CatalogSyncInput::ConnectionStateChanged { host_id, state });
                         }
+                        Ok(ClientHostEvent::SessionResumed { host_id }) => {
+                            self.step_catalog(CatalogSyncInput::SessionResumed { host_id });
+                        }
                         Ok(ClientHostEvent::HostUpdated { .. }) => {
                             self.publish_snapshot();
                         }

@@ -188,6 +188,10 @@ pub enum CatalogSyncInput {
         state: ClientConnectionState,
     },
     #[serde(rename_all = "camelCase")]
+    SessionResumed {
+        host_id: DeviceId,
+    },
+    #[serde(rename_all = "camelCase")]
     HostReadyFallbackTimerFired {
         host_id: DeviceId,
         generation: u64,
@@ -295,6 +299,12 @@ impl HostCatalogSyncEngine {
         &self.hosts
     }
 
+    pub fn catalog_cursor(&self, host_id: &DeviceId) -> Option<&RemoteCatalogCursor> {
+        self.hosts
+            .get(host_id)
+            .and_then(|entry| entry.catalog_cursor.as_ref())
+    }
+
     pub fn is_host_syncing(&self, host_id: &DeviceId) -> bool {
         self.hosts
             .get(host_id)
@@ -398,6 +408,13 @@ impl HostCatalogSyncEngine {
                         host_data_changed: false,
                         feed_changed: false,
                     });
+                }
+            }
+            CatalogSyncInput::SessionResumed { host_id } => {
+                if let Some(entry) = self.hosts.get_mut(&host_id) {
+                    entry.syncing = false;
+                    entry.has_synced = true;
+                    entry.sync_generation = entry.sync_generation.wrapping_add(1);
                 }
             }
             CatalogSyncInput::HostReadyFallbackTimerFired {

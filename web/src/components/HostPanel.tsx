@@ -495,7 +495,7 @@ export function HostPanel() {
                   type="text"
                   value={editCustomWss}
                   onChange={(e) => setEditCustomWss(e.target.value)}
-                  placeholder="wss://mac-studio.tailnet.ts.net/v3"
+                  placeholder="wss://mac-studio.tailnet.ts.net/v4"
                   className="w-full rounded-xl p-2.5 border font-mono outline-none"
                   style={{
                     background: "var(--nmd-card)",

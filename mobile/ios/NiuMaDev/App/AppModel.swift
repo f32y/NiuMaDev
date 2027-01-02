@@ -1565,7 +1565,7 @@ final class AppModel {
             return nil
         }
         if relayUrls.count == 1 {
-            return buildPushUrl(from: first, path: "/v3/push")?.absoluteString
+            return buildPushUrl(from: first, path: "/v4/push")?.absoluteString
         }
 
         struct HealthCapabilities: Decodable {
@@ -1583,7 +1583,7 @@ final class AppModel {
 
         for candidate in relayUrls {
             guard let healthUrl = buildPushUrl(from: candidate, path: "/health"),
-                  let pushUrl = buildPushUrl(from: candidate, path: "/v3/push") else {
+                  let pushUrl = buildPushUrl(from: candidate, path: "/v4/push") else {
                 continue
             }
             if let (data, resp) = try? await session.data(from: healthUrl),

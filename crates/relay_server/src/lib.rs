@@ -1,18 +1,21 @@
-//! Standalone NiuMaDev v3 zero-knowledge WebSocket Relay server for self-hosted VPS deployments.
+//! Standalone NiuMaDev v4 zero-knowledge WebSocket + WebTransport Relay server for self-hosted VPS.
 //!
 //! Protocol-compatible with `infra/cloudflare/relay/src/index.ts` for WebSocket relay traffic
-//! (`/health`, `/v3/ticket`, `/v3/host/{hostId}`, `/v3/host/{hostId}/accept/{connId}`,
-//! `/v3/client/{hostId}`). Push endpoints return `501` so clients automatically route push
-//! registration to a Cloudflare Worker Relay when running in dual-relay mode.
+//! (`/health`, `/v4/ticket`, `/v4/host/{hostId}`, `/v4/host/{hostId}/standby`,
+//! `/v4/host/{hostId}/accept/{connId}`, `/v4/client/{hostId}`). Push endpoints return `501` so
+//! clients automatically route push registration to a Cloudflare Worker Relay in dual-relay mode.
+
+pub use crate::wt::{RelayWebTransportConfig, RelayWebTransportTls};
 
 pub mod auth;
 pub mod state;
+pub mod wt;
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::str::from_utf8;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -49,7 +52,10 @@ use crate::auth::{
     AccessKeysTable, CorsPolicy, RateLimiter, authenticate_client_socket, derive_ticket_key,
     extract_client_ip, mint_relay_ticket,
 };
-use crate::state::{BindingCheckError, BindingStore, ControlSignal, RelayHub, UpgradedWs};
+use crate::state::{
+    BindingCheckError, BindingStore, ControlSignal, HostSocketAcquisition, RelayHub, UpgradedWs,
+};
+use crate::wt::WebTransportRuntime;
 
 pub const MAX_RELAY_FRAME_BYTES: usize = 128 * 1024;
 pub const DEFAULT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -72,6 +78,7 @@ pub struct RelayServerConfig {
     pub trusted_proxies: Vec<IpAddr>,
     pub bindings_path: Option<PathBuf>,
     pub accept_timeout: Duration,
+    pub webtransport: Option<RelayWebTransportConfig>,
 }
 
 impl RelayServerConfig {
@@ -83,26 +90,32 @@ impl RelayServerConfig {
     }
 }
 
-struct AuthMaterial {
-    access_keys: AccessKeysTable,
-    ticket_key: [u8; 32],
+pub(crate) struct AuthMaterial {
+    pub(crate) access_keys: AccessKeysTable,
+    pub(crate) ticket_key: [u8; 32],
 }
 
-struct AppContext {
+pub(crate) struct WebTransportHealth {
+    pub(crate) port: u16,
+    pub(crate) cert_sha256: Option<String>,
+}
+
+pub(crate) struct AppContext {
     auth: RwLock<Arc<AuthMaterial>>,
     access_keys_source: AccessKeysSource,
     ticket_secret: Option<String>,
-    cors: CorsPolicy,
-    trusted_proxies: Vec<IpAddr>,
-    rate_limiter: RateLimiter,
-    bindings: BindingStore,
-    hub: RelayHub,
-    accept_timeout: Duration,
-    shutdown_tx: watch::Sender<bool>,
+    pub(crate) cors: CorsPolicy,
+    pub(crate) trusted_proxies: Vec<IpAddr>,
+    pub(crate) rate_limiter: RateLimiter,
+    pub(crate) bindings: BindingStore,
+    pub(crate) hub: RelayHub,
+    pub(crate) accept_timeout: Duration,
+    pub(crate) wt_health: OnceLock<WebTransportHealth>,
+    pub(crate) shutdown_tx: watch::Sender<bool>,
 }
 
 impl AppContext {
-    fn load_auth(&self) -> Arc<AuthMaterial> {
+    pub(crate) fn load_auth(&self) -> Arc<AuthMaterial> {
         Arc::clone(&self.auth.read())
     }
 
@@ -123,11 +136,12 @@ impl AppContext {
     }
 }
 
-/// Running standalone v3 WebSocket relay server.
+/// Running standalone v4 WebSocket (+ optional WebTransport/QUIC) relay server.
 pub struct RelayServer {
     local_addr: SocketAddr,
     ctx: Arc<AppContext>,
     task: Option<JoinHandle<()>>,
+    wt_runtime: Option<WebTransportRuntime>,
 }
 
 impl RelayServer {
@@ -161,8 +175,22 @@ impl RelayServer {
             bindings,
             hub: RelayHub::default(),
             accept_timeout: config.accept_timeout,
+            wt_health: OnceLock::new(),
             shutdown_tx,
         });
+
+        let wt_runtime = match config.webtransport {
+            Some(wt_cfg) => {
+                let runtime = WebTransportRuntime::bind(wt_cfg, Arc::clone(&ctx)).await?;
+                let _ = ctx.wt_health.set(WebTransportHealth {
+                    port: runtime.local_addr.port(),
+                    cert_sha256: runtime.cert_sha256_b64url.clone(),
+                });
+                Some(runtime)
+            }
+            None => None,
+        };
+
         let accept_ctx = Arc::clone(&ctx);
 
         let task = tokio::spawn(async move {
@@ -213,17 +241,28 @@ impl RelayServer {
             }
         });
 
-        info!(%local_addr, "NiuMaDev v3 VPS Relay listening");
+        info!(%local_addr, "NiuMaDev v4 VPS Relay listening");
 
         Ok(Self {
             local_addr,
             ctx,
             task: Some(task),
+            wt_runtime,
         })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    pub fn wt_local_addr(&self) -> Option<SocketAddr> {
+        self.wt_runtime.as_ref().map(|rt| rt.local_addr)
+    }
+
+    pub fn wt_cert_sha256_b64url(&self) -> Option<&str> {
+        self.wt_runtime
+            .as_ref()
+            .and_then(|rt| rt.cert_sha256_b64url.as_deref())
     }
 
     pub fn reload_access_keys(&self) -> Result<usize, String> {
@@ -236,6 +275,10 @@ impl RelayServer {
 
     pub async fn shutdown(mut self) {
         self.stop();
+
+        if let Some(wt) = self.wt_runtime.take() {
+            wt.shutdown().await;
+        }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -263,27 +306,39 @@ async fn handle_request(
     if method == Method::OPTIONS
         && matches!(
             path.as_str(),
-            "/health" | "/v3/ticket" | "/v3/hosts" | "/v3/webpush/vapid-key" | "/v3/webpush"
+            "/health" | "/v4/ticket" | "/v4/hosts" | "/v4/webpush/vapid-key" | "/v4/webpush"
         )
     {
         return build_response(StatusCode::NO_CONTENT, None, &cors, Bytes::new());
     }
+
     if path == "/health" {
-        return json_response(
-            StatusCode::OK,
-            &cors,
-            serde_json::json!({
-                "ok": true,
-                "version": 3,
-                "capabilities": {
-                    "webpush": false,
-                    "apns": false
-                }
-            }),
-            None,
-        );
+        let wt = ctx.wt_health.get();
+
+        let mut payload = serde_json::json!({
+            "ok": true,
+            "version": 4,
+            "capabilities": {
+                "webpush": false,
+                "apns": false,
+                "standby": true,
+                "piggyback": true,
+                "webtransport": wt.is_some()
+            }
+        });
+
+        if let Some(wt_info) = wt {
+            payload["webtransportPort"] = serde_json::json!(wt_info.port);
+
+            if let Some(hash) = wt_info.cert_sha256.as_deref() {
+                payload["wtCertHashes"] = serde_json::json!([hash]);
+            }
+        }
+
+        return json_response(StatusCode::OK, &cors, payload, None);
     }
-    if path == "/v3/webpush/vapid-key" {
+
+    if path == "/v4/webpush/vapid-key" {
         if method != Method::GET {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
         }
@@ -295,7 +350,7 @@ async fn handle_request(
             None,
         );
     }
-    if path == "/v3/push" {
+    if path == "/v4/push" {
         if method != Method::POST {
             return text_response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -320,7 +375,7 @@ async fn handle_request(
 
     let auth = ctx.load_auth();
 
-    if path == "/v3/ticket" {
+    if path == "/v4/ticket" {
         if method != Method::POST {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
         }
@@ -342,7 +397,7 @@ async fn handle_request(
         );
     }
 
-    if path == "/v3/hosts" {
+    if path == "/v4/hosts" {
         if method != Method::GET {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
         }
@@ -389,6 +444,7 @@ async fn handle_request(
             host_id.to_string(),
             client_auth.user,
             client_auth.subprotocol,
+            client_auth.piggyback_init,
             ctx,
         );
     }
@@ -400,7 +456,7 @@ async fn handle_request(
     if !ctx.rate_limiter.allow_auth_burst(client_ip) {
         return text_response(StatusCode::TOO_MANY_REQUESTS, &cors, "too many requests");
     }
-    if path == "/v3/webpush" {
+    if path == "/v4/webpush" {
         if method != Method::POST {
             return text_response(StatusCode::METHOD_NOT_ALLOWED, &cors, "method not allowed");
         }
@@ -414,6 +470,9 @@ async fn handle_request(
     }
     if let Some(host_id) = parse_host_control_path(&path) {
         return handle_host_control_upgrade(req, host_id.to_string(), user, ctx);
+    }
+    if let Some(host_id) = parse_host_standby_path(&path) {
+        return handle_host_standby_upgrade(req, host_id.to_string(), user, ctx);
     }
     if let Some((host_id, conn_id)) = parse_host_accept_path(&path) {
         return handle_host_accept_upgrade(
@@ -531,6 +590,11 @@ async fn run_host_control_loop(
                             break;
                         }
                     }
+                    Some(ControlSignal::ReplenishStandby) => {
+                        if ws.send(Message::Text(r#"{"t":"replenish"}"#.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Some(ControlSignal::Replaced) => {
                         let _ = ws
                             .close(Some(CloseFrame {
@@ -575,11 +639,135 @@ async fn run_host_control_loop(
     debug!(%host_id, "host control socket closed");
 }
 
+fn handle_host_standby_upgrade(
+    req: Request<Incoming>,
+    host_id: String,
+    user: String,
+    ctx: Arc<AppContext>,
+) -> Response<RespBody> {
+    let Some(ws_key) = validate_ws_upgrade_headers(req.headers()) else {
+        return text_response(
+            StatusCode::UPGRADE_REQUIRED,
+            &HeaderMap::new(),
+            "upgrade required",
+        );
+    };
+
+    let host_token = req
+        .headers()
+        .get("x-host-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+
+    if !ctx.bindings.verify_existing(&host_id, &user, host_token) {
+        return text_response(StatusCode::FORBIDDEN, &HeaderMap::new(), "forbidden");
+    }
+
+    let on_upgrade = upgrade_on(req);
+    let mut shutdown_rx = ctx.shutdown_tx.subscribe();
+
+    tokio::spawn(async move {
+        let mut ws = match upgrade_to_ws(on_upgrade).await {
+            Ok(ws) => ws,
+            Err(err) => {
+                debug!(%host_id, error = %err, "host standby WS upgrade failed");
+                return;
+            }
+        };
+
+        let Some(registered) = ctx.hub.register_standby(&host_id) else {
+            let _ = ws
+                .close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "host control offline".into(),
+                }))
+                .await;
+
+            return;
+        };
+
+        let standby_id = registered.standby_id;
+        let mut claim_rx = registered.claim_rx;
+
+        #[derive(Deserialize)]
+        struct PingFrame {
+            t: String,
+        }
+
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        ctx.hub.unregister_standby(&host_id, standby_id);
+
+                        let _ = ws
+                            .close(Some(CloseFrame {
+                                code: CloseCode::Away,
+                                reason: "server shutting down".into(),
+                            }))
+                            .await;
+
+                        return;
+                    }
+                }
+
+                claimed = &mut claim_rx => {
+                    match claimed {
+                        Ok(reply_tx) => {
+                            let _ = reply_tx.send(ws);
+                            return;
+                        }
+                        Err(_) => {
+                            let _ = ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::Normal,
+                                    reason: "standby evicted".into(),
+                                }))
+                                .await;
+
+                            return;
+                        }
+                    }
+                }
+
+                msg = ws.next() => {
+                    match msg {
+                        Some(Ok(Message::Ping(payload))) => {
+                            if ws.send(Message::Pong(payload)).await.is_err() {
+                                ctx.hub.unregister_standby(&host_id, standby_id);
+                                return;
+                            }
+                        }
+                        Some(Ok(Message::Text(text))) => {
+                            if let Ok(frame) = serde_json::from_str::<PingFrame>(&text)
+                                && frame.t == "ping"
+                                && ws.send(Message::Text(r#"{"t":"pong"}"#.into())).await.is_err()
+                            {
+                                ctx.hub.unregister_standby(&host_id, standby_id);
+                                return;
+                            }
+                        }
+                        Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None | Some(Ok(Message::Binary(_))) => {
+                            ctx.hub.unregister_standby(&host_id, standby_id);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    build_ws_upgrade_response(&ws_key, None)
+}
+
 fn handle_client_upgrade(
     req: Request<Incoming>,
     host_id: String,
     user: String,
     subprotocol: Option<&'static str>,
+    piggyback_init: Option<Vec<u8>>,
     ctx: Arc<AppContext>,
 ) -> Response<RespBody> {
     let Some(ws_key) = validate_ws_upgrade_headers(req.headers()) else {
@@ -607,7 +795,8 @@ fn handle_client_upgrade(
 
         return build_ws_upgrade_response(&ws_key, subprotocol);
     }
-    let Some(pending) = ctx.hub.register_pending_client(&host_id) else {
+
+    let Some(acquired) = ctx.hub.acquire_host_socket(&host_id) else {
         tokio::spawn(async move {
             if let Ok(mut ws) = upgrade_to_ws(on_upgrade).await {
                 let _ = ws
@@ -625,95 +814,175 @@ fn handle_client_upgrade(
     let accept_timeout = ctx.accept_timeout;
 
     tokio::spawn(async move {
-        let mut client_ws = match upgrade_to_ws(on_upgrade).await {
-            Ok(ws) => ws,
-            Err(err) => {
-                debug!(%host_id, conn_id = %pending.conn_id, error = %err, "client WS upgrade failed");
-                ctx.hub.remove_pending_client(&host_id, &pending.conn_id);
-                return;
-            }
-        };
+        // On a warm standby hit, claim the host socket and inject the piggybacked handshake
+        // immediately in parallel with finishing the client HTTP 101 upgrade so msg2 is already
+        // in flight back from the host when 101 reaches the client.
+        let (conn_id, mut client_ws, mut host_ws, piggyback_forwarded) = match acquired {
+            HostSocketAcquisition::Standby { conn_id, host_rx } => {
+                let host_fut = async move {
+                    let mut host_ws = host_rx.await.ok()?;
+                    let mut forwarded = false;
 
-        let mut accept_rx = pending.accept_rx;
-        let conn_id = pending.conn_id;
-        let timer = sleep(accept_timeout);
-        tokio::pin!(timer);
+                    if let Some(init_bytes) = piggyback_init {
+                        if host_ws
+                            .send(Message::Binary(init_bytes.into()))
+                            .await
+                            .is_err()
+                        {
+                            return None;
+                        }
 
-        let host_ws = loop {
-            tokio::select! {
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
-                        ctx.hub.remove_pending_client(&host_id, &conn_id);
+                        forwarded = true;
+                    }
 
-                        let _ = client_ws
+                    Some((host_ws, forwarded))
+                };
+
+                let (client_res, host_res) = tokio::join!(upgrade_to_ws(on_upgrade), host_fut);
+
+                let Ok(mut client_ws) = client_res else {
+                    if let Some((mut host_ws, _)) = host_res {
+                        let _ = host_ws
                             .close(Some(CloseFrame {
-                                code: CloseCode::Away,
-                                reason: "server shutting down".into(),
+                                code: CloseCode::Normal,
+                                reason: "client closed".into(),
                             }))
                             .await;
-
-                        return;
                     }
-                }
 
-                _ = &mut timer => {
-                    ctx.hub.remove_pending_client(&host_id, &conn_id);
+                    return;
+                };
 
+                let Some((host_ws, forwarded)) = host_res else {
                     let _ = client_ws
                         .close(Some(CloseFrame {
                             code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
-                            reason: "accept timeout".into(),
+                            reason: "host unavailable".into(),
                         }))
                         .await;
 
                     return;
-                }
+                };
 
-                accepted = &mut accept_rx => {
-                    match accepted {
-                        Ok(host_ws) => break host_ws,
-                        Err(_) => {
+                (conn_id, client_ws, host_ws, forwarded)
+            }
+            HostSocketAcquisition::Pending(pending) => {
+                let mut client_ws = match upgrade_to_ws(on_upgrade).await {
+                    Ok(ws) => ws,
+                    Err(err) => {
+                        debug!(%host_id, conn_id = %pending.conn_id, error = %err, "client WS upgrade failed");
+                        ctx.hub.remove_pending_client(&host_id, &pending.conn_id);
+                        return;
+                    }
+                };
+
+                let mut accept_rx = pending.accept_rx;
+                let conn_id = pending.conn_id;
+                let timer = sleep(accept_timeout);
+                tokio::pin!(timer);
+
+                let mut host_ws = loop {
+                    tokio::select! {
+                        changed = shutdown_rx.changed() => {
+                            if changed.is_err() || *shutdown_rx.borrow() {
+                                ctx.hub.remove_pending_client(&host_id, &conn_id);
+
+                                let _ = client_ws
+                                    .close(Some(CloseFrame {
+                                        code: CloseCode::Away,
+                                        reason: "server shutting down".into(),
+                                    }))
+                                    .await;
+
+                                return;
+                            }
+                        }
+
+                        _ = &mut timer => {
+                            ctx.hub.remove_pending_client(&host_id, &conn_id);
+
                             let _ = client_ws
                                 .close(Some(CloseFrame {
                                     code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
-                                    reason: "host unavailable".into(),
+                                    reason: "accept timeout".into(),
                                 }))
                                 .await;
 
                             return;
                         }
-                    }
-                }
 
-                // Detect early client disconnect before host accepts.
-                msg = client_ws.next() => {
-                    match msg {
-                        Some(Ok(Message::Ping(payload))) => {
-                            if client_ws.send(Message::Pong(payload)).await.is_err() {
-                                ctx.hub.remove_pending_client(&host_id, &conn_id);
-                                return;
+                        accepted = &mut accept_rx => {
+                            match accepted {
+                                Ok(host_ws) => break host_ws,
+                                Err(_) => {
+                                    let _ = client_ws
+                                        .close(Some(CloseFrame {
+                                            code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
+                                            reason: "host unavailable".into(),
+                                        }))
+                                        .await;
+
+                                    return;
+                                }
                             }
                         }
-                        Some(Ok(Message::Pong(_))) => {}
-                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
-                            ctx.hub.remove_pending_client(&host_id, &conn_id);
-                            return;
+
+                        // Detect early client disconnect before host accepts.
+                        msg = client_ws.next() => {
+                            match msg {
+                                Some(Ok(Message::Ping(payload))) => {
+                                    if client_ws.send(Message::Pong(payload)).await.is_err() {
+                                        ctx.hub.remove_pending_client(&host_id, &conn_id);
+                                        return;
+                                    }
+                                }
+                                Some(Ok(Message::Pong(_))) => {}
+                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                                    ctx.hub.remove_pending_client(&host_id, &conn_id);
+                                    return;
+                                }
+                                Some(Ok(_)) => {}
+                            }
                         }
-                        Some(Ok(_)) => {}
                     }
+                };
+
+                let mut forwarded = false;
+
+                if let Some(init_bytes) = piggyback_init {
+                    if host_ws
+                        .send(Message::Binary(init_bytes.into()))
+                        .await
+                        .is_err()
+                    {
+                        let _ = client_ws
+                            .close(Some(CloseFrame {
+                                code: CloseCode::from(WS_CLOSE_HOST_OFFLINE),
+                                reason: "host unavailable".into(),
+                            }))
+                            .await;
+
+                        return;
+                    }
+
+                    forwarded = true;
                 }
+
+                (conn_id, client_ws, host_ws, forwarded)
             }
         };
 
-        let open_frame = format!(r#"{{"t":"open","id":"{conn_id}"}}"#);
+        let open_frame = if piggyback_forwarded {
+            format!(r#"{{"t":"open","id":"{conn_id}","hs":true}}"#)
+        } else {
+            format!(r#"{{"t":"open","id":"{conn_id}"}}"#)
+        };
 
         if client_ws
             .send(Message::Text(open_frame.into()))
             .await
             .is_err()
         {
-            let mut host_ws = host_ws;
-
             let _ = host_ws
                 .close(Some(CloseFrame {
                     code: CloseCode::Normal,
@@ -1017,13 +1286,19 @@ fn is_valid_conn_id(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn parse_client_path(path: &str) -> Option<&str> {
-    let host_id = path.strip_prefix("/v3/client/")?;
+pub(crate) fn parse_client_path(path: &str) -> Option<&str> {
+    let host_id = path.strip_prefix("/v4/client/")?;
     (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
 }
 
 fn parse_host_control_path(path: &str) -> Option<&str> {
-    let host_id = path.strip_prefix("/v3/host/")?;
+    let host_id = path.strip_prefix("/v4/host/")?;
+    (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
+}
+
+fn parse_host_standby_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/v4/host/")?;
+    let host_id = rest.strip_suffix("/standby")?;
     (!host_id.contains('/') && is_valid_remote_device_id(host_id)).then_some(host_id)
 }
 
@@ -1061,7 +1336,7 @@ fn parse_host_platform_header(headers: &HeaderMap) -> Option<String> {
 }
 
 fn parse_host_accept_path(path: &str) -> Option<(&str, &str)> {
-    let rest = path.strip_prefix("/v3/host/")?;
+    let rest = path.strip_prefix("/v4/host/")?;
     let (host_id, conn_id) = rest.split_once("/accept/")?;
 
     if !conn_id.contains('/') && is_valid_remote_device_id(host_id) && is_valid_conn_id(conn_id) {

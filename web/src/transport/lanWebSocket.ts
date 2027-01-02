@@ -12,8 +12,8 @@ import {
 
 /**
  * WebSocket-backed binary transport used by:
- * - Tier 2: Direct LAN `ws://<ip>:<port>/v3` (Chromium Local Network Access / loopback)
- * - Tier 3: Custom LAN `wss://<domain>/v3` (Tailscale Serve / user reverse proxy)
+ * - Tier 2: Direct LAN `ws://<ip>:<port>/v4` (Chromium Local Network Access / loopback)
+ * - Tier 3: Custom LAN `wss://<domain>/v4` (Tailscale Serve / user reverse proxy)
  */
 export class WebSocketByteTransport implements ByteTransport {
   readonly transportType: TransportType;
@@ -67,7 +67,7 @@ export class WebSocketByteTransport implements ByteTransport {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<WebSocketByteTransport> {
-    const endpoint = `ws://${addr}/v3`;
+    const endpoint = `ws://${addr}/v4`;
 
     return WebSocketByteTransport.dialRaw(endpoint, "lan_ws", "lan", undefined, timeoutMs, signal);
   }
@@ -295,7 +295,7 @@ export function normalizeWssEndpoint(rawUrl: string): string {
   }
 
   if (url.pathname === "/" || url.pathname === "") {
-    url.pathname = "/v3";
+    url.pathname = "/v4";
   }
 
   return url.toString();

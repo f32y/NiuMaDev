@@ -1312,6 +1312,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             void executeBgTaskEffects(bgEffects, set);
           }
         },
+        onSessionResumed: (hostId) => {
+          const catalogEffects = stepCatalogSync({
+            kind: "session_resumed",
+            hostId,
+          });
+          void executeCatalogEffects(catalogEffects, set, get);
+        },
         onHostUpdated: (record) => {
           set((s) => {
             const nextHosts = s.hosts.some((h) => h.hostId === record.hostId)

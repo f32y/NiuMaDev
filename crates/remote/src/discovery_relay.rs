@@ -1,4 +1,4 @@
-//! Queries a personal v3 Relay's `GET /v3/hosts` endpoint to discover other online computers
+//! Queries a personal v4 Relay's `GET /v4/hosts` endpoint to discover other online computers
 //! belonging to the same `access_key` owner.
 
 use std::time::Duration;
@@ -13,7 +13,7 @@ use crate::utils::to_http_origin;
 
 const RELAY_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Summary of an online computer reported by a Relay's `GET /v3/hosts` directory.
+/// Summary of an online computer reported by a Relay's `GET /v4/hosts` directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayOnlineHost {
     pub host_id: DeviceId,
@@ -44,7 +44,7 @@ struct RelayHostItem {
 
 /// Fetches currently online hosts registered under the same `access_key` on `relay_url`.
 ///
-/// Older Relay deployments that do not expose `GET /v3/hosts` return `404`/`405`/`501` and
+/// Older Relay deployments that do not expose `GET /v4/hosts` return `404`/`405`/`501` and
 /// gracefully degrade to an empty list without failing discovery.
 pub async fn fetch_relay_online_hosts(
     http: &reqwest::Client,
@@ -52,7 +52,7 @@ pub async fn fetch_relay_online_hosts(
     access_key: &str,
 ) -> Result<Vec<RelayOnlineHost>, RemoteTransportError> {
     let origin = to_http_origin(relay_url)?;
-    let endpoint = format!("{origin}/v3/hosts");
+    let endpoint = format!("{origin}/v4/hosts");
 
     let resp = http
         .get(&endpoint)

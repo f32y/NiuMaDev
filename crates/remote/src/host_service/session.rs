@@ -34,10 +34,13 @@ use tracing::{debug, info, warn};
 
 use crate::host_service::compaction::compact_chat_delta;
 use crate::host_service::config::sanitize_device_name;
+use crate::host_service::resume::{
+    ParkedSession, SESSION_RESUME_TTL, SessionEventSink, generate_session_id,
+};
 use crate::host_service::rpc::RpcSessionState;
 use crate::host_service::{ConnectedClient, RemoteHostService, now_ms};
 use crate::utils::OUTBOUND_RELAY_KEY_AAD;
-use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encrypted_socket};
+use crate::ws_channel::{ChannelCloseReason, ChannelInbound, HostSocket, spawn_encrypted_socket};
 
 const DIRECT_PAIR_RATE_WINDOW_MS: u64 = 60_000;
 const DIRECT_PAIR_MAX_ATTEMPTS_PER_WINDOW: usize = 5;
@@ -61,8 +64,12 @@ impl RemoteHostService {
         &self,
         mut sock: HostSocket,
         path: RemoteConnectionPath,
+        prefetched_init: Option<Vec<u8>>,
     ) {
-        let negotiated = match sock.read_v4_init_packet().await {
+        let negotiated = match sock
+            .read_v4_init_packet_with_prefetched(prefetched_init)
+            .await
+        {
             Ok(init) => init,
             Err(err) => {
                 debug!(error = %err, "host v4 init packet failed");
@@ -168,7 +175,7 @@ impl RemoteHostService {
             }
         };
 
-        let host_hello = self.build_host_hello(mutual_accepted).await;
+        let host_hello = self.build_host_hello(mutual_accepted, None, false).await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
             return;
@@ -338,7 +345,7 @@ impl RemoteHostService {
             return;
         }
 
-        let host_hello = self.build_host_hello(true).await;
+        let host_hello = self.build_host_hello(true, None, false).await;
 
         let outcome = RemoteDirectPairOutcome {
             accepted: true,
@@ -519,6 +526,8 @@ impl RemoteHostService {
             .any(|cap| cap == REMOTE_CAP_DUPLEX_V1);
 
         let client_cursor = client_hello.catalog_cursor;
+        let client_resume = client_hello.resume;
+        let client_initial_attach = client_hello.initial_attach;
 
         let handshake_update = RemoteDeviceHandshakeUpdate {
             device_id: paired.device_id.clone(),
@@ -562,26 +571,93 @@ impl RemoteHostService {
             }
         }
 
-        let host_hello = self.build_host_hello(false).await;
+        let device_id = paired.device_id;
+
+        // Check whether a parked session for this device can seamlessly resume within its replay window.
+        let resumed_parked = if let Some(resume_cursor) = client_resume {
+            let parked = self
+                .inner
+                .parked_sessions
+                .lock()
+                .remove(&(device_id.clone(), resume_cursor.session_id.clone()));
+
+            match parked {
+                Some(entry) if entry.sink.can_resume(resume_cursor.last_acked_seq) => {
+                    Some((entry, resume_cursor.last_acked_seq))
+                }
+                Some(stale) => {
+                    stale.shutdown();
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let (session_id, is_resumed) = match &resumed_parked {
+            Some((parked, _)) => (parked.session_id.clone(), true),
+            None => (generate_session_id(), false),
+        };
+
+        let host_hello = self
+            .build_host_hello(false, Some(session_id.clone()), is_resumed)
+            .await;
 
         let Ok(hello_json) = serde_json::to_vec(&host_hello) else {
+            if let Some((parked, _)) = resumed_parked {
+                parked.shutdown();
+            }
             return;
         };
         let Ok(msg2) = handshake.write_message(&hello_json) else {
+            if let Some((parked, _)) = resumed_parked {
+                parked.shutdown();
+            }
             return;
         };
         if sock.send_binary(msg2).await.is_err() {
+            if let Some((parked, _)) = resumed_parked {
+                parked.shutdown();
+            }
             return;
         }
         let Ok(transport) = handshake.into_transport() else {
+            if let Some((parked, _)) = resumed_parked {
+                parked.shutdown();
+            }
             return;
         };
 
         let (channel, mut rx) = spawn_encrypted_socket(sock, transport);
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
-        let device_id = paired.device_id;
         let scopes = Arc::new(AtomicU32::new(paired.scopes.bits()));
         let duplex_waiters = Arc::new(Mutex::new(HashMap::new()));
+
+        let (event_sink, mut session, did_resume) = match resumed_parked {
+            Some((mut parked, last_acked_seq)) => {
+                if parked
+                    .sink
+                    .resume_attach(last_acked_seq, channel.clone())
+                    .is_ok()
+                {
+                    parked
+                        .rpc_session
+                        .rebind_connection(Arc::clone(&scopes), path);
+                    (parked.sink, parked.rpc_session, true)
+                } else {
+                    parked.shutdown();
+                    let sink = Arc::new(SessionEventSink::new(channel.clone()));
+                    let rpc = RpcSessionState::new(Arc::clone(&scopes), path, Arc::clone(&sink));
+                    (sink, rpc, false)
+                }
+            }
+            None => {
+                let sink = Arc::new(SessionEventSink::new(channel.clone()));
+                let rpc = RpcSessionState::new(Arc::clone(&scopes), path, Arc::clone(&sink));
+                (sink, rpc, false)
+            }
+        };
 
         {
             let mut clients = self.inner.clients.lock();
@@ -595,6 +671,7 @@ impl RemoteHostService {
                     platform: client_platform,
                     path,
                     channel: channel.clone(),
+                    event_sink: Arc::clone(&event_sink),
                     scopes: Arc::clone(&scopes),
                     duplex_enabled: client_duplex,
                     duplex_waiters: Arc::clone(&duplex_waiters),
@@ -603,16 +680,33 @@ impl RemoteHostService {
 
         self.publish_inbound_connections();
 
-        // Send initial host readiness snapshot or incremental delta immediately after handshake.
-        let ready = RemoteControlMessage::Event {
-            event: Box::new(self.build_host_ready_or_delta(client_cursor.as_ref()).await),
-        };
-        let _ = channel.send_control(&ready);
+        if !did_resume {
+            // Send initial host readiness snapshot or incremental delta immediately after handshake.
+            let ready_event = self.build_host_ready_or_delta(client_cursor.as_ref()).await;
+            let _ = event_sink.emit_event(ready_event);
 
-        // Per-connection subscription handles, live scopes, and active streams.
-        let mut session = RpcSessionState::new(scopes, path);
+            // If client piggybacked an idempotent read-only initial chat attach in msg1, fulfill it
+            // in the same first burst to eliminate an extra round trip.
+            if let Some(attach) = client_initial_attach
+                && let Ok(result) = self
+                    .attach_chat_for_session(
+                        attach.chat_id.clone(),
+                        attach.since_revision,
+                        attach.page_size,
+                        &mut session,
+                    )
+                    .await
+            {
+                let _ = event_sink.emit_event(RemoteEvent::InitialChatAttached {
+                    chat_id: attach.chat_id,
+                    result: Box::new(result),
+                });
+            }
+        }
+
         let read_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_READ_RPCS));
         let (session_closed_tx, session_closed_rx) = watch::channel(false);
+        let mut close_reason = ChannelCloseReason::Normal;
 
         while let Some(inbound) = rx.recv().await {
             match inbound {
@@ -691,34 +785,101 @@ impl RemoteHostService {
                     self.handle_stream_close(stream, code, reason, &mut session)
                         .await;
                 }
-                ChannelInbound::Closed(_) => break,
-            }
-        }
-
-        let _ = session_closed_tx.send(true);
-        session.abort_all();
-        duplex_waiters.lock().clear();
-
-        {
-            let mut clients = self.inner.clients.lock();
-
-            if let Some(list) = clients.get_mut(&device_id) {
-                list.retain(|entry| entry.conn_id != conn_id);
-                if list.is_empty() {
-                    clients.remove(&device_id);
+                ChannelInbound::Closed(reason) => {
+                    close_reason = reason;
+                    break;
                 }
             }
         }
 
+        let _ = session_closed_tx.send(true);
+        duplex_waiters.lock().clear();
+
+        let was_active = {
+            let mut clients = self.inner.clients.lock();
+            let mut found = false;
+
+            if let Some(list) = clients.get_mut(&device_id) {
+                let before = list.len();
+                list.retain(|entry| entry.conn_id != conn_id);
+                found = list.len() < before;
+                if list.is_empty() {
+                    clients.remove(&device_id);
+                }
+            }
+
+            found
+        };
+
         self.publish_inbound_connections();
+
+        // Keep subscriptions and replay buffer alive briefly after transient disconnects so a
+        // fast reconnect can resume without re-sending HostReady or re-attaching active chats.
+        let can_park = was_active
+            && !*self.inner.shutdown_tx.borrow()
+            && !matches!(close_reason, ChannelCloseReason::DeviceRevoked);
+
+        if can_park {
+            event_sink.detach_channel();
+            session.abort_transfers_only();
+
+            let park_token = self.inner.next_park_token.fetch_add(1, Ordering::Relaxed);
+            let key = (device_id.clone(), session_id.clone());
+
+            let replaced = self.inner.parked_sessions.lock().insert(
+                key.clone(),
+                ParkedSession {
+                    session_id,
+                    sink: event_sink,
+                    rpc_session: session,
+                    park_token,
+                },
+            );
+
+            if let Some(prev) = replaced {
+                prev.shutdown();
+            }
+
+            let weak = Arc::downgrade(&self.inner);
+            let mut shutdown_rx = self.inner.shutdown_tx.subscribe();
+
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {}
+
+                    _ = sleep(SESSION_RESUME_TTL) => {}
+                }
+
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+
+                let expired = {
+                    let mut parked = inner.parked_sessions.lock();
+
+                    if parked
+                        .get(&key)
+                        .is_some_and(|entry| entry.park_token == park_token)
+                    {
+                        parked.remove(&key)
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some(entry) = expired {
+                    entry.shutdown();
+                }
+            });
+        } else {
+            event_sink.close();
+            session.abort_all();
+        }
     }
 }
 
-pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteEvent) -> bool {
-    let msg = RemoteControlMessage::Event {
-        event: Box::new(event),
-    };
-    channel.send_control_async(&msg).await.is_ok()
+pub(super) fn send_remote_event(sink: &SessionEventSink, event: RemoteEvent) -> bool {
+    sink.emit_event(event)
 }
 
 fn is_urgent_delta(delta: &ChatDelta) -> bool {
@@ -796,7 +957,7 @@ fn coalesce_chat_delta(acc: &mut ChatDelta, incoming: ChatDelta) -> Result<(), C
 
 pub(super) fn spawn_chat_delta_forwarder(
     service: RemoteHostService,
-    channel: EncryptedChannel,
+    sink: Arc<SessionEventSink>,
     mut delta_rx: broadcast::Receiver<ChatDelta>,
     path: RemoteConnectionPath,
 ) -> JoinHandle<()> {
@@ -832,11 +993,9 @@ pub(super) fn spawn_chat_delta_forwarder(
                                                 flush_deadline = None;
 
                                                 if !send_remote_event(
-                                                    &channel,
+                                                    &sink,
                                                     RemoteEvent::ChatDelta { delta: to_send },
-                                                )
-                                                .await
-                                                {
+                                                ) {
                                                     break;
                                                 }
                                             }
@@ -846,11 +1005,9 @@ pub(super) fn spawn_chat_delta_forwarder(
                                             flush_deadline = None;
 
                                             if !send_remote_event(
-                                                &channel,
+                                                &sink,
                                                 RemoteEvent::ChatDelta { delta: prev },
-                                            )
-                                            .await
-                                            {
+                                            ) {
                                                 break;
                                             }
 
@@ -859,11 +1016,9 @@ pub(super) fn spawn_chat_delta_forwarder(
                                                     >= CHAT_DELTA_COALESCE_FLUSH_BYTES
                                             {
                                                 if !send_remote_event(
-                                                    &channel,
+                                                    &sink,
                                                     RemoteEvent::ChatDelta { delta: next_delta },
-                                                )
-                                                .await
-                                                {
+                                                ) {
                                                     break;
                                                 }
                                             } else {
@@ -879,10 +1034,9 @@ pub(super) fn spawn_chat_delta_forwarder(
                             Err(broadcast::error::RecvError::Closed) => {
                                 if let Some(to_send) = pending.take() {
                                     let _ = send_remote_event(
-                                        &channel,
+                                        &sink,
                                         RemoteEvent::ChatDelta { delta: to_send },
-                                    )
-                                    .await;
+                                    );
                                 }
 
                                 break;
@@ -895,10 +1049,9 @@ pub(super) fn spawn_chat_delta_forwarder(
 
                         if let Some(to_send) = pending.take()
                             && !send_remote_event(
-                                &channel,
+                                &sink,
                                 RemoteEvent::ChatDelta { delta: to_send },
                             )
-                            .await
                         {
                             break;
                         }
@@ -913,8 +1066,7 @@ pub(super) fn spawn_chat_delta_forwarder(
                         if is_urgent_delta(&delta)
                             || estimated_delta_text_bytes(&delta) >= CHAT_DELTA_COALESCE_FLUSH_BYTES
                         {
-                            if !send_remote_event(&channel, RemoteEvent::ChatDelta { delta }).await
-                            {
+                            if !send_remote_event(&sink, RemoteEvent::ChatDelta { delta }) {
                                 break;
                             }
                         } else {
@@ -931,7 +1083,7 @@ pub(super) fn spawn_chat_delta_forwarder(
 }
 
 pub(super) fn spawn_subagent_forwarder(
-    channel: EncryptedChannel,
+    sink: Arc<SessionEventSink>,
     chat_id: ChatId,
     target_subagent_id: SubagentId,
     mut stream_handle: SubagentStreamHandle,
@@ -979,7 +1131,7 @@ pub(super) fn spawn_subagent_forwarder(
                 Err(broadcast::error::RecvError::Closed) => break,
             };
 
-            if !send_remote_event(&channel, event).await {
+            if !send_remote_event(&sink, event) {
                 break;
             }
         }
@@ -1046,7 +1198,7 @@ fn compute_bgtask_output_delta(
 
 pub(super) fn spawn_bgtask_poller(
     runtime: Arc<ChatRuntime>,
-    channel: EncryptedChannel,
+    sink: Arc<SessionEventSink>,
     chat_id: ChatId,
     task_id: BackgroundTaskId,
     mut last_chunks: Vec<BackgroundTaskOutputChunk>,
@@ -1093,14 +1245,12 @@ pub(super) fn spawn_bgtask_poller(
                 };
 
                 if !send_remote_event(
-                    &channel,
+                    &sink,
                     RemoteEvent::BackgroundTaskOutput {
                         chat_id: chat_id.clone(),
                         delta: Box::new(delta),
                     },
-                )
-                .await
-                {
+                ) {
                     break;
                 }
             }

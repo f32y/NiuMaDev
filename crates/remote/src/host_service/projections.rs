@@ -90,7 +90,12 @@ fn compute_catalog_cursor(
 }
 
 impl RemoteHostService {
-    pub(super) async fn build_host_hello(&self, mutual_accepted: bool) -> RemoteHostHello {
+    pub(super) async fn build_host_hello(
+        &self,
+        mutual_accepted: bool,
+        session_id: Option<String>,
+        resumed: bool,
+    ) -> RemoteHostHello {
         let cfg = self.load_stored_config().await;
 
         let (bound, lan_wt_active) = {
@@ -126,6 +131,8 @@ impl RemoteHostService {
                 REMOTE_CAP_DUPLEX_V1.to_string(),
             ],
             mutual_accepted,
+            session_id,
+            resumed,
         }
     }
 

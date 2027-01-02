@@ -105,7 +105,7 @@ export class WebTransportLanTransport implements ByteTransport {
       throw new TransportDialError("config", "Invalid WebTransport certificate hash");
     }
 
-    const endpoint = `https://${addr}/v3`;
+    const endpoint = `https://${addr}/v4`;
     let wt: WebTransportLike;
 
     try {

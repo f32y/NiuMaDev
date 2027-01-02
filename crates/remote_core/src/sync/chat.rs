@@ -7,7 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
-    PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent, RemoteTranscriptItemDetail,
+    PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent, RemoteInitialChatAttach,
+    RemoteTranscriptItemDetail,
 };
 use crate::render_payload::render_chat_payload_json;
 use crate::replica::{
@@ -256,6 +257,20 @@ impl ChatSyncEngine {
 
     pub fn has_in_flight_page(&self) -> bool {
         self.in_flight_page.is_some()
+    }
+
+    pub fn active_attach_hint(&self) -> Option<RemoteInitialChatAttach> {
+        let active = self.active.as_ref()?;
+
+        if self.is_hibernated_preview {
+            return None;
+        }
+
+        Some(RemoteInitialChatAttach {
+            chat_id: active.chat_id.clone(),
+            since_revision: self.replica.as_ref().map(ChatViewReplica::revision),
+            page_size: Some(self.page_config.initial_page_size),
+        })
     }
 
     pub fn last_page_inserted(&self) -> usize {
@@ -662,6 +677,23 @@ impl ChatSyncEngine {
                     }
                 }
             }
+            RemoteEvent::InitialChatAttached { chat_id, result } if chat_id == active.chat_id => {
+                self.in_flight_attach = None;
+                let replica_generation = self.replica_generation;
+                let replica_epoch = self.replica.as_ref().map(ChatViewReplica::epoch);
+                let requested_since = self.replica.as_ref().map(ChatViewReplica::revision);
+
+                self.apply_attach_result(
+                    &active,
+                    *result,
+                    requested_since,
+                    replica_generation,
+                    replica_epoch,
+                    effects,
+                );
+
+                self.emit_mark_read_once(&active, effects);
+            }
             _ => {}
         }
     }
@@ -714,7 +746,40 @@ impl ChatSyncEngine {
         };
 
         match result {
-            Ok(RemoteAttachResult::Snapshot { snapshot }) => {
+            Ok(attach_result) => {
+                self.apply_attach_result(
+                    &active,
+                    attach_result,
+                    requested_since_revision,
+                    replica_generation_at_start,
+                    replica_epoch_at_start,
+                    effects,
+                );
+            }
+            Err(err) => {
+                if self.pending_prompt.take().is_some() {
+                    effects.push(ChatSyncEffect::PromptSubmitAborted {
+                        message: err.message.clone(),
+                    });
+                }
+
+                self.record_attach_error(err);
+                effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+            }
+        }
+    }
+
+    fn apply_attach_result(
+        &mut self,
+        active: &ActiveChatTarget,
+        attach_result: RemoteAttachResult,
+        requested_since_revision: Option<u64>,
+        replica_generation_at_start: u64,
+        replica_epoch_at_start: Option<u64>,
+        effects: &mut Vec<ChatSyncEffect>,
+    ) {
+        match attach_result {
+            RemoteAttachResult::Snapshot { snapshot } => {
                 self.replace_replica(*snapshot);
                 self.is_hibernated_preview = false;
                 self.is_loading = false;
@@ -731,12 +796,12 @@ impl ChatSyncEngine {
                 }
 
                 effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
-                self.flush_pending_prompt(&active, effects);
+                self.flush_pending_prompt(active, effects);
             }
-            Ok(RemoteAttachResult::Catchup {
+            RemoteAttachResult::Catchup {
                 deltas,
                 current_revision,
-            }) => {
+            } => {
                 let mut needs_full_snapshot = false;
 
                 if let Some(replica) = self.replica.as_mut() {
@@ -765,7 +830,7 @@ impl ChatSyncEngine {
                 }
 
                 if needs_full_snapshot && requested_since_revision.is_some() {
-                    self.start_live_attach(&active, None, effects);
+                    self.start_live_attach(active, None, effects);
                     return;
                 }
 
@@ -799,17 +864,7 @@ impl ChatSyncEngine {
                 }
 
                 effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
-                self.flush_pending_prompt(&active, effects);
-            }
-            Err(err) => {
-                if self.pending_prompt.take().is_some() {
-                    effects.push(ChatSyncEffect::PromptSubmitAborted {
-                        message: err.message.clone(),
-                    });
-                }
-
-                self.record_attach_error(err);
-                effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+                self.flush_pending_prompt(active, effects);
             }
         }
     }

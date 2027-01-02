@@ -2,6 +2,8 @@
 
 pub(crate) use self::rpc::RpcSessionState;
 
+pub(crate) mod resume;
+
 mod compaction;
 mod config;
 mod projections;
@@ -34,6 +36,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 use self::config::load_or_create_host_identity;
+use self::resume::{ParkedSession, SessionEventSink};
 use crate::discovery::LanAnnouncer;
 use crate::error::RemoteTransportError;
 use crate::lan::{IncomingLanSocket, LanWebSocketServer};
@@ -59,6 +62,7 @@ struct ConnectedClient {
     platform: RemoteDevicePlatform,
     path: RemoteConnectionPath,
     channel: EncryptedChannel,
+    event_sink: Arc<SessionEventSink>,
     scopes: Arc<AtomicU32>,
     duplex_enabled: bool,
     duplex_waiters: DuplexRpcWaiters,
@@ -164,6 +168,8 @@ struct HostInner {
     pairing: Mutex<PairingSessionManager>,
     direct_pair: Mutex<DirectPairRateState>,
     clients: Mutex<HashMap<DeviceId, Vec<ConnectedClient>>>,
+    parked_sessions: Mutex<HashMap<(DeviceId, String), ParkedSession>>,
+    next_park_token: AtomicU64,
     reconcile_lock: AsyncMutex<()>,
     transport: Mutex<ActiveHostTransport>,
     unread_chats: Mutex<HashSet<ChatId>>,
@@ -253,6 +259,8 @@ impl RemoteHostService {
             pairing: Mutex::new(PairingSessionManager::default()),
             direct_pair: Mutex::new(DirectPairRateState::default()),
             clients: Mutex::new(HashMap::new()),
+            parked_sessions: Mutex::new(HashMap::new()),
+            next_park_token: AtomicU64::new(1),
             reconcile_lock: AsyncMutex::new(()),
             transport: Mutex::new(ActiveHostTransport {
                 lan_server: None,
@@ -293,26 +301,35 @@ impl RemoteHostService {
                     }
 
                     lan_sock = lan_incoming_rx.recv() => {
-                        lan_sock.map(|s| (HostSocket::Ws(Box::new(s.stream)), RemoteConnectionPath::Lan))
+                        lan_sock.map(|s| (HostSocket::Ws(Box::new(s.stream)), RemoteConnectionPath::Lan, None))
                     }
 
                     wt_sock = lan_wt_incoming_rx.recv() => {
-                        wt_sock.map(|s| (HostSocket::LanWt(s), RemoteConnectionPath::Lan))
+                        wt_sock.map(|s| (HostSocket::LanWt(s), RemoteConnectionPath::Lan, None))
                     }
 
                     relay_sock = relay_incoming_rx.recv() => {
-                        relay_sock.map(|s| (HostSocket::Ws(Box::new(s.stream)), RemoteConnectionPath::Relay))
+                        relay_sock.map(|s| {
+                            (
+                                HostSocket::Ws(Box::new(s.stream)),
+                                RemoteConnectionPath::Relay,
+                                s.prefetched_init,
+                            )
+                        })
                     }
                 };
 
-                let (Some((socket, path)), Some(inner)) = (incoming, accept_weak.upgrade()) else {
+                let (Some((socket, path, prefetched_init)), Some(inner)) =
+                    (incoming, accept_weak.upgrade())
+                else {
                     break;
                 };
 
                 let svc = Self { inner };
 
                 tokio::spawn(async move {
-                    svc.handle_incoming_socket(socket, path).await;
+                    svc.handle_incoming_socket(socket, path, prefetched_init)
+                        .await;
                 });
             }
         });
@@ -620,9 +637,22 @@ impl RemoteHostService {
             clients.drain().flat_map(|(_, list)| list).collect()
         };
 
+        let parked: Vec<ParkedSession> = self
+            .inner
+            .parked_sessions
+            .lock()
+            .drain()
+            .map(|(_, session)| session)
+            .collect();
+
+        for session in parked {
+            session.shutdown();
+        }
+
         let count = removed.len();
 
         for client in removed {
+            client.event_sink.close();
             client.duplex_waiters.lock().clear();
             client.channel.close(1000, "disconnected by host");
         }
@@ -630,6 +660,23 @@ impl RemoteHostService {
         self.publish_inbound_connections();
 
         count
+    }
+
+    pub(super) fn take_parked_sessions_for_device(
+        &self,
+        device_id: &DeviceId,
+    ) -> Vec<ParkedSession> {
+        let mut parked = self.inner.parked_sessions.lock();
+
+        let keys: Vec<(DeviceId, String)> = parked
+            .keys()
+            .filter(|(dev, _)| dev == device_id)
+            .cloned()
+            .collect();
+
+        keys.into_iter()
+            .filter_map(|key| parked.remove(&key))
+            .collect()
     }
 
     /// Returns `true` when `device_id` currently holds an active inbound `duplex.v1` session
@@ -893,44 +940,55 @@ impl RemoteHostService {
     }
 
     fn broadcast_event(&self, event: RemoteEvent) {
-        let channels: Vec<EncryptedChannel> = self
+        let mut sinks: Vec<Arc<SessionEventSink>> = self
             .inner
             .clients
             .lock()
             .values()
-            .flat_map(|list| list.iter().map(|entry| entry.channel.clone()))
+            .flat_map(|list| list.iter().map(|entry| Arc::clone(&entry.event_sink)))
             .collect();
 
-        if channels.is_empty() {
+        sinks.extend(
+            self.inner
+                .parked_sessions
+                .lock()
+                .values()
+                .map(|parked| Arc::clone(&parked.sink)),
+        );
+
+        if sinks.is_empty() {
             return;
         }
 
-        let message = RemoteControlMessage::Event {
-            event: Box::new(event),
-        };
-
-        let Ok(encoded) = serde_json::to_vec(&message) else {
-            return;
-        };
-
-        let shared: Arc<[u8]> = Arc::from(encoded);
-
-        for ch in channels {
-            let _ = ch.send_control_preencoded(Arc::clone(&shared));
+        for sink in sinks {
+            let _ = sink.emit_event(event.clone());
         }
     }
 
     fn disconnect_all_clients(&self, code: u16, reason: &str) {
-        let channels: Vec<EncryptedChannel> = self
+        let parked: Vec<ParkedSession> = self
+            .inner
+            .parked_sessions
+            .lock()
+            .drain()
+            .map(|(_, session)| session)
+            .collect();
+
+        for session in parked {
+            session.shutdown();
+        }
+
+        let removed: Vec<ConnectedClient> = self
             .inner
             .clients
             .lock()
             .drain()
-            .flat_map(|(_, list)| list.into_iter().map(|entry| entry.channel))
+            .flat_map(|(_, list)| list)
             .collect();
 
-        for ch in channels {
-            ch.close(code, reason);
+        for client in removed {
+            client.event_sink.close();
+            client.channel.close(code, reason);
         }
 
         self.publish_inbound_connections();

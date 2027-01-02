@@ -1,4 +1,4 @@
-//! Persistent host-side Cloudflare Relay control connection and per-client data socket acceptor.
+//! Persistent host-side v4 Relay control connection, warm standby data pool, and on-demand acceptor.
 
 pub use crate::utils::to_ws_origin;
 
@@ -16,13 +16,15 @@ use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_tls_with_config};
 use tracing::{debug, warn};
 
 use crate::error::RemoteTransportError;
+use crate::utils::shared_tls_connector;
 
 const CONTROL_PING_INTERVAL: Duration = Duration::from_secs(25);
 const CONTROL_PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const STANDBY_PING_INTERVAL: Duration = Duration::from_secs(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15, 30];
 
@@ -35,6 +37,7 @@ pub struct RelayRuntimeStatus {
 pub struct IncomingRelaySocket {
     pub stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
     pub conn_id: String,
+    pub prefetched_init: Option<Vec<u8>>,
 }
 
 #[derive(Deserialize)]
@@ -44,7 +47,7 @@ struct ControlFrame {
     id: Option<String>,
 }
 
-/// Manages the host's control WebSocket to a Cloudflare Relay worker.
+/// Manages the host's control WebSocket and warm standby data socket to a v4 Relay.
 pub struct RelayHostClient {
     shutdown_tx: watch::Sender<bool>,
 }
@@ -76,7 +79,7 @@ impl RelayHostClient {
                     status: RemoteRelayStatus::Connecting,
                     last_error: None,
                 });
-                let control_url = format!("{ws_origin}/v3/host/{}", host_id.as_str());
+                let control_url = format!("{ws_origin}/v4/host/{}", host_id.as_str());
 
                 let request = match build_relay_control_request(
                     &control_url,
@@ -97,7 +100,12 @@ impl RelayHostClient {
 
                 let connect_result = timeout(
                     CONNECT_TIMEOUT,
-                    connect_async_with_config(request, None, true),
+                    connect_async_tls_with_config(
+                        request,
+                        None,
+                        true,
+                        Some(shared_tls_connector()),
+                    ),
                 )
                 .await;
 
@@ -109,6 +117,22 @@ impl RelayHostClient {
                             last_error: None,
                         });
                         let mut waiting_pong = false;
+                        let (standby_stop_tx, standby_stop_rx) = watch::channel(false);
+                        let (replenish_tx, mut replenish_rx) = mpsc::channel::<()>(8);
+
+                        // Pre-open 1 warm standby socket so the first client avoids Relay -> Host RTT.
+                        spawn_standby_socket(
+                            ws_origin.clone(),
+                            host_id.clone(),
+                            access_key.clone(),
+                            host_token.clone(),
+                            incoming_tx.clone(),
+                            replenish_tx.clone(),
+                            standby_stop_rx.clone(),
+                            Duration::ZERO,
+                        );
+
+                        let mut standby_count = 1usize;
 
                         loop {
                             let wait = if waiting_pong {
@@ -120,8 +144,28 @@ impl RelayHostClient {
                             tokio::select! {
                                 changed = shutdown_rx.changed() => {
                                     if changed.is_err() || *shutdown_rx.borrow() {
+                                        let _ = standby_stop_tx.send(true);
                                         let _ = ws.close(None).await;
                                         return;
+                                    }
+                                }
+
+                                Some(()) = replenish_rx.recv() => {
+                                    standby_count = standby_count.saturating_sub(1);
+
+                                    if standby_count == 0 {
+                                        spawn_standby_socket(
+                                            ws_origin.clone(),
+                                            host_id.clone(),
+                                            access_key.clone(),
+                                            host_token.clone(),
+                                            incoming_tx.clone(),
+                                            replenish_tx.clone(),
+                                            standby_stop_rx.clone(),
+                                            Duration::from_millis(50),
+                                        );
+
+                                        standby_count = 1;
                                     }
                                 }
 
@@ -144,6 +188,22 @@ impl RelayHostClient {
                                                 match ctrl.t.as_str() {
                                                     "pong" => {
                                                         waiting_pong = false;
+                                                    }
+                                                    "replenish" => {
+                                                        if standby_count == 0 {
+                                                            spawn_standby_socket(
+                                                                ws_origin.clone(),
+                                                                host_id.clone(),
+                                                                access_key.clone(),
+                                                                host_token.clone(),
+                                                                incoming_tx.clone(),
+                                                                replenish_tx.clone(),
+                                                                standby_stop_rx.clone(),
+                                                                Duration::ZERO,
+                                                            );
+
+                                                            standby_count = 1;
+                                                        }
                                                     }
                                                     "conn" => {
                                                         if let Some(conn_id) = ctrl.id {
@@ -178,6 +238,7 @@ impl RelayHostClient {
                             }
                         }
 
+                        let _ = standby_stop_tx.send(true);
                         let _ = status_tx.send(RelayRuntimeStatus {
                             status: RemoteRelayStatus::Connecting,
                             last_error: Some("Relay disconnected, reconnecting…".to_string()),
@@ -231,6 +292,109 @@ impl Drop for RelayHostClient {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_standby_socket(
+    ws_origin: String,
+    host_id: DeviceId,
+    access_key: String,
+    host_token: String,
+    incoming_tx: mpsc::Sender<IncomingRelaySocket>,
+    replenish_tx: mpsc::Sender<()>,
+    mut stop_rx: watch::Receiver<bool>,
+    initial_delay: Duration,
+) {
+    tokio::spawn(async move {
+        if !initial_delay.is_zero() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                _ = sleep(initial_delay) => {}
+            }
+        }
+
+        if *stop_rx.borrow() {
+            return;
+        }
+
+        let standby_url = format!("{ws_origin}/v4/host/{}/standby", host_id.as_str());
+
+        let Ok(request) = build_relay_request(&standby_url, &access_key, &host_token) else {
+            return;
+        };
+
+        let Ok(Ok((mut stream, _))) = timeout(
+            CONNECT_TIMEOUT,
+            connect_async_tls_with_config(request, None, true, Some(shared_tls_connector())),
+        )
+        .await
+        else {
+            debug!("failed to open relay standby socket");
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                _ = sleep(Duration::from_secs(5)) => {}
+            }
+
+            if !*stop_rx.borrow() {
+                let _ = replenish_tx.try_send(());
+            }
+
+            return;
+        };
+
+        loop {
+            tokio::select! {
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() {
+                        let _ = stream.close(None).await;
+                        return;
+                    }
+                }
+
+                _ = sleep(STANDBY_PING_INTERVAL) => {
+                    if stream.send(Message::Text(r#"{"t":"ping"}"#.into())).await.is_err() {
+                        break;
+                    }
+                }
+
+                msg = stream.next() => {
+                    match msg {
+                        Some(Ok(Message::Binary(first_bytes))) => {
+                            let _ = replenish_tx.try_send(());
+
+                            let _ = incoming_tx
+                                .send(IncomingRelaySocket {
+                                    stream,
+                                    conn_id: "standby".to_string(),
+                                    prefetched_init: Some(first_bytes.to_vec()),
+                                })
+                                .await;
+
+                            return;
+                        }
+                        Some(Ok(Message::Ping(data))) => {
+                            if stream.send(Message::Pong(data)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(Message::Text(_))) | Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    }
+                }
+            }
+        }
+
+        if !*stop_rx.borrow() {
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                _ = sleep(Duration::from_secs(2)) => {}
+            }
+
+            if !*stop_rx.borrow() {
+                let _ = replenish_tx.try_send(());
+            }
+        }
+    });
+}
+
 fn spawn_accept_data_socket(
     ws_origin: String,
     host_id: DeviceId,
@@ -240,7 +404,7 @@ fn spawn_accept_data_socket(
     incoming_tx: mpsc::Sender<IncomingRelaySocket>,
 ) {
     tokio::spawn(async move {
-        let accept_url = format!("{ws_origin}/v3/host/{}/accept/{conn_id}", host_id.as_str());
+        let accept_url = format!("{ws_origin}/v4/host/{}/accept/{conn_id}", host_id.as_str());
 
         let Ok(request) = build_relay_request(&accept_url, &access_key, &host_token) else {
             return;
@@ -248,13 +412,17 @@ fn spawn_accept_data_socket(
 
         match timeout(
             CONNECT_TIMEOUT,
-            connect_async_with_config(request, None, true),
+            connect_async_tls_with_config(request, None, true, Some(shared_tls_connector())),
         )
         .await
         {
             Ok(Ok((stream, _))) => {
                 let _ = incoming_tx
-                    .send(IncomingRelaySocket { stream, conn_id })
+                    .send(IncomingRelaySocket {
+                        stream,
+                        conn_id,
+                        prefetched_init: None,
+                    })
                     .await;
             }
             Ok(Err(err)) => {

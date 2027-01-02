@@ -1,4 +1,4 @@
-//! LAN IPv4 interface ranking and `/v3` WebSocket listener.
+//! LAN IPv4 interface ranking and `/v4` WebSocket listener.
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -21,7 +21,7 @@ use crate::error::RemoteTransportError;
 const MAX_UNAUTHENTICATED_HANDSHAKES: usize = 16;
 const LAN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_WS_FRAME_BYTES: usize = 65_535 + 1024;
-pub(crate) const LAN_PATH_V3: &str = "/v3";
+pub(crate) const LAN_PATH_V4: &str = "/v4";
 
 const IGNORED_IFACE_PREFIXES: &[&str] = &[
     "utun",
@@ -276,7 +276,7 @@ impl LanWebSocketServer {
                 match accept_hdr_async_with_config(
                     MaybeTlsStream::Plain(tcp),
                     |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-                        if req.uri().path() != LAN_PATH_V3 {
+                        if req.uri().path() != LAN_PATH_V4 {
                             let mut err = ErrorResponse::new(Some("not found".into()));
                             *err.status_mut() = StatusCode::NOT_FOUND;
                             return Err(err);

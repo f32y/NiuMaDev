@@ -1735,6 +1735,13 @@ fn process_client_event(
                 });
             dispatch_catalog_effects(tokio, state, cache, observer, effects);
         }
+        ClientHostEvent::SessionResumed { host_id } => {
+            let effects = state
+                .lock()
+                .catalog
+                .step(CatalogSyncInput::SessionResumed { host_id });
+            dispatch_catalog_effects(tokio, state, cache, observer, effects);
+        }
         ClientHostEvent::HostUpdated { .. } => {
             observer.hosts_changed();
         }

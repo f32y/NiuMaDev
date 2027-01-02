@@ -18,7 +18,7 @@ use crate::ws_channel::EncryptedChannel;
 impl RemoteHostService {
     pub(super) async fn rpc_subagent_attach(
         &self,
-        channel: &EncryptedChannel,
+        _channel: &EncryptedChannel,
         chat_id: ChatId,
         subagent_id: SubagentId,
         page_size: Option<u32>,
@@ -51,7 +51,7 @@ impl RemoteHostService {
             let resolved_key = (chat_id.clone(), resolved_subagent_id.clone());
 
             let handle = spawn_subagent_forwarder(
-                channel.clone(),
+                Arc::clone(&session.event_sink),
                 chat_id,
                 resolved_subagent_id,
                 stream_handle,
@@ -132,7 +132,7 @@ impl RemoteHostService {
 
     pub(super) async fn rpc_bgtask_attach(
         &self,
-        channel: &EncryptedChannel,
+        _channel: &EncryptedChannel,
         chat_id: ChatId,
         task_id: BackgroundTaskId,
         session: &mut RpcSessionState,
@@ -155,7 +155,7 @@ impl RemoteHostService {
         if snapshot.streaming {
             let poll_handle = spawn_bgtask_poller(
                 Arc::clone(rt),
-                channel.clone(),
+                Arc::clone(&session.event_sink),
                 chat_id,
                 task_id,
                 snapshot.chunks.clone(),

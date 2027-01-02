@@ -1,6 +1,6 @@
 //! Host token binding persistence and in-memory active room / pending-connection registry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -161,9 +161,12 @@ fn atomic_write_json(path: &Path, data: &HashMap<String, HostBinding>) -> Result
     .map_err(|err| format!("write `{}`: {err}", path.display()))
 }
 
+pub const MAX_STANDBY_PER_HOST: usize = 2;
+
 #[derive(Debug)]
 pub enum ControlSignal {
     IncomingConn { conn_id: String },
+    ReplenishStandby,
     Replaced,
 }
 
@@ -187,9 +190,15 @@ pub struct OnlineHostEntry {
     pub connected_at_ms: u64,
 }
 
+struct StandbyEntry {
+    id: u64,
+    claim_tx: oneshot::Sender<oneshot::Sender<UpgradedWs>>,
+}
+
 #[derive(Default)]
 struct HostRoom {
     control: Option<ControlHandle>,
+    standby: VecDeque<StandbyEntry>,
     pending: HashMap<String, oneshot::Sender<UpgradedWs>>,
 }
 
@@ -198,15 +207,29 @@ pub struct RegisteredControl {
     pub rx: mpsc::Receiver<ControlSignal>,
 }
 
+pub struct RegisteredStandby {
+    pub standby_id: u64,
+    pub claim_rx: oneshot::Receiver<oneshot::Sender<UpgradedWs>>,
+}
+
 pub struct PendingClientRegistration {
     pub conn_id: String,
     pub accept_rx: oneshot::Receiver<UpgradedWs>,
 }
 
-/// Coordinates active host control sockets and pending client data handoffs.
+pub enum HostSocketAcquisition {
+    Standby {
+        conn_id: String,
+        host_rx: oneshot::Receiver<UpgradedWs>,
+    },
+    Pending(PendingClientRegistration),
+}
+
+/// Coordinates active host control sockets, warm standby sockets, and pending client handoffs.
 pub struct RelayHub {
     rooms: Mutex<HashMap<String, HostRoom>>,
     next_control_id: AtomicU64,
+    next_standby_id: AtomicU64,
 }
 
 impl Default for RelayHub {
@@ -214,6 +237,7 @@ impl Default for RelayHub {
         Self {
             rooms: Mutex::new(HashMap::new()),
             next_control_id: AtomicU64::new(1),
+            next_standby_id: AtomicU64::new(1),
         }
     }
 }
@@ -256,11 +280,81 @@ impl RelayHub {
         if let Some(room) = rooms.get_mut(host_id) {
             if room.control.as_ref().is_some_and(|c| c.id == control_id) {
                 room.control = None;
+                room.standby.clear();
             }
-            if room.control.is_none() && room.pending.is_empty() {
+            if room.control.is_none() && room.pending.is_empty() && room.standby.is_empty() {
                 rooms.remove(host_id);
             }
         }
+    }
+
+    /// Registers an idle warm standby data socket for `host_id` when its control socket is online.
+    pub fn register_standby(&self, host_id: &str) -> Option<RegisteredStandby> {
+        let standby_id = self.next_standby_id.fetch_add(1, Ordering::Relaxed);
+        let (claim_tx, claim_rx) = oneshot::channel();
+
+        let mut rooms = self.rooms.lock();
+        let room = rooms.get_mut(host_id)?;
+        room.control.as_ref()?;
+
+        while room.standby.len() >= MAX_STANDBY_PER_HOST {
+            room.standby.pop_front();
+        }
+
+        room.standby.push_back(StandbyEntry {
+            id: standby_id,
+            claim_tx,
+        });
+
+        Some(RegisteredStandby {
+            standby_id,
+            claim_rx,
+        })
+    }
+
+    pub fn unregister_standby(&self, host_id: &str, standby_id: u64) {
+        let mut rooms = self.rooms.lock();
+
+        if let Some(room) = rooms.get_mut(host_id) {
+            room.standby.retain(|entry| entry.id != standby_id);
+            if room.control.is_none() && room.pending.is_empty() && room.standby.is_empty() {
+                rooms.remove(host_id);
+            }
+        }
+    }
+
+    /// Acquires a warm standby socket immediately if available, otherwise falls back to requesting
+    /// a fresh `/accept/{connId}` socket from the host over its control channel.
+    pub fn acquire_host_socket(&self, host_id: &str) -> Option<HostSocketAcquisition> {
+        let conn_id = random_conn_id();
+        let mut replenish_tx: Option<mpsc::Sender<ControlSignal>> = None;
+
+        {
+            let mut rooms = self.rooms.lock();
+            let room = rooms.get_mut(host_id)?;
+            let ctrl = room.control.as_ref()?;
+
+            while let Some(entry) = room.standby.pop_front() {
+                let (host_tx, host_rx) = oneshot::channel();
+
+                if entry.claim_tx.send(host_tx).is_ok() {
+                    if room.standby.is_empty() {
+                        replenish_tx = Some(ctrl.tx.clone());
+                    }
+
+                    drop(rooms);
+
+                    if let Some(tx) = replenish_tx {
+                        let _ = tx.try_send(ControlSignal::ReplenishStandby);
+                    }
+
+                    return Some(HostSocketAcquisition::Standby { conn_id, host_rx });
+                }
+            }
+        }
+
+        self.register_pending_client_with_id(host_id, conn_id)
+            .map(HostSocketAcquisition::Pending)
     }
 
     /// Returns all currently connected hosts belonging to `owner` (sorted by `host_id`).
@@ -297,7 +391,14 @@ impl RelayHub {
     }
 
     pub fn register_pending_client(&self, host_id: &str) -> Option<PendingClientRegistration> {
-        let conn_id = random_conn_id();
+        self.register_pending_client_with_id(host_id, random_conn_id())
+    }
+
+    fn register_pending_client_with_id(
+        &self,
+        host_id: &str,
+        conn_id: String,
+    ) -> Option<PendingClientRegistration> {
         let (accept_tx, accept_rx) = oneshot::channel();
 
         let control_tx = {
@@ -331,7 +432,7 @@ impl RelayHub {
         let room = rooms.get_mut(host_id)?;
         let tx = room.pending.remove(conn_id)?;
 
-        if room.control.is_none() && room.pending.is_empty() {
+        if room.control.is_none() && room.pending.is_empty() && room.standby.is_empty() {
             rooms.remove(host_id);
         }
 
@@ -343,7 +444,7 @@ impl RelayHub {
 
         if let Some(room) = rooms.get_mut(host_id) {
             room.pending.remove(conn_id);
-            if room.control.is_none() && room.pending.is_empty() {
+            if room.control.is_none() && room.pending.is_empty() && room.standby.is_empty() {
                 rooms.remove(host_id);
             }
         }

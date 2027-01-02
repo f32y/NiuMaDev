@@ -2,9 +2,12 @@ import {
   type NetworkPreference,
   type PairingUriDto,
   REMOTE_PROTOCOL_MAJOR,
+  type RemoteCatalogCursor,
   type RemoteClientHello,
   type RemoteHostHello,
+  type RemoteInitialChatAttach,
   type RemoteRelayHint,
+  type RemoteResumeCursor,
 } from "../protocol/types";
 import {
   WasmDeviceKey,
@@ -17,6 +20,7 @@ import {
 import { WebSocketByteTransport } from "./lanWebSocket";
 import { WebTransportLanTransport, isWebTransportSupported } from "./lanWebTransport";
 import { dialRelayTransport, fetchRelayTicket } from "./relayWebSocket";
+import { bytesToBase64Url } from "./webPush";
 import {
   type ByteTransport,
   TransportDialError,
@@ -65,6 +69,9 @@ export interface RaceDialOptions {
   deviceKey: WasmDeviceKey;
   deviceName: string;
   appVersion: string;
+  catalogCursor?: RemoteCatalogCursor;
+  resume?: RemoteResumeCursor;
+  initialAttach?: RemoteInitialChatAttach;
   allocateHelloMs: () => Promise<number>;
   signal?: AbortSignal;
 }
@@ -85,24 +92,19 @@ async function withHostHandshakeLock<T>(hostId: string, task: () => Promise<T>):
   return task();
 }
 
-async function runNoiseHandshake(
+async function finishNoiseHandshake(
   transport: ByteTransport,
-  deviceKey: WasmDeviceKey,
-  hostPublicKeyB64: string,
-  pskB64: string | undefined,
-  clientHello: RemoteClientHello,
+  hs: WasmHandshake,
+  initPacket: Uint8Array,
+  alreadyForwarded: boolean,
+  startedAt: number,
 ): Promise<HandshakeOutcome> {
-  await ensureWasmReady();
-
   const { handshakeTimeoutMs } = getTransportConstants();
-  const startedAt = performance.now();
-  const hs = pskB64
-    ? WasmHandshake.newPairing(deviceKey, hostPublicKeyB64, pskB64)
-    : WasmHandshake.newChannel(deviceKey, hostPublicKeyB64);
 
   try {
-    const initPacket = hs.buildInitPacket(JSON.stringify(clientHello));
-    await transport.sendBinary(initPacket);
+    if (!alreadyForwarded) {
+      await transport.sendBinary(initPacket);
+    }
 
     let msg2: Uint8Array;
 
@@ -158,6 +160,32 @@ async function runNoiseHandshake(
   }
 }
 
+async function runNoiseHandshake(
+  transport: ByteTransport,
+  deviceKey: WasmDeviceKey,
+  hostPublicKeyB64: string,
+  pskB64: string | undefined,
+  clientHello: RemoteClientHello,
+): Promise<HandshakeOutcome> {
+  await ensureWasmReady();
+
+  const startedAt = performance.now();
+  const hs = pskB64
+    ? WasmHandshake.newPairing(deviceKey, hostPublicKeyB64, pskB64)
+    : WasmHandshake.newChannel(deviceKey, hostPublicKeyB64);
+
+  let initPacket: Uint8Array;
+  try {
+    initPacket = hs.buildInitPacket(JSON.stringify(clientHello));
+  } catch (err) {
+    hs.free();
+    transport.close(1000, "handshake init failed");
+    throw new TransportDialError("transport", String(err));
+  }
+
+  return finishNoiseHandshake(transport, hs, initPacket, false, startedAt);
+}
+
 export function pickHigherPriorityError(
   current: TransportDialError | null,
   candidate: TransportDialError,
@@ -206,6 +234,9 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
       appVersion: options.appVersion,
       protocolVersion: REMOTE_PROTOCOL_MAJOR,
       helloMs,
+      ...(options.catalogCursor ? { catalogCursor: options.catalogCursor } : {}),
+      ...(options.resume ? { resume: options.resume } : {}),
+      ...(options.initialAttach ? { initialAttach: options.initialAttach } : {}),
     };
 
     const raceController = new AbortController();
@@ -292,28 +323,16 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
         }
       };
 
-      const launchCandidate = (dialFn: () => Promise<ByteTransport>, relayUrl?: string) => {
+      const launchCandidate = (
+        runCandidate: () => Promise<HandshakeOutcome>,
+        relayUrl?: string,
+      ) => {
         if (settled) return;
         pendingCount += 1;
 
         void (async () => {
-          let transport: ByteTransport | null = null;
-
           try {
-            transport = await dialFn();
-
-            if (settled) {
-              transport.close(1000, "race lost");
-              return;
-            }
-
-            const outcome = await runNoiseHandshake(
-              transport,
-              options.deviceKey,
-              options.hostPublicKeyB64,
-              options.pskB64,
-              clientHello,
-            );
+            const outcome = await runCandidate();
 
             if (settled) {
               outcome.transport.close(1000, "race lost");
@@ -334,8 +353,6 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
               relayUrl,
             });
           } catch (err) {
-            transport?.close(1000, "candidate failed");
-
             if (!settled) {
               const dialErr =
                 err instanceof TransportDialError
@@ -373,16 +390,51 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
           accessKey: options.relay.accessKey,
         };
 
-        launchCandidate(
-          () =>
-            dialRelayTransport(
+        launchCandidate(async () => {
+          const startedAt = performance.now();
+          const hs = options.pskB64
+            ? WasmHandshake.newPairing(options.deviceKey, options.hostPublicKeyB64, options.pskB64)
+            : WasmHandshake.newChannel(options.deviceKey, options.hostPublicKeyB64);
+
+          let initPacket: Uint8Array;
+          try {
+            initPacket = hs.buildInitPacket(JSON.stringify(clientHello));
+          } catch (err) {
+            hs.free();
+            throw new TransportDialError("transport", String(err));
+          }
+
+          const piggybackB64 =
+            initPacket.byteLength <= 4096 ? bytesToBase64Url(initPacket) : undefined;
+
+          let dialed;
+          try {
+            dialed = await dialRelayTransport(
               options.hostId,
               hint,
               transportConstants.relayDialTimeoutMs,
               raceController.signal,
-            ),
-          relayUrl,
-        );
+              piggybackB64,
+            );
+          } catch (err) {
+            hs.free();
+            throw err;
+          }
+
+          if (settled) {
+            dialed.transport.close(1000, "race lost");
+            hs.free();
+            throw new TransportDialError("transport", "race lost");
+          }
+
+          return finishNoiseHandshake(
+            dialed.transport,
+            hs,
+            initPacket,
+            dialed.handshakeForwarded,
+            startedAt,
+          );
+        }, relayUrl);
 
         if (nextRelayIdx < relayCandidates.length) {
           staggerTimer = setTimeout(() => {
@@ -398,7 +450,22 @@ export async function raceDialAndHandshake(options: RaceDialOptions): Promise<Ha
       }
 
       for (const factory of lanFactories) {
-        launchCandidate(factory);
+        launchCandidate(async () => {
+          const transport = await factory();
+
+          if (settled) {
+            transport.close(1000, "race lost");
+            throw new TransportDialError("transport", "race lost");
+          }
+
+          return runNoiseHandshake(
+            transport,
+            options.deviceKey,
+            options.hostPublicKeyB64,
+            options.pskB64,
+            clientHello,
+          );
+        });
       }
 
       if (relayEligible && options.relay) {

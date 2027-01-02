@@ -1117,6 +1117,8 @@ export interface RemoteClientHello {
   capabilities?: string[];
   hostOffer?: RemoteHostOffer;
   catalogCursor?: RemoteCatalogCursor;
+  resume?: RemoteResumeCursor;
+  initialAttach?: RemoteInitialChatAttach;
 }
 
 export type RemoteCommand =
@@ -1508,7 +1510,7 @@ export type RemoteConnectionPath = "lan" | "relay" | "offline";
 export type RemoteControlMessage =
   | { kind: "request"; id: string; command: RemoteCommand }
   | { kind: "response"; id: string; result: RemoteResponseResult }
-  | { kind: "event"; event: RemoteEvent };
+  | { kind: "event"; seq?: number; event: RemoteEvent };
 
 export type RemoteDevicePlatform =
   | "ios"
@@ -1561,7 +1563,8 @@ export type RemoteEvent =
     }
   | { type: "background_task_output"; chatId: string; delta: BackgroundTaskOutputDelta }
   | { type: "bots_changed"; botsEnabled: boolean; bots: RemoteBotSummary[] }
-  | { type: "bot_detail_changed"; botId?: string };
+  | { type: "bot_detail_changed"; botId?: string }
+  | { type: "initial_chat_attached"; chatId: string; result: RemoteAttachResult };
 
 export type RemoteFeedBlocker =
   | {
@@ -1627,6 +1630,8 @@ export interface RemoteHostHello {
   relay?: RemoteRelayHint;
   capabilities?: string[];
   mutualAccepted?: boolean;
+  sessionId?: string;
+  resumed?: boolean;
 }
 
 export interface RemoteHostInfo {
@@ -1654,6 +1659,12 @@ export interface RemoteHostOffer {
   lanWtCertHashes?: string[];
   lanWssUrls?: string[];
   relay?: RemoteRelayHint;
+}
+
+export interface RemoteInitialChatAttach {
+  chatId: string;
+  sinceRevision?: number;
+  pageSize?: number;
 }
 
 export type RemoteItemDetailField = "input" | "output" | "diffs" | "thought";
@@ -1712,6 +1723,11 @@ export interface RemoteRelayHint {
 export type RemoteResponseResult =
   | { status: "ok"; data: unknown }
   | { status: "err"; error: RemoteError };
+
+export interface RemoteResumeCursor {
+  sessionId: string;
+  lastAckedSeq: number;
+}
 
 export interface RemoteTranscriptItemDetail {
   itemId: string;

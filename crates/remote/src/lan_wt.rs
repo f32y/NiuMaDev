@@ -24,7 +24,7 @@ use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
 use wtransport::{Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt};
 
 use crate::error::RemoteTransportError;
-use crate::lan::{LAN_PATH_V3, LanListenerHandle};
+use crate::lan::{LAN_PATH_V4, LanListenerHandle};
 
 const WT_CERT_KEY_AAD: &[u8] = b"remote:wt_cert_private_key";
 
@@ -242,7 +242,7 @@ impl LanWebTransportServer {
             |incoming| async move {
                 let request = incoming.await.ok()?;
 
-                if request.path() != LAN_PATH_V3 {
+                if request.path() != LAN_PATH_V4 {
                     request.not_found().await;
                     return None;
                 }

@@ -207,7 +207,7 @@ export function base64UrlToUint8Array(encoded: string): Uint8Array<ArrayBuffer> 
   return bytes;
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
+export function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
 
   for (let i = 0; i < bytes.length; i++) {
@@ -232,12 +232,12 @@ function arrayBuffersEqual(a: ArrayBuffer | null, b: Uint8Array): boolean {
 export function buildWebPushRelayEndpoint(relayUrl: string): string {
   const { httpOrigin } = normalizeRelayOrigins(relayUrl);
 
-  return `${httpOrigin}/v3/webpush`;
+  return `${httpOrigin}/v4/webpush`;
 }
 
 export async function fetchRelayVapidPublicKey(relayUrl: string): Promise<string> {
   const { httpOrigin } = normalizeRelayOrigins(relayUrl);
-  const resp = await fetch(`${httpOrigin}/v3/webpush/vapid-key`, {
+  const resp = await fetch(`${httpOrigin}/v4/webpush/vapid-key`, {
     method: "GET",
     cache: "no-cache",
   });
@@ -310,7 +310,7 @@ export async function resolveWebPushRelay(
     const { httpOrigin } = normalizeRelayOrigins(relayUrl);
 
     try {
-      const resp = await fetch(`${httpOrigin}/v3/webpush/vapid-key`, {
+      const resp = await fetch(`${httpOrigin}/v4/webpush/vapid-key`, {
         method: "GET",
         cache: "no-cache",
       });

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::slice;
+use std::sync::Arc;
 
 use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{
@@ -72,14 +73,13 @@ impl RemoteHostService {
         to_json_value(summary)
     }
 
-    pub(super) async fn rpc_chat_attach(
+    pub(crate) async fn attach_chat_for_session(
         &self,
-        channel: &EncryptedChannel,
         chat_id: ChatId,
         since_revision: Option<u64>,
         page_size: Option<u32>,
         session: &mut RpcSessionState,
-    ) -> Result<Value, RemoteError> {
+    ) -> Result<RemoteAttachResult, RemoteError> {
         let rt = &self.inner.runtime;
         let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
         self.inner.unread_chats.lock().remove(&chat_id);
@@ -122,9 +122,28 @@ impl RemoteHostService {
             )
         };
 
-        let forward_handle =
-            spawn_chat_delta_forwarder(self.clone(), channel.clone(), delta_rx, session.path);
+        let forward_handle = spawn_chat_delta_forwarder(
+            self.clone(),
+            Arc::clone(&session.event_sink),
+            delta_rx,
+            session.path,
+        );
         session.attached_chats.insert(chat_id, forward_handle);
+
+        Ok(attach_result)
+    }
+
+    pub(super) async fn rpc_chat_attach(
+        &self,
+        _channel: &EncryptedChannel,
+        chat_id: ChatId,
+        since_revision: Option<u64>,
+        page_size: Option<u32>,
+        session: &mut RpcSessionState,
+    ) -> Result<Value, RemoteError> {
+        let attach_result = self
+            .attach_chat_for_session(chat_id, since_revision, page_size, session)
+            .await?;
 
         to_json_value(attach_result)
     }

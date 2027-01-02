@@ -183,6 +183,7 @@ unicode-segmentation = "1.13"
 url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 wasm-bindgen = "0.2.130"
+webpki-roots = "1.0"
 webview2-com = "0.39"
 windows = { version = "0.101.0", features = [
     "Data_Xml_Dom",

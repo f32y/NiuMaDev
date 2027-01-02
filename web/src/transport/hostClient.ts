@@ -5,9 +5,12 @@ import {
   type DialRetryDecision,
   type RemoteBinaryTransferMeta,
   type RemoteBlobPutResult,
+  type RemoteCatalogCursor,
   type RemoteCommand,
   type RemoteControlMessage,
   type RemoteEvent,
+  type RemoteInitialChatAttach,
+  type RemoteResumeCursor,
   WS_CLOSE_KEEPALIVE_TIMEOUT,
 } from "../protocol/generated";
 import type { NetworkPreference, PairedHostRecord } from "../protocol/types";
@@ -36,6 +39,7 @@ function toHostConnectionState(state: ClientConnectionState | null): HostConnect
 
 export interface HostClientCallbacks {
   onStateChange: (hostId: string, state: HostConnectionState) => void;
+  onSessionResumed?: (hostId: string) => void;
   onHostUpdated: (record: PairedHostRecord) => void;
   onRemoteEvent: (hostId: string, event: RemoteEvent) => void;
 }
@@ -60,6 +64,13 @@ interface PendingStream {
 
 const STREAM_CHUNK_BYTES = 32 * 1024;
 const STREAM_CLOSE_OK = 0;
+const RESUME_MAX_AGE_MS = 44_000;
+
+interface SessionResumeState {
+  sessionId: string;
+  lastAckedSeq: number;
+  disconnectedAt: number | null;
+}
 
 interface ActiveSession {
   transport: ByteTransport;
@@ -87,6 +98,9 @@ export class WebHostClient {
   private active: ActiveSession | null = null;
   private dialAbort: AbortController | null = null;
   private lastWinningRelayUrl: string | undefined;
+  private sessionResume: SessionResumeState | null = null;
+  private catalogCursor: RemoteCatalogCursor | undefined;
+  private initialAttach: RemoteInitialChatAttach | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private retryPolicy: WasmConnectionRetryPolicy | null = new WasmConnectionRetryPolicy();
   private nextReqSeq = 1;
@@ -116,6 +130,14 @@ export class WebHostClient {
 
   getState(): HostConnectionState {
     return this.state;
+  }
+
+  setCatalogCursor(cursor: RemoteCatalogCursor | undefined): void {
+    this.catalogCursor = cursor;
+  }
+
+  setInitialAttach(attach: RemoteInitialChatAttach | undefined): void {
+    this.initialAttach = attach;
   }
 
   start(): void {
@@ -544,6 +566,16 @@ export class WebHostClient {
     this.dialAbort = abort;
 
     try {
+      const resume: RemoteResumeCursor | undefined =
+        this.sessionResume &&
+        this.sessionResume.disconnectedAt !== null &&
+        Date.now() - this.sessionResume.disconnectedAt <= RESUME_MAX_AGE_MS
+          ? {
+              sessionId: this.sessionResume.sessionId,
+              lastAckedSeq: this.sessionResume.lastAckedSeq,
+            }
+          : undefined;
+
       const outcome = await raceDialAndHandshake({
         hostId: record.hostId,
         hostPublicKeyB64: record.hostPublicKeyB64,
@@ -556,6 +588,9 @@ export class WebHostClient {
         deviceKey: this.deviceKey,
         deviceName: this.deviceName,
         appVersion: this.appVersion,
+        catalogCursor: this.catalogCursor,
+        resume,
+        initialAttach: this.initialAttach,
         allocateHelloMs: () => webVault.allocateHelloMs(record.hostId),
         signal: abort.signal,
       });
@@ -574,6 +609,23 @@ export class WebHostClient {
 
       this.retryPolicy?.onConnected();
 
+      if (outcome.hostHello.resumed) {
+        if (this.sessionResume) {
+          if (outcome.hostHello.sessionId) {
+            this.sessionResume.sessionId = outcome.hostHello.sessionId;
+          }
+          this.sessionResume.disconnectedAt = null;
+        }
+      } else {
+        this.sessionResume = outcome.hostHello.sessionId
+          ? {
+              sessionId: outcome.hostHello.sessionId,
+              lastAckedSeq: 0,
+              disconnectedAt: null,
+            }
+          : null;
+      }
+
       const updated = await webVault.applyHostHello(record.hostId, outcome.hostHello);
 
       if (updated) {
@@ -581,6 +633,10 @@ export class WebHostClient {
       }
 
       this.installActiveSession(outcome);
+
+      if (outcome.hostHello.resumed) {
+        this.callbacks.onSessionResumed?.(this.hostId);
+      }
     } catch (err) {
       this.dialAbort = null;
 
@@ -869,7 +925,15 @@ export class WebHostClient {
         }
       }
     } else if (msg.kind === "event") {
-      if (msg.event.type === "host_renamed") {
+      if (typeof msg.seq === "number" && this.sessionResume && msg.seq > this.sessionResume.lastAckedSeq) {
+        this.sessionResume.lastAckedSeq = msg.seq;
+      }
+
+      if (msg.event.type === "host_ready" && msg.event.info.catalogCursor) {
+        this.catalogCursor = msg.event.info.catalogCursor;
+      } else if (msg.event.type === "host_delta") {
+        this.catalogCursor = msg.event.delta.catalogCursor;
+      } else if (msg.event.type === "host_renamed") {
         const nextName = msg.event.hostName;
         void webVault
           .updateHost(this.hostId, (rec) => ({ ...rec, hostName: nextName }))
@@ -897,9 +961,14 @@ export class WebHostClient {
     if (this.stopped) return;
 
     if (reason.kind === "device_revoked") {
+      this.sessionResume = null;
       const decision = this.recordDialFailure({ kind: "device_revoked" });
       this.setState(toHostConnectionState(decision.nextState) ?? { status: "refused" });
       return;
+    }
+
+    if (this.sessionResume) {
+      this.sessionResume.disconnectedAt = Date.now();
     }
 
     if (reason.kind === "version_mismatch") {

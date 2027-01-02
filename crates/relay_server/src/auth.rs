@@ -15,13 +15,18 @@ use http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, HeaderMap, HeaderValue, ORIGIN, VARY,
 };
+use nmd_remote_core::protocol::{
+    RELAY_HANDSHAKE_HEADER, RELAY_MAX_PIGGYBACK_BYTES, RELAY_WS_HANDSHAKE_PREFIX,
+    RELAY_WS_SUBPROTOCOL_V4, RELAY_WS_TICKET_PREFIX,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const DEFAULT_CORS_ORIGIN: &str = "https://nmd.f32.io";
-pub const WS_SUBPROTOCOL_V3: &str = "nmd.v3";
-pub const WS_TICKET_PREFIX: &str = "nmd-ticket.";
+pub const WS_SUBPROTOCOL_V4: &str = RELAY_WS_SUBPROTOCOL_V4;
+pub const WS_TICKET_PREFIX: &str = RELAY_WS_TICKET_PREFIX;
+pub const WS_HANDSHAKE_PREFIX: &str = RELAY_WS_HANDSHAKE_PREFIX;
 pub const TICKET_TTL_MS: u64 = 30_000;
 pub const FAILED_AUTH_LIMIT_PER_MIN: usize = 20;
 pub const AUTH_BURST_LIMIT_PER_MIN: usize = 120;
@@ -127,6 +132,7 @@ pub struct IssuedTicket {
 pub struct ClientSocketAuth {
     pub user: String,
     pub subprotocol: Option<&'static str>,
+    pub piggyback_init: Option<Vec<u8>>,
 }
 
 pub fn derive_ticket_key(ticket_secret: Option<&str>, access_keys: &AccessKeysTable) -> [u8; 32] {
@@ -135,7 +141,7 @@ pub fn derive_ticket_key(ticket_secret: Option<&str>, access_keys: &AccessKeysTa
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| access_keys.raw_json());
     let mut hasher = Sha256::new();
-    hasher.update(b"nmd-relay-ticket-v3:");
+    hasher.update(b"nmd-relay-ticket-v4:");
     hasher.update(material.as_bytes());
 
     hasher.finalize().into()
@@ -194,20 +200,65 @@ pub fn verify_relay_ticket(
     Some(parsed.u)
 }
 
+fn decode_piggyback_b64url(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() || trimmed.len() > RELAY_MAX_PIGGYBACK_BYTES * 2 {
+        return None;
+    }
+
+    let decoded = URL_SAFE_NO_PAD.decode(trimmed).ok()?;
+
+    if decoded.is_empty() || decoded.len() > RELAY_MAX_PIGGYBACK_BYTES {
+        return None;
+    }
+
+    Some(decoded)
+}
+
+fn extract_piggyback_from_headers(headers: &HeaderMap) -> Option<Vec<u8>> {
+    if let Some(raw) = headers
+        .get(RELAY_HANDSHAKE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        && let Some(decoded) = decode_piggyback_b64url(raw)
+    {
+        return Some(decoded);
+    }
+
+    let proto_header = headers.get("sec-websocket-protocol")?.to_str().ok()?;
+
+    for part in proto_header
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(raw_hs) = part.strip_prefix(WS_HANDSHAKE_PREFIX)
+            && let Some(decoded) = decode_piggyback_b64url(raw_hs)
+        {
+            return Some(decoded);
+        }
+    }
+
+    None
+}
+
 pub fn authenticate_client_socket(
     headers: &HeaderMap,
     access_keys: &AccessKeysTable,
     ticket_key: &[u8; 32],
 ) -> Option<ClientSocketAuth> {
+    let piggyback_init = extract_piggyback_from_headers(headers);
+
     if let Some(user) = access_keys.authenticate_bearer(headers) {
         return Some(ClientSocketAuth {
             user,
             subprotocol: None,
+            piggyback_init,
         });
     }
 
     let proto_header = headers.get("sec-websocket-protocol")?.to_str().ok()?;
-    let mut has_v3 = false;
+    let mut has_v4 = false;
     let mut ticket_value: Option<&str> = None;
 
     for part in proto_header
@@ -215,21 +266,23 @@ pub fn authenticate_client_socket(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if part == WS_SUBPROTOCOL_V3 {
-            has_v3 = true;
+        if part == WS_SUBPROTOCOL_V4 {
+            has_v4 = true;
         } else if let Some(raw_ticket) = part.strip_prefix(WS_TICKET_PREFIX) {
             ticket_value = Some(raw_ticket);
         }
     }
 
-    if !has_v3 {
+    if !has_v4 {
         return None;
     }
 
     let user = verify_relay_ticket(ticket_value?, ticket_key, access_keys)?;
+
     Some(ClientSocketAuth {
         user,
-        subprotocol: Some(WS_SUBPROTOCOL_V3),
+        subprotocol: Some(WS_SUBPROTOCOL_V4),
+        piggyback_init,
     })
 }
 

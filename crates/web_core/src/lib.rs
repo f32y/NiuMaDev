@@ -1203,6 +1203,8 @@ mod tests {
             capabilities: Vec::new(),
             host_offer: None,
             catalog_cursor: None,
+            resume: None,
+            initial_attach: None,
         };
 
         let init_packet = client_hs.build_init_packet(&client_hello).unwrap();
@@ -1230,6 +1232,8 @@ mod tests {
             relay: None,
             capabilities: Vec::new(),
             mutual_accepted: false,
+            session_id: None,
+            resumed: false,
         };
 
         let msg2 = host_hs

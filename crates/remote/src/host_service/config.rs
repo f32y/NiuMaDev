@@ -367,7 +367,7 @@ impl RemoteHostService {
 
     /// Builds this host's current `RemoteHostOffer` to send during outbound mutual pairing.
     pub async fn build_host_offer(&self) -> RemoteHostOffer {
-        let hello = self.build_host_hello(false).await;
+        let hello = self.build_host_hello(false, None, false).await;
 
         RemoteHostOffer {
             host_id: hello.host_id,
@@ -447,9 +447,15 @@ impl RemoteHostService {
     /// Revokes a paired device, immediately closing all its sockets with `4403`.
     pub async fn revoke_device(&self, device_id: &DeviceId) -> Result<bool, RemoteTransportError> {
         let removed_channels = self.inner.clients.lock().remove(device_id);
+        let removed_parked = self.take_parked_sessions_for_device(device_id);
+
+        for parked in removed_parked {
+            parked.shutdown();
+        }
 
         if let Some(list) = removed_channels {
             for client in list {
+                client.event_sink.close();
                 client
                     .channel
                     .close(WS_CLOSE_DEVICE_REVOKED, "device revoked");

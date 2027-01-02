@@ -47,6 +47,14 @@ pub const REMOTE_DEFAULT_WEB_APP_URL: &str = "https://nmd.f32.io";
 pub const REMOTE_PAIRING_SCHEME: &str = "nmd";
 pub const REMOTE_MDNS_SERVICE_TYPE: &str = "_niumadev._tcp.local.";
 
+/// Relay WebSocket subprotocol and upgrade piggyback token prefixes for v4.
+pub const RELAY_WS_SUBPROTOCOL_V4: &str = "nmd.v4";
+
+pub const RELAY_WS_TICKET_PREFIX: &str = "nmd-ticket.";
+pub const RELAY_WS_HANDSHAKE_PREFIX: &str = "nmd-hs.";
+pub const RELAY_HANDSHAKE_HEADER: &str = "x-nmd-handshake";
+pub const RELAY_MAX_PIGGYBACK_BYTES: usize = 4096;
+
 /// Negotiated remote feature capability flags exchanged in `RemoteClientHello` / `RemoteHostHello`.
 pub const REMOTE_CAP_MUX_V1: &str = "mux.v1";
 
@@ -156,6 +164,28 @@ pub struct RemoteCatalogCursor {
     pub total_open_chats: u32,
 }
 
+/// Short-disconnect session resume cursor presented in `RemoteClientHello`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteResumeCursor {
+    pub session_id: String,
+    pub last_acked_seq: u64,
+}
+
+/// Optional read-only chat subscription intent piggybacked inside `RemoteClientHello` (`Noise msg1`)
+/// so the host emits initial chat state in the first response burst with zero extra RTT.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteInitialChatAttach {
+    pub chat_id: ChatId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +201,10 @@ pub struct RemoteClientHello {
     pub host_offer: Option<RemoteHostOffer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_cursor: Option<RemoteCatalogCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<RemoteResumeCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_attach: Option<RemoteInitialChatAttach>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +227,10 @@ pub struct RemoteHostHello {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub mutual_accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumed: bool,
 }
 
 /// Encrypted final decision frame sent by the host over Noise_XX transport after the user
@@ -3117,6 +3155,11 @@ pub enum RemoteEvent {
         #[serde(default, rename = "botId", skip_serializing_if = "Option::is_none")]
         bot_id: Option<BotId>,
     },
+    InitialChatAttached {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        result: Box<RemoteAttachResult>,
+    },
 }
 
 impl RemoteEvent {
@@ -3183,6 +3226,10 @@ impl RemoteEvent {
             "bot_detail_changed" => Ok(Self::BotDetailChanged {
                 bot_id: take_opt(&mut map, "botId")?,
             }),
+            "initial_chat_attached" => Ok(Self::InitialChatAttached {
+                chat_id: take_req(&mut map, "chatId")?,
+                result: Box::new(take_req(&mut map, "result")?),
+            }),
             other => Err(unknown_variant(other, &[])),
         }
     }
@@ -3246,6 +3293,8 @@ pub enum RemoteControlMessage {
         result: RemoteResponseResult,
     },
     Event {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
         event: Box<RemoteEvent>,
     },
 }
@@ -3265,6 +3314,7 @@ impl RemoteControlMessage {
                 result: take_req(&mut map, "result")?,
             }),
             "event" => Ok(Self::Event {
+                seq: take_opt(&mut map, "seq")?,
                 event: Box::new(take_req(&mut map, "event")?),
             }),
             other => Err(unknown_variant(other, &["request", "response", "event"])),
@@ -3330,6 +3380,7 @@ mod tests {
                 },
             },
             RemoteControlMessage::Event {
+                seq: Some(1),
                 event: Box::new(RemoteEvent::ChatDelta {
                     delta: ChatDelta {
                         chat_id: ChatId::from("c-1"),

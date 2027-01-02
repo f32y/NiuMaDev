@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::host_service::compaction::compact_chat_snapshot;
+use crate::host_service::resume::SessionEventSink;
 use crate::host_service::rpc::bots::{
     BotAutomationUpsertRequest, BotCreateItemRequest, BotCreateRequest, BotUpdateRequest,
 };
@@ -43,6 +44,7 @@ use crate::ws_channel::EncryptedChannel;
 pub(crate) struct RpcSessionState {
     pub(super) scopes: Arc<AtomicU32>,
     pub(super) path: RemoteConnectionPath,
+    pub(super) event_sink: Arc<SessionEventSink>,
     pub(super) attached_chats: HashMap<ChatId, JoinHandle<()>>,
     pub(super) attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>>,
     pub(super) attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>>,
@@ -52,16 +54,44 @@ pub(crate) struct RpcSessionState {
 }
 
 impl RpcSessionState {
-    pub(crate) fn new(scopes: Arc<AtomicU32>, path: RemoteConnectionPath) -> Self {
+    pub(crate) fn new(
+        scopes: Arc<AtomicU32>,
+        path: RemoteConnectionPath,
+        event_sink: Arc<SessionEventSink>,
+    ) -> Self {
         Self {
             scopes,
             path,
+            event_sink,
             attached_chats: HashMap::new(),
             attached_subagents: HashMap::new(),
             attached_bgtasks: HashMap::new(),
             next_stream_id: 2,
             active_downloads: HashMap::new(),
             active_uploads: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn new_with_channel(
+        scopes: Arc<AtomicU32>,
+        path: RemoteConnectionPath,
+        channel: EncryptedChannel,
+    ) -> Self {
+        Self::new(scopes, path, Arc::new(SessionEventSink::new(channel)))
+    }
+
+    pub(super) fn rebind_connection(&mut self, scopes: Arc<AtomicU32>, path: RemoteConnectionPath) {
+        self.scopes = scopes;
+        self.path = path;
+    }
+
+    pub(super) fn abort_transfers_only(&mut self) {
+        for (_, dl) in self.active_downloads.drain() {
+            dl.abort();
+        }
+
+        for (_, ul) in self.active_uploads.drain() {
+            ul.abort();
         }
     }
 

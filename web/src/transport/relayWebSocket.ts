@@ -35,7 +35,7 @@ function ticketCacheKey(httpOrigin: string, accessKey: string): string {
 }
 
 /**
- * Fetches or reuses a 30-second user-scoped HMAC ticket from `POST /v3/ticket`.
+ * Fetches or reuses a 30-second user-scoped HMAC ticket from `POST /v4/ticket`.
  * Safe to prefetch at t=150ms during Happy Eyeballs without waking any Durable Object.
  */
 export async function fetchRelayTicket(
@@ -50,7 +50,7 @@ export async function fetchRelayTicket(
     return cached;
   }
 
-  const resp = await fetch(`${httpOrigin}/v3/ticket`, {
+  const resp = await fetch(`${httpOrigin}/v4/ticket`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${relay.accessKey}`,
@@ -82,24 +82,37 @@ export async function fetchRelayTicket(
   return data.ticket;
 }
 
+export interface RelayDialOutcome {
+  transport: ByteTransport;
+  handshakeForwarded: boolean;
+}
+
 /**
- * Tier 4 Relay transport: acquires a 30s ticket via CORS `POST /v3/ticket`, opens
- * `wss://<relay>/v3/client/<hostId>` with `Sec-WebSocket-Protocol: nmd.v3, nmd-ticket.<ticket>`,
- * and waits for the `{"t":"open"}` host-paired signal before handing off to Noise.
+ * Tier 4 Relay transport: acquires a 30s ticket via CORS `POST /v4/ticket`, opens
+ * `wss://<relay>/v4/client/<hostId>` with `Sec-WebSocket-Protocol: nmd.v4, nmd-ticket.<ticket>`
+ * (plus optional `nmd-hs.<b64url>` piggybacked Noise msg1), and waits for `{"t":"open"}`.
  */
 export async function dialRelayTransport(
   hostId: string,
   relay: RemoteRelayHint,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<ByteTransport> {
+  piggybackInitB64Url?: string,
+): Promise<RelayDialOutcome> {
   const { httpOrigin, wsOrigin } = normalizeRelayOrigins(relay.url);
   const cacheKey = ticketCacheKey(httpOrigin, relay.accessKey);
 
   let ticket = await fetchRelayTicket(relay, signal);
 
   try {
-    return await connectRelayWithTicket(hostId, wsOrigin, ticket, timeoutMs, signal);
+    return await connectRelayWithTicket(
+      hostId,
+      wsOrigin,
+      ticket,
+      timeoutMs,
+      signal,
+      piggybackInitB64Url,
+    );
   } catch (err) {
     // If a cached ticket just expired or rotated, refresh once transparently.
     if (err instanceof TransportDialError && err.code === "transport") {
@@ -108,7 +121,14 @@ export async function dialRelayTransport(
       if (!signal?.aborted) {
         ticket = await fetchRelayTicket(relay, signal);
 
-        return connectRelayWithTicket(hostId, wsOrigin, ticket, timeoutMs, signal);
+        return connectRelayWithTicket(
+          hostId,
+          wsOrigin,
+          ticket,
+          timeoutMs,
+          signal,
+          piggybackInitB64Url,
+        );
       }
     }
 
@@ -122,21 +142,27 @@ async function connectRelayWithTicket(
   ticket: string,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<ByteTransport> {
-  const endpoint = `${wsOrigin}/v3/client/${hostId}`;
+  piggybackInitB64Url?: string,
+): Promise<RelayDialOutcome> {
+  const endpoint = `${wsOrigin}/v4/client/${hostId}`;
 
   if (signal?.aborted) {
     throw new TransportDialError("transport", "relay dial aborted");
   }
 
-  const ws = new WebSocket(endpoint, ["nmd.v3", `nmd-ticket.${ticket}`]);
+  const protocols = ["nmd.v4", `nmd-ticket.${ticket}`];
+  if (piggybackInitB64Url) {
+    protocols.push(`nmd-hs.${piggybackInitB64Url}`);
+  }
+
+  const ws = new WebSocket(endpoint, protocols);
   ws.binaryType = "arraybuffer";
 
-  await new Promise<void>((resolve, reject) => {
+  const handshakeForwarded = await new Promise<boolean>((resolve, reject) => {
     let settled = false;
     let opened = false;
 
-    const finish = (err?: Error) => {
+    const finish = (err?: Error, forwarded = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(connectTimer);
@@ -156,7 +182,7 @@ async function connectRelayWithTicket(
 
         reject(err);
       } else {
-        resolve();
+        resolve(forwarded);
       }
     };
 
@@ -182,10 +208,10 @@ async function connectRelayWithTicket(
     ws.onmessage = (event: MessageEvent) => {
       if (typeof event.data === "string") {
         try {
-          const parsed = JSON.parse(event.data) as { t?: string };
+          const parsed = JSON.parse(event.data) as { t?: string; hs?: boolean };
 
           if (parsed.t === "open") {
-            finish();
+            finish(undefined, parsed.hs === true);
           }
         } catch {
           // Ignore malformed relay control frame.
@@ -209,7 +235,14 @@ async function connectRelayWithTicket(
     };
   });
 
-  logDiagnostic("info", "relay", `Relay channel opened for host ${hostId}`);
+  logDiagnostic(
+    "info",
+    "relay",
+    `Relay channel opened for host ${hostId}${handshakeForwarded ? " (piggybacked)" : ""}`,
+  );
 
-  return new WebSocketByteTransport(ws, "relay", "relay", endpoint);
+  return {
+    transport: new WebSocketByteTransport(ws, "relay", "relay", endpoint),
+    handshakeForwarded,
+  };
 }

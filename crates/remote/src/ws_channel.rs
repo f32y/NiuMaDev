@@ -16,7 +16,7 @@ use nmd_remote_core::STREAM_CLOSE_OK;
 use nmd_remote_core::protocol::RemoteControlMessage;
 #[cfg(feature = "client")]
 use nmd_remote_core::protocol::{RemoteClientHello, RemoteHostHello};
-#[cfg(feature = "host")]
+#[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::transport_policy::MAX_WT_MESSAGE_BYTES;
 #[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::transport_policy::{
@@ -44,10 +44,12 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 #[cfg(any(feature = "client", feature = "host"))]
 use tracing::warn;
-#[cfg(feature = "host")]
-use wtransport::VarInt;
-#[cfg(feature = "host")]
+#[cfg(any(feature = "client", feature = "host"))]
 use wtransport::error::StreamReadExactError;
+#[cfg(any(feature = "client", feature = "host"))]
+use wtransport::{
+    Connection as WtConnection, RecvStream as WtRecvStream, SendStream as WtSendStream, VarInt,
+};
 
 use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
@@ -335,10 +337,19 @@ fn map_ws_next(next: Option<Result<Message, WsError>>) -> RawChannelEvent {
 
 pub type RemoteWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Unified binary message socket supporting LAN/Relay WebSockets and LAN WebTransport streams.
+/// Client-side bidirectional WebTransport stream over QUIC (used for VPS Relay WebTransport).
+#[cfg(any(feature = "client", feature = "host"))]
+pub struct WebTransportBiStream {
+    pub connection: WtConnection,
+    pub send: WtSendStream,
+    pub recv: WtRecvStream,
+}
+
+/// Unified binary message socket supporting LAN/Relay WebSockets and LAN/Relay WebTransport streams.
 #[cfg(any(feature = "client", feature = "host"))]
 pub enum RawTransportSocket {
     Ws(Box<RemoteWsStream>),
+    Wt(WebTransportBiStream),
     #[cfg(feature = "host")]
     LanWt(IncomingWebTransportStream),
 }
@@ -362,8 +373,9 @@ impl RawTransportSocket {
                 .send(Message::Binary(bytes.into()))
                 .await
                 .map_err(|err| RemoteTransportError::WebSocket(err.to_string())),
+            Self::Wt(wt) => send_wt_stream_binary(&mut wt.send, bytes).await,
             #[cfg(feature = "host")]
-            Self::LanWt(wt) => send_wt_binary(wt, bytes).await,
+            Self::LanWt(wt) => send_wt_stream_binary(&mut wt.send, bytes).await,
         }
     }
 
@@ -374,8 +386,11 @@ impl RawTransportSocket {
     ) -> Result<(), RemoteTransportError> {
         match self {
             Self::Ws(ws) => send_ws_close(ws, code, reason).await,
+            Self::Wt(wt) => send_wt_stream_close(&wt.connection, &mut wt.send, code, reason).await,
             #[cfg(feature = "host")]
-            Self::LanWt(wt) => send_wt_close(wt, code, reason).await,
+            Self::LanWt(wt) => {
+                send_wt_stream_close(&wt.connection, &mut wt.send, code, reason).await
+            }
         }
     }
 
@@ -384,6 +399,7 @@ impl RawTransportSocket {
             Self::Ws(ws) => {
                 let _ = ws.send(Message::Pong(data.into())).await;
             }
+            Self::Wt(_) => {}
             #[cfg(feature = "host")]
             Self::LanWt(_) => {}
         }
@@ -392,8 +408,9 @@ impl RawTransportSocket {
     async fn recv_event(&mut self) -> RawChannelEvent {
         match self {
             Self::Ws(ws) => map_ws_next(ws.next().await),
+            Self::Wt(wt) => recv_wt_stream_event(&mut wt.recv).await,
             #[cfg(feature = "host")]
-            Self::LanWt(wt) => recv_wt_event(wt).await,
+            Self::LanWt(wt) => recv_wt_stream_event(&mut wt.recv).await,
         }
     }
 
@@ -443,8 +460,19 @@ impl RawTransportSocket {
     pub async fn read_v4_init_packet(
         &mut self,
     ) -> Result<NegotiatedHostInit, RemoteTransportError> {
+        self.read_v4_init_packet_with_prefetched(None).await
+    }
+
+    #[cfg(feature = "host")]
+    pub async fn read_v4_init_packet_with_prefetched(
+        &mut self,
+        prefetched: Option<Vec<u8>>,
+    ) -> Result<NegotiatedHostInit, RemoteTransportError> {
         timeout(HANDSHAKE_TIMEOUT, async {
-            let raw = self.read_binary_msg(false).await?;
+            let raw = match prefetched {
+                Some(bytes) => bytes,
+                None => self.read_binary_msg(false).await?,
+            };
 
             let (preface, msg1) = match decode_init_packet(&raw) {
                 Ok(pair) => pair,
@@ -770,6 +798,15 @@ pub fn spawn_encrypted_channel(
     spawn_encrypted_socket(RawTransportSocket::Ws(Box::new(ws)), transport)
 }
 
+/// Spawns encrypted reader/writer tasks over an already handshaken transport socket (WS or WT).
+#[cfg(feature = "client")]
+pub(crate) fn spawn_encrypted_client_socket(
+    sock: RawTransportSocket,
+    transport: NoiseTransport,
+) -> (EncryptedChannel, EncryptedChannelRx) {
+    spawn_encrypted_socket(sock, transport)
+}
+
 pub async fn send_ws_close(
     ws: &mut RemoteWsStream,
     code: u16,
@@ -822,7 +859,21 @@ pub async fn client_handshake(
     .await
 }
 
-/// Runs the client handshake with an explicit timeout (extended during interactive mutual pairing).
+#[cfg(feature = "client")]
+fn map_client_handshake_err(err: HandshakeError) -> RemoteTransportError {
+    match err {
+        HandshakeError::VersionMismatch { host_major } => {
+            RemoteTransportError::VersionMismatch { host_major }
+        }
+        HandshakeError::InvalidHostHello(err) => RemoteTransportError::Core(err.into()),
+        HandshakeError::Core(err) => RemoteTransportError::Core(err),
+        HandshakeError::InitNotBuilt => {
+            RemoteTransportError::WebSocket("handshake init packet not built".into())
+        }
+    }
+}
+
+/// Runs the client handshake with an explicit timeout over a WebSocket stream.
 #[cfg(feature = "client")]
 pub async fn client_handshake_with_timeout(
     ws: RemoteWsStream,
@@ -832,48 +883,79 @@ pub async fn client_handshake_with_timeout(
     client_hello: &RemoteClientHello,
     timeout_dur: Duration,
 ) -> Result<(RemoteWsStream, NoiseTransport, RemoteHostHello), RemoteTransportError> {
-    let mut sock = RawTransportSocket::Ws(Box::new(ws));
+    let (sock, transport, host_hello) = client_socket_handshake_with_timeout(
+        RawTransportSocket::Ws(Box::new(ws)),
+        local_key,
+        host_public_key,
+        psk,
+        client_hello,
+        timeout_dur,
+    )
+    .await?;
 
-    let map_handshake_err = |err: HandshakeError| match err {
-        HandshakeError::VersionMismatch { host_major } => {
-            RemoteTransportError::VersionMismatch { host_major }
-        }
-        HandshakeError::InvalidHostHello(err) => RemoteTransportError::Core(err.into()),
-        HandshakeError::Core(err) => RemoteTransportError::Core(err),
-        HandshakeError::InitNotBuilt => {
-            RemoteTransportError::WebSocket("handshake init packet not built".into())
-        }
+    let ws = match sock {
+        RawTransportSocket::Ws(ws) => *ws,
+        _ => unreachable!("WebSocket handshake always returns a WebSocket stream"),
     };
 
+    Ok((ws, transport, host_hello))
+}
+
+/// Runs the client half of the v4 1-RTT Noise handshake over any [`RawTransportSocket`] (WS or WT).
+#[cfg(feature = "client")]
+pub(crate) async fn client_socket_handshake_with_timeout(
+    mut sock: RawTransportSocket,
+    local_key: &DeviceKey,
+    host_public_key: &[u8; 32],
+    psk: Option<&[u8; 32]>,
+    client_hello: &RemoteClientHello,
+    timeout_dur: Duration,
+) -> Result<(RawTransportSocket, NoiseTransport, RemoteHostHello), RemoteTransportError> {
     timeout(timeout_dur, async move {
         let mut machine =
             ClientHandshakeMachine::new(local_key.clone(), *host_public_key, psk.copied());
 
         let init_packet = machine
             .build_init_packet(client_hello)
-            .map_err(map_handshake_err)?;
+            .map_err(map_client_handshake_err)?;
 
         sock.send_binary(init_packet).await?;
         let msg2 = sock.read_binary_msg(true).await?;
-        let (host_hello, transport) = machine.finish(&msg2).map_err(map_handshake_err)?;
+        let (host_hello, transport) = machine.finish(&msg2).map_err(map_client_handshake_err)?;
 
-        let ws = match sock {
-            RawTransportSocket::Ws(ws) => *ws,
-            #[cfg(feature = "host")]
-            RawTransportSocket::LanWt(_) => {
-                unreachable!("client handshake always uses a WebSocket stream");
-            }
-        };
-
-        Ok((ws, transport, host_hello))
+        Ok((sock, transport, host_hello))
     })
     .await
     .map_err(|_| RemoteTransportError::HandshakeTimeout)?
 }
 
-#[cfg(feature = "host")]
-async fn send_wt_binary(
-    wt: &mut IncomingWebTransportStream,
+/// Completes a v4 client handshake whose `init_packet` was already piggybacked onto the Relay
+/// WebSocket Upgrade request (`hs=true`), or sends `init_packet` as fallback if not forwarded.
+#[cfg(feature = "client")]
+pub(crate) async fn client_finish_or_send_handshake(
+    mut sock: RawTransportSocket,
+    mut machine: ClientHandshakeMachine,
+    init_packet: Vec<u8>,
+    already_forwarded: bool,
+    timeout_dur: Duration,
+) -> Result<(RawTransportSocket, NoiseTransport, RemoteHostHello), RemoteTransportError> {
+    timeout(timeout_dur, async move {
+        if !already_forwarded {
+            sock.send_binary(init_packet).await?;
+        }
+
+        let msg2 = sock.read_binary_msg(true).await?;
+        let (host_hello, transport) = machine.finish(&msg2).map_err(map_client_handshake_err)?;
+
+        Ok((sock, transport, host_hello))
+    })
+    .await
+    .map_err(|_| RemoteTransportError::HandshakeTimeout)?
+}
+
+#[cfg(any(feature = "client", feature = "host"))]
+async fn send_wt_stream_binary(
+    send: &mut WtSendStream,
     bytes: Vec<u8>,
 ) -> Result<(), RemoteTransportError> {
     if bytes.len() > MAX_WT_MESSAGE_BYTES {
@@ -883,42 +965,40 @@ async fn send_wt_binary(
     }
 
     let len_le = (bytes.len() as u32).to_le_bytes();
-    wt.send
-        .write_all(&len_le)
+    send.write_all(&len_le)
         .await
         .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
 
-    wt.send
-        .write_all(&bytes)
+    send.write_all(&bytes)
         .await
         .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
 }
 
-#[cfg(feature = "host")]
-async fn send_wt_close(
-    wt: &mut IncomingWebTransportStream,
+#[cfg(any(feature = "client", feature = "host"))]
+async fn send_wt_stream_close(
+    connection: &WtConnection,
+    send: &mut WtSendStream,
     code: u16,
     reason: &str,
 ) -> Result<(), RemoteTransportError> {
     // Flush the QUIC send stream FIN before closing the connection so in-flight
     // final messages (such as pairing msg2) are delivered before CONNECTION_CLOSE.
-    let _ = wt.send.finish().await;
+    let _ = send.finish().await;
 
     if code == 1000 {
-        let _ = timeout(Duration::from_millis(250), wt.connection.closed()).await;
+        let _ = timeout(Duration::from_millis(250), connection.closed()).await;
     }
 
-    wt.connection
-        .close(VarInt::from_u32(u32::from(code)), reason.as_bytes());
+    connection.close(VarInt::from_u32(u32::from(code)), reason.as_bytes());
 
     Ok(())
 }
 
-#[cfg(feature = "host")]
-async fn recv_wt_event(wt: &mut IncomingWebTransportStream) -> RawChannelEvent {
+#[cfg(any(feature = "client", feature = "host"))]
+async fn recv_wt_stream_event(recv: &mut WtRecvStream) -> RawChannelEvent {
     let mut len_buf = [0u8; 4];
 
-    if let Err(err) = wt.recv.read_exact(&mut len_buf).await {
+    if let Err(err) = recv.read_exact(&mut len_buf).await {
         return match err {
             StreamReadExactError::FinishedEarly(_) => RawChannelEvent::Eof,
             other => RawChannelEvent::Error(other.to_string()),
@@ -935,7 +1015,7 @@ async fn recv_wt_event(wt: &mut IncomingWebTransportStream) -> RawChannelEvent {
 
     let mut payload = vec![0u8; len];
 
-    if let Err(err) = wt.recv.read_exact(&mut payload).await {
+    if let Err(err) = recv.read_exact(&mut payload).await {
         return RawChannelEvent::Error(err.to_string());
     }
 

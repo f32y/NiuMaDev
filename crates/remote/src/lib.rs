@@ -1,10 +1,10 @@
-//! v3 remote transport, desktop host service (`host`), and mobile client engine (`client`).
+//! v4 remote transport, desktop host service (`host`), and mobile client engine (`client`).
 
 #[cfg(feature = "client")]
 pub use crate::client::{
     ClientHostEvent, ClientIdentityMeta, DirectPairTarget, FileTransferSummary,
-    HostConnectionState, MutualPairingOutcome, NetworkPreference, RemoteHostClient,
-    pair_direct_mutual, pair_mutual_with_uri, pair_with_uri,
+    HostConnectionState, MutualPairingOutcome, NetworkPreference, RelayWebTransportEndpoint,
+    RemoteHostClient, pair_direct_mutual, pair_mutual_with_uri, pair_with_uri,
 };
 #[cfg(any(feature = "client", feature = "host"))]
 pub use crate::discovery_browser::{DiscoveredLanHost, LanBrowser};

@@ -14,11 +14,13 @@ use nmd_chat::harness::MockHarness;
 use nmd_chat::runtime::{ChatRuntime, ChatRuntimeConfig};
 use nmd_protocol::workspace::WorkspaceType;
 use nmd_relay_server::auth::sha256_hex;
-use nmd_relay_server::{AccessKeysSource, RelayServer, RelayServerConfig};
+use nmd_relay_server::{
+    AccessKeysSource, RelayServer, RelayServerConfig, RelayWebTransportConfig, RelayWebTransportTls,
+};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
-    PairedHostRecord, PairedHostStore, RemoteHostClient, RemoteHostService, RemoteTransportError,
-    pair_with_uri,
+    PairedHostRecord, PairedHostStore, RelayWebTransportEndpoint, RemoteHostClient,
+    RemoteHostService, RemoteTransportError, pair_with_uri,
 };
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteCapabilityScope, RemoteCapabilityScopes, RemoteClientHello,
@@ -392,18 +394,20 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         .with_server_certificate_hashes([Sha256Digest::new(hash_bytes)])
         .build();
     let wt_client = Endpoint::client(client_cfg).unwrap();
-    let url = format!("https://127.0.0.1:{}/v3", wt_addr.port());
+    let url = format!("https://127.0.0.1:{}/v4", wt_addr.port());
     let web_key = DeviceKey::generate().unwrap();
 
     let web_hello = |hello_ms| RemoteClientHello {
         device_name: "Chrome on Windows".to_string(),
         platform: RemoteDevicePlatform::Web,
-        app_version: "3.0.0-web".to_string(),
+        app_version: "4.0.0-web".to_string(),
         protocol_version: REMOTE_PROTOCOL_MAJOR,
         hello_ms,
         capabilities: Vec::new(),
         host_offer: None,
         catalog_cursor: None,
+        resume: None,
+        initial_attach: None,
     };
 
     // 1. Pair over WebTransport using v4 1-RTT Noise IKpsk1 + RemoteDevicePlatform::Web.
@@ -462,7 +466,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let ready_msg: RemoteControlMessage = serde_json::from_slice(&ready_payload).unwrap();
         assert!(matches!(
             ready_msg,
-            RemoteControlMessage::Event { event } if matches!(*event, RemoteEvent::HostReady { .. })
+            RemoteControlMessage::Event { event, .. } if matches!(*event, RemoteEvent::HostReady { .. })
         ));
 
         // Verify host status reports Web platform and 1 active connection.
@@ -605,6 +609,7 @@ async fn dual_relay_host_and_client_failover_when_primary_shuts_down() {
                 trusted_proxies: RelayServerConfig::default_trusted_proxies(),
                 bindings_path: None,
                 accept_timeout: Duration::from_secs(5),
+                webtransport: None,
             })
             .await
             .unwrap()
@@ -3380,6 +3385,7 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
         trusted_proxies: RelayServerConfig::default_trusted_proxies(),
         bindings_path: None,
         accept_timeout: Duration::from_secs(5),
+        webtransport: None,
     })
     .await
     .expect("bind loopback relay server");
@@ -3411,7 +3417,7 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
 
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // 1. Wait for both hosts to register on GET /v3/hosts with display names & platform.
+    // 1. Wait for both hosts to register on GET /v4/hosts with display names & platform.
     let online = timeout(Duration::from_secs(5), async {
         loop {
             let list = fetch_relay_online_hosts(&http, &relay_url, ACCESS_KEY)
@@ -3426,7 +3432,7 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
         }
     })
     .await
-    .expect("both computers should appear on relay GET /v3/hosts");
+    .expect("both computers should appear on relay GET /v4/hosts");
 
     let found_b = online
         .iter()
@@ -3961,4 +3967,264 @@ async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
 
     client.shutdown();
     env.host.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v4_ms3_initial_attach_session_resume_and_vps_webtransport_relay() {
+    use nmd_remote_core::protocol::{RemoteAttachResult, RemoteInitialChatAttach};
+
+    const ACCESS_KEY: &str = "ms3-e2e-relay-access-key-0123456789abcdef0123456789";
+
+    let keys_json = format!(r#"{{"alice":"{}"}}"#, sha256_hex(ACCESS_KEY.as_bytes()));
+
+    let relay = RelayServer::bind(RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        access_keys: AccessKeysSource::InlineJson(keys_json),
+        ticket_secret: Some("ms3-e2e-ticket".to_string()),
+        cors_origins: Some("https://nmd.f32.io".to_string()),
+        trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+        bindings_path: None,
+        accept_timeout: Duration::from_secs(5),
+        webtransport: Some(RelayWebTransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            tls: RelayWebTransportTls::SelfSigned {
+                subject_alt_names: vec!["localhost".to_string(), "127.0.0.1".to_string()],
+            },
+        }),
+    })
+    .await
+    .expect("bind MS3 relay server with webtransport");
+
+    let relay_url = format!("http://{}", relay.local_addr());
+    let wt_addr = relay.wt_local_addr().expect("relay wt addr");
+    let wt_hash = relay
+        .wt_cert_sha256_b64url()
+        .expect("relay wt hash")
+        .to_string();
+
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-ms3", "MS3 Repo", "MS3 Chat")
+        .await;
+
+    // Configure host to connect to the relay (which also opens its warm standby socket).
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("MS3 Studio".to_string()),
+            relay_url: FieldUpdate::Set(relay_url.clone()),
+            relay_access_key: FieldUpdate::Set(ACCESS_KEY.to_string()),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .expect("configure relay");
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if env.host.status().await.relay.status == RemoteRelayStatus::Connected {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("host connected to relay");
+
+    // Allow host warm standby registration to complete.
+    sleep(Duration::from_millis(120)).await;
+
+    // 1. Pair client over Relay, then connect with piggybacked initial_attach in msg1.
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, store, mut record) = env
+        .pair_client([0x31u8; 32], "MS3 iPhone", &pairing.pairing_uri)
+        .await;
+    record.lan_addresses.clear();
+    record.lan_wss_urls.clear();
+    store.upsert(record.clone()).unwrap();
+
+    // Start in LanOnly with no LAN addresses so we can set initial_attach deterministically before
+    // switching to RelayOnly.
+    let (client, mut events) = TestRemoteHost::spawn_client(
+        &record,
+        client_key,
+        identity,
+        Arc::clone(&store),
+        NetworkPreference::LanOnly,
+    );
+
+    client.set_initial_attach(Some(RemoteInitialChatAttach {
+        chat_id: chat.chat_id.clone(),
+        since_revision: None,
+        page_size: Some(40),
+    }));
+
+    client.set_network_preference(NetworkPreference::RelayOnly);
+    client.retry_now();
+
+    // Expect both HostReady and InitialChatAttached in the first burst without calling ChatAttach.
+    let (mut saw_ready, mut saw_initial_attach) = (false, false);
+
+    timeout(Duration::from_secs(5), async {
+        while !(saw_ready && saw_initial_attach) {
+            if let Ok(ClientHostEvent::RemoteEvent { event, .. }) = events.recv().await {
+                match *event {
+                    RemoteEvent::HostReady { .. } => saw_ready = true,
+                    RemoteEvent::InitialChatAttached { chat_id, result } => {
+                        assert_eq!(chat_id, chat.chat_id);
+                        assert!(matches!(*result, RemoteAttachResult::Snapshot { .. }));
+                        saw_initial_attach = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("should receive HostReady and InitialChatAttached in first burst");
+
+    let cursor_before = client
+        .resume_cursor()
+        .expect("session resume cursor tracked");
+    assert!(!cursor_before.session_id.is_empty());
+    assert!(cursor_before.last_acked_seq >= 2);
+
+    // 2. Simulate brief client disconnect while host emits an event.
+    client.set_foreground(false);
+    client.set_network_preference(NetworkPreference::LanOnly);
+
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let active_conns: u32 = env
+                .host
+                .status()
+                .await
+                .paired_devices
+                .iter()
+                .map(|d| d.active_connections)
+                .sum();
+
+            if active_conns == 0 {
+                break;
+            }
+
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("host should observe client disconnect and park session");
+
+    // Host renames while the client is transiently disconnected; parked session buffers the event.
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            device_name: Some("MS3 Studio Renamed".to_string()),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .expect("rename host while parked");
+
+    // Reconnect within the 45s resume window.
+    client.set_network_preference(NetworkPreference::RelayOnly);
+    client.set_foreground(true);
+    client.retry_now();
+
+    let (mut saw_resumed, mut saw_replayed_rename, mut saw_redundant_ready) = (false, false, false);
+
+    timeout(Duration::from_secs(5), async {
+        while !(saw_resumed && saw_replayed_rename) {
+            match events.recv().await {
+                Ok(ClientHostEvent::SessionResumed { .. }) => saw_resumed = true,
+                Ok(ClientHostEvent::RemoteEvent { event, .. }) => match *event {
+                    RemoteEvent::HostRenamed { host_name } if host_name == "MS3 Studio Renamed" => {
+                        saw_replayed_rename = true;
+                    }
+                    RemoteEvent::HostReady { .. } => {
+                        saw_redundant_ready = true;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("client should resume session and receive missed HostRenamed replay");
+
+    assert!(
+        !saw_redundant_ready,
+        "resumed session must skip redundant HostReady"
+    );
+    let cursor_after = client.resume_cursor().expect("resume cursor preserved");
+    assert_eq!(cursor_after.session_id, cursor_before.session_id);
+    assert!(cursor_after.last_acked_seq > cursor_before.last_acked_seq);
+
+    client.shutdown();
+
+    // 3. Connect a second client directly through the VPS Relay WebTransport/QUIC listener.
+    let pairing2 = env.host.start_pairing().await.unwrap();
+    let wt_dir = tempdir().unwrap();
+    let wt_secrets =
+        ClientSecretStore::open_with_key(wt_dir.path().to_path_buf(), [0x32u8; 32]).unwrap();
+    let store2 = Arc::new(PairedHostStore::open(wt_secrets).unwrap());
+    let wt_client_key = store2.load_or_create_device_key().unwrap();
+
+    let wt_identity = ClientIdentityMeta {
+        device_name: "MS3 QUIC Client".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "4.0.0".to_string(),
+    };
+
+    let mut record2 = pair_with_uri(&wt_client_key, &wt_identity, &pairing2.pairing_uri)
+        .await
+        .expect("pair second client");
+
+    // Clear WS relay URLs so only the VPS Relay WebTransport/QUIC candidate can succeed.
+    record2.lan_addresses.clear();
+    record2.lan_wss_urls.clear();
+
+    record2.relay = Some(RemoteRelayHint {
+        url: String::new(),
+        access_key: ACCESS_KEY.to_string(),
+        fallback_urls: Vec::new(),
+    });
+
+    store2.upsert(record2.clone()).unwrap();
+
+    let (wt_client, mut wt_events) = TestRemoteHost::spawn_client(
+        &record2,
+        wt_client_key,
+        wt_identity,
+        Arc::clone(&store2),
+        NetworkPreference::LanOnly,
+    );
+
+    wt_client.set_relay_webtransport_endpoint(Some(RelayWebTransportEndpoint {
+        url: format!("https://127.0.0.1:{}", wt_addr.port()),
+        cert_hashes_b64url: vec![wt_hash],
+    }));
+    wt_client.set_network_preference(NetworkPreference::RelayOnly);
+    wt_client.retry_now();
+
+    wait_client_state(
+        &mut wt_events,
+        |s| {
+            matches!(
+                s,
+                HostConnectionState::Online {
+                    path: RemoteConnectionPath::Relay
+                }
+            )
+        },
+        "client online over VPS Relay WebTransport QUIC",
+    )
+    .await;
+
+    let ping_res = wt_client
+        .request(RemoteCommand::Ping)
+        .await
+        .expect("Ping over VPS Relay WebTransport QUIC");
+    assert_eq!(ping_res["ok"].as_bool(), Some(true));
+
+    wt_client.shutdown();
+    env.host.shutdown();
+    relay.shutdown().await;
 }

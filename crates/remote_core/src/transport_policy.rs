@@ -371,6 +371,8 @@ mod tests {
             relay,
             capabilities: Vec::new(),
             mutual_accepted: false,
+            session_id: None,
+            resumed: false,
         }
     }
 

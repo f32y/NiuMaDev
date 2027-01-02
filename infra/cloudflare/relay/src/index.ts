@@ -22,8 +22,11 @@ const FAILED_AUTH_LIMIT_PER_MIN = 20;
 const AUTH_BURST_LIMIT_PER_MIN = 120;
 const CLOSE_HOST_OFFLINE = 4404;
 const DEFAULT_CORS_ORIGINS = ["https://nmd.f32.io"];
-const WS_SUBPROTOCOL_V3 = "nmd.v3";
+const WS_SUBPROTOCOL_V4 = "nmd.v4";
 const WS_TICKET_PREFIX = "nmd-ticket.";
+const WS_HANDSHAKE_PREFIX = "nmd-hs.";
+const MAX_PIGGYBACK_BYTES = 4096;
+const MAX_STANDBY_PER_HOST = 2;
 
 const failedAuthAttempts = new Map<string, number[]>();
 const authBurstAttempts = new Map<string, number[]>();
@@ -37,19 +40,26 @@ export default {
     if (
       request.method === "OPTIONS" &&
       (path === "/health" ||
-        path === "/v3/ticket" ||
-        path === "/v3/hosts" ||
-        path === "/v3/webpush/vapid-key" ||
-        path === "/v3/webpush")
+        path === "/v4/ticket" ||
+        path === "/v4/hosts" ||
+        path === "/v4/webpush/vapid-key" ||
+        path === "/v4/webpush")
     ) {
       return new Response(null, { status: 204, headers: cors });
     }
 
     if (path === "/health") {
-      return Response.json({ ok: true, version: 3 }, { headers: cors });
+      return Response.json(
+        {
+          ok: true,
+          version: 4,
+          capabilities: { standby: true, piggyback: true },
+        },
+        { headers: cors },
+      );
     }
 
-    if (path === "/v3/webpush/vapid-key") {
+    if (path === "/v4/webpush/vapid-key") {
       if (request.method !== "GET") {
         return new Response("method not allowed", { status: 405, headers: cors });
       }
@@ -66,7 +76,7 @@ export default {
       return Response.json({ publicKey }, { status: 200, headers });
     }
 
-    if (path === "/v3/push") {
+    if (path === "/v4/push") {
       if (env.PUSH_HOST && url.hostname !== env.PUSH_HOST) {
         return new Response("forbidden host", { status: 403 });
       }
@@ -82,7 +92,7 @@ export default {
       return new Response("too many requests", { status: 429, headers: cors });
     }
 
-    if (path === "/v3/ticket") {
+    if (path === "/v4/ticket") {
       if (request.method !== "POST") {
         return new Response("method not allowed", { status: 405, headers: cors });
       }
@@ -112,7 +122,7 @@ export default {
       return Response.json(issued, { status: 200, headers });
     }
 
-    if (path === "/v3/hosts") {
+    if (path === "/v4/hosts") {
       if (request.method !== "GET") {
         return new Response("method not allowed", { status: 405, headers: cors });
       }
@@ -139,7 +149,7 @@ export default {
       return new Response(body, { status: dirResp.status, headers });
     }
 
-    const clientMatch = path.match(/^\/v3\/client\/([0-9a-hjkmnp-tv-z]{16})$/);
+    const clientMatch = path.match(/^\/v4\/client\/([0-9a-hjkmnp-tv-z]{16})$/);
 
     if (clientMatch) {
       const origin = request.headers.get("origin");
@@ -169,6 +179,7 @@ export default {
         authResult.user,
         undefined,
         authResult.subprotocol,
+        authResult.piggybackB64,
       );
     }
 
@@ -184,25 +195,33 @@ export default {
       return new Response("too many requests", { status: 429, headers: cors });
     }
 
-    if (path === "/v3/webpush") {
+    if (path === "/v4/webpush") {
       return handleWebPushSend(request, env, cors);
     }
 
-    const hostControlMatch = path.match(/^\/v3\/host\/([0-9a-hjkmnp-tv-z]{16})$/);
+    const hostControlMatch = path.match(/^\/v4\/host\/([0-9a-hjkmnp-tv-z]{16})$/);
 
     if (hostControlMatch) {
       const hostId = hostControlMatch[1];
 
-      return forwardToHostRoom(request, env, hostId, "host-control", user, undefined, undefined);
+      return forwardToHostRoom(request, env, hostId, "host-control", user, undefined, undefined, undefined);
     }
 
-    const hostAcceptMatch = path.match(/^\/v3\/host\/([0-9a-hjkmnp-tv-z]{16})\/accept\/([0-9a-f]{16})$/);
+    const hostStandbyMatch = path.match(/^\/v4\/host\/([0-9a-hjkmnp-tv-z]{16})\/standby$/);
+
+    if (hostStandbyMatch) {
+      const hostId = hostStandbyMatch[1];
+
+      return forwardToHostRoom(request, env, hostId, "host-standby", user, undefined, undefined, undefined);
+    }
+
+    const hostAcceptMatch = path.match(/^\/v4\/host\/([0-9a-hjkmnp-tv-z]{16})\/accept\/([0-9a-f]{16})$/);
 
     if (hostAcceptMatch) {
       const hostId = hostAcceptMatch[1];
       const connId = hostAcceptMatch[2];
 
-      return forwardToHostRoom(request, env, hostId, "host-accept", user, connId, undefined);
+      return forwardToHostRoom(request, env, hostId, "host-accept", user, connId, undefined, undefined);
     }
 
     return new Response("not found", { status: 404 });
@@ -258,6 +277,7 @@ function forwardToHostRoom(
   user: string,
   connId: string | undefined,
   subprotocol: string | undefined,
+  piggybackB64: string | undefined,
 ): Promise<Response> {
   const headers = new Headers(request.headers);
 
@@ -271,6 +291,10 @@ function forwardToHostRoom(
 
   if (subprotocol) {
     headers.set("x-relay-subprotocol", subprotocol);
+  }
+
+  if (piggybackB64) {
+    headers.set("x-relay-handshake", piggybackB64);
   }
 
   const stub = env.HOST_ROOM.get(env.HOST_ROOM.idFromName(hostId));
@@ -366,29 +390,53 @@ async function authenticateBearerUser(request: Request, rawKeys: string | undefi
 interface ClientSocketAuth {
   user: string;
   subprotocol?: string;
+  piggybackB64?: string;
+}
+
+function validatePiggybackB64(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_PIGGYBACK_BYTES * 2) return undefined;
+  const decoded = decodeBase64Url(trimmed);
+  if (!decoded || decoded.byteLength === 0 || decoded.byteLength > MAX_PIGGYBACK_BYTES) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function extractPiggybackB64(request: Request, protocols: string[]): string | undefined {
+  const fromHeader = validatePiggybackB64(request.headers.get("x-nmd-handshake"));
+  if (fromHeader) return fromHeader;
+
+  const hsProto = protocols.find((proto) => proto.startsWith(WS_HANDSHAKE_PREFIX));
+  if (!hsProto) return undefined;
+
+  return validatePiggybackB64(hsProto.slice(WS_HANDSHAKE_PREFIX.length));
 }
 
 async function authenticateClientSocket(request: Request, env: Env): Promise<ClientSocketAuth | null> {
+  const protoHeader = request.headers.get("sec-websocket-protocol") ?? "";
+  const protocols = protoHeader
+    ? protoHeader
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0)
+    : [];
+  const piggybackB64 = extractPiggybackB64(request, protocols);
+
   const bearerUser = await authenticateBearerUser(request, env.ACCESS_KEYS);
 
   if (bearerUser) {
-    return { user: bearerUser };
+    return { user: bearerUser, piggybackB64 };
   }
 
-  const protoHeader = request.headers.get("sec-websocket-protocol") ?? "";
-
-  if (!protoHeader) {
+  if (protocols.length === 0) {
     return null;
   }
 
-  const protocols = protoHeader
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-
   const ticketProto = protocols.find((proto) => proto.startsWith(WS_TICKET_PREFIX));
 
-  if (!ticketProto || !protocols.includes(WS_SUBPROTOCOL_V3)) {
+  if (!ticketProto || !protocols.includes(WS_SUBPROTOCOL_V4)) {
     return null;
   }
 
@@ -399,7 +447,7 @@ async function authenticateClientSocket(request: Request, env: Env): Promise<Cli
     return null;
   }
 
-  return { user, subprotocol: WS_SUBPROTOCOL_V3 };
+  return { user, subprotocol: WS_SUBPROTOCOL_V4, piggybackB64 };
 }
 
 interface TicketPayload {
@@ -416,7 +464,7 @@ async function deriveTicketKey(env: Env): Promise<CryptoKey | null> {
 
   const raw = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(`nmd-relay-ticket-v3:${material}`),
+    new TextEncoder().encode(`nmd-relay-ticket-v4:${material}`),
   );
 
   return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
@@ -709,6 +757,7 @@ export class HostRoom {
     const hostId = request.headers.get("x-relay-host-id") ?? "";
     const connId = request.headers.get("x-relay-conn-id") ?? "";
     const subprotocol = request.headers.get("x-relay-subprotocol") ?? undefined;
+    const piggybackB64 = request.headers.get("x-relay-handshake") ?? undefined;
 
     if (!HOST_ID_RE.test(hostId) || !user) {
       return new Response("bad request", { status: 400 });
@@ -716,6 +765,10 @@ export class HostRoom {
 
     if (role === "host-control") {
       return this.handleHostControl(request, user, hostId);
+    }
+
+    if (role === "host-standby") {
+      return this.handleHostStandby(request, user);
     }
 
     if (role === "host-accept") {
@@ -727,7 +780,7 @@ export class HostRoom {
     }
 
     if (role === "client") {
-      return this.handleClient(user, hostId, subprotocol);
+      return this.handleClient(user, hostId, subprotocol, piggybackB64);
     }
 
     return new Response("not found", { status: 404 });
@@ -778,6 +831,36 @@ export class HostRoom {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
+  private async handleHostStandby(request: Request, user: string): Promise<Response> {
+    const hostToken = (request.headers.get("x-host-token") ?? "").trim();
+    const binding = await this.state.storage.get<HostBinding>("binding");
+
+    if (!binding || binding.owner !== user || !timingSafeEqualHex(binding.tokenHash, await sha256Hex(hostToken))) {
+      return new Response("forbidden", { status: 403 });
+    }
+
+    if (this.state.getWebSockets("control").length === 0) {
+      return new Response("host control offline", { status: 409 });
+    }
+
+    const idleStandby = this.getIdleStandbySockets();
+
+    while (idleStandby.length >= MAX_STANDBY_PER_HOST) {
+      const evicted = idleStandby.shift();
+      try {
+        evicted?.close(1000, "standby evicted");
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+
+    const pair = new WebSocketPair();
+    this.state.acceptWebSocket(pair[1], ["host-standby"]);
+    pair[1].serializeAttachment({ role: "standby" });
+
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
   private async handleHostAccept(request: Request, user: string, connId: string): Promise<Response> {
     const hostToken = (request.headers.get("x-host-token") ?? "").trim();
     const binding = await this.state.storage.get<HostBinding>("binding");
@@ -795,12 +878,32 @@ export class HostRoom {
     const pair = new WebSocketPair();
 
     this.state.acceptWebSocket(pair[1], ["host-data", `h:${connId}`]);
+    pair[1].serializeAttachment({ role: "host-data", connId });
 
     await this.removePending(connId);
 
     for (const client of clientSocks) {
+      const meta = client.deserializeAttachment() as { initB64?: string } | null;
+      let forwarded = false;
+
+      if (meta?.initB64) {
+        const initBytes = decodeBase64Url(meta.initB64);
+        client.serializeAttachment({ role: "client-data", connId });
+
+        if (initBytes) {
+          try {
+            pair[1].send(initBytes);
+            forwarded = true;
+          } catch {
+            // Ignore send race if host closed simultaneously.
+          }
+        }
+      }
+
       try {
-        client.send(JSON.stringify({ t: "open", id: connId }));
+        client.send(
+          JSON.stringify(forwarded ? { t: "open", id: connId, hs: true } : { t: "open", id: connId }),
+        );
       } catch {
         // Ignore send race if client closed simultaneously.
       }
@@ -813,6 +916,7 @@ export class HostRoom {
     user: string,
     hostId: string,
     subprotocol: string | undefined,
+    piggybackB64: string | undefined,
   ): Promise<Response> {
     const binding = await this.state.storage.get<HostBinding>("binding");
     const controls = this.state.getWebSockets("control");
@@ -834,6 +938,52 @@ export class HostRoom {
 
     this.state.acceptWebSocket(pair[1], ["client-data", `c:${connId}`]);
 
+    // Fast path: claim a warm standby host socket with zero Relay -> Host RTT.
+    const standbyPool = this.getIdleStandbySockets();
+    const standby = standbyPool[0];
+
+    if (standby) {
+      standby.serializeAttachment({ role: "host-data", connId });
+      pair[1].serializeAttachment({ role: "client-data", connId });
+
+      let forwarded = false;
+      if (piggybackB64) {
+        const initBytes = decodeBase64Url(piggybackB64);
+        if (initBytes) {
+          try {
+            standby.send(initBytes);
+            forwarded = true;
+          } catch {
+            // Fall through to normal client send if standby send raced with close.
+          }
+        }
+      }
+
+      try {
+        pair[1].send(
+          JSON.stringify(forwarded ? { t: "open", id: connId, hs: true } : { t: "open", id: connId }),
+        );
+      } catch {
+        // Ignore immediate close race.
+      }
+
+      if (standbyPool.length <= 1) {
+        try {
+          controls[0].send(JSON.stringify({ t: "replenish" }));
+        } catch {
+          // Best-effort replenish signal.
+        }
+      }
+
+      return new Response(null, { status: 101, webSocket: pair[0], headers });
+    }
+
+    pair[1].serializeAttachment({
+      role: "client-data",
+      connId,
+      ...(piggybackB64 ? { initB64: piggybackB64 } : {}),
+    });
+
     // Wake desktop host first so its /accept socket opens in parallel with pending-timeout persistence.
     try {
       controls[0].send(JSON.stringify({ t: "conn", id: connId }));
@@ -846,6 +996,35 @@ export class HostRoom {
     await this.recordPending(connId, Date.now() + ACCEPT_TIMEOUT_MS);
 
     return new Response(null, { status: 101, webSocket: pair[0], headers });
+  }
+
+  private getIdleStandbySockets(): WebSocket[] {
+    return this.state.getWebSockets("host-standby").filter((sock) => {
+      const meta = sock.deserializeAttachment() as { role?: string } | null;
+      return meta?.role === "standby";
+    });
+  }
+
+  private resolveHostConnId(ws: WebSocket, tags: string[]): string | undefined {
+    const hostTag = tags.find((tag) => tag.startsWith("h:"));
+    if (hostTag) {
+      return hostTag.slice(2);
+    }
+
+    const attached = ws.deserializeAttachment() as { role?: string; connId?: string } | null;
+    return attached?.role === "host-data" ? attached.connId : undefined;
+  }
+
+  private getPairedHostSockets(connId: string): WebSocket[] {
+    const direct = this.state.getWebSockets(`h:${connId}`);
+    if (direct.length > 0) {
+      return direct;
+    }
+
+    return this.state.getWebSockets("host-standby").filter((sock) => {
+      const meta = sock.deserializeAttachment() as { role?: string; connId?: string } | null;
+      return meta?.role === "host-data" && meta?.connId === connId;
+    });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -868,19 +1047,17 @@ export class HostRoom {
     if (clientTag) {
       const connId = clientTag.slice(2);
 
-      for (const peer of this.state.getWebSockets(`h:${connId}`)) {
+      for (const peer of this.getPairedHostSockets(connId)) {
         peer.send(message);
       }
 
       return;
     }
 
-    const hostTag = tags.find((tag) => tag.startsWith("h:"));
+    const hostConnId = this.resolveHostConnId(ws, tags);
 
-    if (hostTag) {
-      const connId = hostTag.slice(2);
-
-      for (const peer of this.state.getWebSockets(`c:${connId}`)) {
+    if (hostConnId) {
+      for (const peer of this.state.getWebSockets(`c:${hostConnId}`)) {
         peer.send(message);
       }
     }
@@ -952,7 +1129,7 @@ export class HostRoom {
 
       await this.removePending(connId);
 
-      for (const peer of this.state.getWebSockets(`h:${connId}`)) {
+      for (const peer of this.getPairedHostSockets(connId)) {
         try {
           peer.close(forwardCode, reason);
         } catch {
@@ -963,12 +1140,10 @@ export class HostRoom {
       return;
     }
 
-    const hostTag = tags.find((tag) => tag.startsWith("h:"));
+    const hostConnId = this.resolveHostConnId(ws, tags);
 
-    if (hostTag) {
-      const connId = hostTag.slice(2);
-
-      for (const peer of this.state.getWebSockets(`c:${connId}`)) {
+    if (hostConnId) {
+      for (const peer of this.state.getWebSockets(`c:${hostConnId}`)) {
         try {
           peer.close(forwardCode, reason);
         } catch {

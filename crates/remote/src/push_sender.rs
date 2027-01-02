@@ -408,19 +408,19 @@ mod tests {
         ];
 
         assert!(should_attach_relay_bearer(
-            "https://nmd-relay.f32.io/v3/webpush",
+            "https://nmd-relay.f32.io/v4/webpush",
             &relays,
         ));
         assert!(should_attach_relay_bearer(
-            "https://relay-vps.f32.io/v3/webpush",
+            "https://relay-vps.f32.io/v4/webpush",
             &["wss://relay-vps.f32.io/".to_string()],
         ));
         assert!(!should_attach_relay_bearer(
-            "https://evil.example/v3/webpush",
+            "https://evil.example/v4/webpush",
             &relays,
         ));
         assert!(!should_attach_relay_bearer(
-            "http://nmd-relay.f32.io/v3/webpush",
+            "http://nmd-relay.f32.io/v4/webpush",
             &relays,
         ));
     }
