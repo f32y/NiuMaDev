@@ -12,6 +12,7 @@ struct DiffViewerSheet: View {
     @State private var layoutMetrics: DiffLayoutMetrics = .empty
     @State private var showAllLines = false
     @State private var errorMessage: String?
+    @State private var loadedDiffs: [String: ToolDiffPayload] = [:]
 
     private let initialLineLimit = 160
 
@@ -178,7 +179,22 @@ struct DiffViewerSheet: View {
         guard let activeDiff else { return }
 
         do {
-            let encoded = try JSONEncoder().encode(activeDiff)
+            var resolvedDiff = activeDiff
+
+            if resolvedDiff.detailOmitted == true {
+                let cacheKey = "\(input.itemId(at: selectedIndex) ?? "")::\(resolvedDiff.path)"
+
+                if let cached = loadedDiffs[cacheKey] {
+                    resolvedDiff = cached
+                } else if let itemId = input.itemId(at: selectedIndex),
+                          let loadDiff = input.onLoadDiff {
+                    let fetched = try await loadDiff(itemId, resolvedDiff.path)
+                    loadedDiffs[cacheKey] = fetched
+                    resolvedDiff = fetched
+                }
+            }
+
+            let encoded = try JSONEncoder().encode(resolvedDiff)
             let raw = String(decoding: encoded, as: UTF8.self)
             let resultJson = try await Task.detached(priority: .userInitiated) {
                 try computeToolDiffJson(diffJson: raw)

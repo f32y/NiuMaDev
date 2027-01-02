@@ -383,4 +383,11 @@ struct DiffSheetInput: Identifiable {
     let title: String
     let diffs: [ToolDiffPayload]
     let initialIndex: Int
+    var itemIds: [String?] = []
+    var onLoadDiff: (@Sendable (String, String) async throws -> ToolDiffPayload)?
+
+    func itemId(at index: Int) -> String? {
+        guard index >= 0, index < itemIds.count else { return nil }
+        return itemIds[index]
+    }
 }

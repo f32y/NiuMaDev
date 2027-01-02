@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatSnapshot, ConversationOutline, FileReference,
-    SubagentViewSnapshot,
+    SubagentViewSnapshot, ToolDiff,
 };
 use nmd_remote::{ClientHostEvent, RemoteHostClient, RemoteTransportError};
-use nmd_remote_core::protocol::{RemoteAttachResult, RemoteChatSummary, RemoteCommand};
+use nmd_remote_core::protocol::{
+    RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteComposerMetaPayload,
+    RemoteTranscriptItemDetail,
+};
 use nmd_remote_core::sync::{
     BackgroundTaskSyncEffect, BackgroundTaskSyncEngine, BackgroundTaskSyncInput, ChatSyncEffect,
     ChatSyncEngine, ChatSyncInput, SubagentSyncEffect, SubagentSyncEngine, SubagentSyncInput,
@@ -28,6 +31,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::sleep;
 
 use crate::cache::DiskSnapshotCache;
+use crate::core::parse_detail_fields;
 use crate::error::{MobileError, decode_json, encode_json};
 use crate::records::{
     ArtifactAction, ChatSummaryRecord, PromptIntent, RewindScope, StateObserver, UrlAction,
@@ -405,6 +409,41 @@ impl ChatSessionHandle {
                 }
             }
         }
+
+        self.maybe_fetch_composer_meta();
+    }
+
+    fn maybe_fetch_composer_meta(self: &Arc<Self>) {
+        let Some((_host_id, chat_id, hash)) = self.engine.lock().take_composer_meta_fetch() else {
+            return;
+        };
+
+        let weak = Arc::downgrade(self);
+        let client = self.base.client.clone();
+
+        self.base.tokio.spawn(async move {
+            let res = client
+                .request(RemoteCommand::ChatGetComposerMeta { chat_id })
+                .await;
+
+            let Some(handle) = weak.upgrade() else {
+                return;
+            };
+
+            handle.engine.lock().finish_composer_meta_fetch(&hash);
+
+            let Ok(val) = res else {
+                return;
+            };
+            let Ok(meta) = serde_json::from_value::<RemoteComposerMetaPayload>(val) else {
+                return;
+            };
+
+            let next = handle.engine.lock().step(ChatSyncInput::ApplyComposerMeta {
+                meta: Box::new(meta),
+            });
+            handle.dispatch_async_effects(next);
+        });
     }
 
     fn spawn_rpc_effect(self: &Arc<Self>, req_id: u64, command: RemoteCommand) {
@@ -681,6 +720,58 @@ impl ChatSessionHandle {
         Ok(sent && self.engine.lock().last_page_inserted() > 0)
     }
 
+    /// Fetches L2 details for omitted transcript items and merges them into the live replica and disk cache.
+    pub fn load_item_details(
+        &self,
+        item_ids: Vec<String>,
+        fields: Vec<String>,
+    ) -> Result<bool, MobileError> {
+        if item_ids.is_empty() {
+            return Ok(false);
+        }
+
+        let parsed_fields = parse_detail_fields(fields)?;
+
+        let details: Vec<RemoteTranscriptItemDetail> =
+            self.base
+                .request_decoded(RemoteCommand::ChatGetItemDetails {
+                    chat_id: self.base.chat_id.clone(),
+                    item_ids: item_ids.into_iter().map(TranscriptItemId::from).collect(),
+                    fields: parsed_fields,
+                })?;
+
+        if details.is_empty() {
+            return Ok(false);
+        }
+
+        let _ = self.drive_sync_input(ChatSyncInput::ApplyItemDetails { details }, false)?;
+
+        Ok(true)
+    }
+
+    /// Fetches L2 precomputed hunks for one omitted tool diff, merges it into the replica/cache,
+    /// and returns the loaded `ToolDiff` JSON so callers can render it immediately.
+    pub fn load_tool_diff(&self, item_id: String, path: String) -> Result<String, MobileError> {
+        let typed_item_id = TranscriptItemId::from(item_id);
+
+        let diff: ToolDiff = self.base.request_decoded(RemoteCommand::ChatGetToolDiff {
+            chat_id: self.base.chat_id.clone(),
+            item_id: typed_item_id.clone(),
+            path,
+            include_full_texts: false,
+        })?;
+
+        let _ = self.drive_sync_input(
+            ChatSyncInput::ApplyToolDiff {
+                item_id: typed_item_id,
+                diff: Box::new(diff.clone()),
+            },
+            false,
+        )?;
+
+        encode_json(&diff)
+    }
+
     pub fn load_history_until_item(&self, item_id: String) -> Result<bool, MobileError> {
         for _ in 0..MAX_OUTLINE_JUMP_PAGES {
             if self.engine.lock().contains_item(&item_id) {
@@ -698,7 +789,10 @@ impl ChatSessionHandle {
         let outline: ConversationOutline =
             self.base.request_decoded(RemoteCommand::ChatOutline {
                 chat_id: self.base.chat_id.clone(),
+                before_turn: None,
+                limit: None,
             })?;
+
         encode_json(&outline)
     }
 
@@ -994,6 +1088,49 @@ impl SubagentSessionHandle {
         }
 
         Ok(self.engine.lock().last_page_inserted() > 0)
+    }
+
+    /// Fetches L2 details for omitted subagent transcript items and merges them into the live subagent replica.
+    pub fn load_item_details(
+        &self,
+        item_ids: Vec<String>,
+        fields: Vec<String>,
+    ) -> Result<bool, MobileError> {
+        if item_ids.is_empty() {
+            return Ok(false);
+        }
+
+        let Some(sub_id) = self.engine.lock().subagent_id().cloned() else {
+            return Ok(false);
+        };
+
+        let parsed_fields = parse_detail_fields(fields)?;
+
+        let details: Vec<RemoteTranscriptItemDetail> =
+            self.base
+                .request_decoded(RemoteCommand::SubagentGetItemDetails {
+                    chat_id: self.base.chat_id.clone(),
+                    subagent_id: sub_id,
+                    item_ids: item_ids.into_iter().map(TranscriptItemId::from).collect(),
+                    fields: parsed_fields,
+                })?;
+
+        if details.is_empty() {
+            return Ok(false);
+        }
+
+        let follow_ups = self
+            .engine
+            .lock()
+            .step(SubagentSyncInput::ApplyItemDetails { details });
+
+        for eff in follow_ups {
+            if matches!(eff, SubagentSyncEffect::EmitRenderState) {
+                self.base.observer.changed();
+            }
+        }
+
+        Ok(true)
     }
 
     pub fn stop(&self) -> Result<(), MobileError> {

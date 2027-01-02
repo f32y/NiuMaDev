@@ -2,16 +2,17 @@
 
 use std::collections::HashSet;
 use std::mem::size_of;
+use std::sync::Arc;
 
 use gpui::{Context, SharedString, Window};
-use nmd_base::id::BackgroundTaskId;
-use nmd_protocol::chat::TranscriptItem;
+use nmd_base::id::{BackgroundTaskId, TranscriptItemId};
+use nmd_protocol::chat::{ChatConfigOption, SlashCommand, TranscriptItem};
 use rustc_hash::FxHashSet;
 
 use crate::background_task_card::{
     BackgroundTaskOutputState, PreformattedInlineOutput, background_task_needs_lazy_load,
 };
-use crate::chat_view::{ChatView, ChatViewEvent};
+use crate::chat_view::{ChatView, ChatViewEvent, LoadedItemDetail};
 use crate::diff_card::diff_body_toggle_key;
 use crate::diff_summary::INITIAL_VISIBLE_DIFF_FILES;
 use crate::disclosures::{DisclosureKind, DisclosureStateExt};
@@ -87,6 +88,8 @@ impl ChatView {
     ) {
         self.pause_tail_if_active();
 
+        let opening = !self.disclosures.animated.is_kind_open(kind, key.as_ref());
+
         let focus_composer = match kind {
             DisclosureKind::SubagentGroup | DisclosureKind::SubagentCard => {
                 !self.compact_subagent_mode
@@ -99,10 +102,257 @@ impl ChatView {
         self.toggle_animated_disclosure(kind, key.as_ref(), cx);
         self.remeasure_for_kind(kind, key.as_ref());
 
+        if opening {
+            self.request_details_for_disclosure(kind, key.as_ref(), cx);
+        }
+
         if focus_composer {
             cx.emit(ChatViewEvent::FocusComposer);
         }
 
+        cx.notify();
+    }
+
+    fn request_details_for_disclosure(
+        &mut self,
+        kind: DisclosureKind,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            kind,
+            DisclosureKind::WorkGroup
+                | DisclosureKind::SemanticGroup
+                | DisclosureKind::ToolStep
+                | DisclosureKind::DiffFooter
+                | DisclosureKind::DiffFile
+        ) {
+            return;
+        }
+
+        let target_turn = self.resolve_turn_for_disclosure_key(key);
+        let diffs_only = matches!(kind, DisclosureKind::DiffFooter | DisclosureKind::DiffFile);
+        self.emit_detail_load_for_turn(target_turn, diffs_only, cx);
+    }
+
+    fn resolve_turn_for_disclosure_key(&self, key: &str) -> Option<u32> {
+        if let Some(&idx) = self.row_cache.row_index_by_key.get(key)
+            && let Some(row) = self.transcript.grouper.get(idx)
+        {
+            return row_turn(row.as_ref());
+        }
+
+        for row in self.transcript.grouper.rows() {
+            let row_key = row.key();
+            if key == row_key.as_ref() || key.starts_with(row_key.as_ref()) {
+                return row_turn(row.as_ref());
+            }
+        }
+
+        None
+    }
+
+    fn emit_detail_load_for_turn(
+        &mut self,
+        target_turn: Option<u32>,
+        diffs_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        const MAX_BATCH: usize = 32;
+
+        let mut item_ids: Vec<TranscriptItemId> = Vec::new();
+
+        for item in self.transcript.window.items() {
+            if item_ids.len() >= MAX_BATCH {
+                break;
+            }
+
+            let needs_fetch = match item {
+                TranscriptItem::ToolCall(tool) => {
+                    if let Some(turn) = target_turn
+                        && tool.turn != turn
+                    {
+                        false
+                    } else if diffs_only {
+                        tool.diffs
+                            .as_ref()
+                            .is_some_and(|list| list.iter().any(|d| d.detail_omitted))
+                    } else {
+                        tool.input_omitted
+                            || tool.output_omitted
+                            || tool
+                                .diffs
+                                .as_ref()
+                                .is_some_and(|list| list.iter().any(|d| d.detail_omitted))
+                    }
+                }
+                TranscriptItem::Thought(thought) if !diffs_only => {
+                    thought.text_omitted && target_turn.is_none_or(|turn| thought.turn == turn)
+                }
+                _ => false,
+            };
+
+            if needs_fetch
+                && self
+                    .disclosures
+                    .in_flight_detail_loads
+                    .insert(item.id().clone())
+            {
+                item_ids.push(item.id().clone());
+            }
+        }
+
+        if !item_ids.is_empty() {
+            cx.emit(ChatViewEvent::LoadItemDetails {
+                chat_id: self.chat_id.clone(),
+                subagent_id: self.transcript.window.stream().subagent_id().cloned(),
+                item_ids,
+            });
+        }
+    }
+
+    /// Merges lazily fetched L2 composer metadata into the view's active `ViewSlots` without
+    /// perturbing transcript items or forcing a transcript redraw.
+    pub fn apply_composer_meta(
+        &mut self,
+        config_options: Vec<ChatConfigOption>,
+        commands: Vec<SlashCommand>,
+        hash: Option<String>,
+    ) {
+        let slots = self.transcript.window.slots_mut();
+        slots.config_options = config_options;
+        slots.commands = commands;
+
+        if hash.is_some() {
+            slots.composer_meta_hash = hash;
+        }
+
+        slots.composer_meta_omitted = false;
+    }
+
+    pub(super) fn request_item_text_load(
+        &mut self,
+        item_id: TranscriptItemId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .disclosures
+            .in_flight_detail_loads
+            .insert(item_id.clone())
+        {
+            return;
+        }
+
+        cx.emit(ChatViewEvent::LoadItemDetails {
+            chat_id: self.chat_id.clone(),
+            subagent_id: self.transcript.window.stream().subagent_id().cloned(),
+            item_ids: vec![item_id],
+        });
+
+        cx.notify();
+    }
+
+    /// Merges loaded L2 details into matching L1-compacted transcript items and updates only
+    /// affected rows in place.
+    pub fn apply_loaded_item_details(
+        &mut self,
+        requested_ids: &[TranscriptItemId],
+        details: Vec<LoadedItemDetail>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut cleared_any = false;
+
+        for id in requested_ids {
+            if self.disclosures.in_flight_detail_loads.remove(id) {
+                cleared_any = true;
+            }
+        }
+
+        if details.is_empty() {
+            if cleared_any {
+                cx.notify();
+            }
+            return;
+        }
+
+        let mut modified_indices: Vec<usize> = Vec::new();
+        let items = self.transcript.window.items_mut();
+
+        for detail in details {
+            let Some((idx, item)) = items
+                .iter_mut()
+                .enumerate()
+                .find(|(_, entry)| entry.id() == &detail.item_id)
+            else {
+                continue;
+            };
+
+            let mut item_changed = false;
+
+            match item {
+                TranscriptItem::ToolCall(arc) => {
+                    let tool = Arc::make_mut(arc);
+
+                    if let Some(input_text) = detail.input_text {
+                        tool.input_text = Some(input_text);
+                        tool.input_omitted = false;
+                        item_changed = true;
+                    }
+
+                    if let Some(output_text) = detail.output_text {
+                        tool.output_text = Some(output_text);
+                        tool.output_omitted = false;
+                        item_changed = true;
+                    }
+
+                    if let Some(diffs) = detail.diffs {
+                        tool.diffs = Some(diffs);
+                        item_changed = true;
+                    }
+                }
+                TranscriptItem::Thought(thought) => {
+                    if let Some(text) = detail.thought_text {
+                        thought.text = text;
+                        thought.text_omitted = false;
+                        item_changed = true;
+                    }
+                }
+                TranscriptItem::UserMessage(msg) => {
+                    if let Some(text) = detail.text {
+                        msg.text = text;
+                        msg.text_omitted = false;
+                        item_changed = true;
+                    }
+                }
+                TranscriptItem::AssistantMessage(msg) => {
+                    if let Some(text) = detail.text {
+                        msg.text = text;
+                        msg.text_omitted = false;
+                        item_changed = true;
+                    }
+                }
+                _ => {}
+            }
+
+            if item_changed {
+                modified_indices.push(idx);
+            }
+        }
+
+        if modified_indices.is_empty() {
+            return;
+        }
+
+        for idx in modified_indices {
+            let next_version = self.transcript.alloc_item_version();
+            if let Some(slot) = self.transcript.item_versions.get_mut(idx) {
+                *slot = next_version;
+            }
+        }
+
+        let update = self.reconcile_rows_and_schedule(false, cx);
+        self.apply_list_update(update, false);
+        self.row_cache.bump_rows_generation();
         cx.notify();
     }
 
@@ -256,6 +506,7 @@ impl ChatView {
             }
             None => {
                 self.disclosures.bg_task_outputs.clear();
+                self.disclosures.in_flight_detail_loads.clear();
             }
         }
 
@@ -451,6 +702,7 @@ impl ChatView {
         }
 
         self.remeasure_row_by_key(key.as_ref());
+        self.request_details_for_disclosure(DisclosureKind::DiffFooter, key.as_ref(), cx);
         cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
@@ -467,7 +719,13 @@ impl ChatView {
     }
 
     pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
-        self.toggle_markdown_view(diff_body_toggle_key(card_key.as_ref()), cx);
+        let toggle_key = diff_body_toggle_key(card_key.as_ref());
+        let opening = !self.disclosures.markdown_view_toggles.contains(&toggle_key);
+        self.toggle_markdown_view(toggle_key, cx);
+
+        if opening {
+            self.request_details_for_disclosure(DisclosureKind::DiffFile, card_key.as_ref(), cx);
+        }
     }
 
     pub(super) fn toggle_markdown_view(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
@@ -640,5 +898,20 @@ impl ChatView {
         {
             self.remeasure_row_at(pos);
         }
+    }
+}
+
+fn row_turn(row: &PreparedRow) -> Option<u32> {
+    match row {
+        PreparedRow::UserMessage(r) => Some(r.turn),
+        PreparedRow::AssistantMarkdown(r) => Some(r.turn),
+        PreparedRow::WorkGroup(r) => Some(r.turn),
+        PreparedRow::TurnFooter(r) => Some(r.turn),
+        PreparedRow::TurnInterrupted(r) => Some(r.turn),
+        PreparedRow::Notice(r) => Some(r.turn),
+        PreparedRow::QuestionAnswer(r) => Some(r.turn),
+        PreparedRow::SubagentGroup(r) => Some(r.turn),
+        PreparedRow::BackgroundTaskGroup(r) => Some(r.turn),
+        _ => None,
     }
 }

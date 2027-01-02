@@ -1,6 +1,7 @@
 //! Workspace Git inspection and mutation RPC handlers (`WorkspaceGitStatus`, `WorkspaceGitDiff`,
 //! `WorkspaceGitBranches`, `WorkspaceGitAction`).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -23,7 +24,9 @@ use crate::host_service::rpc::to_json_value;
 
 const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(45);
-const DEFAULT_DIFF_MAX_BYTES: usize = 256 * 1024;
+const DEFAULT_GIT_STATUS_FILES_LIMIT: usize = 200;
+const MAX_GIT_STATUS_FILES_LIMIT: usize = 1_000;
+const DEFAULT_DIFF_MAX_BYTES: usize = 128 * 1024;
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
 struct GitCommandOutput {
@@ -195,16 +198,48 @@ fn parse_porcelain_status(stdout: &str) -> (Option<String>, u32, u32, Vec<Remote
             staged,
             unstaged,
             untracked,
+            added: None,
+            deleted: None,
         });
     }
 
     (header_branch, ahead, behind, files)
 }
 
+fn accumulate_numstat(stdout: &str, counts: &mut HashMap<String, (u32, u32)>) {
+    for line in stdout.lines() {
+        let mut parts = line.splitn(3, '\t');
+
+        let Some(add_raw) = parts.next() else {
+            continue;
+        };
+        let Some(del_raw) = parts.next() else {
+            continue;
+        };
+        let Some(path_raw) = parts.next() else {
+            continue;
+        };
+
+        let Ok(added) = add_raw.trim().parse::<u32>() else {
+            continue;
+        };
+        let Ok(deleted) = del_raw.trim().parse::<u32>() else {
+            continue;
+        };
+
+        let path = path_raw.trim().trim_matches('"').to_string();
+        let entry = counts.entry(path).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(added);
+        entry.1 = entry.1.saturating_add(deleted);
+    }
+}
+
 impl RemoteHostService {
     pub(super) async fn rpc_workspace_git_status(
         &self,
         workspace_id: WorkspaceId,
+        limit: Option<u32>,
+        include_numstat: Option<bool>,
     ) -> Result<Value, RemoteError> {
         let root = self.resolve_workspace_root(&workspace_id).await?;
         let branch_probe = self.inner.runtime.git_branch().get_branch(&root).await;
@@ -227,10 +262,54 @@ impl RemoteHostService {
                 ahead: 0,
                 behind: 0,
                 files: Vec::new(),
+                total_files: 0,
+                truncated: false,
             });
         }
 
-        let (header_branch, ahead, behind, files) = parse_porcelain_status(&output.stdout);
+        let (header_branch, ahead, behind, mut files) = parse_porcelain_status(&output.stdout);
+        let total_files = files.len().min(u32::MAX as usize) as u32;
+        let max_files = limit
+            .map(|n| (n as usize).clamp(1, MAX_GIT_STATUS_FILES_LIMIT))
+            .unwrap_or(DEFAULT_GIT_STATUS_FILES_LIMIT);
+        let truncated = files.len() > max_files;
+        files.truncate(max_files);
+
+        if include_numstat.unwrap_or(true) && !files.is_empty() {
+            let unstaged_args = vec!["diff".to_string(), "--numstat".to_string()];
+
+            let staged_args = vec![
+                "diff".to_string(),
+                "--cached".to_string(),
+                "--numstat".to_string(),
+            ];
+
+            let (unstaged_out, staged_out) = tokio::join!(
+                run_git(&root, &unstaged_args, LOCAL_GIT_TIMEOUT),
+                run_git(&root, &staged_args, LOCAL_GIT_TIMEOUT),
+            );
+
+            let mut numstat: HashMap<String, (u32, u32)> = HashMap::new();
+
+            if let Ok(out) = unstaged_out
+                && out.ok
+            {
+                accumulate_numstat(&out.stdout, &mut numstat);
+            }
+
+            if let Ok(out) = staged_out
+                && out.ok
+            {
+                accumulate_numstat(&out.stdout, &mut numstat);
+            }
+
+            for file in &mut files {
+                if let Some(&(added, deleted)) = numstat.get(&file.path) {
+                    file.added = Some(added);
+                    file.deleted = Some(deleted);
+                }
+            }
+        }
 
         to_json_value(RemoteGitStatusPayload {
             workspace_id,
@@ -241,6 +320,8 @@ impl RemoteHostService {
             ahead,
             behind,
             files,
+            total_files,
+            truncated,
         })
     }
 

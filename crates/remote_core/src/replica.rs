@@ -11,7 +11,7 @@ use nmd_protocol::chat::{
     ChatDelta, ChatSnapshot, ToolDiff, TranscriptItem, ViewCursor, ViewSlots,
 };
 
-use crate::protocol::RemoteTranscriptItemDetail;
+use crate::protocol::{RemoteComposerMetaPayload, RemoteTranscriptItemDetail};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeltaApplyOutcome {
@@ -130,7 +130,7 @@ impl ChatViewReplica {
     /// Merges L2 transcript item details into matching items in the loaded window.
     ///
     /// Returns `true` when at least one item was updated.
-    pub fn hydrate_item_details(&mut self, details: &[RemoteTranscriptItemDetail]) -> bool {
+    pub fn merge_item_details(&mut self, details: &[RemoteTranscriptItemDetail]) -> bool {
         if details.is_empty() {
             return false;
         }
@@ -183,6 +183,20 @@ impl ChatViewReplica {
                         changed = true;
                     }
                 }
+                TranscriptItem::UserMessage(msg) => {
+                    if let Some(text) = detail.text.as_ref() {
+                        msg.text = text.clone();
+                        msg.text_omitted = false;
+                        changed = true;
+                    }
+                }
+                TranscriptItem::AssistantMessage(msg) => {
+                    if let Some(text) = detail.text.as_ref() {
+                        msg.text = text.clone();
+                        msg.text_omitted = false;
+                        changed = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -190,8 +204,8 @@ impl ChatViewReplica {
         changed
     }
 
-    /// Merges a hydrated L2 `ToolDiff` into the matching tool call item in the loaded window.
-    pub fn hydrate_tool_diff(&mut self, item_id: &TranscriptItemId, diff: ToolDiff) -> bool {
+    /// Merges a loaded L2 `ToolDiff` into the matching tool call item in the loaded window.
+    pub fn merge_tool_diff(&mut self, item_id: &TranscriptItemId, diff: ToolDiff) -> bool {
         let Some(TranscriptItem::ToolCall(arc)) = self
             .window
             .items_mut()
@@ -219,6 +233,21 @@ impl ChatViewReplica {
 
         true
     }
+
+    /// Merges lazily fetched L2 composer metadata (`config_options` & `commands`) into slots.
+    pub fn apply_composer_meta(&mut self, meta: &RemoteComposerMetaPayload) -> bool {
+        let slots = self.window.slots_mut();
+        slots.config_options = meta.config_options.clone();
+        slots.commands = meta.commands.clone();
+
+        if !meta.composer_meta_hash.is_empty() {
+            slots.composer_meta_hash = Some(meta.composer_meta_hash.clone());
+        }
+
+        slots.composer_meta_omitted = false;
+
+        true
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +262,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             images: None,
             async_questions: None,
             streaming,

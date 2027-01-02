@@ -10,8 +10,10 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, ProviderId, SubagentId, WorkspaceId};
-use nmd_chat_ui::{ChatView, release_owner_media_pins};
+use nmd_base::id::{
+    BackgroundTaskId, ChatId, DeviceId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
+};
+use nmd_chat_ui::{ChatView, LoadedItemDetail, release_owner_media_pins};
 use nmd_protocol::chat::{
     BlobRef, FileReference, PermissionDecision, QuestionDecision, UrlDecision, ViewSlots,
 };
@@ -310,6 +312,10 @@ impl WorkspaceView {
 
         self.remote_attached_epochs
             .retain(|key, _| self.remote_cached_views.contains_key(key));
+        self.remote_composer_meta_cache
+            .retain(|key, _| self.remote_cached_views.contains_key(key));
+        self.remote_composer_meta_in_flight
+            .retain(|key| self.remote_cached_views.contains_key(key));
         self.remote_attach_errors
             .retain(|key, _| self.remote_cached_views.contains_key(key));
     }
@@ -545,6 +551,23 @@ impl WorkspaceView {
             }
         };
 
+        let key = (host_id.clone(), chat_id.clone());
+
+        let (config_options, commands) = if slots.composer_meta_omitted {
+            if let Some((cached_hash, cached)) = self.remote_composer_meta_cache.get(&key)
+                && *cached_hash == slots.composer_meta_hash
+            {
+                (cached.config_options.clone(), cached.commands.clone())
+            } else {
+                if peer_online && self.remote_composer_meta_in_flight.insert(key.clone()) {
+                    self.spawn_remote_composer_meta_fetch(host_id.clone(), chat_id.clone(), cx);
+                }
+                (slots.config_options.clone(), slots.commands.clone())
+            }
+        } else {
+            (slots.config_options.clone(), slots.commands.clone())
+        };
+
         let session = ComposerSessionState {
             chat_id: Some(chat_id.clone()),
             workspace,
@@ -552,8 +575,8 @@ impl WorkspaceView {
             provider_type,
             is_live: peer_online,
             phase: slots.phase,
-            config_options: slots.config_options.clone(),
-            commands: slots.commands.clone(),
+            config_options,
+            commands,
             supports_images: None,
             usage: slots.usage,
             context_composition: slots.context_composition.clone(),
@@ -574,6 +597,72 @@ impl WorkspaceView {
 
         self.composer
             .update(cx, |composer, cx| composer.sync_session(session, cx));
+    }
+
+    fn spawn_remote_composer_meta_fetch(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            self.remote_composer_meta_in_flight
+                .remove(&(host_id, chat_id));
+            return;
+        };
+
+        let req_host = host_id.clone();
+        let req_chat = chat_id.clone();
+        let task = Tokio::spawn(cx, async move {
+            manager.get_chat_composer_meta(req_host, req_chat).await
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                let key = (host_id.clone(), chat_id.clone());
+                this.remote_composer_meta_in_flight.remove(&key);
+
+                let Ok(Ok(meta)) = res else {
+                    return;
+                };
+
+                let hash =
+                    (!meta.composer_meta_hash.is_empty()).then(|| meta.composer_meta_hash.clone());
+
+                this.remote_composer_meta_cache
+                    .insert(key.clone(), (hash.clone(), meta.clone()));
+
+                if let Some(entry) = this.remote_cached_views.get(&key) {
+                    let pane = entry.pane.clone();
+
+                    pane.update(cx, |p, _cx| {
+                        p.apply_composer_meta(
+                            meta.config_options.clone(),
+                            meta.commands.clone(),
+                            hash,
+                        );
+                    });
+
+                    if this.active_remote_chat.as_ref() == Some(&key) {
+                        let (slots, plan_docked) = {
+                            let p = pane.read(cx);
+                            (p.slots().clone(), p.is_plan_docked())
+                        };
+
+                        this.sync_remote_composer_from_slots(
+                            &host_id,
+                            &chat_id,
+                            &slots,
+                            plan_docked,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn handle_remote_slots_changed(
@@ -705,6 +794,73 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         spawn_remote_command_with_toast(&self.store, &self.overlays, host_id, command, cx);
+    }
+
+    pub(super) fn load_remote_chat_item_details(
+        &mut self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        subagent_id: Option<SubagentId>,
+        item_ids: Vec<TranscriptItemId>,
+        cx: &mut Context<Self>,
+    ) {
+        if item_ids.is_empty() {
+            return;
+        }
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let target_pane: Option<WeakEntity<ChatView>> = if subagent_id.is_some() {
+            self.active_subagent_sheet()
+                .filter(|(sheet_chat_id, _, _)| sheet_chat_id == &chat_id)
+                .map(|(_, sheet, _)| sheet.read(cx).chat_view().downgrade())
+        } else {
+            self.remote_cached_views
+                .get(&(host_id.clone(), chat_id.clone()))
+                .map(|entry| entry.pane.downgrade())
+        };
+
+        let Some(pane_weak) = target_pane else {
+            return;
+        };
+
+        let req_ids = item_ids.clone();
+
+        let task = Tokio::spawn(cx, async move {
+            if let Some(sub_id) = subagent_id {
+                manager
+                    .get_subagent_item_details(host_id, chat_id, sub_id, item_ids, Vec::new())
+                    .await
+            } else {
+                manager
+                    .get_chat_item_details(host_id, chat_id, item_ids, Vec::new())
+                    .await
+            }
+        });
+
+        cx.spawn(async move |_this, cx| {
+            let details: Vec<LoadedItemDetail> = match task.await {
+                Ok(Ok(list)) => list
+                    .into_iter()
+                    .map(|detail| LoadedItemDetail {
+                        item_id: detail.item_id,
+                        input_text: detail.input_text,
+                        output_text: detail.output_text,
+                        diffs: detail.diffs,
+                        thought_text: detail.thought_text,
+                        text: detail.text,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+
+            let _ = pane_weak.update(cx, |pane, cx| {
+                pane.apply_loaded_item_details(&req_ids, details, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn dispatch_remote_prompt_response(

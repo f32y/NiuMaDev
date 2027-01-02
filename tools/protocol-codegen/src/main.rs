@@ -15,12 +15,14 @@ use nmd_protocol::chat::{
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote_core::grouper::GroupedRow;
 use nmd_remote_core::protocol::{
-    REMOTE_PROTOCOL_MAJOR, RemoteAttachResult, RemoteBinaryTransferMeta, RemoteBlobPutResult,
-    RemoteBotDetailPayload, RemoteBotFilePayload, RemoteBotFilesMetaPayload, RemoteCatalogCursor,
-    RemoteClientHello, RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
-    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostDelta, RemoteHostHello, RemoteHostInfo,
-    RemoteInitialChatAttach, RemoteProviderModelsPayload, RemotePushPayload,
-    RemotePushRegistration, RemoteResumeCursor, RemoteTranscriptItemDetail,
+    REMOTE_PROTOCOL_MAJOR, RemoteAttachResult, RemoteBackgroundTaskOutputPage,
+    RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteBotDetailPayload, RemoteBotFilePayload,
+    RemoteBotFilesMetaPayload, RemoteBotItemsPage, RemoteBotMemoryHistoryPage, RemoteBotRunsPage,
+    RemoteCatalogCursor, RemoteClientHello, RemoteCommand, RemoteComposerMetaPayload,
+    RemoteConnectionPath, RemoteControlMessage, RemoteEvent, RemoteFeedBlocker, RemoteFeedEntry,
+    RemoteHostDelta, RemoteHostHello, RemoteHostInfo, RemoteInitialChatAttach,
+    RemoteProviderModelsPayload, RemotePushPayload, RemotePushRegistration, RemoteResumeCursor,
+    RemoteTranscriptItemDetail,
 };
 use nmd_remote_core::push_coordinator::{
     HostPushRegistrationState, PushRegistrationPlan, PushRegistrationPlanInput,
@@ -115,10 +117,15 @@ fn collect_ts_definitions() -> BTreeMap<String, Value> {
     register::<RemoteResumeCursor>(&mut generator);
     register::<RemoteInitialChatAttach>(&mut generator);
     register::<RemoteProviderModelsPayload>(&mut generator);
+    register::<RemoteComposerMetaPayload>(&mut generator);
+    register::<RemoteBackgroundTaskOutputPage>(&mut generator);
     register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotItemsPage>(&mut generator);
+    register::<RemoteBotRunsPage>(&mut generator);
     register::<RemoteBotFilesMetaPayload>(&mut generator);
     register::<RemoteBotFilePayload>(&mut generator);
+    register::<RemoteBotMemoryHistoryPage>(&mut generator);
     register::<RemoteFeedEntry>(&mut generator);
     register::<RemoteFeedBlocker>(&mut generator);
     register::<RemoteAttachResult>(&mut generator);
@@ -152,10 +159,15 @@ fn collect_swift_definitions() -> BTreeMap<String, Value> {
     register::<RemoteResumeCursor>(&mut generator);
     register::<RemoteInitialChatAttach>(&mut generator);
     register::<RemoteProviderModelsPayload>(&mut generator);
+    register::<RemoteComposerMetaPayload>(&mut generator);
+    register::<RemoteBackgroundTaskOutputPage>(&mut generator);
     register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotItemsPage>(&mut generator);
+    register::<RemoteBotRunsPage>(&mut generator);
     register::<RemoteBotFilesMetaPayload>(&mut generator);
     register::<RemoteBotFilePayload>(&mut generator);
+    register::<RemoteBotMemoryHistoryPage>(&mut generator);
     register::<RemoteFeedEntry>(&mut generator);
     register::<RemoteFeedBlocker>(&mut generator);
     register::<RemotePushPayload>(&mut generator);

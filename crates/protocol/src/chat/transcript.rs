@@ -292,6 +292,10 @@ pub struct UserMessageItem {
     pub id: TranscriptItemId,
     pub turn: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub text_omitted: bool,
     #[serde(default)]
     pub attachments: Vec<BlobRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +312,10 @@ pub struct AssistantMessageItem {
     pub id: TranscriptItemId,
     pub turn: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub text_omitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<BlobRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

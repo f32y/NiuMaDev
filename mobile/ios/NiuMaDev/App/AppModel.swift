@@ -780,6 +780,111 @@ final class AppModel {
         return try decodeRpcPayload(RemoteBotDetailPayload.self, from: json, context: "botDetail")
     }
 
+    func fetchBotItemDetail(hostId: String, itemId: String) async throws -> RemoteBotItemDetailPayload {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botItemDetailJson(hostId: hostId, itemId: itemId)
+        }.value
+
+        return try decodeRpcPayload(RemoteBotItemDetailPayload.self, from: json, context: "botItemDetail")
+    }
+
+    func fetchBotAutomationDetail(
+        hostId: String,
+        automationId: String
+    ) async throws -> RemoteBotAutomationSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botGetAutomationDetailJson(hostId: hostId, automationId: automationId)
+        }.value
+
+        return try decodeRpcPayload(
+            RemoteBotAutomationSummary.self,
+            from: json,
+            context: "botAutomationDetail"
+        )
+    }
+
+    func fetchBotRunDetail(
+        hostId: String,
+        runId: String
+    ) async throws -> RemoteBotAutomationRunSummary {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botGetRunDetailJson(hostId: hostId, runId: runId)
+        }.value
+
+        return try decodeRpcPayload(
+            RemoteBotAutomationRunSummary.self,
+            from: json,
+            context: "botRunDetail"
+        )
+    }
+
+    func fetchBotFilesMeta(hostId: String, botId: String) async throws -> RemoteBotFilesMetaPayload {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botGetFilesMetaJson(hostId: hostId, botId: botId)
+        }.value
+
+        return try decodeRpcPayload(RemoteBotFilesMetaPayload.self, from: json, context: "botFilesMeta")
+    }
+
+    func readBotFile(
+        hostId: String,
+        botId: String,
+        file: RemoteBotFileKind
+    ) async throws -> RemoteBotFilePayload {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let fileRaw = file.rawValue
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.botReadFileJson(hostId: hostId, botId: botId, file: fileRaw)
+        }.value
+
+        return try decodeRpcPayload(RemoteBotFilePayload.self, from: json, context: "botReadFile")
+    }
+
+    func fetchProviderModels(
+        hostId: String,
+        providerId: String? = nil
+    ) async throws -> RemoteProviderModelsPayload {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try core.providerGetModelsJson(hostId: hostId, providerId: providerId)
+        }.value
+
+        return try decodeRpcPayload(RemoteProviderModelsPayload.self, from: json, context: "providerModels")
+    }
+
+    func loadMoreChats(hostId: String, limit: UInt32? = nil) async throws -> Bool {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            try core.loadMoreChats(hostId: hostId, limit: limit)
+        }.value
+    }
+
     func answerBotItem(
         hostId: String,
         itemId: String,
@@ -904,7 +1009,8 @@ final class AppModel {
         hostId: String,
         workspaceId: String,
         relativePath: String,
-        maxBytes: UInt32? = nil
+        maxBytes: UInt32? = nil,
+        offsetBytes: UInt64? = nil
     ) async throws -> RemoteFsReadTextResponse {
         guard let core else {
             throw MobileError.Internal(message: tr("Core is not initialized."))
@@ -915,7 +1021,8 @@ final class AppModel {
                 hostId: hostId,
                 workspaceId: workspaceId,
                 relativePath: relativePath,
-                maxBytes: maxBytes
+                maxBytes: maxBytes,
+                offsetBytes: offsetBytes
             )
         }.value
 
@@ -999,7 +1106,9 @@ final class AppModel {
         hostId: String,
         workspaceId: String,
         path: String?,
-        staged: Bool?
+        staged: Bool?,
+        maxBytes: UInt32? = nil,
+        offsetBytes: UInt64? = nil
     ) async throws -> RemoteGitDiffResponse {
         guard let core else {
             throw MobileError.Internal(message: tr("Core is not initialized."))
@@ -1011,7 +1120,8 @@ final class AppModel {
                 workspaceId: workspaceId,
                 path: path,
                 staged: staged,
-                maxBytes: nil
+                maxBytes: maxBytes,
+                offsetBytes: offsetBytes
             )
         }.value
 

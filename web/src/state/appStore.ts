@@ -9,14 +9,18 @@ import {
   type ChatRenderPayload,
   type ChatSyncEffect,
   type ConversationOutline,
+  type DiscoveredProviderModel,
   type FileReference,
   type ProviderQuotaSnapshot,
   REMOTE_PROTOCOL_MAJOR,
+  type RemoteBackgroundTaskOutputPage,
   type RemoteChatSummary,
+  type RemoteComposerMetaPayload,
   type RemoteEvent,
   type RemoteFeedEntry,
   type RemoteHostInfo,
   type RemoteItemDetailField,
+  type RemoteProviderModelsPayload,
   type RemotePushType,
   type RemoteTranscriptItemDetail,
   type SubagentRenderPayload,
@@ -140,6 +144,7 @@ interface AppStoreState {
   hosts: PairedHostRecord[];
   hostStates: Record<string, HostConnectionState>;
   hostData: Record<string, HostCache>;
+  providerModelsByHost: Record<string, Record<string, DiscoveredProviderModel[]>>;
   mergedFeed: CrossHostFeedEntry[];
 
   selectedChat: ActiveChatSelection | null;
@@ -184,6 +189,8 @@ interface AppStoreState {
   ) => Promise<void>;
   retryHost: (hostId: string) => void;
   refreshHost: (hostId: string) => Promise<void>;
+  loadMoreChats: (hostId: string, limit?: number) => Promise<boolean>;
+  loadProviderModels: (hostId: string, providerId?: string) => Promise<Record<string, DiscoveredProviderModel[]>>;
   updateProviderQuotas: (hostId: string, quotas: ProviderQuotaSnapshot[]) => Promise<void>;
 
   selectChat: (hostId: string, chatId: string, isHibernated?: boolean) => Promise<void>;
@@ -258,7 +265,7 @@ interface AppStoreState {
     context?: { hostId: string; chatId: string; itemId?: string },
   ) => void;
   closeDiffModal: () => void;
-  hydrateItemDetails: (
+  loadItemDetails: (
     hostId: string,
     chatId: string,
     itemIds: string[],
@@ -273,6 +280,7 @@ interface AppStoreState {
   closeSubagent: () => void;
   openBgTask: (hostId: string, chatId: string, taskId: string) => Promise<void>;
   refreshBgTask: () => Promise<void>;
+  loadEarlierBgTaskOutput: () => Promise<void>;
   stopBgTask: () => Promise<void>;
   closeBgTask: () => void;
   openOutline: () => Promise<void>;
@@ -464,7 +472,11 @@ function readCatalogHostData(hostId: string): HostCache | null {
     providers: parsed.providers ?? [],
     providerQuotas: parsed.providerQuotas ?? [],
     chats: parsed.chats ?? [],
+    hasMoreChats: parsed.hasMoreChats,
     feed: parsed.feed ?? [],
+    botsEnabled: parsed.botsEnabled,
+    bots: parsed.bots,
+    catalogCursor: parsed.catalogCursor,
   };
 }
 
@@ -585,11 +597,48 @@ function buildPersistableHostInfo(
   };
 }
 
-function flushChatRenderState(set: StoreSet, immediate: boolean): void {
+const inFlightComposerMeta = new Set<string>();
+
+function maybeLoadComposerMeta(
+  render: ChatRenderPayload | null,
+  set: StoreSet,
+  get: StoreGet,
+): void {
+  if (!render?.slots?.composerMetaOmitted) return;
+  const sel = get().selectedChat;
+  if (!sel || sel.chatId !== render.chatId) return;
+  const client = remoteManager.getClient(sel.hostId);
+  if (!client) return;
+
+  const key = `${sel.hostId}:${sel.chatId}:${render.slots.composerMetaHash ?? ""}`;
+  if (inFlightComposerMeta.has(key)) return;
+  inFlightComposerMeta.add(key);
+
+  void client
+    .request<RemoteComposerMetaPayload>({
+      op: "chat_get_composer_meta",
+      chatId: sel.chatId,
+    })
+    .then((meta) => {
+      const current = get().selectedChat;
+      if (!current || current.hostId !== sel.hostId || current.chatId !== sel.chatId) return;
+      const effects = stepChatSync({ kind: "apply_composer_meta", meta });
+      return executeChatEffects(effects, set, get);
+    })
+    .catch((err) => {
+      logDiagnostic("warn", "l2", `Failed loading composer meta for ${sel.chatId}: ${String(err)}`);
+    })
+    .finally(() => {
+      inFlightComposerMeta.delete(key);
+    });
+}
+
+function flushChatRenderState(set: StoreSet, get: StoreGet, immediate: boolean): void {
   if (immediate) {
     cancelActiveChatRaf();
     const snap = readChatRenderState();
     set(() => ({ chatRender: snap.render, chatLoading: snap.loading, chatError: snap.error }));
+    maybeLoadComposerMeta(snap.render, set, get);
     return;
   }
 
@@ -599,6 +648,7 @@ function flushChatRenderState(set: StoreSet, immediate: boolean): void {
     activeChatRaf = null;
     const snap = readChatRenderState();
     set(() => ({ chatRender: snap.render, chatLoading: snap.loading, chatError: snap.error }));
+    maybeLoadComposerMeta(snap.render, set, get);
   });
 }
 
@@ -660,7 +710,7 @@ async function executeChatEffects(
       }
 
       case "emit_render_state": {
-        flushChatRenderState(set, eff.immediate);
+        flushChatRenderState(set, get, eff.immediate);
         break;
       }
 
@@ -1233,6 +1283,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   hosts: [],
   hostStates: {},
   hostData: {},
+  providerModelsByHost: {},
   mergedFeed: [],
 
   selectedChat: null,
@@ -1933,6 +1984,59 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await executeCatalogEffects(effects, set, get);
   },
 
+  loadMoreChats: async (hostId, limit = 50) => {
+    const client = remoteManager.getClient(hostId);
+    if (!client) return false;
+
+    const existingChats = get().hostData[hostId]?.chats ?? [];
+    const beforeUpdatedAtMs = existingChats.reduce<number | undefined>(
+      (min, chat) => (min === undefined ? chat.updatedAtMs : Math.min(min, chat.updatedAtMs)),
+      undefined,
+    );
+
+    const chats = await client.request<RemoteChatSummary[]>({
+      op: "chat_list",
+      beforeUpdatedAtMs,
+      limit,
+    });
+
+    const list = Array.isArray(chats) ? chats : [];
+    const hasMore = list.length >= limit;
+    const effects = stepCatalogSync({
+      kind: "append_chats_page",
+      hostId,
+      chats: list,
+      hasMore,
+    });
+    await executeCatalogEffects(effects, set, get);
+    return list.length > 0;
+  },
+
+  loadProviderModels: async (hostId, providerId) => {
+    const existing = get().providerModelsByHost[hostId] ?? {};
+    if (providerId && existing[providerId]) {
+      return existing;
+    }
+
+    const client = remoteManager.getClient(hostId);
+    if (!client) return existing;
+
+    const payload = await client.request<RemoteProviderModelsPayload>({
+      op: "provider_get_models",
+      ...(providerId ? { providerId } : {}),
+    });
+
+    const merged = { ...existing, ...(payload?.models ?? {}) };
+    set((s) => ({
+      providerModelsByHost: {
+        ...s.providerModelsByHost,
+        [hostId]: merged,
+      },
+    }));
+
+    return merged;
+  },
+
   selectChat: async (hostId, chatId, isHibernatedHint) => {
     const summary = get().hostData[hostId]?.chats.find((c) => c.chatId === chatId);
     const isHibernated =
@@ -2166,7 +2270,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const client = remoteManager.getClient(hostId);
         if (!client) throw new Error("Host offline");
 
-        const hydrated = await client.request<ToolDiff>({
+        const loadedDiff = await client.request<ToolDiff>({
           op: "chat_get_tool_diff",
           chatId,
           itemId,
@@ -2176,16 +2280,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const sel = get().selectedChat;
         if (sel && sel.hostId === hostId && sel.chatId === chatId) {
           const effects = stepChatSync({
-            kind: "hydrate_tool_diff",
+            kind: "apply_tool_diff",
             itemId,
-            diff: hydrated,
+            diff: loadedDiff,
           });
           await executeChatEffects(effects, set, get);
         }
 
         set((s) =>
           s.diffModal && s.diffModal.title === title
-            ? { diffModal: { title, diff: hydrated, isLoading: false, error: null } }
+            ? { diffModal: { title, diff: loadedDiff, isLoading: false, error: null } }
             : {},
         );
       } catch (err) {
@@ -2200,7 +2304,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   closeDiffModal: () => set({ diffModal: null }),
 
-  hydrateItemDetails: async (hostId, chatId, itemIds, fields, subagentId) => {
+  loadItemDetails: async (hostId, chatId, itemIds, fields, subagentId) => {
     if (itemIds.length === 0) return;
     const client = remoteManager.getClient(hostId);
     if (!client) return;
@@ -2226,18 +2330,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (subagentId) {
         const drawer = get().subagentDrawer;
         if (drawer && drawer.hostId === hostId && drawer.chatId === chatId) {
-          const effects = stepSubagentSync({ kind: "hydrate_item_details", details });
+          const effects = stepSubagentSync({ kind: "apply_item_details", details });
           await executeSubagentEffects(effects, set, get);
         }
       } else {
         const sel = get().selectedChat;
         if (sel && sel.hostId === hostId && sel.chatId === chatId) {
-          const effects = stepChatSync({ kind: "hydrate_item_details", details });
+          const effects = stepChatSync({ kind: "apply_item_details", details });
           await executeChatEffects(effects, set, get);
         }
       }
     } catch (err) {
-      logDiagnostic("warn", "l2", `Failed hydrating item details for ${chatId}: ${String(err)}`);
+      logDiagnostic("warn", "l2", `Failed loading item details for ${chatId}: ${String(err)}`);
     }
   },
 
@@ -2330,6 +2434,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const effects = stepBgTaskSync({ kind: "user_refresh" });
     await executeBgTaskEffects(effects, set);
+  },
+
+  loadEarlierBgTaskOutput: async () => {
+    const drawer = get().bgTaskDrawer;
+    const snap = drawer?.snapshot;
+    if (!drawer || !snap?.hasEarlier) return;
+
+    const client = remoteManager.getClient(drawer.hostId);
+    if (!client) return;
+
+    try {
+      const page = await client.request<RemoteBackgroundTaskOutputPage>({
+        op: "background_task_load_output",
+        chatId: drawer.chatId,
+        taskId: drawer.taskId,
+        beforeByteOffset: snap.windowStartBytes ?? 0,
+        maxBytes: 32_768,
+      });
+      const effects = stepBgTaskSync({ kind: "prepend_output_page", page });
+      await executeBgTaskEffects(effects, set);
+    } catch (err) {
+      logDiagnostic("warn", "l2", `Failed loading earlier bgtask output: ${String(err)}`);
+    }
   },
 
   stopBgTask: async () => {

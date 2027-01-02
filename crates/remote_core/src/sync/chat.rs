@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
-    PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent, RemoteInitialChatAttach,
-    RemoteTranscriptItemDetail,
+    PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteComposerMetaPayload, RemoteEvent,
+    RemoteInitialChatAttach, RemoteTranscriptItemDetail,
 };
 use crate::render_payload::render_chat_payload_json;
 use crate::replica::{
@@ -90,13 +90,17 @@ pub enum ChatSyncInput {
     IdleHiddenTimeout,
     VisibleResumed,
     #[serde(rename_all = "camelCase")]
-    HydrateItemDetails {
+    ApplyItemDetails {
         details: Vec<RemoteTranscriptItemDetail>,
     },
     #[serde(rename_all = "camelCase")]
-    HydrateToolDiff {
+    ApplyToolDiff {
         item_id: TranscriptItemId,
         diff: Box<ToolDiff>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyComposerMeta {
+        meta: Box<RemoteComposerMetaPayload>,
     },
     Close,
 }
@@ -195,6 +199,8 @@ pub struct ChatSyncEngine {
     in_flight_wake: Option<u64>,
     pending_prompt: Option<PendingPromptSubmit>,
     last_page_inserted: usize,
+    composer_meta_cache: Option<(ChatId, String, RemoteComposerMetaPayload)>,
+    in_flight_composer_meta: Option<Option<String>>,
 }
 
 impl Default for ChatSyncEngine {
@@ -224,6 +230,8 @@ impl ChatSyncEngine {
             in_flight_wake: None,
             pending_prompt: None,
             last_page_inserted: 0,
+            composer_meta_cache: None,
+            in_flight_composer_meta: None,
         }
     }
 
@@ -237,6 +245,38 @@ impl ChatSyncEngine {
 
     pub fn replica(&self) -> Option<&ChatViewReplica> {
         self.replica.as_ref()
+    }
+
+    /// Atomically claims an in-flight `ChatGetComposerMeta` fetch when the active replica has
+    /// omitted composer metadata that is not yet cached or already being fetched.
+    pub fn take_composer_meta_fetch(&mut self) -> Option<(DeviceId, ChatId, Option<String>)> {
+        if !self.conn_state.is_online() {
+            return None;
+        }
+
+        let active = self.active.as_ref()?;
+        let slots = self.replica.as_ref()?.slots();
+
+        if !slots.composer_meta_omitted {
+            return None;
+        }
+
+        let hash = slots.composer_meta_hash.clone();
+
+        if self.in_flight_composer_meta.as_ref() == Some(&hash) {
+            return None;
+        }
+
+        self.in_flight_composer_meta = Some(hash.clone());
+
+        Some((active.host_id.clone(), active.chat_id.clone(), hash))
+    }
+
+    /// Releases the in-flight `ChatGetComposerMeta` claim for `hash` after completion or failure.
+    pub fn finish_composer_meta_fetch(&mut self, hash: &Option<String>) {
+        if self.in_flight_composer_meta.as_ref() == Some(hash) {
+            self.in_flight_composer_meta = None;
+        }
     }
 
     pub fn is_hibernated_preview(&self) -> bool {
@@ -364,9 +404,9 @@ impl ChatSyncEngine {
             ChatSyncInput::VisibleResumed => {
                 self.handle_visible_resumed(&mut effects);
             }
-            ChatSyncInput::HydrateItemDetails { details } => {
+            ChatSyncInput::ApplyItemDetails { details } => {
                 if let Some(replica) = self.replica.as_mut()
-                    && replica.hydrate_item_details(&details)
+                    && replica.merge_item_details(&details)
                 {
                     if let Some(active) = self.active.as_ref() {
                         effects.push(ChatSyncEffect::WriteChatCache {
@@ -380,9 +420,9 @@ impl ChatSyncEngine {
                     effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
                 }
             }
-            ChatSyncInput::HydrateToolDiff { item_id, diff } => {
+            ChatSyncInput::ApplyToolDiff { item_id, diff } => {
                 if let Some(replica) = self.replica.as_mut()
-                    && replica.hydrate_tool_diff(&item_id, *diff)
+                    && replica.merge_tool_diff(&item_id, *diff)
                 {
                     if let Some(active) = self.active.as_ref() {
                         effects.push(ChatSyncEffect::WriteChatCache {
@@ -394,6 +434,32 @@ impl ChatSyncEngine {
                     }
 
                     effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+                }
+            }
+            ChatSyncInput::ApplyComposerMeta { meta } => {
+                if let Some(active) = self.active.as_ref()
+                    && meta.chat_id == active.chat_id
+                {
+                    if !meta.composer_meta_hash.is_empty() {
+                        self.composer_meta_cache = Some((
+                            meta.chat_id.clone(),
+                            meta.composer_meta_hash.clone(),
+                            (*meta).clone(),
+                        ));
+                    }
+
+                    if let Some(replica) = self.replica.as_mut()
+                        && replica.apply_composer_meta(&meta)
+                    {
+                        effects.push(ChatSyncEffect::WriteChatCache {
+                            host_id: active.host_id.clone(),
+                            chat_id: active.chat_id.clone(),
+                            snapshot: Box::new(replica.snapshot()),
+                            debounced: true,
+                        });
+
+                        effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+                    }
                 }
             }
             ChatSyncInput::Close => {
@@ -410,7 +476,18 @@ impl ChatSyncEngine {
         id
     }
 
-    fn replace_replica(&mut self, snapshot: ChatSnapshot) {
+    fn replace_replica(&mut self, mut snapshot: ChatSnapshot) {
+        if snapshot.slots.composer_meta_omitted
+            && let Some(hash) = snapshot.slots.composer_meta_hash.as_ref()
+            && let Some((cached_chat, cached_hash, cached_meta)) = self.composer_meta_cache.as_ref()
+            && cached_chat == &snapshot.chat_id
+            && cached_hash == hash
+        {
+            snapshot.slots.config_options = cached_meta.config_options.clone();
+            snapshot.slots.commands = cached_meta.commands.clone();
+            snapshot.slots.composer_meta_omitted = false;
+        }
+
         self.replica = Some(ChatViewReplica::from_snapshot(snapshot));
         self.replica_generation = self.replica_generation.wrapping_add(1);
         self.in_flight_page = None;
@@ -465,6 +542,7 @@ impl ChatSyncEngine {
         self.in_flight_attach = None;
         self.in_flight_page = None;
         self.in_flight_wake = None;
+        self.in_flight_composer_meta = None;
         self.pending_prompt = None;
         self.last_page_inserted = 0;
 
@@ -1238,6 +1316,7 @@ impl ChatSyncEngine {
         self.in_flight_attach = None;
         self.in_flight_page = None;
         self.in_flight_wake = None;
+        self.in_flight_composer_meta = None;
         self.pending_prompt = None;
         self.last_page_inserted = 0;
 
@@ -1368,6 +1447,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             images: None,
             async_questions: None,
             streaming: false,

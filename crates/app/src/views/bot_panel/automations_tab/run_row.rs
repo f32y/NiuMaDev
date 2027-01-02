@@ -292,14 +292,18 @@ pub(super) fn render_run_row(
     let ts = format_exact_timestamp(run.started_at_ms.unwrap_or(run.created_at_ms), current_ms)
         .unwrap_or_default();
 
-    let has_details =
-        run.precheck.is_some() || !run.item_runs.is_empty() || !run.script_errors.is_empty();
+    let is_remote_omitted = tab.is_remote_run_detail_omitted(&run.id);
+    let has_details = is_remote_omitted
+        || run.precheck.is_some()
+        || !run.item_runs.is_empty()
+        || !run.script_errors.is_empty();
 
     let expand_key = run_expand_key(&run.id);
     let is_open = has_details && tab.disclosures.is_open(&expand_key);
     let is_mounted = has_details && tab.disclosures.is_mounted(&expand_key);
     let initial_open = tab.disclosures.initial_open(&expand_key);
     let expand_key_click = expand_key;
+    let run_id_expand = run.id.clone();
 
     let detail_text = run
         .error_text
@@ -332,12 +336,18 @@ pub(super) fn render_run_row(
         .when(has_details, |el| {
             el.cursor_pointer()
                 .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    let opening = !this.disclosures.is_open(&expand_key_click);
+
                     this.disclosures.toggle(
                         expand_key_click.clone(),
                         |this: &mut BotAutomationsTab| &mut this.disclosures,
                         |_this, _key, cx| cx.notify(),
                         cx,
                     );
+
+                    if opening {
+                        this.load_remote_run_if_needed(run_id_expand.clone(), cx);
+                    }
 
                     cx.notify();
                 }))

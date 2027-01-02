@@ -865,6 +865,8 @@ mod tests {
                     id: TranscriptItemId::from(format!("u-{idx}")),
                     turn: idx as u32 + 1,
                     text: format!("Message line {idx}"),
+                    text_bytes: None,
+                    text_omitted: false,
                     attachments: Vec::new(),
                     references: None,
                     async_question_replies: None,

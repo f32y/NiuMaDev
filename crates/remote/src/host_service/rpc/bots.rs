@@ -1,6 +1,9 @@
 //! Remote RPC handlers for Bot catalog listing, Home chat resolution, work items, and automations.
 
+use std::cmp::Reverse;
+
 use nmd_base::FieldUpdate;
+use nmd_base::format::truncate_utf8_bytes;
 use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId};
 use nmd_bot::home::managed_agents_md;
 use nmd_bot::{
@@ -14,7 +17,8 @@ use nmd_protocol::bot::{
 use nmd_remote_core::protocol::{
     RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotDetailPayload,
     RemoteBotFileKind, RemoteBotFilePayload, RemoteBotFilesMetaPayload, RemoteBotItemDetailPayload,
-    RemoteBotItemSummary, RemoteBotMemoryHistoryMeta, RemoteBotSummary, RemoteBotWriteFileResult,
+    RemoteBotItemSummary, RemoteBotItemsPage, RemoteBotMemoryHistoryMeta,
+    RemoteBotMemoryHistoryPage, RemoteBotRunsPage, RemoteBotSummary, RemoteBotWriteFileResult,
     RemoteError, RemoteErrorCode,
 };
 use serde_json::Value;
@@ -177,11 +181,22 @@ impl RemoteHostService {
             .map(RemoteBotSummary::from)
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
 
-        let items: Vec<RemoteBotItemSummary> = svc
+        const L1_ITEMS_LIMIT: usize = 30;
+        const L1_RECENT_RUNS_LIMIT: usize = 20;
+
+        let all_items: Vec<_> = svc
             .items_snapshot()
             .items
             .iter()
             .filter(|item| item.bot_id == bot_id)
+            .cloned()
+            .collect();
+        let total_items = all_items.len().min(u32::MAX as usize) as u32;
+        let has_more_items = all_items.len() > L1_ITEMS_LIMIT;
+
+        let items: Vec<RemoteBotItemSummary> = all_items
+            .iter()
+            .take(L1_ITEMS_LIMIT)
             .map(RemoteBotItemSummary::to_l1_summary)
             .collect();
 
@@ -194,12 +209,17 @@ impl RemoteHostService {
             .map(RemoteBotAutomationSummary::to_l1_summary)
             .collect();
 
-        const L1_RECENT_RUNS_LIMIT: usize = 20;
-
-        let recent_runs: Vec<RemoteBotAutomationRunSummary> = auto_snap
+        let matching_runs: Vec<_> = auto_snap
             .recent_runs
             .iter()
             .filter(|run| run.bot_id == bot_id)
+            .cloned()
+            .collect();
+        let total_runs = matching_runs.len().min(u32::MAX as usize) as u32;
+        let has_more_runs = matching_runs.len() > L1_RECENT_RUNS_LIMIT;
+
+        let recent_runs: Vec<RemoteBotAutomationRunSummary> = matching_runs
+            .iter()
             .take(L1_RECENT_RUNS_LIMIT)
             .map(RemoteBotAutomationRunSummary::to_l1_summary)
             .collect();
@@ -209,6 +229,102 @@ impl RemoteHostService {
             items,
             automations,
             recent_runs,
+            total_items,
+            has_more_items,
+            total_runs,
+            has_more_runs,
+        })
+    }
+
+    pub(super) async fn rpc_bot_list_items(
+        &self,
+        bot_id: BotId,
+        status: Option<BotItemStatus>,
+        before_updated_at_ms: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let page_limit = limit.unwrap_or(30).clamp(1, 100) as usize;
+
+        let mut filtered: Vec<_> = svc
+            .items_snapshot()
+            .items
+            .iter()
+            .filter(|item| {
+                item.bot_id == bot_id
+                    && status.is_none_or(|wanted| item.status == wanted)
+                    && before_updated_at_ms.is_none_or(|before| item.updated_at_ms < before)
+            })
+            .cloned()
+            .collect();
+
+        filtered.sort_by_key(|item| Reverse(item.updated_at_ms));
+
+        let has_more = filtered.len() > page_limit;
+        filtered.truncate(page_limit);
+        let next_before_updated_at_ms = has_more
+            .then(|| filtered.last().map(|item| item.updated_at_ms))
+            .flatten();
+
+        let items = filtered
+            .iter()
+            .map(RemoteBotItemSummary::to_l1_summary)
+            .collect();
+
+        to_json_value(RemoteBotItemsPage {
+            items,
+            has_more,
+            next_before_updated_at_ms,
+        })
+    }
+
+    pub(super) async fn rpc_bot_list_runs(
+        &self,
+        bot_id: BotId,
+        automation_id: Option<BotAutomationId>,
+        before_created_at_ms: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let page_limit = limit.unwrap_or(20).clamp(1, 100) as usize;
+
+        let mut filtered: Vec<_> = svc
+            .automations_snapshot()
+            .recent_runs
+            .iter()
+            .filter(|run| {
+                run.bot_id == bot_id
+                    && automation_id
+                        .as_ref()
+                        .is_none_or(|wanted| run.automation_id == *wanted)
+                    && before_created_at_ms.is_none_or(|before| run.created_at_ms < before)
+            })
+            .cloned()
+            .collect();
+
+        filtered.sort_by_key(|run| Reverse(run.created_at_ms));
+
+        let has_more = filtered.len() > page_limit;
+        filtered.truncate(page_limit);
+        let next_before_created_at_ms = has_more
+            .then(|| filtered.last().map(|run| run.created_at_ms))
+            .flatten();
+
+        let runs = filtered
+            .iter()
+            .map(RemoteBotAutomationRunSummary::to_l1_summary)
+            .collect();
+
+        to_json_value(RemoteBotRunsPage {
+            runs,
+            has_more,
+            next_before_created_at_ms,
         })
     }
 
@@ -518,7 +634,12 @@ impl RemoteHostService {
         &self,
         bot_id: BotId,
         file: RemoteBotFileKind,
+        offset_bytes: Option<u64>,
+        max_bytes: Option<u32>,
     ) -> Result<Value, RemoteError> {
+        const DEFAULT_BOT_FILE_CHUNK_BYTES: usize = 128 * 1024;
+        const MAX_BOT_FILE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+
         let svc = self.bot_service().ok_or_else(|| {
             RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
         })?;
@@ -531,7 +652,7 @@ impl RemoteHostService {
             .map(|entry| entry.bot.name.clone())
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
 
-        let content = match file {
+        let full_content = match file {
             RemoteBotFileKind::Soul => {
                 svc.read_home_files(bot_id.clone())
                     .await
@@ -547,13 +668,43 @@ impl RemoteHostService {
             RemoteBotFileKind::Agents => managed_agents_md(&bot_name),
         };
 
-        let byte_length = content.len() as u64;
+        let byte_length = full_content.len() as u64;
+        let offset = offset_bytes.unwrap_or(0) as usize;
+        let limit = max_bytes
+            .map(|val| (val as usize).clamp(1024, MAX_BOT_FILE_CHUNK_BYTES))
+            .unwrap_or(DEFAULT_BOT_FILE_CHUNK_BYTES);
+
+        if offset >= full_content.len() {
+            return to_json_value(RemoteBotFilePayload {
+                bot_id,
+                file,
+                content: String::new(),
+                byte_length,
+                truncated: false,
+                offset_bytes: offset as u64,
+                next_offset_bytes: None,
+            });
+        }
+
+        let mut start = offset;
+
+        while start < full_content.len() && !full_content.is_char_boundary(start) {
+            start += 1;
+        }
+
+        let slice = truncate_utf8_bytes(&full_content[start..], limit);
+        let end = start.saturating_add(slice.len());
+        let next_offset_bytes = (end < full_content.len()).then_some(end as u64);
+        let truncated = next_offset_bytes.is_some();
 
         to_json_value(RemoteBotFilePayload {
             bot_id,
             file,
-            content,
+            content: slice.to_string(),
             byte_length,
+            truncated,
+            offset_bytes: start as u64,
+            next_offset_bytes,
         })
     }
 
@@ -568,16 +719,59 @@ impl RemoteHostService {
         })?;
 
         let page_limit = limit.unwrap_or(20).clamp(1, 50) as usize;
+        let fetch_limit = page_limit.saturating_add(1);
 
-        let entries = self
+        let mut raw_entries = self
             .inner
             .runtime
             .db()
-            .read(move |db| db.list_bot_memory_history_before(&bot_id, before_id, page_limit))
+            .read(move |db| db.list_bot_memory_history_before(&bot_id, before_id, fetch_limit))
             .await
             .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
 
-        to_json_value(entries)
+        let has_more = raw_entries.len() > page_limit;
+        raw_entries.truncate(page_limit);
+
+        let entries: Vec<RemoteBotMemoryHistoryMeta> = raw_entries
+            .iter()
+            .map(RemoteBotMemoryHistoryMeta::from)
+            .collect();
+        let next_before_id = has_more
+            .then(|| entries.last().map(|entry| entry.id))
+            .flatten();
+
+        to_json_value(RemoteBotMemoryHistoryPage {
+            entries,
+            has_more,
+            next_before_id,
+        })
+    }
+
+    pub(super) async fn rpc_bot_get_memory_history_detail(
+        &self,
+        bot_id: BotId,
+        history_id: i64,
+    ) -> Result<Value, RemoteError> {
+        let _svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let entry = self
+            .inner
+            .runtime
+            .db()
+            .read(move |db| db.get_bot_memory_history_entry(history_id))
+            .await
+            .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?
+            .filter(|rec| rec.bot_id == bot_id)
+            .ok_or_else(|| {
+                RemoteError::new(
+                    RemoteErrorCode::NotFound,
+                    "Bot memory history entry not found",
+                )
+            })?;
+
+        to_json_value(entry)
     }
 
     pub(super) async fn rpc_bot_write_file(

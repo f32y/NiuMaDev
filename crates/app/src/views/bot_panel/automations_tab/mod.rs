@@ -36,7 +36,8 @@ use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::{
     bot_card, bot_card_section, bot_empty_state, bump_remote_bot_detail_if_ok,
-    observe_active_bot_store, spawn_bot_mutation,
+    observe_active_bot_store, remote_automation_to_record, remote_run_to_record,
+    spawn_bot_mutation,
 };
 use crate::views::view_helpers::observe_active_theme_locale;
 
@@ -52,6 +53,9 @@ pub(crate) struct BotAutomationsTab {
     last_automations_revision: u64,
     remote_automations: Vec<BotAutomationRecord>,
     remote_runs: Vec<BotAutomationRunRecord>,
+    remote_omitted_automations: HashSet<BotAutomationId>,
+    remote_omitted_runs: HashSet<BotAutomationRunId>,
+    loading_runs: HashSet<BotAutomationRunId>,
     remote_version: u64,
     cached_automations_key: u64,
     cached_automations: Rc<[BotAutomationRecord]>,
@@ -95,6 +99,9 @@ impl BotAutomationsTab {
             last_automations_revision,
             remote_automations: Vec::new(),
             remote_runs: Vec::new(),
+            remote_omitted_automations: HashSet::new(),
+            remote_omitted_runs: HashSet::new(),
+            loading_runs: HashSet::new(),
             remote_version: 0,
             cached_automations_key: u64::MAX,
             cached_automations: Rc::from([]),
@@ -111,20 +118,158 @@ impl BotAutomationsTab {
         &mut self,
         automations: Vec<BotAutomationRecord>,
         runs: Vec<BotAutomationRunRecord>,
+        omitted_automations: HashSet<BotAutomationId>,
+        omitted_runs: HashSet<BotAutomationRunId>,
         cx: &mut Context<Self>,
     ) {
-        if self.remote_automations == automations && self.remote_runs == runs {
+        if self.remote_automations == automations
+            && self.remote_runs == runs
+            && self.remote_omitted_automations == omitted_automations
+            && self.remote_omitted_runs == omitted_runs
+        {
             return;
         }
 
         self.remote_automations = automations;
         self.remote_runs = runs;
+        self.remote_omitted_automations = omitted_automations;
+        self.remote_omitted_runs = omitted_runs;
         self.remote_version = self.remote_version.wrapping_add(1);
         self.ensure_cache(cx);
 
         if self.active {
             cx.notify();
         }
+    }
+
+    pub(super) fn is_remote_run_detail_omitted(&self, run_id: &BotAutomationRunId) -> bool {
+        self.remote_omitted_runs.contains(run_id)
+    }
+
+    pub(super) fn load_remote_run_if_needed(
+        &mut self,
+        run_id: BotAutomationRunId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host_id) = self.host_id.clone() else {
+            return;
+        };
+
+        if !self.remote_omitted_runs.contains(&run_id) || !self.loading_runs.insert(run_id.clone())
+        {
+            return;
+        }
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            self.loading_runs.remove(&run_id);
+            return;
+        };
+
+        let fetch_id = run_id.clone();
+
+        let fut = call_tokio(cx, "remote get bot run detail failed", async move {
+            manager
+                .get_bot_run_detail(host_id, fetch_id)
+                .await
+                .map_err(anyhow::Error::from)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.loading_runs.remove(&run_id);
+
+                if let Ok(full) = res {
+                    let record = remote_run_to_record(&full);
+                    this.remote_omitted_runs.remove(&run_id);
+
+                    if let Some(existing) =
+                        this.remote_runs.iter_mut().find(|entry| entry.id == run_id)
+                    {
+                        *existing = record;
+                        this.remote_version = this.remote_version.wrapping_add(1);
+                        this.ensure_cache(cx);
+                        if this.active {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_edit_automation_dialog(&mut self, auto: BotAutomationRecord, cx: &mut Context<Self>) {
+        let Some(host_id) = self.host_id.clone() else {
+            let bot_id = self.bot_id.clone();
+
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.open_edit_bot_automation(bot_id, auto, cx);
+            });
+
+            return;
+        };
+
+        let bot_id = self.bot_id.clone();
+
+        if !self.remote_omitted_automations.contains(&auto.id) {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.open_edit_remote_bot_automation(host_id, bot_id, auto, cx);
+            });
+
+            return;
+        }
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        let auto_id = auto.id.clone();
+        let host_for_rpc = host_id.clone();
+        let id_for_rpc = auto_id.clone();
+
+        let fut = call_tokio(cx, "remote get bot automation detail failed", async move {
+            manager
+                .get_bot_automation_detail(host_for_rpc, id_for_rpc)
+                .await
+                .map_err(anyhow::Error::from)
+        });
+
+        let overlays = self.overlays.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+
+            let resolved = this
+                .update(cx, |this, cx| match res {
+                    Ok(full) => {
+                        let record = remote_automation_to_record(&full);
+                        this.remote_omitted_automations.remove(&auto_id);
+
+                        if let Some(existing) = this
+                            .remote_automations
+                            .iter_mut()
+                            .find(|entry| entry.id == auto_id)
+                        {
+                            *existing = record.clone();
+                            this.remote_version = this.remote_version.wrapping_add(1);
+                            this.ensure_cache(cx);
+                        }
+
+                        record
+                    }
+                    Err(_) => auto,
+                })
+                .ok();
+
+            if let Some(record) = resolved {
+                overlays.update(cx, |overlays, cx| {
+                    overlays.open_edit_remote_bot_automation(host_id, bot_id, record, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -396,19 +541,7 @@ impl BotAutomationsTab {
                                 .tooltip(tooltip_text(tr!(cx, "bot.automation_edit")))
                                 .on_click(cx.listener(
                                     move |this, _ev, _window, cx| {
-                                        let host_id = this.host_id.clone();
-                                        let bot_id = this.bot_id.clone();
-                                        let auto = auto_for_edit.clone();
-
-                                        this.overlays.update(cx, |overlays, cx| {
-                                            if let Some(host_id) = host_id {
-                                                overlays.open_edit_remote_bot_automation(
-                                                    host_id, bot_id, auto, cx,
-                                                );
-                                            } else {
-                                                overlays.open_edit_bot_automation(bot_id, auto, cx);
-                                            }
-                                        });
+                                        this.open_edit_automation_dialog(auto_for_edit.clone(), cx);
                                     },
                                 )),
                             )

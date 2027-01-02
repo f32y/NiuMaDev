@@ -6,9 +6,11 @@ use nmd_base::format::truncate_utf8_bytes;
 use nmd_chat::build_precomputed_tool_diff;
 use nmd_chat_core::diff::infer_tool_diff_change_kind;
 use nmd_protocol::chat::{
-    ChatDelta, ChatSnapshot, SubagentViewSnapshot, ToolDiff, TranscriptItem, ViewOp,
+    ChatConfigOption, ChatDelta, ChatSnapshot, SlashCommand, SubagentViewSnapshot, ToolDiff,
+    TranscriptItem, ViewOp, ViewSlots,
 };
 use nmd_remote_core::protocol::{RemoteItemDetailField, RemoteTranscriptItemDetail};
+use nmd_storage::utils::sha256_hex;
 
 /// Maximum inline byte length for `ToolCallItem` `input_text` / `output_text` in L1 payloads.
 pub(crate) const L1_TOOL_TEXT_INLINE_MAX_BYTES: usize = 2 * 1024;
@@ -19,8 +21,78 @@ pub(crate) const L1_TEXT_PREVIEW_BYTES: usize = 512;
 /// Maximum inline byte length for settled `ThoughtItem::text` in L1 payloads.
 pub(crate) const L1_THOUGHT_INLINE_MAX_BYTES: usize = 512;
 
+/// Maximum inline byte length for older settled `UserMessageItem::text` in L1 payloads.
+pub(crate) const L1_USER_TEXT_INLINE_MAX_BYTES: usize = 4 * 1024;
+
+/// UTF-8 preview length kept inline when an older settled `UserMessageItem` is omitted.
+pub(crate) const L1_USER_TEXT_PREVIEW_BYTES: usize = 1024;
+
+/// Maximum inline byte length for older settled `AssistantMessageItem::text` in L1 payloads.
+pub(crate) const L1_ASSISTANT_TEXT_INLINE_MAX_BYTES: usize = 16 * 1024;
+
+/// UTF-8 preview length kept inline when an older settled `AssistantMessageItem` is omitted.
+pub(crate) const L1_ASSISTANT_TEXT_PREVIEW_BYTES: usize = 4 * 1024;
+
+/// Number of most-recent items in a snapshot whose message text stays inline for zero-RTT initial read.
+pub(crate) const L1_PROTECTED_TAIL_ITEMS: usize = 2;
+
+/// Maximum inline byte length for `ViewSlots` `commands` + `config_options` choices before L2 deferral.
+pub(crate) const L1_COMPOSER_META_INLINE_MAX_BYTES: usize = 2 * 1024;
+
+/// Maximum inline byte length for `BackgroundTask` command/output_preview fields in `ViewSlots`.
+pub(crate) const L1_BGTASK_SLOT_PREVIEW_BYTES: usize = 512;
+
 /// Maximum inline estimated byte length for `PrecomputedToolDiff` hunks in L1 payloads.
 pub(crate) const L1_DIFF_INLINE_MAX_BYTES: usize = 2 * 1024;
+
+/// Computes a stable short digest over a chat's composer options and slash commands.
+pub(crate) fn compute_composer_meta_hash(
+    config_options: &[ChatConfigOption],
+    commands: &[SlashCommand],
+) -> String {
+    let bytes = serde_json::to_vec(&(config_options, commands)).unwrap_or_default();
+    let full = sha256_hex(&bytes);
+    full[..16.min(full.len())].to_string()
+}
+
+/// Strips heavy static composer metadata and oversized background-task previews from `ViewSlots`
+/// for L1 snapshot transfers while preserving current selections and digest for L2 caching.
+pub(crate) fn compact_view_slots(slots: &mut ViewSlots) {
+    if !slots.config_options.is_empty() || !slots.commands.is_empty() {
+        let serialized_len = serde_json::to_vec(&(&slots.config_options, &slots.commands))
+            .map_or(0, |buf| buf.len());
+        let hash = compute_composer_meta_hash(&slots.config_options, &slots.commands);
+        slots.composer_meta_hash = Some(hash);
+
+        if serialized_len > L1_COMPOSER_META_INLINE_MAX_BYTES {
+            slots.commands.clear();
+
+            for opt in &mut slots.config_options {
+                opt.options.clear();
+            }
+
+            slots.composer_meta_omitted = true;
+        }
+    }
+
+    if let Some(tasks) = slots.background_tasks.as_mut() {
+        for task in tasks {
+            if let Some(preview) = task.output_preview.as_mut()
+                && preview.len() > L1_BGTASK_SLOT_PREVIEW_BYTES
+            {
+                let cut = truncate_utf8_bytes(preview, L1_BGTASK_SLOT_PREVIEW_BYTES).len();
+                preview.truncate(cut);
+            }
+
+            if let Some(command) = task.command.as_mut()
+                && command.len() > L1_BGTASK_SLOT_PREVIEW_BYTES
+            {
+                let cut = truncate_utf8_bytes(command, L1_BGTASK_SLOT_PREVIEW_BYTES).len();
+                command.truncate(cut);
+            }
+        }
+    }
+}
 
 /// Ensures `diff.change_type` and `diff.precomputed` are populated using the shared diff builder.
 pub(crate) fn ensure_precomputed_tool_diff(diff: &mut ToolDiff) {
@@ -76,7 +148,13 @@ pub(crate) fn prepare_l2_tool_diff(diff: &ToolDiff, include_full_texts: bool) ->
 }
 
 /// Compacts a single `TranscriptItem` into its L1 remote representation.
-pub(crate) fn compact_transcript_item(item: &mut TranscriptItem) {
+///
+/// When `compact_message_text` is `true`, oversized settled `UserMessage` (> 4 KiB) and
+/// `AssistantMessage` (> 16 KiB) bodies are also trimmed to previews with `text_omitted = true`.
+pub(crate) fn compact_transcript_item_with_mode(
+    item: &mut TranscriptItem,
+    compact_message_text: bool,
+) {
     match item {
         TranscriptItem::ToolCall(arc) => {
             let needs_input_compact = arc
@@ -137,14 +215,50 @@ pub(crate) fn compact_transcript_item(item: &mut TranscriptItem) {
             let cut = truncate_utf8_bytes(&thought.text, L1_TEXT_PREVIEW_BYTES).len();
             thought.text.truncate(cut);
         }
+        TranscriptItem::UserMessage(msg)
+            if compact_message_text && msg.text.len() > L1_USER_TEXT_INLINE_MAX_BYTES =>
+        {
+            msg.text_bytes = Some(msg.text.len() as u64);
+            msg.text_omitted = true;
+            let cut = truncate_utf8_bytes(&msg.text, L1_USER_TEXT_PREVIEW_BYTES).len();
+            msg.text.truncate(cut);
+        }
+        TranscriptItem::AssistantMessage(msg)
+            if compact_message_text
+                && !msg.streaming
+                && msg.text.len() > L1_ASSISTANT_TEXT_INLINE_MAX_BYTES =>
+        {
+            msg.text_bytes = Some(msg.text.len() as u64);
+            msg.text_omitted = true;
+            let cut = truncate_utf8_bytes(&msg.text, L1_ASSISTANT_TEXT_PREVIEW_BYTES).len();
+            msg.text.truncate(cut);
+        }
         _ => {}
     }
 }
 
-/// Compacts all items inside a `ChatSnapshot` into L1 form before remote transmission.
+/// Compacts a single `TranscriptItem` into its L1 remote representation without trimming message text.
+pub(crate) fn compact_transcript_item(item: &mut TranscriptItem) {
+    compact_transcript_item_with_mode(item, false);
+}
+
+/// Compacts all items and heavy slots inside a `ChatSnapshot` into L1 form before remote transmission.
+///
+/// The most recent `L1_PROTECTED_TAIL_ITEMS` items keep full message bodies inline for zero-RTT rendering.
 pub(crate) fn compact_chat_snapshot(snapshot: &mut ChatSnapshot) {
+    let protected_start = snapshot.items.len().saturating_sub(L1_PROTECTED_TAIL_ITEMS);
+
+    for (idx, item) in snapshot.items.iter_mut().enumerate() {
+        compact_transcript_item_with_mode(item, idx < protected_start);
+    }
+
+    compact_view_slots(&mut snapshot.slots);
+}
+
+/// Compacts all items inside an older history page into L1 form (no tail protection needed).
+pub(crate) fn compact_history_page_snapshot(snapshot: &mut ChatSnapshot) {
     for item in &mut snapshot.items {
-        compact_transcript_item(item);
+        compact_transcript_item_with_mode(item, true);
     }
 }
 
@@ -199,6 +313,7 @@ pub(crate) fn extract_item_detail(
                 output_text,
                 diffs,
                 thought_text: None,
+                text: None,
             })
         }
         TranscriptItem::Thought(thought) => {
@@ -210,6 +325,31 @@ pub(crate) fn extract_item_detail(
                 output_text: None,
                 diffs: None,
                 thought_text,
+                text: None,
+            })
+        }
+        TranscriptItem::UserMessage(msg) => {
+            let text = want(RemoteItemDetailField::Text).then(|| msg.text.clone());
+
+            Some(RemoteTranscriptItemDetail {
+                item_id: msg.id.clone(),
+                input_text: None,
+                output_text: None,
+                diffs: None,
+                thought_text: None,
+                text,
+            })
+        }
+        TranscriptItem::AssistantMessage(msg) => {
+            let text = want(RemoteItemDetailField::Text).then(|| msg.text.clone());
+
+            Some(RemoteTranscriptItemDetail {
+                item_id: msg.id.clone(),
+                input_text: None,
+                output_text: None,
+                diffs: None,
+                thought_text: None,
+                text,
             })
         }
         _ => None,
@@ -338,5 +478,158 @@ mod tests {
         assert!(th_done.text_omitted);
         assert_eq!(th_done.text_bytes, Some(long_text.len() as u64));
         assert!(th_done.text.len() <= L1_TEXT_PREVIEW_BYTES);
+    }
+
+    #[test]
+    fn compact_snapshot_compacts_older_long_messages_and_protects_last_two_items() {
+        use nmd_base::id::ChatId;
+        use nmd_protocol::chat::{
+            AssistantMessageItem, ChatSnapshot, UserMessageItem, ViewCursor, ViewSlots,
+        };
+
+        let long_user = "user-log-line\n".repeat(500);
+        let long_assistant = "assistant-report-line\n".repeat(1200);
+
+        let full_items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-old"),
+                turn: 1,
+                text: long_user.clone(),
+                text_bytes: None,
+                text_omitted: false,
+                attachments: Vec::new(),
+                references: None,
+                async_question_replies: None,
+                created_at_ms: 1,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-old"),
+                turn: 1,
+                text: long_assistant.clone(),
+                text_bytes: None,
+                text_omitted: false,
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 2,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-tail"),
+                turn: 2,
+                text: long_user.clone(),
+                text_bytes: None,
+                text_omitted: false,
+                attachments: Vec::new(),
+                references: None,
+                async_question_replies: None,
+                created_at_ms: 3,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-tail"),
+                turn: 2,
+                text: long_assistant.clone(),
+                text_bytes: None,
+                text_omitted: false,
+                images: None,
+                async_questions: None,
+                streaming: false,
+                created_at_ms: 4,
+            })),
+        ];
+
+        let mut snap = ChatSnapshot {
+            chat_id: ChatId::from("c-a1"),
+            cursor: ViewCursor {
+                revision: 1,
+                start_index: 0,
+                end_index: full_items.len(),
+                total_items: full_items.len(),
+            },
+            items: full_items.clone(),
+            slots: ViewSlots::default(),
+        };
+
+        compact_chat_snapshot(&mut snap);
+
+        let TranscriptItem::UserMessage(u_old) = &snap.items[0] else {
+            panic!("expected user message");
+        };
+
+        assert!(u_old.text_omitted);
+        assert_eq!(u_old.text_bytes, Some(long_user.len() as u64));
+        assert!(u_old.text.len() <= L1_USER_TEXT_PREVIEW_BYTES);
+
+        let TranscriptItem::AssistantMessage(a_old) = &snap.items[1] else {
+            panic!("expected assistant message");
+        };
+
+        assert!(a_old.text_omitted);
+        assert_eq!(a_old.text_bytes, Some(long_assistant.len() as u64));
+        assert!(a_old.text.len() <= L1_ASSISTANT_TEXT_PREVIEW_BYTES);
+
+        // Tail 2 items stay inline for immediate reading.
+        let TranscriptItem::UserMessage(u_tail) = &snap.items[2] else {
+            panic!("expected tail user message");
+        };
+
+        assert!(!u_tail.text_omitted);
+        assert_eq!(u_tail.text, long_user);
+
+        let TranscriptItem::AssistantMessage(a_tail) = &snap.items[3] else {
+            panic!("expected tail assistant message");
+        };
+
+        assert!(!a_tail.text_omitted);
+        assert_eq!(a_tail.text, long_assistant);
+
+        // L2 extraction returns the full text when requested with `Text`.
+        let detail = extract_item_detail(&full_items[0], &[RemoteItemDetailField::Text]).unwrap();
+        assert_eq!(detail.text.as_deref(), Some(long_user.as_str()));
+    }
+
+    #[test]
+    fn compact_view_slots_strips_commands_and_large_config_choices_with_stable_hash() {
+        use nmd_protocol::chat::{
+            ChatConfigOption, ChatConfigOptionCategory, ChatConfigOptionType, ConfigSelectOption,
+            SlashCommand, ViewSlots,
+        };
+
+        let mut slots = ViewSlots {
+            commands: vec![SlashCommand::command("review", "Run code review")],
+            config_options: vec![ChatConfigOption {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                option_category: ChatConfigOptionCategory::Model,
+                description: None,
+                category: Some("model".to_string()),
+                option_type: ChatConfigOptionType::Select,
+                current_value: "claude-sonnet-4".to_string(),
+                options: (0..40)
+                    .map(|i| {
+                        let mut opt = ConfigSelectOption::new(
+                            format!("model-id-{i}"),
+                            format!("Very Descriptive Model Variant {i}"),
+                        );
+                        opt.description = Some("Detailed model capability description".to_string());
+                        opt
+                    })
+                    .collect(),
+                presentation: None,
+            }],
+            ..ViewSlots::default()
+        };
+
+        let hash_before = compute_composer_meta_hash(&slots.config_options, &slots.commands);
+        compact_view_slots(&mut slots);
+
+        assert!(slots.composer_meta_omitted);
+        assert_eq!(
+            slots.composer_meta_hash.as_deref(),
+            Some(hash_before.as_str())
+        );
+        assert!(slots.commands.is_empty());
+        assert_eq!(slots.config_options.len(), 1);
+        assert_eq!(slots.config_options[0].current_value, "claude-sonnet-4");
+        assert!(slots.config_options[0].options.is_empty());
     }
 }

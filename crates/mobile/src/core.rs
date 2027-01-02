@@ -255,6 +255,7 @@ impl MobileCore {
             &connecting,
             false,
             false,
+            false,
         ))
     }
 
@@ -313,8 +314,8 @@ impl MobileCore {
     pub fn paired_hosts_json(&self) -> String {
         let records = self.store.list();
 
-        let statuses: Vec<(HostConnectionState, bool, bool)> = {
-            let snapshots: Vec<(Option<RemoteHostClient>, bool, bool, bool)> = {
+        let statuses: Vec<(HostConnectionState, bool, bool, bool)> = {
+            let snapshots: Vec<(Option<RemoteHostClient>, bool, bool, bool, bool)> = {
                 let st = self.state.lock();
 
                 records
@@ -322,35 +323,43 @@ impl MobileCore {
                     .map(|rec| {
                         let client = st.clients.get(&rec.host_id).cloned();
 
-                        let (syncing, has_synced, bots_enabled) = st
+                        let (syncing, has_synced, bots_enabled, has_more_chats) = st
                             .catalog
                             .host(&rec.host_id)
-                            .map(|h| (h.syncing, h.has_synced, h.bots_enabled))
-                            .unwrap_or((false, false, false));
+                            .map(|h| (h.syncing, h.has_synced, h.bots_enabled, h.has_more_chats))
+                            .unwrap_or((false, false, false, false));
 
-                        (client, syncing, has_synced, bots_enabled)
+                        (client, syncing, has_synced, bots_enabled, has_more_chats)
                     })
                     .collect()
             };
 
             snapshots
                 .into_iter()
-                .map(|(client, syncing, has_synced, bots_enabled)| {
-                    let status = client
-                        .as_ref()
-                        .map(RemoteHostClient::state)
-                        .unwrap_or(HostConnectionState::Disconnected);
-                    let is_syncing = status.is_online() && (syncing || !has_synced);
-                    (status, is_syncing, bots_enabled)
-                })
+                .map(
+                    |(client, syncing, has_synced, bots_enabled, has_more_chats)| {
+                        let status = client
+                            .as_ref()
+                            .map(RemoteHostClient::state)
+                            .unwrap_or(HostConnectionState::Disconnected);
+                        let is_syncing = status.is_online() && (syncing || !has_synced);
+                        (status, is_syncing, bots_enabled, has_more_chats)
+                    },
+                )
                 .collect()
         };
 
         let payloads: Vec<PairedHostPayload<'_>> = records
             .iter()
             .zip(&statuses)
-            .map(|(rec, (status, syncing, bots_enabled))| {
-                PairedHostPayload::from_record(rec, status, *syncing, *bots_enabled)
+            .map(|(rec, (status, syncing, bots_enabled, has_more_chats))| {
+                PairedHostPayload::from_record(
+                    rec,
+                    status,
+                    *syncing,
+                    *bots_enabled,
+                    *has_more_chats,
+                )
             })
             .collect();
 
@@ -613,6 +622,8 @@ impl MobileCore {
                 workspace_id: WorkspaceId::from(workspace_id),
                 relative_path,
                 show_hidden,
+                offset: None,
+                limit: None,
             },
         )?;
 
@@ -644,6 +655,7 @@ impl MobileCore {
         workspace_id: String,
         relative_path: String,
         max_bytes: Option<u32>,
+        offset_bytes: Option<u64>,
     ) -> Result<String, MobileError> {
         let hid = DeviceId::from(host_id);
 
@@ -653,7 +665,7 @@ impl MobileCore {
                 workspace_id: WorkspaceId::from(workspace_id),
                 relative_path,
                 max_bytes,
-                offset_bytes: None,
+                offset_bytes,
             },
         )?;
 
@@ -803,6 +815,8 @@ impl MobileCore {
             &hid,
             RemoteCommand::WorkspaceGitStatus {
                 workspace_id: WorkspaceId::from(workspace_id),
+                limit: None,
+                include_numstat: None,
             },
         )?;
 
@@ -816,6 +830,7 @@ impl MobileCore {
         path: Option<String>,
         staged: Option<bool>,
         max_bytes: Option<u32>,
+        offset_bytes: Option<u64>,
     ) -> Result<String, MobileError> {
         let hid = DeviceId::from(host_id);
 
@@ -826,7 +841,7 @@ impl MobileCore {
                 path,
                 staged,
                 max_bytes,
-                offset_bytes: None,
+                offset_bytes,
             },
         )?;
 
@@ -1019,6 +1034,51 @@ impl MobileCore {
         encode_json(&val)
     }
 
+    pub fn load_more_chats(
+        &self,
+        host_id: String,
+        limit: Option<u32>,
+    ) -> Result<bool, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let page_limit = limit.unwrap_or(50).clamp(1, 200);
+        let before_updated_at_ms = self.state.lock().catalog.oldest_chat_updated_at_ms(&hid);
+
+        let val = self.host_request_by_id(
+            &hid,
+            RemoteCommand::ChatList {
+                workspace_id: None,
+                include_closed: false,
+                include_archived: false,
+                before_updated_at_ms,
+                limit: Some(page_limit),
+            },
+        )?;
+        let chats: Vec<RemoteChatSummary> = decode_json(val)?;
+
+        let loaded_any = !chats.is_empty();
+        let has_more = chats.len() >= page_limit as usize;
+
+        let effects = self
+            .state
+            .lock()
+            .catalog
+            .step(CatalogSyncInput::AppendChatsPage {
+                host_id: hid,
+                chats,
+                has_more,
+            });
+
+        dispatch_catalog_effects(
+            self.runtime.handle(),
+            &self.state,
+            &self.cache,
+            &self.observer,
+            effects,
+        );
+
+        Ok(loaded_any)
+    }
+
     pub fn provider_get_models_json(
         &self,
         host_id: String,
@@ -1166,6 +1226,8 @@ impl MobileCore {
             RemoteCommand::BotReadFile {
                 bot_id: BotId::from(bot_id),
                 file: kind,
+                offset_bytes: None,
+                max_bytes: None,
             },
         )?;
 
@@ -1921,20 +1983,16 @@ fn dispatch_catalog_effects(
     }
 }
 
-fn parse_detail_fields(fields: Vec<String>) -> Result<Vec<RemoteItemDetailField>, MobileError> {
+pub(crate) fn parse_detail_fields(
+    fields: Vec<String>,
+) -> Result<Vec<RemoteItemDetailField>, MobileError> {
     let mut out = Vec::with_capacity(fields.len());
 
     for raw in fields {
-        let parsed = match raw.trim().to_ascii_lowercase().as_str() {
-            "input" => RemoteItemDetailField::Input,
-            "output" => RemoteItemDetailField::Output,
-            "diffs" => RemoteItemDetailField::Diffs,
-            "thought" => RemoteItemDetailField::Thought,
-            other => {
-                return Err(MobileError::InvalidInput {
-                    message: format!("Unsupported item detail field: {other}"),
-                });
-            }
+        let Some(parsed) = RemoteItemDetailField::parse(&raw) else {
+            return Err(MobileError::InvalidInput {
+                message: format!("Unsupported item detail field: {raw}"),
+            });
         };
 
         out.push(parsed);

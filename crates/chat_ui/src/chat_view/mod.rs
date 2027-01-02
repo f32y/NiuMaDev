@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -27,8 +28,8 @@ use nmd_base::now_ms;
 use nmd_chat_core::{TranscriptStreamKey, TranscriptWindow, format_assistant_reply_preview};
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::chat::{
-    ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, TranscriptItem, UserMessageItem,
-    ViewCursor, ViewSlots,
+    ChatPhase, ChatTurnMetrics, OutlineEntry, RewindCapabilities, ToolDiff, TranscriptItem,
+    UserMessageItem, ViewCursor, ViewSlots,
 };
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_ui::{
@@ -83,6 +84,17 @@ const SCROLL_TO_BOTTOM_THRESHOLD_PX: f32 = LIST_PADDING_BOTTOM_PX + 4.0;
 const DRAG_SELECTION_THRESHOLD_PX: f32 = 3.0;
 const AUTO_SCROLL_EDGE_PX: f32 = 28.0;
 const AUTO_SCROLL_STEP_PX: f32 = 16.0;
+
+/// L2 detail payload applied onto an L1-compacted `TranscriptItem` inside `ChatView`.
+#[derive(Clone, Debug)]
+pub struct LoadedItemDetail {
+    pub item_id: TranscriptItemId,
+    pub input_text: Option<Arc<str>>,
+    pub output_text: Option<Arc<str>>,
+    pub diffs: Option<Vec<ToolDiff>>,
+    pub thought_text: Option<String>,
+    pub text: Option<String>,
+}
 
 #[derive(Clone, Debug)]
 pub enum ChatViewEvent {
@@ -149,6 +161,11 @@ pub enum ChatViewEvent {
         chat_id: ChatId,
         before_index: usize,
         request_epoch: u64,
+    },
+    LoadItemDetails {
+        chat_id: ChatId,
+        subagent_id: Option<SubagentId>,
+        item_ids: Vec<TranscriptItemId>,
     },
     FindQueryChanged {
         chat_id: ChatId,
@@ -551,6 +568,7 @@ pub(super) struct DisclosureStore {
     pub(super) bg_task_outputs: HashMap<BackgroundTaskId, BackgroundTaskOutputState>,
     pub(super) markdown_view_toggles: HashSet<SharedString>,
     pub(super) table_col_widths: FxHashMap<SharedString, TableColWidths>,
+    pub(super) in_flight_detail_loads: FxHashSet<TranscriptItemId>,
 }
 
 /// Scroll chrome, dock indicators, minimap state, history pagination, and layout probes.

@@ -8,14 +8,16 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
+use nmd_base::format::format_byte_size;
 use nmd_base::id::TranscriptItemId;
 use nmd_chat_core::format_assistant_reply_preview;
 use nmd_i18n::tr;
 use nmd_protocol::chat::{NoticeLevel, NoticeType, QuestionAnswerOutcome};
 use nmd_protocol::state::FrameRateLimit;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Divider, Icon, IconName, ShimmerText, StreamFadeLookup, StyledExt,
-    UiSize, UiTone, h_between, h_flex, h_stack, text_el, v_flex, v_stack,
+    ActiveTheme, Badge, Button, Disableable, Divider, Icon, IconName, ShimmerText,
+    StreamFadeLookup, StyledExt, UiSize, UiTone, h_between, h_flex, h_stack, text_el, v_flex,
+    v_stack,
 };
 
 use crate::artifact_card::{
@@ -347,7 +349,55 @@ impl ChatView {
             on_image_context_menu: Some(Rc::clone(&cbs.on_image_context_menu)),
         };
 
-        render_user_bubble(user, &user_ctx, pending_images, cx)
+        let bubble = render_user_bubble(user, &user_ctx, pending_images, cx);
+
+        if let Some(total_bytes) = user.text_omitted_bytes {
+            return v_stack(4.0)
+                .w_full()
+                .items_end()
+                .child(bubble)
+                .child(self.render_load_full_message_button(&user.item_id, total_bytes, entity, cx))
+                .into_any_element();
+        }
+
+        bubble
+    }
+
+    fn render_load_full_message_button(
+        &self,
+        item_id: &TranscriptItemId,
+        total_bytes: u64,
+        entity: &Entity<Self>,
+        _cx: &App,
+    ) -> AnyElement {
+        let loading = self.disclosures.in_flight_detail_loads.contains(item_id);
+
+        let label = if loading {
+            SharedString::from("Loading full message…")
+        } else {
+            SharedString::from(format!(
+                "Load full message ({})",
+                format_byte_size(total_bytes)
+            ))
+        };
+
+        let click_entity = entity.clone();
+        let click_id = item_id.clone();
+
+        Button::new(
+            SharedString::from(format!("load-full-text-{}", item_id.as_str())),
+            label,
+        )
+        .size(UiSize::Xs)
+        .ghost()
+        .disabled(loading)
+        .on_click(move |_ev, _window, cx| {
+            let target_id = click_id.clone();
+            click_entity.update(cx, |this, cx| {
+                this.request_item_text_load(target_id, cx);
+            });
+        })
+        .into_any_element()
     }
 
     fn render_assistant_markdown_row(
@@ -454,6 +504,15 @@ impl ChatView {
                 Some(&cbs.on_open_image),
                 cx,
             ));
+        }
+
+        if let Some(total_bytes) = assistant.text_omitted_bytes {
+            body = body.child(h_stack(0.0).child(self.render_load_full_message_button(
+                &assistant.item_id,
+                total_bytes,
+                entity,
+                cx,
+            )));
         }
 
         if let Some(async_q) = &assistant.async_questions {

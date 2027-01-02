@@ -4,8 +4,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
+use nmd_protocol::chat::BackgroundTaskOutputChunk;
 use nmd_remote_core::protocol::{
-    RemoteError, RemoteErrorCode, RemoteItemDetailField, RemoteTranscriptItemDetail,
+    RemoteBackgroundTaskOutputPage, RemoteError, RemoteErrorCode, RemoteItemDetailField,
+    RemoteTranscriptItemDetail,
 };
 use serde_json::Value;
 
@@ -14,6 +16,67 @@ use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::{spawn_bgtask_poller, spawn_subagent_forwarder};
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
 use crate::ws_channel::EncryptedChannel;
+
+const DEFAULT_BGTASK_TAIL_BYTES: usize = 16 * 1024;
+const DEFAULT_BGTASK_PAGE_BYTES: usize = 64 * 1024;
+const MAX_BGTASK_WINDOW_BYTES: usize = 256 * 1024;
+
+/// Slices `[start_byte..end_byte)` from an ordered list of background-task chunks on UTF-8 boundaries.
+fn slice_bgtask_chunks(
+    chunks: &[BackgroundTaskOutputChunk],
+    start_byte: usize,
+    end_byte: usize,
+) -> (Vec<BackgroundTaskOutputChunk>, usize, usize) {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let mut actual_start = end_byte;
+    let mut actual_end = start_byte;
+
+    for chunk in chunks {
+        let len = chunk.text.len();
+        let chunk_end = cursor.saturating_add(len);
+
+        if chunk_end <= start_byte {
+            cursor = chunk_end;
+            continue;
+        }
+
+        if cursor >= end_byte {
+            break;
+        }
+
+        let mut local_start = start_byte.saturating_sub(cursor).min(len);
+
+        while local_start < len && !chunk.text.is_char_boundary(local_start) {
+            local_start += 1;
+        }
+
+        let mut local_end = end_byte.saturating_sub(cursor).min(len);
+
+        while local_end > local_start && !chunk.text.is_char_boundary(local_end) {
+            local_end -= 1;
+        }
+
+        if local_end > local_start {
+            let abs_start = cursor + local_start;
+            let abs_end = cursor + local_end;
+            actual_start = actual_start.min(abs_start);
+            actual_end = actual_end.max(abs_end);
+
+            let mut sliced = chunk.clone();
+            sliced.text = chunk.text[local_start..local_end].to_string();
+            out.push(sliced);
+        }
+
+        cursor = chunk_end;
+    }
+
+    if out.is_empty() {
+        (out, start_byte.min(end_byte), start_byte.min(end_byte))
+    } else {
+        (out, actual_start, actual_end)
+    }
+}
 
 impl RemoteHostService {
     pub(super) async fn rpc_subagent_attach(
@@ -135,6 +198,7 @@ impl RemoteHostService {
         _channel: &EncryptedChannel,
         chat_id: ChatId,
         task_id: BackgroundTaskId,
+        tail_bytes: Option<u32>,
         session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
         let rt = &self.inner.runtime;
@@ -144,7 +208,7 @@ impl RemoteHostService {
             prev.abort();
         }
 
-        let snapshot = rt
+        let mut snapshot = rt
             .load_background_task_output(&chat_id, &task_id)
             .await
             .map_err(chat_err)?
@@ -152,18 +216,76 @@ impl RemoteHostService {
                 RemoteError::new(RemoteErrorCode::NotFound, "Background task not found")
             })?;
 
+        let full_chunks = snapshot.chunks.clone();
+
         if snapshot.streaming {
             let poll_handle = spawn_bgtask_poller(
                 Arc::clone(rt),
                 Arc::clone(&session.event_sink),
                 chat_id,
                 task_id,
-                snapshot.chunks.clone(),
+                full_chunks.clone(),
                 snapshot.summary.clone(),
             );
             session.attached_bgtasks.insert(key, poll_handle);
         }
 
+        let total_bytes: usize = full_chunks.iter().map(|c| c.text.len()).sum();
+        let window_limit = tail_bytes
+            .map(|n| (n as usize).clamp(1024, MAX_BGTASK_WINDOW_BYTES))
+            .unwrap_or(DEFAULT_BGTASK_TAIL_BYTES);
+
+        snapshot.total_bytes = total_bytes as u64;
+
+        if total_bytes > window_limit {
+            let target_start = total_bytes.saturating_sub(window_limit);
+            let (sliced, actual_start, _) =
+                slice_bgtask_chunks(&full_chunks, target_start, total_bytes);
+            snapshot.chunks = sliced;
+            snapshot.window_start_bytes = actual_start as u64;
+            snapshot.has_earlier = actual_start > 0;
+        } else {
+            snapshot.window_start_bytes = 0;
+            snapshot.has_earlier = false;
+        }
+
         to_json_value(snapshot)
+    }
+
+    pub(super) async fn rpc_bgtask_load_output(
+        &self,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        before_offset_bytes: u64,
+        max_bytes: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let snapshot = self
+            .inner
+            .runtime
+            .load_background_task_output(&chat_id, &task_id)
+            .await
+            .map_err(chat_err)?
+            .ok_or_else(|| {
+                RemoteError::new(RemoteErrorCode::NotFound, "Background task not found")
+            })?;
+
+        let total_bytes: usize = snapshot.chunks.iter().map(|c| c.text.len()).sum();
+        let limit = max_bytes
+            .map(|n| (n as usize).clamp(1024, MAX_BGTASK_WINDOW_BYTES))
+            .unwrap_or(DEFAULT_BGTASK_PAGE_BYTES);
+        let end_byte = (before_offset_bytes as usize).min(total_bytes);
+        let start_byte = end_byte.saturating_sub(limit);
+        let (chunks, actual_start, actual_end) =
+            slice_bgtask_chunks(&snapshot.chunks, start_byte, end_byte);
+
+        to_json_value(RemoteBackgroundTaskOutputPage {
+            chat_id,
+            task_id,
+            chunks,
+            window_start_bytes: actual_start as u64,
+            window_end_bytes: actual_end as u64,
+            total_bytes: total_bytes as u64,
+            has_earlier: actual_start > 0,
+        })
     }
 }

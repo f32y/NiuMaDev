@@ -1729,6 +1729,7 @@ impl ChatRuntime {
                 chat_id: memory_outline.chat_id,
                 total_items: memory_outline.total_items,
                 entries,
+                has_more: false,
             });
         }
 
@@ -2407,6 +2408,8 @@ mod tests {
                 id: TranscriptItemId::from(id),
                 turn,
                 text: text.to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 attachments: Vec::new(),
                 references: None,
                 async_question_replies: None,
@@ -2419,6 +2422,8 @@ mod tests {
                 id: TranscriptItemId::from(id),
                 turn,
                 text: text.to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 images: None,
                 async_questions: None,
                 streaming: false,

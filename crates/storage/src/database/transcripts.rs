@@ -572,6 +572,7 @@ impl DbRead<'_> {
                 chat_id: chat_id.clone(),
                 total_items: 0,
                 entries: Vec::new(),
+                has_more: false,
             }));
         }
 
@@ -610,6 +611,7 @@ impl DbRead<'_> {
             chat_id: chat_id.clone(),
             total_items,
             entries,
+            has_more: false,
         }))
     }
 

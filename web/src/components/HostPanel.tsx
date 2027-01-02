@@ -32,6 +32,7 @@ export function HostPanel() {
   const selectChat = useAppStore((s) => s.selectChat);
   const openPairingModal = useAppStore((s) => s.openPairingModal);
   const retryHost = useAppStore((s) => s.retryHost);
+  const loadMoreChats = useAppStore((s) => s.loadMoreChats);
   const createChat = useAppStore((s) => s.createChat);
   const forgetHost = useAppStore((s) => s.forgetHost);
   const renameHost = useAppStore((s) => s.renameHost);
@@ -284,6 +285,17 @@ export function HostPanel() {
                         </div>
                       );
                     })}
+
+                    {data?.hasMoreChats && isOnline && (
+                      <button
+                        type="button"
+                        onClick={() => void loadMoreChats(host.hostId)}
+                        className="w-full rounded-xl px-2.5 py-1.5 text-center text-xs font-medium cursor-pointer hover:opacity-80"
+                        style={{ background: "var(--nmd-fill)", color: "var(--nmd-accent)" }}
+                      >
+                        {t(locale, "loadOlder")}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

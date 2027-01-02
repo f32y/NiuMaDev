@@ -210,5 +210,8 @@ fn load_background_task_output_from_path(
         truncated,
         streaming,
         can_refresh: Some(streaming),
+        total_bytes: 0,
+        window_start_bytes: 0,
+        has_earlier: false,
     }
 }

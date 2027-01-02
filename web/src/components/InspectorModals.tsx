@@ -18,6 +18,7 @@ export function InspectorModals() {
   const stopSubagent = useAppStore((s) => s.stopSubagent);
   const closeSubagent = useAppStore((s) => s.closeSubagent);
   const bgTaskDrawer = useAppStore((s) => s.bgTaskDrawer);
+  const loadEarlierBgTaskOutput = useAppStore((s) => s.loadEarlierBgTaskOutput);
   const stopBgTask = useAppStore((s) => s.stopBgTask);
   const closeBgTask = useAppStore((s) => s.closeBgTask);
   const outlineDrawer = useAppStore((s) => s.outlineDrawer);
@@ -354,12 +355,24 @@ export function InspectorModals() {
                   {bgTaskDrawer.error}
                 </div>
               ) : (
-                <pre
-                  className="min-h-full rounded-xl p-3 text-xs font-mono whitespace-pre-wrap break-words"
-                  style={{ background: "var(--nmd-code-bg)", color: "var(--nmd-code-text)" }}
-                >
-                  {bgTaskDrawer.snapshot?.chunks.map((c) => c.text).join("") || "(no output yet)"}
-                </pre>
+                <div className="space-y-2 min-h-full flex flex-col">
+                  {bgTaskDrawer.snapshot?.hasEarlier && (
+                    <button
+                      type="button"
+                      onClick={() => void loadEarlierBgTaskOutput()}
+                      className="self-start rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                      style={{ background: "var(--nmd-fill)", color: "var(--nmd-accent)" }}
+                    >
+                      Load earlier output
+                    </button>
+                  )}
+                  <pre
+                    className="flex-1 rounded-xl p-3 text-xs font-mono whitespace-pre-wrap break-words"
+                    style={{ background: "var(--nmd-code-bg)", color: "var(--nmd-code-text)" }}
+                  >
+                    {bgTaskDrawer.snapshot?.chunks.map((c) => c.text).join("") || "(no output yet)"}
+                  </pre>
+                </div>
               )}
             </div>
           </div>

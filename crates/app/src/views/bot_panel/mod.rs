@@ -9,6 +9,7 @@ mod items_tab;
 mod memory_tab;
 
 use std::array;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::future::Future;
 
@@ -19,7 +20,7 @@ use gpui::{
     Subscription, WeakEntity, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, ChatId, DeviceId, ProviderId};
 use nmd_i18n::tr;
 use nmd_protocol::bot::{
     BotAutomationRecord, BotAutomationRunRecord, BotItemRecord, BotRecord, BotSummary,
@@ -445,6 +446,8 @@ pub(crate) struct BotPanelView {
     remote_items: Vec<BotItemRecord>,
     remote_automations: Vec<BotAutomationRecord>,
     remote_runs: Vec<BotAutomationRunRecord>,
+    remote_omitted_automations: HashSet<BotAutomationId>,
+    remote_omitted_runs: HashSet<BotAutomationRunId>,
     remote_detail_loaded: bool,
     remote_detail_loading: bool,
     remote_detail_dirty: bool,
@@ -583,6 +586,8 @@ impl BotPanelView {
             remote_items: Vec::new(),
             remote_automations: Vec::new(),
             remote_runs: Vec::new(),
+            remote_omitted_automations: HashSet::new(),
+            remote_omitted_runs: HashSet::new(),
             remote_detail_loaded: false,
             remote_detail_loading: false,
             remote_detail_dirty: false,
@@ -719,11 +724,19 @@ impl BotPanelView {
         let active = self.active && self.active_tab == BotPanelSubTab::Automations;
         let initial_autos = self.remote_automations.clone();
         let initial_runs = self.remote_runs.clone();
+        let initial_omitted_autos = self.remote_omitted_automations.clone();
+        let initial_omitted_runs = self.remote_omitted_runs.clone();
         let tab = cx.new(|cx| BotAutomationsTab::new(host_id, bot_id, store, overlays, active, cx));
 
         if self.host_id.is_some() && (!initial_autos.is_empty() || !initial_runs.is_empty()) {
             tab.update(cx, |t, cx| {
-                t.set_remote_data(initial_autos, initial_runs, cx);
+                t.set_remote_data(
+                    initial_autos,
+                    initial_runs,
+                    initial_omitted_autos,
+                    initial_omitted_runs,
+                    cx,
+                );
             });
         }
 
@@ -869,10 +882,24 @@ impl BotPanelView {
                         .map(remote_automation_to_record)
                         .collect();
 
+                    let omitted_automations: HashSet<BotAutomationId> = payload
+                        .automations
+                        .iter()
+                        .filter(|a| a.detail_omitted)
+                        .map(|a| a.automation_id.clone())
+                        .collect();
+
                     let runs: Vec<BotAutomationRunRecord> = payload
                         .recent_runs
                         .iter()
                         .map(remote_run_to_record)
+                        .collect();
+
+                    let omitted_runs: HashSet<BotAutomationRunId> = payload
+                        .recent_runs
+                        .iter()
+                        .filter(|r| r.detail_omitted)
+                        .map(|r| r.run_id.clone())
                         .collect();
 
                     this.summary = Some(remote_summary_to_bot_summary(&payload.bot));
@@ -880,6 +907,8 @@ impl BotPanelView {
                     this.remote_items = items.clone();
                     this.remote_automations = automations.clone();
                     this.remote_runs = runs.clone();
+                    this.remote_omitted_automations = omitted_automations.clone();
+                    this.remote_omitted_runs = omitted_runs.clone();
                     this.remote_detail_loaded = true;
 
                     if let Some(tab) = &this.items_tab {
@@ -887,7 +916,15 @@ impl BotPanelView {
                     }
 
                     if let Some(tab) = &this.automations_tab {
-                        tab.update(cx, |t, cx| t.set_remote_data(automations, runs, cx));
+                        tab.update(cx, |t, cx| {
+                            t.set_remote_data(
+                                automations,
+                                runs,
+                                omitted_automations,
+                                omitted_runs,
+                                cx,
+                            );
+                        });
                     }
 
                     this.ensure_active_tab(cx);
@@ -1161,7 +1198,9 @@ pub(super) fn remote_item_to_record(remote: &RemoteBotItemSummary) -> BotItemRec
     }
 }
 
-fn remote_automation_to_record(remote: &RemoteBotAutomationSummary) -> BotAutomationRecord {
+pub(super) fn remote_automation_to_record(
+    remote: &RemoteBotAutomationSummary,
+) -> BotAutomationRecord {
     BotAutomationRecord {
         id: remote.automation_id.clone(),
         bot_id: remote.bot_id.clone(),
@@ -1182,7 +1221,9 @@ fn remote_automation_to_record(remote: &RemoteBotAutomationSummary) -> BotAutoma
     }
 }
 
-fn remote_run_to_record(remote: &RemoteBotAutomationRunSummary) -> BotAutomationRunRecord {
+pub(super) fn remote_run_to_record(
+    remote: &RemoteBotAutomationRunSummary,
+) -> BotAutomationRunRecord {
     BotAutomationRunRecord {
         id: remote.run_id.clone(),
         automation_id: remote.automation_id.clone(),

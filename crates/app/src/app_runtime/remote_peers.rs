@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use nmd_base::id::{
     BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, DeviceId, ProviderId,
-    WorkspaceId,
+    SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_base::now_ms;
 use nmd_chat::agent_client::BoxFuture;
@@ -31,9 +31,10 @@ use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
     RemoteAttachResult, RemoteBotAutomationRunSummary, RemoteBotAutomationSummary,
     RemoteBotDetailPayload, RemoteBotFileKind, RemoteBotFilePayload, RemoteBotItemDetailPayload,
-    RemoteBotItemSummary, RemoteBotSummary, RemoteBotWriteFileResult, RemoteChatSummary,
-    RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
-    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteBotItemSummary, RemoteBotMemoryHistoryPage, RemoteBotSummary, RemoteBotWriteFileResult,
+    RemoteChatSummary, RemoteCommand, RemoteComposerMetaPayload, RemoteConnectionPath,
+    RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry, RemoteHostInfo, RemoteItemDetailField,
+    RemoteProviderSummary, RemoteTranscriptItemDetail, RemoteWorkspaceSummary,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -611,8 +612,15 @@ impl DesktopRemoteClientManager {
         host_id: DeviceId,
         chat_id: ChatId,
     ) -> Result<ConversationOutline, RemoteTransportError> {
-        self.request_typed(host_id, RemoteCommand::ChatOutline { chat_id })
-            .await
+        self.request_typed(
+            host_id,
+            RemoteCommand::ChatOutline {
+                chat_id,
+                before_turn: None,
+                limit: None,
+            },
+        )
+        .await
     }
 
     pub async fn open_bot_home_chat(
@@ -630,6 +638,74 @@ impl DesktopRemoteClientManager {
         bot_id: BotId,
     ) -> Result<RemoteBotDetailPayload, RemoteTransportError> {
         self.request_typed(host_id, RemoteCommand::BotGetDetail { bot_id })
+            .await
+    }
+
+    pub async fn get_chat_composer_meta(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+    ) -> Result<RemoteComposerMetaPayload, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::ChatGetComposerMeta { chat_id })
+            .await
+    }
+
+    pub async fn get_chat_item_details(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        item_ids: Vec<TranscriptItemId>,
+        fields: Vec<RemoteItemDetailField>,
+    ) -> Result<Vec<RemoteTranscriptItemDetail>, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::ChatGetItemDetails {
+                chat_id,
+                item_ids,
+                fields,
+            },
+        )
+        .await
+    }
+
+    pub async fn get_subagent_item_details(
+        &self,
+        host_id: DeviceId,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        item_ids: Vec<TranscriptItemId>,
+        fields: Vec<RemoteItemDetailField>,
+    ) -> Result<Vec<RemoteTranscriptItemDetail>, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::SubagentGetItemDetails {
+                chat_id,
+                subagent_id,
+                item_ids,
+                fields,
+            },
+        )
+        .await
+    }
+
+    pub async fn get_bot_automation_detail(
+        &self,
+        host_id: DeviceId,
+        automation_id: BotAutomationId,
+    ) -> Result<RemoteBotAutomationSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotGetAutomationDetail { automation_id },
+        )
+        .await
+    }
+
+    pub async fn get_bot_run_detail(
+        &self,
+        host_id: DeviceId,
+        run_id: BotAutomationRunId,
+    ) -> Result<RemoteBotAutomationRunSummary, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotGetRunDetail { run_id })
             .await
     }
 
@@ -844,8 +920,16 @@ impl DesktopRemoteClientManager {
         bot_id: BotId,
         file: RemoteBotFileKind,
     ) -> Result<RemoteBotFilePayload, RemoteTransportError> {
-        self.request_typed(host_id, RemoteCommand::BotReadFile { bot_id, file })
-            .await
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotReadFile {
+                bot_id,
+                file,
+                offset_bytes: None,
+                max_bytes: None,
+            },
+        )
+        .await
     }
 
     pub async fn list_bot_memory_history(
@@ -854,7 +938,7 @@ impl DesktopRemoteClientManager {
         bot_id: BotId,
         before_id: Option<i64>,
         limit: Option<u32>,
-    ) -> Result<Vec<BotMemoryHistoryEntry>, RemoteTransportError> {
+    ) -> Result<RemoteBotMemoryHistoryPage, RemoteTransportError> {
         self.request_typed(
             host_id,
             RemoteCommand::BotListMemoryHistory {

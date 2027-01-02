@@ -34,6 +34,8 @@ export interface AssistantMessageItem {
   id: string;
   turn: number;
   text: string;
+  textBytes?: number;
+  textOmitted?: boolean;
   images?: BlobRef[];
   asyncQuestions?: AsyncQuestionAttachment;
   streaming: boolean;
@@ -138,6 +140,9 @@ export interface BackgroundTaskOutputSnapshot {
   truncated: boolean;
   streaming: boolean;
   canRefresh?: boolean;
+  totalBytes?: number;
+  windowStartBytes?: number;
+  hasEarlier?: boolean;
 }
 
 export interface BackgroundTaskResourceLink {
@@ -533,6 +538,7 @@ export interface ConversationOutline {
   sessionId: string;
   totalItems: number;
   entries: OutlineEntry[];
+  hasMore?: boolean;
 }
 
 export interface DerivedChatSlots {
@@ -931,6 +937,16 @@ export type RemoteAttachResult =
   | { mode: "snapshot"; snapshot: ChatSnapshot }
   | { mode: "catchup"; deltas: ChatDelta[]; currentRevision: number };
 
+export interface RemoteBackgroundTaskOutputPage {
+  chatId: string;
+  taskId: string;
+  chunks?: BackgroundTaskOutputChunk[];
+  windowStartBytes: number;
+  windowEndBytes: number;
+  totalBytes: number;
+  hasEarlier?: boolean;
+}
+
 export interface RemoteBinaryTransferMeta {
   streamId: number;
   mediaType: string;
@@ -990,6 +1006,10 @@ export interface RemoteBotDetailPayload {
   items?: RemoteBotItemSummary[];
   automations?: RemoteBotAutomationSummary[];
   recentRuns?: RemoteBotAutomationRunSummary[];
+  totalItems?: number;
+  hasMoreItems?: boolean;
+  totalRuns?: number;
+  hasMoreRuns?: boolean;
 }
 
 export type RemoteBotFileKind = "soul" | "memory" | "agents";
@@ -999,6 +1019,9 @@ export interface RemoteBotFilePayload {
   file: RemoteBotFileKind;
   content: string;
   byteLength: number;
+  truncated?: boolean;
+  offsetBytes?: number;
+  nextOffsetBytes?: number;
 }
 
 export interface RemoteBotFilesMetaPayload {
@@ -1029,6 +1052,12 @@ export interface RemoteBotItemSummary {
   detailOmitted?: boolean;
 }
 
+export interface RemoteBotItemsPage {
+  items?: RemoteBotItemSummary[];
+  hasMore?: boolean;
+  nextBeforeUpdatedAtMs?: number;
+}
+
 export interface RemoteBotMemoryHistoryMeta {
   id: number;
   botId: string;
@@ -1038,6 +1067,18 @@ export interface RemoteBotMemoryHistoryMeta {
   beforeBytes: number;
   afterBytes: number;
   createdAtMs: number;
+}
+
+export interface RemoteBotMemoryHistoryPage {
+  entries?: RemoteBotMemoryHistoryMeta[];
+  hasMore?: boolean;
+  nextBeforeId?: number;
+}
+
+export interface RemoteBotRunsPage {
+  runs?: RemoteBotAutomationRunSummary[];
+  hasMore?: boolean;
+  nextBeforeCreatedAtMs?: number;
 }
 
 export interface RemoteBotSummary {
@@ -1177,8 +1218,14 @@ export type RemoteCommand =
       path: string;
       includeFullTexts?: boolean;
     }
+  | { op: "chat_get_composer_meta"; chatId: string }
   | { op: "chat_detach"; chatId: string }
-  | { op: "chat_outline"; chatId: string }
+  | {
+      op: "chat_outline";
+      chatId: string;
+      beforeTurn?: number;
+      limit?: number;
+    }
   | { op: "chat_rename"; chatId: string; title: string }
   | { op: "chat_set_pinned"; chatId: string; pinned: boolean }
   | { op: "chat_hibernate"; chatId: string }
@@ -1281,7 +1328,19 @@ export type RemoteCommand =
     }
   | { op: "subagent_detach"; chatId: string; subagentId: string }
   | { op: "subagent_stop"; chatId: string; subagentId: string }
-  | { op: "background_task_attach"; chatId: string; taskId: string }
+  | {
+      op: "background_task_attach";
+      chatId: string;
+      taskId: string;
+      tailBytes?: number;
+    }
+  | {
+      op: "background_task_load_output";
+      chatId: string;
+      taskId: string;
+      beforeOffsetBytes: number;
+      maxBytes?: number;
+    }
   | { op: "background_task_detach"; chatId: string; taskId: string }
   | { op: "background_task_stop"; chatId: string; taskId: string }
   | {
@@ -1318,6 +1377,8 @@ export type RemoteCommand =
       workspaceId: string;
       relativePath?: string;
       showHidden?: boolean;
+      offset?: number;
+      limit?: number;
     }
   | { op: "fs_stat"; workspaceId: string; relativePath: string }
   | {
@@ -1355,7 +1416,12 @@ export type RemoteCommand =
       byteLength?: number;
       expectedSha256?: string;
     }
-  | { op: "workspace_git_status"; workspaceId: string }
+  | {
+      op: "workspace_git_status";
+      workspaceId: string;
+      limit?: number;
+      includeNumstat?: boolean;
+    }
   | {
       op: "workspace_git_diff";
       workspaceId: string;
@@ -1444,16 +1510,37 @@ export type RemoteCommand =
       originChatId?: string;
     }
   | { op: "bot_get_item_detail"; itemId: string }
+  | {
+      op: "bot_list_items";
+      botId: string;
+      status?: BotItemStatus;
+      beforeUpdatedAtMs?: number;
+      limit?: number;
+    }
   | { op: "bot_get_automation_detail"; automationId: string }
   | { op: "bot_get_run_detail"; runId: string }
+  | {
+      op: "bot_list_runs";
+      botId: string;
+      automationId?: string;
+      beforeCreatedAtMs?: number;
+      limit?: number;
+    }
   | { op: "bot_get_files_meta"; botId: string }
-  | { op: "bot_read_file"; botId: string; file: RemoteBotFileKind }
+  | {
+      op: "bot_read_file";
+      botId: string;
+      file: RemoteBotFileKind;
+      offsetBytes?: number;
+      maxBytes?: number;
+    }
   | {
       op: "bot_list_memory_history";
       botId: string;
       beforeId?: number;
       limit?: number;
     }
+  | { op: "bot_get_memory_history_detail"; botId: string; historyId: number }
   | {
       op: "bot_write_file";
       botId: string;
@@ -1504,6 +1591,13 @@ export type RemoteCommand =
   | { op: "remote_peers_list" }
   | { op: "remote_peer_set_scopes"; deviceId: string; scopes: RemoteCapabilityScopes }
   | { op: "remote_peer_revoke"; deviceId: string };
+
+export interface RemoteComposerMetaPayload {
+  chatId: string;
+  composerMetaHash: string;
+  configOptions?: ChatConfigOption[];
+  commands?: SlashCommand[];
+}
 
 export type RemoteConnectionPath = "lan" | "relay" | "offline";
 
@@ -1667,7 +1761,12 @@ export interface RemoteInitialChatAttach {
   pageSize?: number;
 }
 
-export type RemoteItemDetailField = "input" | "output" | "diffs" | "thought";
+export type RemoteItemDetailField =
+  | "input"
+  | "output"
+  | "diffs"
+  | "thought"
+  | "text";
 
 export type RemoteMcpServerScope = "global" | "workspace";
 
@@ -1735,6 +1834,7 @@ export interface RemoteTranscriptItemDetail {
   outputText?: string;
   diffs?: ToolDiff[];
   thoughtText?: string;
+  text?: string;
 }
 
 export interface RemoteWorkspaceSummary {
@@ -2037,6 +2137,8 @@ export interface UserMessageItem {
   id: string;
   turn: number;
   text: string;
+  textBytes?: number;
+  textOmitted?: boolean;
   attachments: BlobRef[];
   references?: FileReference[];
   asyncQuestionReplies?: AsyncQuestionAnswer[];
@@ -2114,6 +2216,8 @@ export interface ViewSlots {
   latestPlanArtifact?: ArtifactItem;
   canBackgroundTools?: boolean;
   rewindCapabilities?: RewindCapabilities;
+  composerMetaHash?: string;
+  composerMetaOmitted?: boolean;
 }
 
 export interface WorkGroupRow {

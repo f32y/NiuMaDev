@@ -144,19 +144,24 @@ impl RemoteHostService {
                 | RemoteCommand::BotList
                 | RemoteCommand::BotGetDetail { .. }
                 | RemoteCommand::BotGetItemDetail { .. }
+                | RemoteCommand::BotListItems { .. }
                 | RemoteCommand::BotGetAutomationDetail { .. }
                 | RemoteCommand::BotGetRunDetail { .. }
+                | RemoteCommand::BotListRuns { .. }
                 | RemoteCommand::BotGetFilesMeta { .. }
                 | RemoteCommand::BotReadFile { .. }
                 | RemoteCommand::BotListMemoryHistory { .. }
+                | RemoteCommand::BotGetMemoryHistoryDetail { .. }
                 | RemoteCommand::ChatList { .. }
                 | RemoteCommand::ChatGetCachedView { .. }
                 | RemoteCommand::ChatLoadPage { .. }
                 | RemoteCommand::ChatGetItemDetails { .. }
                 | RemoteCommand::ChatGetToolDiff { .. }
+                | RemoteCommand::ChatGetComposerMeta { .. }
                 | RemoteCommand::ChatOutline { .. }
                 | RemoteCommand::SubagentLoadPage { .. }
                 | RemoteCommand::SubagentGetItemDetails { .. }
+                | RemoteCommand::BackgroundTaskLoadOutput { .. }
                 | RemoteCommand::FsListDir { .. }
                 | RemoteCommand::FsStat { .. }
                 | RemoteCommand::FsReadText { .. }
@@ -228,13 +233,37 @@ impl RemoteHostService {
             RemoteCommand::BotGetItemDetail { item_id } => {
                 self.rpc_bot_get_item_detail(item_id).await
             }
+            RemoteCommand::BotListItems {
+                bot_id,
+                status,
+                before_updated_at_ms,
+                limit,
+            } => {
+                self.rpc_bot_list_items(bot_id, status, before_updated_at_ms, limit)
+                    .await
+            }
             RemoteCommand::BotGetAutomationDetail { automation_id } => {
                 self.rpc_bot_get_automation_detail(automation_id).await
             }
             RemoteCommand::BotGetRunDetail { run_id } => self.rpc_bot_get_run_detail(run_id).await,
+            RemoteCommand::BotListRuns {
+                bot_id,
+                automation_id,
+                before_created_at_ms,
+                limit,
+            } => {
+                self.rpc_bot_list_runs(bot_id, automation_id, before_created_at_ms, limit)
+                    .await
+            }
             RemoteCommand::BotGetFilesMeta { bot_id } => self.rpc_bot_get_files_meta(bot_id).await,
-            RemoteCommand::BotReadFile { bot_id, file } => {
-                self.rpc_bot_read_file(bot_id, file).await
+            RemoteCommand::BotReadFile {
+                bot_id,
+                file,
+                offset_bytes,
+                max_bytes,
+            } => {
+                self.rpc_bot_read_file(bot_id, file, offset_bytes, max_bytes)
+                    .await
             }
             RemoteCommand::BotListMemoryHistory {
                 bot_id,
@@ -242,6 +271,10 @@ impl RemoteHostService {
                 limit,
             } => {
                 self.rpc_bot_list_memory_history(bot_id, before_id, limit)
+                    .await
+            }
+            RemoteCommand::BotGetMemoryHistoryDetail { bot_id, history_id } => {
+                self.rpc_bot_get_memory_history_detail(bot_id, history_id)
                     .await
             }
             RemoteCommand::ChatList {
@@ -292,9 +325,14 @@ impl RemoteHostService {
                 self.rpc_chat_get_tool_diff(chat_id, item_id, path, include_full_texts)
                     .await
             }
-            RemoteCommand::ChatOutline { chat_id } => {
-                to_json_value(rt.outline(&chat_id).await.map_err(chat_err)?)
+            RemoteCommand::ChatGetComposerMeta { chat_id } => {
+                self.rpc_chat_get_composer_meta(chat_id).await
             }
+            RemoteCommand::ChatOutline {
+                chat_id,
+                before_turn,
+                limit,
+            } => self.rpc_chat_outline(chat_id, before_turn, limit).await,
             RemoteCommand::SubagentLoadPage {
                 chat_id,
                 subagent_id,
@@ -323,12 +361,23 @@ impl RemoteHostService {
                 self.rpc_subagent_get_item_details(chat_id, subagent_id, item_ids, fields)
                     .await
             }
+            RemoteCommand::BackgroundTaskLoadOutput {
+                chat_id,
+                task_id,
+                before_offset_bytes,
+                max_bytes,
+            } => {
+                self.rpc_bgtask_load_output(chat_id, task_id, before_offset_bytes, max_bytes)
+                    .await
+            }
             RemoteCommand::FsListDir {
                 workspace_id,
                 relative_path,
                 show_hidden,
+                offset,
+                limit,
             } => {
-                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden)
+                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden, offset, limit)
                     .await
             }
             RemoteCommand::FsStat {
@@ -344,8 +393,13 @@ impl RemoteHostService {
                 self.rpc_fs_read_text(workspace_id, relative_path, max_bytes, offset_bytes)
                     .await
             }
-            RemoteCommand::WorkspaceGitStatus { workspace_id } => {
-                self.rpc_workspace_git_status(workspace_id).await
+            RemoteCommand::WorkspaceGitStatus {
+                workspace_id,
+                limit,
+                include_numstat,
+            } => {
+                self.rpc_workspace_git_status(workspace_id, limit, include_numstat)
+                    .await
             }
             RemoteCommand::WorkspaceGitDiff {
                 workspace_id,
@@ -568,15 +622,20 @@ impl RemoteHostService {
                 self.rpc_chat_get_tool_diff(chat_id, item_id, path, include_full_texts)
                     .await
             }
+            RemoteCommand::ChatGetComposerMeta { chat_id } => {
+                self.rpc_chat_get_composer_meta(chat_id).await
+            }
             RemoteCommand::ChatDetach { chat_id } => {
                 if let Some(handle) = session.attached_chats.remove(&chat_id) {
                     handle.abort();
                 }
                 ok_response()
             }
-            RemoteCommand::ChatOutline { chat_id } => {
-                to_json_value(rt.outline(&chat_id).await.map_err(chat_err)?)
-            }
+            RemoteCommand::ChatOutline {
+                chat_id,
+                before_turn,
+                limit,
+            } => self.rpc_chat_outline(chat_id, before_turn, limit).await,
             RemoteCommand::ChatRename { chat_id, title } => {
                 let updated = rt
                     .rename_chat(&chat_id, Some(title.trim()))
@@ -849,8 +908,21 @@ impl RemoteHostService {
                     .await
                     .map_err(chat_err)?,
             ),
-            RemoteCommand::BackgroundTaskAttach { chat_id, task_id } => {
-                self.rpc_bgtask_attach(channel, chat_id, task_id, session)
+            RemoteCommand::BackgroundTaskAttach {
+                chat_id,
+                task_id,
+                tail_bytes,
+            } => {
+                self.rpc_bgtask_attach(channel, chat_id, task_id, tail_bytes, session)
+                    .await
+            }
+            RemoteCommand::BackgroundTaskLoadOutput {
+                chat_id,
+                task_id,
+                before_offset_bytes,
+                max_bytes,
+            } => {
+                self.rpc_bgtask_load_output(chat_id, task_id, before_offset_bytes, max_bytes)
                     .await
             }
             RemoteCommand::BackgroundTaskDetach { chat_id, task_id } => {
@@ -887,8 +959,10 @@ impl RemoteHostService {
                 workspace_id,
                 relative_path,
                 show_hidden,
+                offset,
+                limit,
             } => {
-                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden)
+                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden, offset, limit)
                     .await
             }
             RemoteCommand::FsStat {
@@ -950,8 +1024,13 @@ impl RemoteHostService {
                 )
                 .await
             }
-            RemoteCommand::WorkspaceGitStatus { workspace_id } => {
-                self.rpc_workspace_git_status(workspace_id).await
+            RemoteCommand::WorkspaceGitStatus {
+                workspace_id,
+                limit,
+                include_numstat,
+            } => {
+                self.rpc_workspace_git_status(workspace_id, limit, include_numstat)
+                    .await
             }
             RemoteCommand::WorkspaceGitDiff {
                 workspace_id,
@@ -1115,13 +1194,37 @@ impl RemoteHostService {
             RemoteCommand::BotGetItemDetail { item_id } => {
                 self.rpc_bot_get_item_detail(item_id).await
             }
+            RemoteCommand::BotListItems {
+                bot_id,
+                status,
+                before_updated_at_ms,
+                limit,
+            } => {
+                self.rpc_bot_list_items(bot_id, status, before_updated_at_ms, limit)
+                    .await
+            }
             RemoteCommand::BotGetAutomationDetail { automation_id } => {
                 self.rpc_bot_get_automation_detail(automation_id).await
             }
             RemoteCommand::BotGetRunDetail { run_id } => self.rpc_bot_get_run_detail(run_id).await,
+            RemoteCommand::BotListRuns {
+                bot_id,
+                automation_id,
+                before_created_at_ms,
+                limit,
+            } => {
+                self.rpc_bot_list_runs(bot_id, automation_id, before_created_at_ms, limit)
+                    .await
+            }
             RemoteCommand::BotGetFilesMeta { bot_id } => self.rpc_bot_get_files_meta(bot_id).await,
-            RemoteCommand::BotReadFile { bot_id, file } => {
-                self.rpc_bot_read_file(bot_id, file).await
+            RemoteCommand::BotReadFile {
+                bot_id,
+                file,
+                offset_bytes,
+                max_bytes,
+            } => {
+                self.rpc_bot_read_file(bot_id, file, offset_bytes, max_bytes)
+                    .await
             }
             RemoteCommand::BotListMemoryHistory {
                 bot_id,
@@ -1129,6 +1232,10 @@ impl RemoteHostService {
                 limit,
             } => {
                 self.rpc_bot_list_memory_history(bot_id, before_id, limit)
+                    .await
+            }
+            RemoteCommand::BotGetMemoryHistoryDetail { bot_id, history_id } => {
+                self.rpc_bot_get_memory_history_detail(bot_id, history_id)
                     .await
             }
             RemoteCommand::BotWriteFile {

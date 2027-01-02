@@ -333,6 +333,7 @@ impl ViewPublisher {
             chat_id: self.window.chat_id().clone(),
             total_items: self.window.total_items(),
             entries: build_conversation_outline_entries(&pairs),
+            has_more: false,
         }
     }
 
@@ -630,6 +631,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             attachments: Vec::new(),
             references: None,
             async_question_replies: None,
@@ -642,6 +645,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             images: None,
             async_questions: None,
             streaming: true,
@@ -851,6 +856,8 @@ mod tests {
                 id: item_id.clone(),
                 turn: 1,
                 text: "a".to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 images: None,
                 async_questions: None,
                 streaming: true,

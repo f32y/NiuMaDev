@@ -14,6 +14,7 @@ private final class SubagentSheetModel {
 
     private var handle: SubagentSessionHandle?
     private var bridge: StateObserverBridge?
+    private var loadingItemIds: Set<String> = []
 
     func attach(core: MobileCore?, hostId: String, chatId: String, subagentId: String) {
         guard handle == nil, let core else { return }
@@ -42,6 +43,7 @@ private final class SubagentSheetModel {
         handle?.detach()
         handle = nil
         bridge = nil
+        loadingItemIds.removeAll()
     }
 
     func refresh() {
@@ -62,6 +64,28 @@ private final class SubagentSheetModel {
         guard let handle else { return }
         Task.detached(priority: .userInitiated) {
             _ = try? handle.loadOlderPage()
+        }
+    }
+
+    func loadItemDetails(itemIds: [String], fields: [String]) {
+        guard let handle else { return }
+
+        let pending = itemIds.filter { !loadingItemIds.contains($0) }
+        guard !pending.isEmpty else { return }
+
+        loadingItemIds.formUnion(pending)
+
+        Task { [weak self] in
+            let updated = await Task.detached(priority: .userInitiated) {
+                (try? handle.loadItemDetails(itemIds: pending, fields: fields)) ?? false
+            }.value
+
+            guard let self else { return }
+            self.loadingItemIds.subtract(pending)
+
+            if updated {
+                self.refresh()
+            }
         }
     }
 
@@ -150,6 +174,19 @@ struct SubagentSheet: View {
                     if let rows = model.payload?.rows, !rows.isEmpty {
                         let firstRowId = rows.first?.id
 
+                        let subagentCallbacks = TranscriptCallbacks(
+                            onOpenImage: callbacks.onOpenImage,
+                            onOpenDiff: callbacks.onOpenDiff,
+                            onOpenSubagent: callbacks.onOpenSubagent,
+                            onOpenBackgroundTask: callbacks.onOpenBackgroundTask,
+                            onOpenArtifact: callbacks.onOpenArtifact,
+                            onReviewArtifact: callbacks.onReviewArtifact,
+                            onOpenHtmlRender: callbacks.onOpenHtmlRender,
+                            onLoadItems: { itemIds, fields in
+                                model.loadItemDetails(itemIds: itemIds, fields: fields)
+                            }
+                        )
+
                         ForEach(rows) { row in
                             TranscriptRowView(
                                 row: row,
@@ -158,7 +195,7 @@ struct SubagentSheet: View {
                                 monospaced: monospaced,
                                 fontSize: fontSize,
                                 isFirstRow: row.id == firstRowId,
-                                callbacks: callbacks
+                                callbacks: subagentCallbacks
                             )
                         }
                     } else if model.payload?.isLoading != false {
@@ -247,6 +284,7 @@ private final class BackgroundTaskSheetModel {
         handle?.detach()
         handle = nil
         bridge = nil
+        loadingItemIds.removeAll()
     }
 
     func refreshFromHandle() {

@@ -470,6 +470,24 @@ private struct HostSectionView: View {
                         }
                     }
                 }
+
+                if host.hasMoreChats && host.status.isOnline {
+                    Button {
+                        Task {
+                            _ = try? await model.loadMoreChats(hostId: host.hostId)
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(tr("Load More Sessions"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .listRowBackground(Theme.card.opacity(0.65))
+                }
             }
         } header: {
             HStack(spacing: 8) {

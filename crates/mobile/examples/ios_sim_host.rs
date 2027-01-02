@@ -138,6 +138,8 @@ async fn main() {
             turn: 1,
             text: "Inspect MCP tools, summarize the plan, and verify iOS transcript rendering."
                 .to_string(),
+            text_bytes: None,
+            text_omitted: false,
             attachments: Vec::new(),
             references: None,
             async_question_replies: None,
@@ -212,6 +214,8 @@ async fn main() {
             turn: 1,
             text: "## Sync Summary\n\nAll recent v3 features are live on iOS:\n- Web `#pair=` QR & clipboard support\n- Temporary workspace badge & archived chat management\n- Transcript font size stepper (11pt–24pt)\n\n```swift\nlet fontSize = AppModel.shared.transcriptFontSize\n```"
                 .to_string(),
+            text_bytes: None,
+            text_omitted: false,
             images: None,
             async_questions: None,
             streaming: false,

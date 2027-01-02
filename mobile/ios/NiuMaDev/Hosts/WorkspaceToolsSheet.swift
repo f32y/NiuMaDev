@@ -38,6 +38,10 @@ struct WorkspaceToolsSheet: View {
     @State private var commitMessage: String = ""
     @State private var activeDiffTitle: String?
     @State private var activeDiffText: String = ""
+    @State private var activeDiffPath: String?
+    @State private var activeDiffStaged = false
+    @State private var activeDiffNextOffset: UInt64?
+    @State private var loadingMoreChunk = false
 
     var body: some View {
         NavigationStack {
@@ -392,12 +396,30 @@ struct WorkspaceToolsSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let openFile, openFile.truncated {
-                    Text(tr("Large file preview is truncated (read-only)."))
-                        .font(.caption)
-                        .foregroundStyle(Theme.attention)
-                        .padding(8)
-                        .frame(maxWidth: .infinity)
-                        .background(Theme.attention.opacity(0.12))
+                    HStack(spacing: 8) {
+                        Text(tr("Large file preview is truncated (read-only)."))
+                            .font(.caption)
+                            .foregroundStyle(Theme.attention)
+                        Spacer()
+
+                        if let nextOffset = openFile.nextOffsetBytes {
+                            Button {
+                                loadNextFileChunk(file: openFile, offsetBytes: nextOffset)
+                            } label: {
+                                if loadingMoreChunk {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Text(tr("Load More"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .disabled(loadingMoreChunk)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.attention.opacity(0.12))
                 }
 
                 TextEditor(text: $fileDraft)
@@ -439,13 +461,42 @@ struct WorkspaceToolsSheet: View {
     @ViewBuilder
     private var diffViewerSheet: some View {
         NavigationStack {
-            ScrollView([.vertical, .horizontal]) {
-                Text(activeDiffText.isEmpty ? tr("No diff output.") : activeDiffText)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Theme.ink)
-                    .textSelection(.enabled)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 0) {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(activeDiffText.isEmpty ? tr("No diff output.") : activeDiffText)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.ink)
+                        .textSelection(.enabled)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if let nextOffset = activeDiffNextOffset {
+                    Divider().overlay(Theme.rule)
+
+                    HStack {
+                        Text(tr("Diff truncated."))
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                        Spacer()
+
+                        Button {
+                            loadNextDiffChunk(offsetBytes: nextOffset)
+                        } label: {
+                            if loadingMoreChunk {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Text(tr("Load More"))
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .disabled(loadingMoreChunk)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Theme.sheet)
+                }
             }
             .background(Theme.canvas)
             .navigationTitle(activeDiffTitle ?? tr("Diff"))
@@ -608,8 +659,42 @@ struct WorkspaceToolsSheet: View {
         }
     }
 
+    private func loadNextFileChunk(file: RemoteFsReadTextResponse, offsetBytes: UInt64) {
+        guard !loadingMoreChunk else { return }
+        loadingMoreChunk = true
+
+        Task {
+            defer { loadingMoreChunk = false }
+
+            do {
+                let next = try await model.fsReadText(
+                    hostId: target.hostId,
+                    workspaceId: target.workspace.id,
+                    relativePath: file.relativePath,
+                    offsetBytes: offsetBytes
+                )
+                let combinedText = fileDraft + next.text
+                fileDraft = combinedText
+
+                openFile = RemoteFsReadTextResponse(
+                    relativePath: file.relativePath,
+                    text: combinedText,
+                    byteLength: next.byteLength,
+                    sha256: next.sha256,
+                    truncated: next.truncated,
+                    nextOffsetBytes: next.nextOffsetBytes
+                )
+            } catch let error as MobileError {
+                filesError = error.friendlyMessage
+            } catch {
+                filesError = error.localizedDescription
+            }
+        }
+    }
+
     private func loadDiff(for file: RemoteGitFileStatusItem) {
         gitError = nil
+        let isStaged = file.staged && !file.unstaged
 
         Task {
             do {
@@ -617,11 +702,39 @@ struct WorkspaceToolsSheet: View {
                     hostId: target.hostId,
                     workspaceId: target.workspace.id,
                     path: file.path,
-                    staged: file.staged && !file.unstaged
+                    staged: isStaged
                 )
 
                 activeDiffTitle = file.path
+                activeDiffPath = file.path
+                activeDiffStaged = isStaged
                 activeDiffText = res.diff
+                activeDiffNextOffset = res.nextOffsetBytes
+            } catch let error as MobileError {
+                gitError = error.friendlyMessage
+            } catch {
+                gitError = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadNextDiffChunk(offsetBytes: UInt64) {
+        guard !loadingMoreChunk else { return }
+        loadingMoreChunk = true
+
+        Task {
+            defer { loadingMoreChunk = false }
+
+            do {
+                let res = try await model.workspaceGitDiff(
+                    hostId: target.hostId,
+                    workspaceId: target.workspace.id,
+                    path: activeDiffPath,
+                    staged: activeDiffStaged,
+                    offsetBytes: offsetBytes
+                )
+                activeDiffText += res.diff
+                activeDiffNextOffset = res.nextOffsetBytes
             } catch let error as MobileError {
                 gitError = error.friendlyMessage
             } catch {

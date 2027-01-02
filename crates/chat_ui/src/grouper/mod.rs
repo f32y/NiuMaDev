@@ -1065,6 +1065,9 @@ impl TranscriptGrouper {
             item_id: msg.id.clone(),
             turn: msg.turn,
             preview_text: parsed.preview_text,
+            text_omitted_bytes: msg
+                .text_omitted
+                .then(|| msg.text_bytes.unwrap_or(msg.text.len() as u64)),
             blocks: parsed.blocks,
             stable_block_count: parsed.stable_block_count,
             images: msg.images.clone().unwrap_or_default(),
@@ -1891,6 +1894,9 @@ impl TranscriptGrouper {
                     item_id: msg.id.clone(),
                     turn: msg.turn,
                     preview_text,
+                    text_omitted_bytes: msg
+                        .text_omitted
+                        .then(|| msg.text_bytes.unwrap_or(msg.text.len() as u64)),
                     blocks,
                     stable_block_count,
                     images: msg.images.clone().unwrap_or_default(),
@@ -2046,6 +2052,7 @@ fn fingerprint_assistant_message_with_questions(
 
         hash_versioned_item(hasher, &msg.id, version, |hasher| {
             msg.text.hash(hasher);
+            msg.text_omitted.hash(hasher);
             msg.streaming.hash(hasher);
 
             if let Some(images) = &msg.images {

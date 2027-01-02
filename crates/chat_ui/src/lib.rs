@@ -25,7 +25,8 @@ pub use crate::chat_lifecycle::{
     chat_lifecycle_badge_label, chat_lifecycle_badge_tone, chat_lifecycle_sort_rank,
 };
 pub use crate::chat_view::{
-    ChatTranscriptHost, ChatView, ChatViewEvent, MessageActionTarget, PreparsedHistoryPage,
+    ChatTranscriptHost, ChatView, ChatViewEvent, LoadedItemDetail, MessageActionTarget,
+    PreparsedHistoryPage,
 };
 pub use crate::client_commands::{
     ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,

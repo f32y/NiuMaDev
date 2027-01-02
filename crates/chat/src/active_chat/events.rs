@@ -760,6 +760,8 @@ fn apply_interaction_event(
                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                 turn,
                 text,
+                text_bytes: None,
+                text_omitted: false,
                 images: None,
                 async_questions: Some(AsyncQuestionAttachment {
                     message_id: message_id.clone(),

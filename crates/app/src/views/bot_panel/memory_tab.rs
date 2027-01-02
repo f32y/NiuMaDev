@@ -120,7 +120,22 @@ impl BotMemoryTab {
                 )
                 .map_err(anyhow::Error::from)?;
 
-                Ok((soul.content, memory.content, history))
+                let history_entries = history
+                    .entries
+                    .into_iter()
+                    .map(|meta| BotMemoryHistoryEntry {
+                        id: meta.id,
+                        bot_id: meta.bot_id,
+                        author_type: meta.author_type,
+                        author_chat_id: meta.author_chat_id,
+                        summary: meta.summary,
+                        before_text: String::new(),
+                        after_text: String::new(),
+                        created_at_ms: meta.created_at_ms,
+                    })
+                    .collect::<Vec<_>>();
+
+                Ok((soul.content, memory.content, history_entries))
             });
 
             cx.spawn(async move |this, cx| match fut.await {

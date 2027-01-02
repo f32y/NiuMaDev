@@ -18,7 +18,7 @@ mod sheets;
 mod terminals;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,7 @@ use nmd_protocol::state::ChatWidthPreference;
 use nmd_protocol::terminal::{DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT};
 use nmd_protocol::workspace::{ExternalChatSyncState, WorkspaceGitBranch};
 use nmd_remote::HostConnectionState;
+use nmd_remote_core::protocol::RemoteComposerMetaPayload;
 #[cfg(test)]
 use nmd_terminal::{TerminalEventReceiver, TerminalSession};
 #[cfg(test)]
@@ -196,6 +197,9 @@ pub(crate) struct WorkspaceView {
     active_remote_branch: Option<WorkspaceGitBranch>,
     active_remote_empty_summary: Option<(String, HostConnectionState, bool)>,
     remote_attached_epochs: HashMap<(DeviceId, ChatId), u64>,
+    remote_composer_meta_cache:
+        HashMap<(DeviceId, ChatId), (Option<String>, RemoteComposerMetaPayload)>,
+    remote_composer_meta_in_flight: HashSet<(DeviceId, ChatId)>,
     remote_attach_errors: HashMap<(DeviceId, ChatId), String>,
     subagent_sheet: AnimatedPresence<(ChatId, Entity<SubagentSheet>, Subscription)>,
     background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
@@ -430,6 +434,8 @@ impl WorkspaceView {
             active_remote_branch: None,
             active_remote_empty_summary: None,
             remote_attached_epochs: HashMap::new(),
+            remote_composer_meta_cache: HashMap::new(),
+            remote_composer_meta_in_flight: HashSet::new(),
             remote_attach_errors: HashMap::new(),
             subagent_sheet: AnimatedPresence::closed(),
             background_task_sheet: None,

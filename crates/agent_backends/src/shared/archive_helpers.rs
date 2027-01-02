@@ -583,6 +583,8 @@ impl ExternalTranscriptReplayer {
                             id,
                             turn,
                             text: String::new(),
+                            text_bytes: None,
+                            text_omitted: false,
                             images: None,
                             async_questions: Some(aq),
                             streaming: false,

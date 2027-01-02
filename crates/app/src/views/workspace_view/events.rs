@@ -247,6 +247,23 @@ impl WorkspaceView {
                     cx,
                 );
             }
+            ChatViewEvent::LoadItemDetails {
+                chat_id,
+                subagent_id,
+                item_ids,
+            } => {
+                if let Some((host_id, active_chat)) = self.active_remote_chat_key()
+                    && &active_chat == chat_id
+                {
+                    self.load_remote_chat_item_details(
+                        host_id,
+                        active_chat,
+                        subagent_id.clone(),
+                        item_ids.clone(),
+                        cx,
+                    );
+                }
+            }
             ChatViewEvent::FindQueryChanged {
                 chat_id,
                 query,

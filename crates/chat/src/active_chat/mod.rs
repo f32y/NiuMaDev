@@ -939,6 +939,7 @@ impl ChatHandle {
                 chat_id: self.chat_id.clone(),
                 total_items: 0,
                 entries: Vec::new(),
+                has_more: false,
             })
     }
 
@@ -955,6 +956,7 @@ impl ChatHandle {
                         chat_id: self.chat_id.clone(),
                         total_items: 0,
                         entries: Vec::new(),
+                        has_more: false,
                     },
                 )
             })

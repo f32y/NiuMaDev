@@ -1993,6 +1993,8 @@ mod tests {
                     id: TranscriptItemId::from("u1"),
                     turn: 1,
                     text: "Explain the right sidebar architecture".into(),
+                    text_bytes: None,
+                    text_omitted: false,
                     attachments: Vec::new(),
                     references: None,
                     async_question_replies: None,

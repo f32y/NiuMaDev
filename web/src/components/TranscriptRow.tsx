@@ -65,11 +65,11 @@ function ToolCallCard({
   item: ToolCallItem;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [hydrating, setHydrating] = useState(false);
+  const [loadingDetails, setLoadingDetails] = useState(false);
   const openDiffModal = useAppStore((s) => s.openDiffModal);
   const openHtmlPreview = useAppStore((s) => s.openHtmlPreview);
-  const hydrateItemDetails = useAppStore((s) => s.hydrateItemDetails);
-  const needsHydration = Boolean(item.outputOmitted || item.inputOmitted);
+  const loadItemDetails = useAppStore((s) => s.loadItemDetails);
+  const needsDetailLoad = Boolean(item.outputOmitted || item.inputOmitted);
   const hasDetails = Boolean(
     item.outputText ||
       item.outputOmitted ||
@@ -83,10 +83,10 @@ function ToolCallCard({
     if (!hasDetails) return;
     const next = !expanded;
     setExpanded(next);
-    if (next && needsHydration && !hydrating) {
-      setHydrating(true);
-      void hydrateItemDetails(hostId, chatId, [item.id], ["output", "input"], subagentId).finally(
-        () => setHydrating(false),
+    if (next && needsDetailLoad && !loadingDetails) {
+      setLoadingDetails(true);
+      void loadItemDetails(hostId, chatId, [item.id], ["output", "input"], subagentId).finally(
+        () => setLoadingDetails(false),
       );
     }
   };
@@ -164,7 +164,7 @@ function ToolCallCard({
             </div>
           )}
 
-          {hydrating && (
+          {loadingDetails && (
             <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--nmd-secondary)" }}>
               <Loader2 className="h-3 w-3 animate-spin" />
               Loading full output…
@@ -225,11 +225,39 @@ export function TranscriptRow({
 }) {
   const locale = useAppStore((s) => s.locale);
   const openDiffModal = useAppStore((s) => s.openDiffModal);
-  const hydrateItemDetails = useAppStore((s) => s.hydrateItemDetails);
+  const loadItemDetails = useAppStore((s) => s.loadItemDetails);
   const openSubagent = useAppStore((s) => s.openSubagent);
   const openBgTask = useAppStore((s) => s.openBgTask);
   const reviewArtifact = useAppStore((s) => s.reviewArtifact);
   const [groupOpen, setGroupOpen] = useState(false);
+  const [loadingFullText, setLoadingFullText] = useState(false);
+
+  const renderLoadFullTextButton = (itemId: string, textBytes?: number) => {
+    const sizeLabel =
+      textBytes && textBytes >= 1024 ? `${(textBytes / 1024).toFixed(1)} KB` : textBytes ? `${textBytes} B` : "";
+    return (
+      <button
+        type="button"
+        disabled={loadingFullText}
+        onClick={() => {
+          if (loadingFullText) return;
+          setLoadingFullText(true);
+          void loadItemDetails(hostId, chatId, [itemId], ["text"], subagentId).finally(() =>
+            setLoadingFullText(false),
+          );
+        }}
+        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+        style={{ background: "var(--nmd-fill)", color: "var(--nmd-accent)" }}
+      >
+        {loadingFullText && <Loader2 className="h-3 w-3 animate-spin" />}
+        {loadingFullText
+          ? "Loading full message…"
+          : sizeLabel
+            ? `Load full message (${sizeLabel})`
+            : "Load full message"}
+      </button>
+    );
+  };
 
   switch (row.kind) {
     case "user":
@@ -259,6 +287,8 @@ export function TranscriptRow({
             )}
 
             {row.item.text && <div className="whitespace-pre-wrap break-words">{row.item.text}</div>}
+
+            {row.item.textOmitted && renderLoadFullTextButton(row.item.id, row.item.textBytes)}
 
             {row.item.attachments.length > 0 && (
               <div className="flex flex-wrap gap-2">
@@ -296,6 +326,8 @@ export function TranscriptRow({
             </ReactMarkdown>
           </div>
 
+          {row.item.textOmitted && renderLoadFullTextButton(row.item.id, row.item.textBytes)}
+
           {row.item.images && row.item.images.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {row.item.images.map((img) => (
@@ -322,7 +354,7 @@ export function TranscriptRow({
                   .filter((step) => step.kind === "thought" && step.item.textOmitted)
                   .map((step) => step.item.id);
                 if (omittedThoughtIds.length > 0) {
-                  void hydrateItemDetails(hostId, chatId, omittedThoughtIds, ["thought"], subagentId);
+                  void loadItemDetails(hostId, chatId, omittedThoughtIds, ["thought"], subagentId);
                 }
               }
             }}
@@ -373,7 +405,7 @@ export function TranscriptRow({
         <details
           onToggle={(e) => {
             if ((e.currentTarget as HTMLDetailsElement).open && row.item.textOmitted) {
-              void hydrateItemDetails(hostId, chatId, [row.item.id], ["thought"], subagentId);
+              void loadItemDetails(hostId, chatId, [row.item.id], ["thought"], subagentId);
             }
           }}
           className="rounded-xl border px-3 py-2 text-xs"

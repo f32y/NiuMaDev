@@ -12,8 +12,8 @@ use nmd_chat::runtime::{
 use nmd_chat_core::grouper::normalize_diff_path_key;
 use nmd_protocol::chat::{ChatSnapshot, RewindScope, TranscriptItem, ViewCursor, ViewSlots};
 use nmd_remote_core::protocol::{
-    RemoteAttachResult, RemoteError, RemoteErrorCode, RemoteItemDetailField,
-    RemoteTranscriptItemDetail,
+    RemoteAttachResult, RemoteComposerMetaPayload, RemoteError, RemoteErrorCode,
+    RemoteItemDetailField, RemoteTranscriptItemDetail,
 };
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
@@ -21,7 +21,8 @@ use nmd_storage::records::{ChatRecord, TranscriptSliceFilter};
 use serde_json::{Value, json};
 
 use crate::host_service::compaction::{
-    compact_chat_delta, compact_chat_snapshot, extract_item_detail, prepare_l2_tool_diff,
+    compact_chat_delta, compact_chat_snapshot, compact_history_page_snapshot,
+    compute_composer_meta_hash, extract_item_detail, prepare_l2_tool_diff,
 };
 use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::spawn_chat_delta_forwarder;
@@ -179,9 +180,72 @@ impl RemoteHostService {
             items: page.items,
             slots: ViewSlots::default(),
         };
-        compact_chat_snapshot(&mut snapshot);
+        compact_history_page_snapshot(&mut snapshot);
 
         to_json_value(snapshot)
+    }
+
+    pub(super) async fn rpc_chat_get_composer_meta(
+        &self,
+        chat_id: ChatId,
+    ) -> Result<Value, RemoteError> {
+        let mut snapshot =
+            if let Some(live) = self.inner.runtime.chat_snapshot(&chat_id, Some(0)).await {
+                live
+            } else {
+                ChatSnapshot {
+                    chat_id: chat_id.clone(),
+                    cursor: ViewCursor::default(),
+                    items: Vec::new(),
+                    slots: ViewSlots::default(),
+                }
+            };
+
+        self.enrich_snapshot_config_options(&chat_id, &mut snapshot)
+            .await;
+
+        let composer_meta_hash =
+            compute_composer_meta_hash(&snapshot.slots.config_options, &snapshot.slots.commands);
+
+        to_json_value(RemoteComposerMetaPayload {
+            chat_id,
+            composer_meta_hash,
+            config_options: snapshot.slots.config_options,
+            commands: snapshot.slots.commands,
+        })
+    }
+
+    pub(super) async fn rpc_chat_outline(
+        &self,
+        chat_id: ChatId,
+        before_turn: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        const DEFAULT_OUTLINE_LIMIT: usize = 100;
+        const MAX_OUTLINE_LIMIT: usize = 500;
+
+        let mut outline = self
+            .inner
+            .runtime
+            .outline(&chat_id)
+            .await
+            .map_err(chat_err)?;
+
+        if let Some(before) = before_turn {
+            outline.entries.retain(|entry| entry.turn < before);
+        }
+
+        let max_entries = limit
+            .map(|n| (n as usize).clamp(1, MAX_OUTLINE_LIMIT))
+            .unwrap_or(DEFAULT_OUTLINE_LIMIT);
+
+        if outline.entries.len() > max_entries {
+            let keep_from = outline.entries.len() - max_entries;
+            outline.entries.drain(..keep_from);
+            outline.has_more = true;
+        }
+
+        to_json_value(outline)
     }
 
     pub(super) async fn load_full_chat_items_by_ids(

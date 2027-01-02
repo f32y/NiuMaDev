@@ -1576,6 +1576,8 @@ impl SessionSupervisor {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                     turn,
                     text: trimmed.to_string(),
+                    text_bytes: None,
+                    text_omitted: false,
                     images: None,
                     async_questions: None,
                     streaming: false,

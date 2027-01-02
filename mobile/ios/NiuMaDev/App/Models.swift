@@ -211,6 +211,7 @@ struct PairedHostRecordView: Decodable, Identifiable, Hashable {
     let status: HostStatus
     let isSyncing: Bool
     let botsEnabled: Bool
+    let hasMoreChats: Bool
     let pairedAtMs: UInt64
     let lastConnectedAtMs: UInt64
 
@@ -226,6 +227,7 @@ struct PairedHostRecordView: Decodable, Identifiable, Hashable {
         case status
         case isSyncing
         case botsEnabled
+        case hasMoreChats
         case pairedAtMs
         case lastConnectedAtMs
     }
@@ -244,6 +246,7 @@ struct PairedHostRecordView: Decodable, Identifiable, Hashable {
         self.status = try container.decode(HostStatus.self, forKey: .status)
         self.isSyncing = try container.decode(Bool.self, forKey: .isSyncing)
         self.botsEnabled = try container.decodeIfPresent(Bool.self, forKey: .botsEnabled) ?? false
+        self.hasMoreChats = try container.decodeIfPresent(Bool.self, forKey: .hasMoreChats) ?? false
         self.pairedAtMs = try container.decode(UInt64.self, forKey: .pairedAtMs)
         self.lastConnectedAtMs = try container.decode(UInt64.self, forKey: .lastConnectedAtMs)
     }
@@ -335,13 +338,22 @@ struct RemoteFsReadTextResponse: Decodable, Hashable {
     let byteLength: UInt64
     let sha256: String
     let truncated: Bool
+    let nextOffsetBytes: UInt64?
 
-    init(relativePath: String, text: String, byteLength: UInt64, sha256: String, truncated: Bool) {
+    init(
+        relativePath: String,
+        text: String,
+        byteLength: UInt64,
+        sha256: String,
+        truncated: Bool,
+        nextOffsetBytes: UInt64? = nil
+    ) {
         self.relativePath = relativePath
         self.text = text
         self.byteLength = byteLength
         self.sha256 = sha256
         self.truncated = truncated
+        self.nextOffsetBytes = nextOffsetBytes
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -350,6 +362,7 @@ struct RemoteFsReadTextResponse: Decodable, Hashable {
         case byteLength
         case sha256
         case truncated
+        case nextOffsetBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -359,6 +372,7 @@ struct RemoteFsReadTextResponse: Decodable, Hashable {
         self.byteLength = try container.decode(UInt64.self, forKey: .byteLength)
         self.sha256 = try container.decode(String.self, forKey: .sha256)
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        self.nextOffsetBytes = try container.decodeIfPresent(UInt64.self, forKey: .nextOffsetBytes)
     }
 }
 
@@ -419,6 +433,8 @@ struct RemoteGitDiffResponse: Decodable, Hashable {
     let staged: Bool
     let diff: String
     let truncated: Bool
+    let totalBytes: UInt64
+    let nextOffsetBytes: UInt64?
 
     private enum CodingKeys: String, CodingKey {
         case workspaceId
@@ -426,6 +442,8 @@ struct RemoteGitDiffResponse: Decodable, Hashable {
         case staged
         case diff
         case truncated
+        case totalBytes
+        case nextOffsetBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -435,6 +453,8 @@ struct RemoteGitDiffResponse: Decodable, Hashable {
         self.staged = try container.decode(Bool.self, forKey: .staged)
         self.diff = try container.decode(String.self, forKey: .diff)
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        self.totalBytes = try container.decodeIfPresent(UInt64.self, forKey: .totalBytes) ?? 0
+        self.nextOffsetBytes = try container.decodeIfPresent(UInt64.self, forKey: .nextOffsetBytes)
     }
 }
 

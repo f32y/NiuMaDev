@@ -24,6 +24,7 @@ final class ChatSessionModel {
     private var lifecycleGeneration: UInt64 = 0
     private var isDetached = false
     private var draftTask: Task<Void, Never>?
+    private var loadingItemIds: Set<String> = []
 
     init(appModel: AppModel, route: ChatRoute) {
         self.appModel = appModel
@@ -142,6 +143,7 @@ final class ChatSessionModel {
         needsAnotherRefresh = false
         draftTask?.cancel()
         draftTask = nil
+        loadingItemIds.removeAll()
 
         if appModel.activeChatRoute == route {
             appModel.activeChatRoute = nil
@@ -259,6 +261,48 @@ final class ChatSessionModel {
         return await Task.detached(priority: .userInitiated) {
             (try? handle.loadHistoryUntilItem(itemId: itemId)) ?? false
         }.value
+    }
+
+    func loadItemDetails(itemIds: [String], fields: [String] = []) {
+        guard let handle else { return }
+
+        let pending = itemIds.filter { !loadingItemIds.contains($0) }
+        guard !pending.isEmpty else { return }
+
+        loadingItemIds.formUnion(pending)
+        let generation = lifecycleGeneration
+
+        Task { [weak self] in
+            let updated = await Task.detached(priority: .userInitiated) {
+                (try? handle.loadItemDetails(itemIds: pending, fields: fields)) ?? false
+            }.value
+
+            guard let self else { return }
+            self.loadingItemIds.subtract(pending)
+
+            if updated && !self.isDetached && self.lifecycleGeneration == generation {
+                self.scheduleRefreshRenderState()
+            }
+        }
+    }
+
+    func loadToolDiff(itemId: String, path: String) async throws -> ToolDiffPayload {
+        guard let handle else {
+            throw MobileError.NotConnected(message: tr("Session is not attached."))
+        }
+
+        let json = try await Task.detached(priority: .userInitiated) {
+            try handle.loadToolDiff(itemId: itemId, path: path)
+        }.value
+
+        guard let data = json.data(using: .utf8) else {
+            throw MobileError.Internal(message: tr("Invalid diff payload."))
+        }
+
+        let decoded = try JSONDecoder().decode(ToolDiffPayload.self, from: data)
+        scheduleRefreshRenderState()
+
+        return decoded
     }
 
     func fetchOutline() async throws -> ConversationOutlinePayload {

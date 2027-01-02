@@ -254,6 +254,12 @@ pub struct BackgroundTaskOutputSnapshot {
     pub streaming: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_refresh: Option<bool>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_zero_u64")]
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_zero_u64")]
+    pub window_start_bytes: u64,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub has_earlier: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

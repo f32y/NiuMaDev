@@ -430,7 +430,18 @@ struct ChatSessionView: View {
     private var callbacks: TranscriptCallbacks {
         TranscriptCallbacks(
             onOpenImage: { img in previewImage = PreviewImageItem(image: img) },
-            onOpenDiff: { input in diffInput = input },
+            onOpenDiff: { input in
+                var enriched = input
+
+                if enriched.onLoadDiff == nil {
+                    let activeSession = session
+                    enriched.onLoadDiff = { itemId, path in
+                        try await activeSession.loadToolDiff(itemId: itemId, path: path)
+                    }
+                }
+
+                diffInput = enriched
+            },
             onOpenSubagent: { sub in activeSubagent = sub },
             onOpenBackgroundTask: { task in activeBackgroundTask = task },
             onOpenArtifact: { art in activeArtifact = art },
@@ -439,7 +450,10 @@ struct ChatSessionView: View {
                     try? await session.reviewArtifact(artifactId: artifactId, action: action)
                 }
             },
-            onOpenHtmlRender: { render in activeHtmlRender = render }
+            onOpenHtmlRender: { render in activeHtmlRender = render },
+            onLoadItems: { itemIds, fields in
+                session.loadItemDetails(itemIds: itemIds, fields: fields)
+            }
         )
     }
 

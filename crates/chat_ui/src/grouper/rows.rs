@@ -22,6 +22,7 @@ pub struct UserRow {
     pub item_id: TranscriptItemId,
     pub turn: u32,
     pub text: SharedString,
+    pub text_omitted_bytes: Option<u64>,
     pub attachments: Vec<BlobRef>,
     pub references: Vec<FileReference>,
     pub created_at_ms: u64,
@@ -41,6 +42,7 @@ pub struct AssistantRow {
     pub turn: u32,
     /// Bounded outline preview computed during parsing so streaming updates never clone full text.
     pub preview_text: Option<SharedString>,
+    pub text_omitted_bytes: Option<u64>,
     pub blocks: Vec<Arc<MarkdownBlock>>,
     pub stable_block_count: usize,
     pub images: Vec<BlobRef>,

@@ -1652,6 +1652,8 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
                 workspace_id: ws_id.clone(),
                 relative_path: Some("src/sub".to_string()),
                 show_hidden: Some(false),
+                offset: None,
+                limit: None,
             })
             .await
             .unwrap(),
@@ -2097,6 +2099,8 @@ async fn workspace_git_status_diff_stage_commit_and_checkout() {
         client
             .request(RemoteCommand::WorkspaceGitStatus {
                 workspace_id: ws_id.clone(),
+                limit: None,
+                include_numstat: None,
             })
             .await
             .unwrap(),
@@ -2551,6 +2555,8 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
             .request(RemoteCommand::BotReadFile {
                 bot_id: created_bot.bot_id.clone(),
                 file: RemoteBotFileKind::Soul,
+                offset_bytes: None,
+                max_bytes: None,
             })
             .await
             .unwrap(),
@@ -2563,6 +2569,8 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
             .request(RemoteCommand::BotReadFile {
                 bot_id: created_bot.bot_id.clone(),
                 file: RemoteBotFileKind::Memory,
+                offset_bytes: None,
+                max_bytes: None,
             })
             .await
             .unwrap(),
@@ -2976,12 +2984,14 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
     use nmd_chat::mcp::{BotMcpContext, BuiltinMcpGrant, BuiltinToolProvider};
     use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode, BotSessionMode};
     use nmd_remote::{
-        REMOTE_BOT_LIST_TOOL_NAME, REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME,
-        REMOTE_CHAT_CREATE_TOOL_NAME, REMOTE_CHAT_READ_TOOL_NAME, REMOTE_CHAT_SEND_TOOL_NAME,
-        REMOTE_FS_LIST_TOOL_NAME, REMOTE_FS_READ_TOOL_NAME, REMOTE_FS_WRITE_TOOL_NAME,
-        REMOTE_GIT_DIFF_TOOL_NAME, REMOTE_GIT_STATUS_TOOL_NAME, REMOTE_LIST_PEERS_TOOL_NAME,
-        REMOTE_SEARCH_CHATS_TOOL_NAME, RemoteDelegationBackend, RemoteDelegationMcpProvider,
-        RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
+        REMOTE_BOT_GET_DETAIL_TOOL_NAME, REMOTE_BOT_LIST_TOOL_NAME,
+        REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME, REMOTE_CHAT_CREATE_TOOL_NAME,
+        REMOTE_CHAT_READ_DIFF_TOOL_NAME, REMOTE_CHAT_READ_ITEM_TOOL_NAME,
+        REMOTE_CHAT_READ_TOOL_NAME, REMOTE_CHAT_SEND_TOOL_NAME, REMOTE_FS_LIST_TOOL_NAME,
+        REMOTE_FS_READ_TOOL_NAME, REMOTE_FS_WRITE_TOOL_NAME, REMOTE_GIT_DIFF_TOOL_NAME,
+        REMOTE_GIT_STATUS_TOOL_NAME, REMOTE_LIST_PEERS_TOOL_NAME, REMOTE_SEARCH_CHATS_TOOL_NAME,
+        RemoteDelegationBackend, RemoteDelegationMcpProvider, RemoteDelegationPeerInfo,
+        RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
     };
     use serde_json::{Map, Value, json};
 
@@ -3159,8 +3169,8 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
         client: Some(client.clone()),
     }));
 
-    // Verify full 12 tools for standard chats, 8 read-only tools for read-only Bot mode.
-    assert_eq!(provider.list_tools(&grant_normal).len(), 12);
+    // Verify full 15 tools for standard chats, 11 read-only tools for read-only Bot mode.
+    assert_eq!(provider.list_tools(&grant_normal).len(), 15);
 
     let grant_readonly_bot = BuiltinMcpGrant {
         chat_id: ChatId::from("bot-chat"),
@@ -3172,7 +3182,7 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
             is_worker_session: false,
         }),
     };
-    assert_eq!(provider.list_tools(&grant_readonly_bot).len(), 8);
+    assert_eq!(provider.list_tools(&grant_readonly_bot).len(), 11);
 
     let call = |name: &'static str, body: Value, grant: BuiltinMcpGrant| {
         let map: Map<String, Value> = body.as_object().cloned().unwrap_or_default();
@@ -3347,15 +3357,246 @@ async fn remote_delegation_mcp_provider_executes_all_twelve_tools_and_respects_b
             "host_id": host_id.as_str(),
             "automation_id": automation.id.as_str()
         }),
-        grant_normal,
+        grant_normal.clone(),
     )
     .await;
     assert_ne!(r12.is_error, Some(true));
-    assert!(
-        r12.structured_content.as_ref().unwrap()["runId"]
-            .as_str()
-            .is_some()
+    let run_id = r12.structured_content.as_ref().unwrap()["runId"]
+        .as_str()
+        .expect("runId")
+        .to_string();
+
+    // Exercise L2 MCP tools: remote_bot_get_detail (bot overview, automation detail, run detail),
+    // remote_chat_read_item, and remote_chat_read_diff validation.
+    let r13 = call(
+        REMOTE_BOT_GET_DETAIL_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "bot_id": created_bot.bot.id.as_str()
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r13.is_error, Some(true));
+    assert_eq!(
+        r13.structured_content.as_ref().unwrap()["bot"]["name"],
+        "Remote Ops"
     );
+
+    let r13_auto = call(
+        REMOTE_BOT_GET_DETAIL_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "automation_id": automation.id.as_str()
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r13_auto.is_error, Some(true));
+    assert_eq!(
+        r13_auto.structured_content.as_ref().unwrap()["automationId"],
+        automation.id.as_str()
+    );
+
+    let r13_run = call(
+        REMOTE_BOT_GET_DETAIL_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "run_id": run_id
+        }),
+        grant_normal.clone(),
+    )
+    .await;
+    assert_ne!(r13_run.is_error, Some(true));
+    assert_eq!(
+        r13_run.structured_content.as_ref().unwrap()["runId"],
+        run_id
+    );
+
+    // remote_chat_read includes itemId on projected messages so remote_chat_read_item can fetch full content.
+    let read_msgs = r10.structured_content.as_ref().unwrap()["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    if let Some(first_item_id) = read_msgs
+        .first()
+        .and_then(|m| m.get("itemId"))
+        .and_then(|v| v.as_str())
+    {
+        let r14 = call(
+            REMOTE_CHAT_READ_ITEM_TOOL_NAME,
+            json!({
+                "host_id": host_id.as_str(),
+                "chat_id": new_chat_id,
+                "item_ids": [first_item_id],
+                "fields": ["text"]
+            }),
+            grant_normal.clone(),
+        )
+        .await;
+        assert_ne!(r14.is_error, Some(true));
+        assert!(r14.structured_content.as_ref().unwrap()["items"].is_array());
+    }
+
+    // remote_chat_read_diff cleanly reports missing item/diff when absent.
+    let r15 = call(
+        REMOTE_CHAT_READ_DIFF_TOOL_NAME,
+        json!({
+            "host_id": host_id.as_str(),
+            "chat_id": new_chat_id,
+            "item_id": "non-existent-item",
+            "path": "README.md"
+        }),
+        grant_normal,
+    )
+    .await;
+    assert_eq!(r15.is_error, Some(true));
+
+    // Verify L1/L2 composer metadata, directory pagination, git numstat, and memory history RPCs:
+    use nmd_protocol::bot::BotMemoryHistoryEntry;
+    use nmd_remote_core::protocol::{
+        RemoteBotFileKind, RemoteBotFilePayload, RemoteBotMemoryHistoryPage, RemoteBotRunsPage,
+        RemoteComposerMetaPayload, RemoteFsListPayload, RemoteGitStatusPayload,
+    };
+
+    let composer_meta: RemoteComposerMetaPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::ChatGetComposerMeta {
+                chat_id: ChatId::from(new_chat_id.as_str()),
+            })
+            .await
+            .expect("ChatGetComposerMeta"),
+    )
+    .unwrap();
+    assert_eq!(composer_meta.chat_id, ChatId::from(new_chat_id.as_str()));
+
+    let paged_fs: RemoteFsListPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::FsListDir {
+                workspace_id: ws_id.clone(),
+                relative_path: None,
+                show_hidden: Some(false),
+                offset: Some(0),
+                limit: Some(1),
+            })
+            .await
+            .expect("paged FsListDir"),
+    )
+    .unwrap();
+    assert_eq!(paged_fs.entries.len(), 1);
+    assert!(paged_fs.total_entries >= 1);
+
+    let git_numstat: RemoteGitStatusPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::WorkspaceGitStatus {
+                workspace_id: ws_id.clone(),
+                limit: Some(50),
+                include_numstat: Some(true),
+            })
+            .await
+            .expect("WorkspaceGitStatus with numstat"),
+    )
+    .unwrap();
+
+    let readme_status = git_numstat
+        .files
+        .iter()
+        .find(|f| f.path == "README.md")
+        .expect("README.md in git status");
+    assert!(readme_status.added.is_some());
+
+    let large_memory = format!(
+        "Line 1: keep deploys fast\nLine 2: prefer small diffs\n{}",
+        "memory-audit-entry-line\n".repeat(80)
+    );
+
+    let mem_write = client
+        .request(RemoteCommand::BotWriteFile {
+            bot_id: created_bot.bot.id.clone(),
+            file: RemoteBotFileKind::Memory,
+            content: large_memory.clone(),
+        })
+        .await
+        .expect("BotWriteFile memory");
+    assert!(mem_write.get("historyEntry").is_some());
+
+    let mem_page: RemoteBotMemoryHistoryPage = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotListMemoryHistory {
+                bot_id: created_bot.bot.id.clone(),
+                before_id: None,
+                limit: Some(10),
+            })
+            .await
+            .expect("BotListMemoryHistory L1"),
+    )
+    .unwrap();
+    assert!(!mem_page.entries.is_empty());
+
+    let first_hist = &mem_page.entries[0];
+    assert!(first_hist.after_bytes >= large_memory.len() as u64);
+
+    let mem_detail: BotMemoryHistoryEntry = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotGetMemoryHistoryDetail {
+                bot_id: created_bot.bot.id.clone(),
+                history_id: first_hist.id,
+            })
+            .await
+            .expect("BotGetMemoryHistoryDetail L2"),
+    )
+    .unwrap();
+    assert!(mem_detail.after_text.contains("prefer small diffs"));
+
+    let bot_file_chunk1: RemoteBotFilePayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotReadFile {
+                bot_id: created_bot.bot.id.clone(),
+                file: RemoteBotFileKind::Memory,
+                offset_bytes: Some(0),
+                max_bytes: Some(1024),
+            })
+            .await
+            .expect("chunked BotReadFile page 1"),
+    )
+    .unwrap();
+    assert!(bot_file_chunk1.truncated);
+    let next_off = bot_file_chunk1
+        .next_offset_bytes
+        .expect("next_offset_bytes on truncated chunk");
+
+    let bot_file_chunk2: RemoteBotFilePayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotReadFile {
+                bot_id: created_bot.bot.id.clone(),
+                file: RemoteBotFileKind::Memory,
+                offset_bytes: Some(next_off),
+                max_bytes: Some(4096),
+            })
+            .await
+            .expect("chunked BotReadFile page 2"),
+    )
+    .unwrap();
+    assert!(!bot_file_chunk2.truncated);
+    assert_eq!(
+        format!("{}{}", bot_file_chunk1.content, bot_file_chunk2.content),
+        large_memory
+    );
+
+    let runs_page: RemoteBotRunsPage = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotListRuns {
+                bot_id: created_bot.bot.id.clone(),
+                automation_id: None,
+                before_created_at_ms: None,
+                limit: Some(10),
+            })
+            .await
+            .expect("BotListRuns"),
+    )
+    .unwrap();
+    assert!(!runs_page.runs.is_empty());
 
     drop(client);
     env.host.shutdown();
@@ -3611,7 +3852,7 @@ async fn v4_large_streamed_blob_and_concurrent_read_rpcs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
+async fn v4_l1_l2_transcript_details_bot_details_and_fs_paging() {
     use nmd_base::id::{ToolCallId, TranscriptItemId};
     use nmd_bot::{BotRuntimeService, BotServiceConfig};
     use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode};
@@ -3795,7 +4036,7 @@ async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
     assert!(l1_tool.input_omitted);
     assert!(l1_tool.output_omitted);
 
-    // 2. L2 ChatGetItemDetails hydrates thought + tool input/output into the replica.
+    // 2. L2 ChatGetItemDetails merges thought + tool input/output into the replica.
     let details: Vec<RemoteTranscriptItemDetail> = serde_json::from_value(
         client
             .request(RemoteCommand::ChatGetItemDetails {
@@ -3812,7 +4053,7 @@ async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
     )
     .unwrap();
     assert_eq!(details.len(), 2);
-    assert!(replica.hydrate_item_details(&details));
+    assert!(replica.merge_item_details(&details));
 
     let TranscriptItem::Thought(h_thought) = &replica.items()[0] else {
         panic!("expected thought");
@@ -3830,7 +4071,7 @@ async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
     assert_eq!(h_tool.input_text.as_deref(), Some(big_input.as_str()));
     assert_eq!(h_tool.output_text.as_deref(), Some(big_output.as_str()));
 
-    // 3. L2 ChatGetToolDiff returns precomputed hunks without raw texts by default, and hydrates replica.
+    // 3. L2 ChatGetToolDiff returns precomputed hunks without raw texts by default, and merges into replica.
     let l2_diff: ToolDiff = serde_json::from_value(
         client
             .request(RemoteCommand::ChatGetToolDiff {
@@ -3848,7 +4089,7 @@ async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
     assert!(l2_diff.old_text.is_none());
     assert!(l2_diff.new_text.is_empty());
     assert!(!l2_diff.precomputed.as_ref().unwrap().hunks.is_empty());
-    assert!(replica.hydrate_tool_diff(&tool_id, l2_diff));
+    assert!(replica.merge_tool_diff(&tool_id, l2_diff));
 
     // 4. L2 ProviderGetModels succeeds.
     let models_payload: RemoteProviderModelsPayload = serde_json::from_value(

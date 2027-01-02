@@ -230,6 +230,7 @@ pub(crate) struct PairedHostPayload<'a> {
     pub status: HostStatusPayload<'a>,
     pub is_syncing: bool,
     pub bots_enabled: bool,
+    pub has_more_chats: bool,
     pub paired_at_ms: u64,
     pub last_connected_at_ms: u64,
 }
@@ -240,6 +241,7 @@ impl<'a> PairedHostPayload<'a> {
         status: &'a HostConnectionState,
         is_syncing: bool,
         bots_enabled: bool,
+        has_more_chats: bool,
     ) -> Self {
         Self {
             host_id: record.host_id.as_str(),
@@ -257,6 +259,7 @@ impl<'a> PairedHostPayload<'a> {
             status: status.into(),
             is_syncing,
             bots_enabled,
+            has_more_chats,
             paired_at_ms: record.paired_at_ms,
             last_connected_at_ms: record.last_connected_at_ms,
         }

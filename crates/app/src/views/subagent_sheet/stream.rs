@@ -250,7 +250,8 @@ impl SubagentSheet {
             ChatViewEvent::QuoteSelection(_)
             | ChatViewEvent::AskInSideChat(_)
             | ChatViewEvent::SendToTerminal(_)
-            | ChatViewEvent::AddFileReference(_) => {
+            | ChatViewEvent::AddFileReference(_)
+            | ChatViewEvent::LoadItemDetails { .. } => {
                 cx.emit(SubagentSheetEvent::ChatEvent(Box::new(event.clone())));
             }
             ChatViewEvent::OpenSubagent { subagent_id, .. } => {

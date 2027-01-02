@@ -23,8 +23,9 @@ use nmd_protocol::bot::{
     BotSummary,
 };
 use nmd_protocol::chat::{
-    BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
-    PermissionOption, RewindScope, SubagentSummary, ToolDiff, effective_chat_title,
+    BackgroundTaskOutputChunk, BackgroundTaskOutputDelta, BlobRef, ChatConfigOption, ChatDelta,
+    ChatPhase, ChatSnapshot, FileReference, PermissionOption, RewindScope, SlashCommand,
+    SubagentSummary, ToolDiff, effective_chat_title,
 };
 use nmd_protocol::json_de::{
     deserialize_with_map, take_default, take_opt, take_req, take_req_string, take_tag,
@@ -456,6 +457,10 @@ pub struct RemoteFsListPayload {
     pub entries: Vec<RemoteFsEntry>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub total_entries: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +519,10 @@ pub struct RemoteGitFileStatus {
     pub staged: bool,
     pub unstaged: bool,
     pub untracked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +543,10 @@ pub struct RemoteGitStatusPayload {
     pub behind: u32,
     #[serde(default)]
     pub files: Vec<RemoteGitFileStatus>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub total_files: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,7 +708,7 @@ pub struct RemoteBotFilesMetaPayload {
     pub history: Vec<RemoteBotMemoryHistoryMeta>,
 }
 
-/// L2 single Bot file content returned by `BotReadFile`.
+/// L2 single Bot file content (optionally chunked) returned by `BotReadFile`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -704,9 +717,83 @@ pub struct RemoteBotFilePayload {
     pub file: RemoteBotFileKind,
     pub content: String,
     pub byte_length: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset_bytes: Option<u64>,
 }
 
-/// Field selector for L2 transcript item detail hydration RPCs.
+/// Paginated L1 metadata list returned by `BotListMemoryHistory`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotMemoryHistoryPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<RemoteBotMemoryHistoryMeta>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_id: Option<i64>,
+}
+
+/// Paginated L1 Bot work items returned by `BotListItems`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotItemsPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<RemoteBotItemSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_updated_at_ms: Option<u64>,
+}
+
+/// Paginated L1 Bot automation runs returned by `BotListRuns`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotRunsPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<RemoteBotAutomationRunSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_created_at_ms: Option<u64>,
+}
+
+/// L2 composer metadata (full `configOptions` choices + slash `commands`) returned by `ChatGetComposerMeta`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteComposerMetaPayload {
+    pub chat_id: ChatId,
+    pub composer_meta_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_options: Vec<ChatConfigOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<SlashCommand>,
+}
+
+/// Earlier byte-window chunk returned by `BackgroundTaskLoadOutput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBackgroundTaskOutputPage {
+    pub chat_id: ChatId,
+    pub task_id: BackgroundTaskId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<BackgroundTaskOutputChunk>,
+    pub window_start_bytes: u64,
+    pub window_end_bytes: u64,
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_earlier: bool,
+}
+
+/// Field selector for L2 transcript item detail loading RPCs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -715,9 +802,24 @@ pub enum RemoteItemDetailField {
     Output,
     Diffs,
     Thought,
+    Text,
 }
 
-/// Hydrated L2 fields returned by `ChatGetItemDetails` and `SubagentGetItemDetails`.
+impl RemoteItemDetailField {
+    /// Parses a case-insensitive field name (`input`, `output`, `diffs`, `thought`, `text`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "input" => Some(Self::Input),
+            "output" => Some(Self::Output),
+            "diffs" => Some(Self::Diffs),
+            "thought" => Some(Self::Thought),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// Loaded L2 fields returned by `ChatGetItemDetails` and `SubagentGetItemDetails`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -731,6 +833,8 @@ pub struct RemoteTranscriptItemDetail {
     pub diffs: Option<Vec<ToolDiff>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Response returned by `RemoteCommand::BotWriteFile` (backward-compatible with `{ "ok": true }`).
@@ -1329,6 +1433,14 @@ pub struct RemoteBotDetailPayload {
     pub automations: Vec<RemoteBotAutomationSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_runs: Vec<RemoteBotAutomationRunSummary>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub total_items: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_items: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub total_runs: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_runs: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1552,6 +1664,10 @@ pub enum RemoteCommand {
         #[serde(default, rename = "includeFullTexts", skip_serializing_if = "is_false")]
         include_full_texts: bool,
     },
+    ChatGetComposerMeta {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+    },
     ChatDetach {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
@@ -1559,6 +1675,14 @@ pub enum RemoteCommand {
     ChatOutline {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
+        #[serde(
+            default,
+            rename = "beforeTurn",
+            skip_serializing_if = "Option::is_none"
+        )]
+        before_turn: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     ChatRename {
         #[serde(rename = "chatId")]
@@ -1767,6 +1891,18 @@ pub enum RemoteCommand {
         chat_id: ChatId,
         #[serde(rename = "taskId")]
         task_id: BackgroundTaskId,
+        #[serde(default, rename = "tailBytes", skip_serializing_if = "Option::is_none")]
+        tail_bytes: Option<u32>,
+    },
+    BackgroundTaskLoadOutput {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        #[serde(rename = "taskId")]
+        task_id: BackgroundTaskId,
+        #[serde(rename = "beforeOffsetBytes")]
+        before_offset_bytes: u64,
+        #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u32>,
     },
     BackgroundTaskDetach {
         #[serde(rename = "chatId")]
@@ -1864,6 +2000,10 @@ pub enum RemoteCommand {
             skip_serializing_if = "Option::is_none"
         )]
         show_hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     FsStat {
         #[serde(rename = "workspaceId")]
@@ -1942,6 +2082,14 @@ pub enum RemoteCommand {
     WorkspaceGitStatus {
         #[serde(rename = "workspaceId")]
         workspace_id: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(
+            default,
+            rename = "includeNumstat",
+            skip_serializing_if = "Option::is_none"
+        )]
+        include_numstat: Option<bool>,
     },
     WorkspaceGitDiff {
         #[serde(rename = "workspaceId")]
@@ -2197,6 +2345,20 @@ pub enum RemoteCommand {
         #[serde(rename = "itemId")]
         item_id: BotItemId,
     },
+    BotListItems {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<BotItemStatus>,
+        #[serde(
+            default,
+            rename = "beforeUpdatedAtMs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        before_updated_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     BotGetAutomationDetail {
         #[serde(rename = "automationId")]
         automation_id: BotAutomationId,
@@ -2204,6 +2366,24 @@ pub enum RemoteCommand {
     BotGetRunDetail {
         #[serde(rename = "runId")]
         run_id: BotAutomationRunId,
+    },
+    BotListRuns {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(
+            default,
+            rename = "automationId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        automation_id: Option<BotAutomationId>,
+        #[serde(
+            default,
+            rename = "beforeCreatedAtMs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        before_created_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     BotGetFilesMeta {
         #[serde(rename = "botId")]
@@ -2213,6 +2393,14 @@ pub enum RemoteCommand {
         #[serde(rename = "botId")]
         bot_id: BotId,
         file: RemoteBotFileKind,
+        #[serde(
+            default,
+            rename = "offsetBytes",
+            skip_serializing_if = "Option::is_none"
+        )]
+        offset_bytes: Option<u64>,
+        #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u32>,
     },
     BotListMemoryHistory {
         #[serde(rename = "botId")]
@@ -2221,6 +2409,12 @@ pub enum RemoteCommand {
         before_id: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+    },
+    BotGetMemoryHistoryDetail {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(rename = "historyId")]
+        history_id: i64,
     },
     BotWriteFile {
         #[serde(rename = "botId")]
@@ -2356,6 +2550,7 @@ impl RemoteCommand {
             | Self::ChatLoadPage { .. }
             | Self::ChatGetItemDetails { .. }
             | Self::ChatGetToolDiff { .. }
+            | Self::ChatGetComposerMeta { .. }
             | Self::ChatDetach { .. }
             | Self::ChatOutline { .. }
             | Self::SubagentAttach { .. }
@@ -2363,17 +2558,21 @@ impl RemoteCommand {
             | Self::SubagentGetItemDetails { .. }
             | Self::SubagentDetach { .. }
             | Self::BackgroundTaskAttach { .. }
+            | Self::BackgroundTaskLoadOutput { .. }
             | Self::BackgroundTaskDetach { .. }
             | Self::BlobGet { .. }
             | Self::HtmlRenderGet { .. }
             | Self::BotList
             | Self::BotGetDetail { .. }
             | Self::BotGetItemDetail { .. }
+            | Self::BotListItems { .. }
             | Self::BotGetAutomationDetail { .. }
             | Self::BotGetRunDetail { .. }
+            | Self::BotListRuns { .. }
             | Self::BotGetFilesMeta { .. }
             | Self::BotReadFile { .. }
             | Self::BotListMemoryHistory { .. }
+            | Self::BotGetMemoryHistoryDetail { .. }
             | Self::SideChatList { .. }
             | Self::ChatsSearch { .. }
             | Self::WorkspaceListRemoved
@@ -2538,11 +2737,16 @@ impl RemoteCommand {
                 path: take_req_string(&mut map, "path")?,
                 include_full_texts: take_default(&mut map, "includeFullTexts")?,
             }),
+            "chat_get_composer_meta" => Ok(Self::ChatGetComposerMeta {
+                chat_id: take_req(&mut map, "chatId")?,
+            }),
             "chat_detach" => Ok(Self::ChatDetach {
                 chat_id: take_req(&mut map, "chatId")?,
             }),
             "chat_outline" => Ok(Self::ChatOutline {
                 chat_id: take_req(&mut map, "chatId")?,
+                before_turn: take_opt(&mut map, "beforeTurn")?,
+                limit: take_opt(&mut map, "limit")?,
             }),
             "chat_rename" => Ok(Self::ChatRename {
                 chat_id: take_req(&mut map, "chatId")?,
@@ -2683,6 +2887,13 @@ impl RemoteCommand {
             "background_task_attach" => Ok(Self::BackgroundTaskAttach {
                 chat_id: take_req(&mut map, "chatId")?,
                 task_id: take_req(&mut map, "taskId")?,
+                tail_bytes: take_opt(&mut map, "tailBytes")?,
+            }),
+            "background_task_load_output" => Ok(Self::BackgroundTaskLoadOutput {
+                chat_id: take_req(&mut map, "chatId")?,
+                task_id: take_req(&mut map, "taskId")?,
+                before_offset_bytes: take_req(&mut map, "beforeOffsetBytes")?,
+                max_bytes: take_opt(&mut map, "maxBytes")?,
             }),
             "background_task_detach" => Ok(Self::BackgroundTaskDetach {
                 chat_id: take_req(&mut map, "chatId")?,
@@ -2742,6 +2953,8 @@ impl RemoteCommand {
                 workspace_id: take_req(&mut map, "workspaceId")?,
                 relative_path: take_opt(&mut map, "relativePath")?,
                 show_hidden: take_opt(&mut map, "showHidden")?,
+                offset: take_opt(&mut map, "offset")?,
+                limit: take_opt(&mut map, "limit")?,
             }),
             "fs_stat" => Ok(Self::FsStat {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -2782,6 +2995,8 @@ impl RemoteCommand {
             }),
             "workspace_git_status" => Ok(Self::WorkspaceGitStatus {
                 workspace_id: take_req(&mut map, "workspaceId")?,
+                limit: take_opt(&mut map, "limit")?,
+                include_numstat: take_opt(&mut map, "includeNumstat")?,
             }),
             "workspace_git_diff" => Ok(Self::WorkspaceGitDiff {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -2890,11 +3105,23 @@ impl RemoteCommand {
             "bot_get_item_detail" => Ok(Self::BotGetItemDetail {
                 item_id: take_req(&mut map, "itemId")?,
             }),
+            "bot_list_items" => Ok(Self::BotListItems {
+                bot_id: take_req(&mut map, "botId")?,
+                status: take_opt(&mut map, "status")?,
+                before_updated_at_ms: take_opt(&mut map, "beforeUpdatedAtMs")?,
+                limit: take_opt(&mut map, "limit")?,
+            }),
             "bot_get_automation_detail" => Ok(Self::BotGetAutomationDetail {
                 automation_id: take_req(&mut map, "automationId")?,
             }),
             "bot_get_run_detail" => Ok(Self::BotGetRunDetail {
                 run_id: take_req(&mut map, "runId")?,
+            }),
+            "bot_list_runs" => Ok(Self::BotListRuns {
+                bot_id: take_req(&mut map, "botId")?,
+                automation_id: take_opt(&mut map, "automationId")?,
+                before_created_at_ms: take_opt(&mut map, "beforeCreatedAtMs")?,
+                limit: take_opt(&mut map, "limit")?,
             }),
             "bot_get_files_meta" => Ok(Self::BotGetFilesMeta {
                 bot_id: take_req(&mut map, "botId")?,
@@ -2902,11 +3129,17 @@ impl RemoteCommand {
             "bot_read_file" => Ok(Self::BotReadFile {
                 bot_id: take_req(&mut map, "botId")?,
                 file: take_req(&mut map, "file")?,
+                offset_bytes: take_opt(&mut map, "offsetBytes")?,
+                max_bytes: take_opt(&mut map, "maxBytes")?,
             }),
             "bot_list_memory_history" => Ok(Self::BotListMemoryHistory {
                 bot_id: take_req(&mut map, "botId")?,
                 before_id: take_opt(&mut map, "beforeId")?,
                 limit: take_opt(&mut map, "limit")?,
+            }),
+            "bot_get_memory_history_detail" => Ok(Self::BotGetMemoryHistoryDetail {
+                bot_id: take_req(&mut map, "botId")?,
+                history_id: take_req(&mut map, "historyId")?,
             }),
             "bot_write_file" => Ok(Self::BotWriteFile {
                 bot_id: take_req(&mut map, "botId")?,
@@ -3457,6 +3690,8 @@ mod tests {
                 workspace_id: WorkspaceId::from("ws-1"),
                 relative_path: Some("src".into()),
                 show_hidden: Some(true),
+                offset: None,
+                limit: None,
             },
             RemoteCommand::FsWriteText {
                 workspace_id: WorkspaceId::from("ws-1"),

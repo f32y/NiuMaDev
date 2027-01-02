@@ -87,11 +87,16 @@ pub(super) fn build_or_reuse_user_row(
     let fp = fingerprint_of(|hasher| {
         hash_versioned_item(hasher, &user.id, version, |h| {
             user.text.hash(h);
+            user.text_omitted.hash(h);
             user.attachments.len().hash(h);
             user.references.as_ref().map_or(0, Vec::len).hash(h);
             user.created_at_ms.hash(h);
         });
     });
+
+    let text_omitted_bytes = user
+        .text_omitted
+        .then(|| user.text_bytes.unwrap_or(user.text.len() as u64));
 
     reuse_or_build(key, fp, prev_by_key, |key| {
         PreparedRow::UserMessage(UserRow {
@@ -99,6 +104,7 @@ pub(super) fn build_or_reuse_user_row(
             item_id: user.id.clone(),
             turn: user.turn,
             text: SharedString::from(user.text.clone()),
+            text_omitted_bytes,
             attachments: user.attachments.clone(),
             references: user.references.clone().unwrap_or_default(),
             created_at_ms: user.created_at_ms,

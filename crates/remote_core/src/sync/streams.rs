@@ -8,7 +8,9 @@ use nmd_protocol::chat::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{RemoteCommand, RemoteEvent, RemoteTranscriptItemDetail};
+use crate::protocol::{
+    RemoteBackgroundTaskOutputPage, RemoteCommand, RemoteEvent, RemoteTranscriptItemDetail,
+};
 use crate::render_payload::render_subagent_payload_json;
 use crate::replica::{
     ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
@@ -61,11 +63,11 @@ pub enum SubagentSyncInput {
         result: SyncRpcResult<Box<ChatSnapshot>>,
     },
     #[serde(rename_all = "camelCase")]
-    HydrateItemDetails {
+    ApplyItemDetails {
         details: Vec<RemoteTranscriptItemDetail>,
     },
     #[serde(rename_all = "camelCase")]
-    HydrateToolDiff {
+    ApplyToolDiff {
         item_id: TranscriptItemId,
         diff: Box<ToolDiff>,
     },
@@ -412,16 +414,16 @@ impl SubagentSyncEngine {
                     }
                 }
             }
-            SubagentSyncInput::HydrateItemDetails { details } => {
+            SubagentSyncInput::ApplyItemDetails { details } => {
                 if let Some(replica) = self.replica.as_mut()
-                    && replica.hydrate_item_details(&details)
+                    && replica.merge_item_details(&details)
                 {
                     effects.push(SubagentSyncEffect::EmitRenderState);
                 }
             }
-            SubagentSyncInput::HydrateToolDiff { item_id, diff } => {
+            SubagentSyncInput::ApplyToolDiff { item_id, diff } => {
                 if let Some(replica) = self.replica.as_mut()
-                    && replica.hydrate_tool_diff(&item_id, *diff)
+                    && replica.merge_tool_diff(&item_id, *diff)
                 {
                     effects.push(SubagentSyncEffect::EmitRenderState);
                 }
@@ -589,6 +591,10 @@ pub enum BackgroundTaskSyncInput {
     AttachResponse {
         req_id: u64,
         result: SyncRpcResult<Box<BackgroundTaskOutputSnapshot>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    PrependOutputPage {
+        page: RemoteBackgroundTaskOutputPage,
     },
     Close,
 }
@@ -826,6 +832,24 @@ impl BackgroundTaskSyncEngine {
 
                 effects.push(BackgroundTaskSyncEffect::EmitRenderState);
             }
+            BackgroundTaskSyncInput::PrependOutputPage { page } => {
+                if let Some(active) = self.active.as_ref()
+                    && page.chat_id == active.chat_id
+                    && page.task_id == active.task_id
+                    && let Some(existing) = self.snapshot.as_mut()
+                {
+                    if !page.chunks.is_empty() {
+                        let mut combined = page.chunks;
+                        combined.append(&mut existing.chunks);
+                        existing.chunks = combined;
+                    }
+
+                    existing.window_start_bytes = page.window_start_bytes;
+                    existing.total_bytes = page.total_bytes;
+                    existing.has_earlier = page.has_earlier;
+                    effects.push(BackgroundTaskSyncEffect::EmitRenderState);
+                }
+            }
             BackgroundTaskSyncInput::Close => {
                 let Some(active) = self.active.take() else {
                     return effects;
@@ -872,6 +896,7 @@ impl BackgroundTaskSyncEngine {
             command: Box::new(RemoteCommand::BackgroundTaskAttach {
                 chat_id: active.chat_id.clone(),
                 task_id: active.task_id.clone(),
+                tail_bytes: None,
             }),
         });
     }
@@ -900,6 +925,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn: 1,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             images: None,
             async_questions: None,
             streaming: false,
@@ -1138,6 +1165,9 @@ mod tests {
                 gap_before: None,
             }],
             truncated: false,
+            total_bytes: 0,
+            window_start_bytes: 0,
+            has_earlier: false,
             streaming: true,
             can_refresh: Some(true),
         };

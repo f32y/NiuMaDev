@@ -11,6 +11,7 @@ struct TranscriptCallbacks {
     let onOpenArtifact: (ArtifactItemPayload) -> Void
     let onReviewArtifact: (String, ArtifactAction) -> Void
     let onOpenHtmlRender: (HtmlRenderRefPayload) -> Void
+    var onLoadItems: (([String], [String]) -> Void)?
 }
 
 struct TranscriptRowView: View {
@@ -31,7 +32,10 @@ struct TranscriptRowView: View {
                 core: core,
                 fontSize: fontSize,
                 isFirstRow: isFirstRow,
-                onOpenImage: callbacks.onOpenImage
+                onOpenImage: callbacks.onOpenImage,
+                onLoadText: {
+                    callbacks.onLoadItems?([item.id], ["text"])
+                }
             )
         case .assistant(let item):
             AssistantMessageRow(
@@ -40,7 +44,10 @@ struct TranscriptRowView: View {
                 core: core,
                 monospaced: monospaced,
                 fontSize: fontSize,
-                onOpenImage: callbacks.onOpenImage
+                onOpenImage: callbacks.onOpenImage,
+                onLoadText: {
+                    callbacks.onLoadItems?([item.id], ["text"])
+                }
             )
         case .workGroup(let group):
             WorkGroupCard(
@@ -51,7 +58,13 @@ struct TranscriptRowView: View {
                 callbacks: callbacks
             )
         case .singleThought(let thought):
-            ThoughtRowCard(thought: thought, fontSize: fontSize)
+            ThoughtRowCard(
+                thought: thought,
+                fontSize: fontSize,
+                onLoadDetail: {
+                    callbacks.onLoadItems?([thought.id], ["thought"])
+                }
+            )
         case .singleToolCall(let tool):
             ToolCallCard(
                 tool: tool,
@@ -100,6 +113,9 @@ private struct UserMessageRow: View {
     let fontSize: CGFloat
     let isFirstRow: Bool
     let onOpenImage: (UIImage) -> Void
+    let onLoadText: () -> Void
+
+    @State private var isLoadingText = false
 
     private var bodyLineSpacing: CGFloat {
         max(4, (fontSize * 0.32).rounded())
@@ -153,6 +169,31 @@ private struct UserMessageRow: View {
                             in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                         )
                 }
+
+                if item.textOmitted == true {
+                    Button {
+                        guard !isLoadingText else { return }
+                        isLoadingText = true
+                        onLoadText()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isLoadingText {
+                                ProgressView().controlSize(.mini)
+                            }
+
+                            Text(
+                                isLoadingText
+                                    ? tr("Loading full message…")
+                                    : item.textBytes.map {
+                                        tr("Load full message (%@)", ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file))
+                                    } ?? tr("Load full message")
+                            )
+                            .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(.top, isFirstRow ? 0 : 12)
@@ -167,11 +208,39 @@ private struct AssistantMessageRow: View {
     let monospaced: Bool
     let fontSize: CGFloat
     let onOpenImage: (UIImage) -> Void
+    let onLoadText: () -> Void
+
+    @State private var isLoadingText = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !item.text.isEmpty {
                 MarkdownContentView(text: item.text, monospaced: monospaced, fontSize: fontSize)
+            }
+
+            if item.textOmitted == true {
+                Button {
+                    guard !isLoadingText else { return }
+                    isLoadingText = true
+                    onLoadText()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isLoadingText {
+                            ProgressView().controlSize(.mini)
+                        }
+
+                        Text(
+                            isLoadingText
+                                ? tr("Loading full message…")
+                                : item.textBytes.map {
+                                    tr("Load full message (%@)", ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file))
+                                } ?? tr("Load full message")
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
             }
 
             if let images = item.images, !images.isEmpty {
@@ -221,8 +290,27 @@ private struct WorkGroupCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
+                let willExpand = !expanded
+
                 withAnimation(.snappy(duration: 0.22)) {
                     expanded.toggle()
+                }
+
+                if willExpand {
+                    let omittedIds: [String] = group.steps.compactMap { step in
+                        switch step {
+                        case .thought(let thought) where thought.textOmitted == true:
+                            thought.id
+                        case .toolCall(let tool) where tool.inputOmitted == true || tool.outputOmitted == true:
+                            tool.id
+                        default:
+                            nil
+                        }
+                    }
+
+                    if !omittedIds.isEmpty {
+                        callbacks.onLoadItems?(omittedIds, [])
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -262,7 +350,13 @@ private struct WorkGroupCard: View {
                         ForEach(group.steps) { step in
                             switch step {
                             case .thought(let thought):
-                                ThoughtRowCard(thought: thought, fontSize: fontSize)
+                                ThoughtRowCard(
+                                    thought: thought,
+                                    fontSize: fontSize,
+                                    onLoadDetail: {
+                                        callbacks.onLoadItems?([thought.id], ["thought"])
+                                    }
+                                )
                             case .toolCall(let tool):
                                 ToolCallCard(
                                     tool: tool,
@@ -317,6 +411,7 @@ private struct WorkGroupCard: View {
 private struct ThoughtRowCard: View {
     let thought: ThoughtPayload
     let fontSize: CGFloat
+    var onLoadDetail: (() -> Void)?
     @State private var expanded = false
 
     private var captionSize: CGFloat {
@@ -326,8 +421,14 @@ private struct ThoughtRowCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Button {
+                let willExpand = !expanded
+
                 withAnimation(.snappy(duration: 0.18)) {
                     expanded.toggle()
+                }
+
+                if willExpand && thought.textOmitted == true {
+                    onLoadDetail?()
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -354,19 +455,33 @@ private struct ThoughtRowCard: View {
             }
             .buttonStyle(.plain)
 
-            if expanded && !thought.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if expanded && (!thought.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || thought.textOmitted == true) {
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 1)
                         .fill(Theme.rule)
                         .frame(width: 1.5)
                         .padding(.vertical, 2)
 
-                    Text(thought.text)
-                        .font(.system(size: max(11, fontSize - 2)))
-                        .foregroundStyle(Theme.secondary)
-                        .lineSpacing(max(3, ((fontSize - 2) * 0.28).rounded()))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !thought.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(thought.text)
+                                .font(.system(size: max(11, fontSize - 2)))
+                                .foregroundStyle(Theme.secondary)
+                                .lineSpacing(max(3, ((fontSize - 2) * 0.28).rounded()))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if thought.textOmitted == true {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text(tr("Loading full reasoning..."))
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.tertiary)
+                            }
+                        }
+                    }
                 }
                 .padding(.leading, 3)
                 .transition(.opacity)
@@ -406,8 +521,12 @@ private struct ToolCallCard: View {
         return raw
     }
 
+    private var needsDetailLoad: Bool {
+        tool.inputOmitted == true || tool.outputOmitted == true
+    }
+
     private var hasInputOrOutput: Bool {
-        cleanedInput != nil || cleanedOutput != nil
+        cleanedInput != nil || cleanedOutput != nil || needsDetailLoad
     }
 
     private var inputLabel: String {
@@ -426,8 +545,23 @@ private struct ToolCallCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard hasInputOrOutput else { return }
+                let willExpand = !expanded
+
                 withAnimation(.snappy(duration: 0.2)) {
                     expanded.toggle()
+                }
+
+                if willExpand && needsDetailLoad {
+                    var fields: [String] = []
+
+                    if tool.inputOmitted == true {
+                        fields.append("input")
+                    }
+                    if tool.outputOmitted == true {
+                        fields.append("output")
+                    }
+
+                    callbacks.onLoadItems?([tool.id], fields)
                 }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -483,7 +617,8 @@ private struct ToolCallCard: View {
                         DiffSheetInput(
                             title: "\(presentation.verb) \(presentation.target)",
                             diffs: diffs,
-                            initialIndex: 0
+                            initialIndex: 0,
+                            itemIds: Array(repeating: tool.id, count: diffs.count)
                         )
                     )
                 } label: {
@@ -605,6 +740,19 @@ private struct ToolCallCard: View {
                             }
                         }
                     }
+
+                    if needsDetailLoad {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Theme.codePrompt)
+                            Text(tr("Loading full output..."))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.codePrompt)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -656,7 +804,8 @@ private struct TurnDiffRollupCard: View {
                             DiffSheetInput(
                                 title: tr("Turn %d Changes", Int(rollup.turn)),
                                 diffs: rollup.files.map(\.diff),
-                                initialIndex: idx
+                                initialIndex: idx,
+                                itemIds: rollup.files.map(\.itemId)
                             )
                         )
                     } label: {

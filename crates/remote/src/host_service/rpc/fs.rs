@@ -23,8 +23,10 @@ use serde_json::Value;
 use crate::host_service::RemoteHostService;
 use crate::host_service::rpc::{ok_response, to_json_value};
 
-const MAX_DIR_ENTRIES: usize = 2_000;
-const DEFAULT_TEXT_READ_BYTES: usize = 256 * 1024;
+const DEFAULT_DIR_ENTRIES: usize = 200;
+const MAX_DIR_ENTRIES: usize = 1_000;
+const MAX_DIR_SCAN_ENTRIES: usize = 10_000;
+const DEFAULT_TEXT_READ_BYTES: usize = 128 * 1024;
 const MAX_TEXT_READ_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -206,10 +208,16 @@ impl RemoteHostService {
         workspace_id: WorkspaceId,
         relative_path: Option<String>,
         show_hidden: Option<bool>,
+        offset: Option<u32>,
+        limit: Option<u32>,
     ) -> Result<Value, RemoteError> {
         let root = self.resolve_workspace_root(&workspace_id).await?;
         let rel = relative_path.unwrap_or_default();
         let include_hidden = show_hidden.unwrap_or(false);
+        let page_offset = offset.unwrap_or(0) as usize;
+        let page_limit = limit
+            .map(|n| (n as usize).clamp(1, MAX_DIR_ENTRIES))
+            .unwrap_or(DEFAULT_DIR_ENTRIES);
 
         let payload = run_blocking(move || -> Result<RemoteFsListPayload, RemoteError> {
             let resolved = resolve_workspace_path(&root, &rel, true)?;
@@ -223,7 +231,7 @@ impl RemoteHostService {
 
             let read_dir = fs::read_dir(&resolved.target).map_err(map_fs_io_err)?;
             let mut entries = Vec::new();
-            let mut truncated = false;
+            let mut scan_truncated = false;
 
             for item in read_dir {
                 let Ok(dir_entry) = item else {
@@ -248,8 +256,8 @@ impl RemoteHostService {
 
                 entries.push(metadata_to_fs_entry(name, entry_rel, &meta));
 
-                if entries.len() >= MAX_DIR_ENTRIES {
-                    truncated = true;
+                if entries.len() >= MAX_DIR_SCAN_ENTRIES {
+                    scan_truncated = true;
                     break;
                 }
             }
@@ -268,11 +276,25 @@ impl RemoteHostService {
                 }
             });
 
+            let total_entries = entries.len().min(u32::MAX as usize) as u32;
+            let end = page_offset.saturating_add(page_limit).min(entries.len());
+
+            let page_entries = if page_offset < entries.len() {
+                entries[page_offset..end].to_vec()
+            } else {
+                Vec::new()
+            };
+
+            let next_offset = (end < entries.len()).then_some(end as u32);
+            let truncated = scan_truncated || next_offset.is_some();
+
             Ok(RemoteFsListPayload {
                 workspace_id,
                 relative_path: resolved.relative_path,
-                entries,
+                entries: page_entries,
                 truncated,
+                total_entries,
+                next_offset,
             })
         })
         .await

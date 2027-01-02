@@ -70,6 +70,10 @@ pub struct ViewSlots {
     pub can_background_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind_capabilities: Option<RewindCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_meta_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub composer_meta_omitted: bool,
 }
 
 impl ViewSlots {

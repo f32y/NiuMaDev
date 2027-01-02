@@ -397,6 +397,8 @@ mod tests {
                     id: TranscriptItemId::from("m-0"),
                     turn: 1,
                     text: text.to_string(),
+                    text_bytes: None,
+                    text_omitted: false,
                     images: None,
                     async_questions: None,
                     streaming: false,

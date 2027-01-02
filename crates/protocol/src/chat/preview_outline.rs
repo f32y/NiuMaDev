@@ -27,6 +27,8 @@ pub struct ConversationOutline {
     pub chat_id: ChatId,
     pub total_items: usize,
     pub entries: Vec<OutlineEntry>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub has_more: bool,
 }
 
 /// Returns the most recent activity timestamp represented by a single transcript item.

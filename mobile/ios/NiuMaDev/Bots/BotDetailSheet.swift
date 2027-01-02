@@ -140,6 +140,11 @@ struct BotDetailSheet: View {
     @State private var answerDrafts: [String: String] = [:]
     @State private var showCompletedItems = false
     @State private var expandedSkippedGroupIds: Set<String> = []
+    @State private var loadedItems: [String: RemoteBotItemDetailPayload] = [:]
+    @State private var loadedAutomations: [String: RemoteBotAutomationSummary] = [:]
+    @State private var loadedRuns: [String: RemoteBotAutomationRunSummary] = [:]
+    @State private var expandedDetailKeys: Set<String> = []
+    @State private var loadingDetailKeys: Set<String> = []
 
     init(
         model: AppModel,
@@ -344,10 +349,18 @@ struct BotDetailSheet: View {
             if !derived.activeItems.isEmpty {
                 Section {
                     ForEach(derived.activeItems, id: \.itemId) { item in
+                        let resolvedItem = loadedItems[item.itemId]?.item ?? item
+                        let detailKey = "item-\(item.itemId)"
+
                         BotItemRowView(
-                            item: item,
+                            item: resolvedItem,
                             isBusy: busyIds.contains(item.itemId),
                             isOnline: isHostOnline,
+                            isDetailExpanded: expandedDetailKeys.contains(detailKey),
+                            isLoadingDetail: loadingDetailKeys.contains(detailKey),
+                            onToggleDetail: {
+                                toggleItemDetail(item)
+                            },
                             onMarkDone: { updateItemStatus(item: item, status: .done) },
                             onCancel: { updateItemStatus(item: item, status: .canceled) },
                             onOpenChat: item.originChatId.map { chatId in
@@ -365,10 +378,18 @@ struct BotDetailSheet: View {
                 Section {
                     DisclosureGroup(isExpanded: $showCompletedItems) {
                         ForEach(derived.completedItems, id: \.itemId) { item in
+                            let resolvedItem = loadedItems[item.itemId]?.item ?? item
+                            let detailKey = "item-\(item.itemId)"
+
                             BotItemRowView(
-                                item: item,
+                                item: resolvedItem,
                                 isBusy: false,
                                 isOnline: isHostOnline,
+                                isDetailExpanded: expandedDetailKeys.contains(detailKey),
+                                isLoadingDetail: loadingDetailKeys.contains(detailKey),
+                                onToggleDetail: {
+                                    toggleItemDetail(item)
+                                },
                                 onMarkDone: nil,
                                 onCancel: nil,
                                 onOpenChat: item.originChatId.map { chatId in
@@ -407,11 +428,19 @@ struct BotDetailSheet: View {
             if !derived.automations.isEmpty {
                 Section {
                     ForEach(derived.automations, id: \.automationId) { auto in
+                        let resolvedAuto = loadedAutomations[auto.automationId] ?? auto
+                        let detailKey = "auto-\(auto.automationId)"
+
                         BotAutomationRowView(
-                            automation: auto,
+                            automation: resolvedAuto,
                             isBotPaused: isBotPaused,
                             isOnline: isHostOnline,
                             isBusy: busyIds.contains(auto.automationId),
+                            isDetailExpanded: expandedDetailKeys.contains(detailKey),
+                            isLoadingDetail: loadingDetailKeys.contains(detailKey),
+                            onToggleDetail: {
+                                toggleAutomationDetail(auto)
+                            },
                             onToggleEnabled: { nextEnabled in
                                 setAutomationEnabled(auto: auto, enabled: nextEnabled)
                             },
@@ -431,12 +460,20 @@ struct BotDetailSheet: View {
                     ForEach(derived.groupedRuns) { entry in
                         switch entry {
                         case .single(let run):
+                            let resolvedRun = loadedRuns[run.runId] ?? run
+                            let detailKey = "run-\(run.runId)"
+
                             BotAutomationRunRowView(
-                                run: run,
+                                run: resolvedRun,
                                 automationName: derived.automationNamesById[run.automationId]
                                     ?? tr("Automation"),
                                 isBusy: busyIds.contains(run.runId),
                                 isOnline: isHostOnline,
+                                isDetailExpanded: expandedDetailKeys.contains(detailKey),
+                                isLoadingDetail: loadingDetailKeys.contains(detailKey),
+                                onToggleDetail: {
+                                    toggleRunDetail(run)
+                                },
                                 onOpenChat: run.chatId.map { chatId in
                                     { openLinkedChat(chatId: chatId) }
                                 },
@@ -487,12 +524,20 @@ struct BotDetailSheet: View {
                                         ForEach(runs, id: \.runId) { run in
                                             Divider()
 
+                                            let resolvedRun = loadedRuns[run.runId] ?? run
+                                            let detailKey = "run-\(run.runId)"
+
                                             BotAutomationRunRowView(
-                                                run: run,
+                                                run: resolvedRun,
                                                 automationName: derived.automationNamesById[run.automationId]
                                                     ?? tr("Automation"),
                                                 isBusy: false,
                                                 isOnline: isHostOnline,
+                                                isDetailExpanded: expandedDetailKeys.contains(detailKey),
+                                                isLoadingDetail: loadingDetailKeys.contains(detailKey),
+                                                onToggleDetail: {
+                                                    toggleRunDetail(run)
+                                                },
                                                 onOpenChat: run.chatId.map { chatId in
                                                     { openLinkedChat(chatId: chatId) }
                                                 },
@@ -653,6 +698,78 @@ struct BotDetailSheet: View {
             _ = try await model.cancelBotAutomationRun(hostId: input.hostId, runId: run.runId)
         }
     }
+
+    private func toggleItemDetail(_ item: RemoteBotItemSummary) {
+        let key = "item-\(item.itemId)"
+
+        if expandedDetailKeys.contains(key) {
+            expandedDetailKeys.remove(key)
+            return
+        }
+
+        expandedDetailKeys.insert(key)
+
+        guard item.detailOmitted == true, loadedItems[item.itemId] == nil, !loadingDetailKeys.contains(key) else {
+            return
+        }
+
+        loadingDetailKeys.insert(key)
+
+        Task {
+            defer { loadingDetailKeys.remove(key) }
+            if let loaded = try? await model.fetchBotItemDetail(hostId: input.hostId, itemId: item.itemId) {
+                loadedItems[item.itemId] = loaded
+            }
+        }
+    }
+
+    private func toggleAutomationDetail(_ auto: RemoteBotAutomationSummary) {
+        let key = "auto-\(auto.automationId)"
+
+        if expandedDetailKeys.contains(key) {
+            expandedDetailKeys.remove(key)
+            return
+        }
+
+        expandedDetailKeys.insert(key)
+
+        guard auto.detailOmitted == true, loadedAutomations[auto.automationId] == nil, !loadingDetailKeys.contains(key) else {
+            return
+        }
+
+        loadingDetailKeys.insert(key)
+
+        Task {
+            defer { loadingDetailKeys.remove(key) }
+            if let loaded = try? await model.fetchBotAutomationDetail(hostId: input.hostId, automationId: auto.automationId) {
+                loadedAutomations[auto.automationId] = loaded
+            }
+        }
+    }
+
+    private func toggleRunDetail(_ run: RemoteBotAutomationRunSummary) {
+        let key = "run-\(run.runId)"
+
+        if expandedDetailKeys.contains(key) {
+            expandedDetailKeys.remove(key)
+            return
+        }
+
+        expandedDetailKeys.insert(key)
+
+        guard run.detailOmitted == true, loadedRuns[run.runId] == nil, !loadingDetailKeys.contains(key) else {
+            return
+        }
+
+        loadingDetailKeys.insert(key)
+
+        Task {
+            defer { loadingDetailKeys.remove(key) }
+            if let loaded = try? await model.fetchBotRunDetail(hostId: input.hostId, runId: run.runId) {
+                loadedRuns[run.runId] = loaded
+            }
+        }
+    }
 }
 
 private struct NeedsYouItemCard: View {
@@ -756,9 +873,18 @@ private struct BotItemRowView: View {
     let item: RemoteBotItemSummary
     let isBusy: Bool
     let isOnline: Bool
+    let isDetailExpanded: Bool
+    let isLoadingDetail: Bool
+    let onToggleDetail: () -> Void
     let onMarkDone: (() -> Void)?
     let onCancel: (() -> Void)?
     let onOpenChat: (() -> Void)?
+
+    private var hasExpandableDetail: Bool {
+        item.detailOmitted == true
+            || !(item.description ?? "").isEmpty
+            || !(item.doneMeans ?? "").isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -784,18 +910,43 @@ private struct BotItemRowView: View {
                 Text(waitNote)
                     .font(.caption)
                     .foregroundStyle(Theme.attention)
-                    .lineLimit(2)
+                    .lineLimit(isDetailExpanded ? nil : 2)
             } else if let desc = item.description, !desc.isEmpty {
                 Text(desc)
                     .font(.caption)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(2)
+                    .lineLimit(isDetailExpanded ? nil : 2)
+            }
+
+            if isDetailExpanded {
+                if isLoadingDetail {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(tr("Loading details..."))
+                            .font(.caption2)
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                } else if let doneMeans = item.doneMeans, !doneMeans.isEmpty {
+                    Text(doneMeans)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.tertiary)
+                }
             }
 
             HStack(spacing: 12) {
                 Text(RelativeTime.format(ms: item.updatedAtMs))
                     .font(.caption2)
                     .foregroundStyle(Theme.tertiary)
+
+                if hasExpandableDetail {
+                    Button(action: onToggleDetail) {
+                        Text(isDetailExpanded ? tr("Hide") : tr("Details"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Spacer()
 
@@ -838,8 +989,15 @@ private struct BotAutomationRowView: View {
     let isBotPaused: Bool
     let isOnline: Bool
     let isBusy: Bool
+    let isDetailExpanded: Bool
+    let isLoadingDetail: Bool
+    let onToggleDetail: () -> Void
     let onToggleEnabled: (Bool) -> Void
     let onRunNow: () -> Void
+
+    private var hasExpandableDetail: Bool {
+        automation.detailOmitted == true || !(automation.prompt ?? "").isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -886,6 +1044,23 @@ private struct BotAutomationRowView: View {
                 .disabled(!isOnline || isBusy)
             }
 
+            if isDetailExpanded {
+                if isLoadingDetail {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(tr("Loading details..."))
+                            .font(.caption2)
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                } else if let prompt = automation.prompt, !prompt.isEmpty {
+                    Text(prompt)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+
             HStack(spacing: 8) {
                 if let nextMs = automation.nextRunAtMs, automation.enabled, !isBotPaused {
                     Label(formatShortDateTime(ms: nextMs), systemImage: "clock")
@@ -895,6 +1070,15 @@ private struct BotAutomationRowView: View {
                     Label(RelativeTime.format(ms: lastMs), systemImage: "clock.arrow.circlepath")
                         .font(.caption2)
                         .foregroundStyle(Theme.tertiary)
+                }
+
+                if hasExpandableDetail {
+                    Button(action: onToggleDetail) {
+                        Text(isDetailExpanded ? tr("Hide") : tr("Details"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Spacer()
@@ -925,8 +1109,17 @@ private struct BotAutomationRunRowView: View {
     let automationName: String
     let isBusy: Bool
     let isOnline: Bool
+    let isDetailExpanded: Bool
+    let isLoadingDetail: Bool
+    let onToggleDetail: () -> Void
     let onOpenChat: (() -> Void)?
     let onCancel: (() -> Void)?
+
+    private var hasExpandableDetail: Bool {
+        run.detailOmitted == true
+            || !(run.scriptErrors ?? []).isEmpty
+            || !(run.itemRuns ?? []).isEmpty
+    }
 
     private var durationText: String? {
         guard let start = run.startedAtMs, let finish = run.finishedAtMs, finish >= start else {
@@ -971,12 +1164,32 @@ private struct BotAutomationRunRowView: View {
                 Text(errorText)
                     .font(.caption)
                     .foregroundStyle(Theme.danger)
-                    .lineLimit(3)
+                    .lineLimit(isDetailExpanded ? nil : 3)
             } else if let summary = run.summaryText, !summary.isEmpty {
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(3)
+                    .lineLimit(isDetailExpanded ? nil : 3)
+            }
+
+            if isDetailExpanded {
+                if isLoadingDetail {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(tr("Loading details..."))
+                            .font(.caption2)
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                } else if let errors = run.scriptErrors, !errors.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(errors.enumerated()), id: \.offset) { _, err in
+                            Text(err)
+                                .font(Theme.mono(11))
+                                .foregroundStyle(Theme.danger)
+                        }
+                    }
+                }
             }
 
             HStack(spacing: 10) {
@@ -988,6 +1201,15 @@ private struct BotAutomationRunRowView: View {
                     Text("· \(durationText)")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(Theme.tertiary)
+                }
+
+                if hasExpandableDetail {
+                    Button(action: onToggleDetail) {
+                        Text(isDetailExpanded ? tr("Hide") : tr("Details"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Spacer()

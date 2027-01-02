@@ -493,6 +493,8 @@ pub(super) fn user_msg_item(id: &str, turn: u32, text: &str, created_at_ms: u64)
         id: TranscriptItemId::from(id),
         turn,
         text: text.to_string(),
+        text_bytes: None,
+        text_omitted: false,
         attachments: Vec::new(),
         references: None,
         async_question_replies: None,

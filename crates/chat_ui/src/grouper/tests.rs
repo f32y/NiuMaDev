@@ -171,6 +171,8 @@ fn structured_async_question_replies_render_receipt_and_mark_answered_without_xm
         id: TranscriptItemId::from("r-struct"),
         turn: 1,
         text: "Pick?\nOption A".to_string(),
+        text_bytes: None,
+        text_omitted: false,
         attachments: Vec::new(),
         references: None,
         async_question_replies: Some(vec![AsyncQuestionAnswer {
@@ -390,6 +392,8 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
         id: TranscriptItemId::from("pending-1"),
         turn: 2,
         text: "Optimistic prompt".to_string(),
+        text_bytes: None,
+        text_omitted: false,
         attachments: Vec::new(),
         references: None,
         async_question_replies: None,

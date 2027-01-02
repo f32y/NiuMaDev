@@ -17,12 +17,14 @@ pub use crate::host_service::{
 };
 #[cfg(all(feature = "client", feature = "host"))]
 pub use crate::mcp_tools::{
-    REMOTE_BOT_LIST_TOOL_NAME, REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME,
-    REMOTE_CHAT_CREATE_TOOL_NAME, REMOTE_CHAT_READ_TOOL_NAME, REMOTE_CHAT_SEND_TOOL_NAME,
-    REMOTE_FS_LIST_TOOL_NAME, REMOTE_FS_READ_TOOL_NAME, REMOTE_FS_WRITE_TOOL_NAME,
-    REMOTE_GIT_DIFF_TOOL_NAME, REMOTE_GIT_STATUS_TOOL_NAME, REMOTE_LIST_PEERS_TOOL_NAME,
-    REMOTE_SEARCH_CHATS_TOOL_NAME, RemoteDelegationBackend, RemoteDelegationMcpProvider,
-    RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
+    REMOTE_BOT_GET_DETAIL_TOOL_NAME, REMOTE_BOT_LIST_TOOL_NAME,
+    REMOTE_BOT_TRIGGER_AUTOMATION_TOOL_NAME, REMOTE_CHAT_CREATE_TOOL_NAME,
+    REMOTE_CHAT_READ_DIFF_TOOL_NAME, REMOTE_CHAT_READ_ITEM_TOOL_NAME, REMOTE_CHAT_READ_TOOL_NAME,
+    REMOTE_CHAT_SEND_TOOL_NAME, REMOTE_FS_LIST_TOOL_NAME, REMOTE_FS_READ_TOOL_NAME,
+    REMOTE_FS_WRITE_TOOL_NAME, REMOTE_GIT_DIFF_TOOL_NAME, REMOTE_GIT_STATUS_TOOL_NAME,
+    REMOTE_LIST_PEERS_TOOL_NAME, REMOTE_SEARCH_CHATS_TOOL_NAME, RemoteDelegationBackend,
+    RemoteDelegationMcpProvider, RemoteDelegationPeerInfo, RemoteDelegationProviderRef,
+    RemoteDelegationWorkspaceRef,
 };
 #[cfg(all(feature = "client", feature = "host"))]
 pub use crate::store::SqlitePairedPeerStore;

@@ -180,6 +180,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 id: TranscriptItemId::from("u-1"),
                 turn: 1,
                 text: "Inspect MCP tools and summarize".to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 attachments: Vec::new(),
                 references: None,
                 async_question_replies: None,
@@ -249,6 +251,8 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 id: TranscriptItemId::from("a-1"),
                 turn: 1,
                 text: "Everything is synced and verified.".to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 images: None,
                 async_questions: None,
                 streaming: false,
@@ -750,6 +754,7 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
                 "ws-mobile-fs".to_string(),
                 "notes.txt".to_string(),
                 None,
+                None,
             )
             .unwrap(),
     )
@@ -811,6 +816,7 @@ fn mobile_core_e2e_workspace_fs_streaming_transfer_and_git() {
                 "ws-mobile-fs".to_string(),
                 Some("notes.txt".to_string()),
                 Some(false),
+                None,
                 None,
             )
             .unwrap(),

@@ -221,6 +221,12 @@ pub enum CatalogSyncInput {
         summary: Box<RemoteChatSummary>,
     },
     #[serde(rename_all = "camelCase")]
+    AppendChatsPage {
+        host_id: DeviceId,
+        chats: Vec<RemoteChatSummary>,
+        has_more: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     DeleteChatLocal {
         host_id: DeviceId,
         chat_id: ChatId,
@@ -303,6 +309,12 @@ impl HostCatalogSyncEngine {
         self.hosts
             .get(host_id)
             .and_then(|entry| entry.catalog_cursor.as_ref())
+    }
+
+    pub fn oldest_chat_updated_at_ms(&self, host_id: &DeviceId) -> Option<u64> {
+        self.hosts
+            .get(host_id)
+            .and_then(|entry| entry.chats.iter().map(|c| c.updated_at_ms).min())
     }
 
     pub fn is_host_syncing(&self, host_id: &DeviceId) -> bool {
@@ -488,6 +500,50 @@ impl HostCatalogSyncEngine {
                         host_id: Some(host_id),
                         hosts_changed: false,
                         host_data_changed: changed,
+                        feed_changed,
+                    });
+                }
+            }
+            CatalogSyncInput::AppendChatsPage {
+                host_id,
+                chats,
+                has_more,
+            } => {
+                let entry = self.hosts.entry(host_id.clone()).or_default();
+                let mut changed = false;
+
+                for incoming in chats {
+                    if let Some(existing) = entry
+                        .chats
+                        .iter_mut()
+                        .find(|chat| chat.chat_id == incoming.chat_id)
+                    {
+                        if *existing != incoming {
+                            *existing = incoming;
+                            changed = true;
+                        }
+                    } else {
+                        entry.chats.push(incoming);
+                        changed = true;
+                    }
+                }
+
+                let has_more_changed = entry.has_more_chats != has_more;
+                entry.has_more_chats = has_more;
+                let feed_changed = entry.rebuild_feed();
+
+                if changed || has_more_changed || feed_changed {
+                    let snapshot = entry.to_cached_catalog();
+
+                    effects.push(CatalogSyncEffect::WriteHostCache {
+                        host_id: host_id.clone(),
+                        snapshot: Box::new(snapshot),
+                    });
+
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: has_more_changed,
+                        host_data_changed: changed || has_more_changed,
                         feed_changed,
                     });
                 }
