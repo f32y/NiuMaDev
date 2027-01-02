@@ -39,9 +39,9 @@ use nmd_remote_core::transport_policy::{
     allocate_monotonic_hello_ms, classify_ws_close_code, dial_error_priority,
 };
 use nmd_remote_core::{
-    DeviceKey, NoiseHandshake, NoiseTransport, PairingUri, Preface, PrefaceType,
-    STREAM_CLOSE_CANCELLED, STREAM_CLOSE_OK, StreamFlowController, build_noise_prologue,
-    derive_device_id,
+    DeviceKey, MAX_BINARY_TRANSFER_BYTES, NoiseHandshake, NoiseTransport, PREFACE_LEN, PairingUri,
+    Preface, PrefaceType, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_OK, StreamFlowController,
+    build_noise_prologue, derive_device_id, encode_init_packet,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -57,7 +57,7 @@ use tokio::time::{Instant as TokioInstant, Sleep, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 use tracing::{debug, info, warn};
 
 use crate::error::RemoteTransportError;
@@ -202,9 +202,8 @@ struct ActiveChannelHandle {
 #[derive(Default)]
 struct PendingWaiters {
     rpcs: HashMap<String, RpcWaiter>,
-    binaries: HashMap<u64, oneshot::Sender<Vec<u8>>>,
-    early_binaries: HashMap<u64, Vec<u8>>,
     streams: HashMap<u32, mpsc::UnboundedSender<ClientStreamPacket>>,
+    early_streams: HashMap<u32, Vec<ClientStreamPacket>>,
 }
 
 struct ClientInner {
@@ -351,40 +350,30 @@ pub async fn pair_direct_mutual(
     let mut ws = dial_direct_pair_socket(target).await?;
     let handshake_step_timeout = Duration::from_millis(HANDSHAKE_TIMEOUT_MS);
 
-    // 1. Negotiate PrefaceType::DirectPairing.
+    // 1. Noise_XX 3-message handshake (1.5 RTT) with v4 7-byte header prepended to msg1.
     let offer = Preface::direct_pairing_offer();
     let offer_bytes = offer.encode();
-    ws.send(Message::Binary(offer_bytes.to_vec().into()))
-        .await
-        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+    let prologue = build_noise_prologue(PrefaceType::DirectPairing, &offer_bytes)?;
 
-    let answer_raw = read_direct_pair_binary(&mut ws, handshake_step_timeout, false).await?;
-    let answer = Preface::decode(&answer_raw)?;
-
-    if answer.ty == PrefaceType::Rejected {
-        return Err(RemoteTransportError::VersionMismatch {
-            host_major: answer.major,
-        });
-    }
-
-    if answer.ty != PrefaceType::DirectPairing {
-        return Err(RemoteTransportError::ChannelClosed(
-            "unexpected preface answer for direct pairing".into(),
-        ));
-    }
-
-    let answer_bytes = answer.encode();
-    let prologue = build_noise_prologue(PrefaceType::DirectPairing, &offer_bytes, &answer_bytes)?;
-
-    // 2. Noise_XX 3-message handshake (1.5 RTT) with strict target DeviceId binding.
     let mut handshake = NoiseHandshake::initiator_xx(device_key, &prologue)?;
 
     let msg1 = handshake.write_message(&[])?;
-    ws.send(Message::Binary(msg1.into()))
+    let init_packet = encode_init_packet(offer, &msg1);
+    ws.send(Message::Binary(init_packet.into()))
         .await
         .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
 
     let msg2 = read_direct_pair_binary(&mut ws, handshake_step_timeout, true).await?;
+
+    if msg2.len() == PREFACE_LEN
+        && let Ok(rejected) = Preface::decode(&msg2)
+        && rejected.ty == PrefaceType::Rejected
+    {
+        return Err(RemoteTransportError::VersionMismatch {
+            host_major: rejected.major,
+        });
+    }
+
     let _ = handshake.read_message(&msg2)?;
 
     let host_pub = handshake.remote_static_public()?;
@@ -827,7 +816,7 @@ impl RemoteHostClient {
             .map_err(|err| RemoteTransportError::Core(err.into()))
     }
 
-    /// Uploads raw image bytes to the host using `BlobPutInit` + `BinaryChunk` framing.
+    /// Uploads raw image bytes to the host using `BlobPutInit` + a flow-controlled multiplexed stream.
     pub async fn upload_blob(
         &self,
         media_type: String,
@@ -851,9 +840,106 @@ impl RemoteHostClient {
 
         match init {
             RemoteBlobPutResult::AlreadyPresent { blob } => Ok(blob),
-            RemoteBlobPutResult::UploadReady { transfer_id } => {
+            RemoteBlobPutResult::UploadReady {
+                stream_id,
+                window_bytes,
+            } => {
                 let channel = self.active_channel("host disconnected during upload")?;
-                channel.send_binary_transfer(transfer_id, bytes).await?;
+                let mut rx = self.register_stream_receiver(stream_id);
+                let mut flow = StreamFlowController::new(window_bytes, window_bytes / 4);
+                let mut offset = 0usize;
+
+                while offset < bytes.len() {
+                    let desired = (bytes.len() - offset).min(FILE_STREAM_CHUNK_BYTES);
+                    let granted = flow.take_send_budget(desired);
+
+                    if granted == 0 {
+                        let pkt = timeout(RPC_TIMEOUT, rx.recv())
+                            .await
+                            .map_err(|_| {
+                                self.inner.waiters.lock().streams.remove(&stream_id);
+                                RemoteTransportError::RequestTimeout
+                            })?
+                            .ok_or_else(|| {
+                                self.inner.waiters.lock().streams.remove(&stream_id);
+                                RemoteTransportError::ChannelClosed(
+                                    "blob upload stream closed unexpectedly".into(),
+                                )
+                            })?;
+
+                        match pkt {
+                            ClientStreamPacket::WindowUpdate(credit) => {
+                                flow.apply_remote_credit(credit)?;
+                            }
+                            ClientStreamPacket::Close { code, reason } => {
+                                self.inner.waiters.lock().streams.remove(&stream_id);
+
+                                let msg = if reason.is_empty() {
+                                    format!("blob upload aborted (code {code})")
+                                } else {
+                                    reason
+                                };
+
+                                return Err(RemoteTransportError::ChannelClosed(msg));
+                            }
+                            ClientStreamPacket::Data(_) | ClientStreamPacket::Control => {}
+                        }
+
+                        continue;
+                    }
+
+                    let chunk = bytes[offset..offset + granted].to_vec();
+
+                    if let Err(err) = channel.send_stream_data(stream_id, chunk).await {
+                        self.inner.waiters.lock().streams.remove(&stream_id);
+                        return Err(err);
+                    }
+
+                    offset += granted;
+                }
+
+                if let Err(err) = channel
+                    .send_stream_close(stream_id, STREAM_CLOSE_OK, sha_hex.clone())
+                    .await
+                {
+                    self.inner.waiters.lock().streams.remove(&stream_id);
+                    return Err(err);
+                }
+
+                // Await host SHA-256 verification and persistence confirmation before returning.
+                let ack = loop {
+                    let pkt = timeout(RPC_TIMEOUT, rx.recv())
+                        .await
+                        .map_err(|_| {
+                            self.inner.waiters.lock().streams.remove(&stream_id);
+                            RemoteTransportError::RequestTimeout
+                        })?
+                        .ok_or_else(|| {
+                            self.inner.waiters.lock().streams.remove(&stream_id);
+                            RemoteTransportError::ChannelClosed(
+                                "blob upload closed before host confirmation".into(),
+                            )
+                        })?;
+
+                    match pkt {
+                        ClientStreamPacket::Close { code, reason } => break (code, reason),
+                        ClientStreamPacket::WindowUpdate(_)
+                        | ClientStreamPacket::Data(_)
+                        | ClientStreamPacket::Control => {}
+                    }
+                };
+
+                self.inner.waiters.lock().streams.remove(&stream_id);
+
+                if ack.0 != STREAM_CLOSE_OK {
+                    let msg = if ack.1.is_empty() {
+                        format!("blob upload rejected (code {})", ack.0)
+                    } else {
+                        ack.1
+                    };
+
+                    return Err(RemoteTransportError::ChannelClosed(msg));
+                }
 
                 Ok(BlobRef {
                     blob_id: BlobId::from(sha_hex),
@@ -864,7 +950,7 @@ impl RemoteHostClient {
         }
     }
 
-    /// Downloads a blob from the host via `BlobGet` + `BinaryChunk`.
+    /// Downloads a blob from the host via `BlobGet` over a multiplexed stream.
     pub async fn download_blob(
         &self,
         blob_id: BlobId,
@@ -873,7 +959,7 @@ impl RemoteHostClient {
             .await
     }
 
-    /// Downloads an HTML render document from the host via `HtmlRenderGet` + `BinaryChunk`.
+    /// Downloads an HTML render document from the host via `HtmlRenderGet` over a multiplexed stream.
     pub async fn download_html_render(
         &self,
         render_id: HtmlRenderId,
@@ -1231,31 +1317,90 @@ impl RemoteHostClient {
         })
     }
 
+    fn register_stream_receiver(
+        &self,
+        stream_id: u32,
+    ) -> mpsc::UnboundedReceiver<ClientStreamPacket> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut waiters = self.inner.waiters.lock();
+
+        if let Some(buffered) = waiters.early_streams.remove(&stream_id) {
+            let mut closed = false;
+
+            for packet in buffered {
+                if matches!(packet, ClientStreamPacket::Close { .. }) {
+                    closed = true;
+                }
+                let _ = tx.send(packet);
+            }
+
+            if closed {
+                return rx;
+            }
+        }
+
+        waiters.streams.insert(stream_id, tx);
+
+        rx
+    }
+
     async fn download_binary(
         &self,
         command: RemoteCommand,
     ) -> Result<(Vec<u8>, RemoteBinaryTransferMeta), RemoteTransportError> {
         let meta: RemoteBinaryTransferMeta = self.request_json(command).await?;
+        let stream_id = meta.stream_id;
+        let mut rx = self.register_stream_receiver(stream_id);
+        let channel = self.active_channel("host disconnected during binary download")?;
+        let mut flow = StreamFlowController::new(meta.window_bytes, meta.window_bytes / 4);
+        let mut bytes = Vec::with_capacity((meta.byte_length as usize).min(256 * 1024));
 
-        let rx = {
-            let mut waiters = self.inner.waiters.lock();
+        loop {
+            let pkt = timeout(RPC_TIMEOUT, rx.recv())
+                .await
+                .map_err(|_| {
+                    self.inner.waiters.lock().streams.remove(&stream_id);
+                    RemoteTransportError::RequestTimeout
+                })?
+                .ok_or_else(|| {
+                    self.inner.waiters.lock().streams.remove(&stream_id);
+                    RemoteTransportError::ChannelClosed("binary download stream closed".into())
+                })?;
 
-            if let Some(early) = waiters.early_binaries.remove(&meta.transfer_id) {
-                return Ok((early, meta));
+            match pkt {
+                ClientStreamPacket::Data(chunk) => {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_BINARY_TRANSFER_BYTES {
+                        self.inner.waiters.lock().streams.remove(&stream_id);
+                        return Err(RemoteTransportError::ChannelClosed(
+                            "binary download exceeded 16 MiB limit".into(),
+                        ));
+                    }
+
+                    flow.record_received(chunk.len())?;
+                    bytes.extend_from_slice(&chunk);
+
+                    if let Some(refill) = flow.release_consumed(chunk.len()) {
+                        let _ = channel.send_stream_window_update(stream_id, refill).await;
+                    }
+                }
+                ClientStreamPacket::Close { code, reason } => {
+                    self.inner.waiters.lock().streams.remove(&stream_id);
+
+                    if code != STREAM_CLOSE_OK {
+                        let msg = if reason.is_empty() {
+                            format!("binary download failed (code {code})")
+                        } else {
+                            reason
+                        };
+
+                        return Err(RemoteTransportError::ChannelClosed(msg));
+                    }
+
+                    return Ok((bytes, meta));
+                }
+                ClientStreamPacket::WindowUpdate(_) | ClientStreamPacket::Control => {}
             }
-
-            let (tx, rx) = oneshot::channel();
-            waiters.binaries.insert(meta.transfer_id, tx);
-
-            rx
-        };
-
-        let bytes = await_rpc_timeout(rx, "binary transfer cancelled", || {
-            self.inner.waiters.lock().binaries.remove(&meta.transfer_id);
-        })
-        .await?;
-
-        Ok((bytes, meta))
+        }
     }
 
     fn spawn_connection_loop(
@@ -1570,7 +1715,7 @@ impl RemoteHostClient {
 
                                     if let Some(duplex_host) = host_opt {
                                         let session = reverse_session.get_or_insert_with(|| {
-                                            RpcSessionState::new(Arc::new(AtomicU32::new(0)))
+                                            RpcSessionState::new(Arc::new(AtomicU32::new(0)), path)
                                         });
 
                                         duplex_host
@@ -1594,9 +1739,6 @@ impl RemoteHostClient {
                                 client.handle_control_message(other).await;
                             }
                         },
-                        Some(ChannelInbound::Binary { transfer_id, bytes }) => {
-                            client.deliver_binary(transfer_id, bytes);
-                        }
                         Some(ChannelInbound::StreamData { stream, bytes }) => {
                             client.deliver_stream_packet(stream, ClientStreamPacket::Data(bytes), false);
                         }
@@ -1702,25 +1844,6 @@ impl RemoteHostClient {
         Some(spawn_encrypted_channel(ws, transport))
     }
 
-    fn deliver_binary(&self, transfer_id: u64, bytes: Vec<u8>) {
-        let waiter = {
-            let mut waiters = self.inner.waiters.lock();
-
-            if let Some(tx) = waiters.binaries.remove(&transfer_id) {
-                Some((tx, bytes))
-            } else {
-                if waiters.early_binaries.len() < EARLY_BINARY_BUFFER_CAP {
-                    waiters.early_binaries.insert(transfer_id, bytes);
-                }
-                None
-            }
-        };
-
-        if let Some((tx, bytes)) = waiter {
-            let _ = tx.send(bytes);
-        }
-    }
-
     async fn handle_control_message(&self, msg: RemoteControlMessage) {
         match msg {
             RemoteControlMessage::Response { id, result } => {
@@ -1770,9 +1893,35 @@ impl RemoteHostClient {
             let mut waiters = self.inner.waiters.lock();
 
             if remove {
-                waiters.streams.remove(&stream)
+                if let Some(tx) = waiters.streams.remove(&stream) {
+                    Some(tx)
+                } else {
+                    if waiters.early_streams.contains_key(&stream)
+                        || waiters.early_streams.len() < EARLY_BINARY_BUFFER_CAP
+                    {
+                        waiters
+                            .early_streams
+                            .entry(stream)
+                            .or_default()
+                            .push(packet);
+                    }
+
+                    return;
+                }
+            } else if let Some(tx) = waiters.streams.get(&stream).cloned() {
+                Some(tx)
             } else {
-                waiters.streams.get(&stream).cloned()
+                if waiters.early_streams.contains_key(&stream)
+                    || waiters.early_streams.len() < EARLY_BINARY_BUFFER_CAP
+                {
+                    waiters
+                        .early_streams
+                        .entry(stream)
+                        .or_default()
+                        .push(packet);
+                }
+
+                return;
             }
         };
 
@@ -1782,14 +1931,13 @@ impl RemoteHostClient {
     }
 
     fn fail_all_waiters(&self, reason: &str) {
-        let (rpcs, binaries, early_binaries, streams) = {
+        let (rpcs, streams, early_streams) = {
             let mut waiters = self.inner.waiters.lock();
 
             (
                 mem::take(&mut waiters.rpcs),
-                mem::take(&mut waiters.binaries),
-                mem::take(&mut waiters.early_binaries),
                 mem::take(&mut waiters.streams),
+                mem::take(&mut waiters.early_streams),
             )
         };
 
@@ -1797,9 +1945,8 @@ impl RemoteHostClient {
             let _ = tx.send(Err(RemoteTransportError::ChannelClosed(reason.to_string())));
         }
 
-        drop(binaries);
-        drop(early_binaries);
         drop(streams);
+        drop(early_streams);
     }
 }
 
@@ -2067,7 +2214,7 @@ async fn connect_ws_with_timeout<R>(
 where
     R: IntoClientRequest + Unpin,
 {
-    let (ws, _) = timeout(dur, connect_async(request))
+    let (ws, _) = timeout(dur, connect_async_with_config(request, None, true))
         .await
         .map_err(|_| {
             let elapsed_ms = started.elapsed().as_millis() as u64;

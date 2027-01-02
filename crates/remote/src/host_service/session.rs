@@ -1,6 +1,7 @@
 //! Incoming connection handshakes (pairing and Noise encrypted channels) and live stream forwarders.
 
 use std::collections::HashMap;
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -8,7 +9,10 @@ use std::time::Duration;
 use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
 use nmd_chat::SubagentStreamHandle;
 use nmd_chat::runtime::ChatRuntime;
-use nmd_protocol::chat::{BackgroundTaskOutputDelta, ChatDelta, SubagentStreamEvent};
+use nmd_protocol::chat::{
+    BackgroundTask, BackgroundTaskOutputChunk, BackgroundTaskOutputDelta, ChatDelta,
+    SubagentStreamEvent, ViewOp, ViewSlotDelta,
+};
 use nmd_remote_core::protocol::{
     REMOTE_CAP_DUPLEX_V1, RemoteCapabilityScopes, RemoteClientHello, RemoteConnectionPath,
     RemoteControlMessage, RemoteDirectPairOutcome, RemoteEvent, RemoteHostOffer, RemotePairingMode,
@@ -23,9 +27,9 @@ use nmd_storage::records::{
     RemoteDeviceHandshakeUpdate, StoredRemoteOutboundPeer, StoredRemotePairedDevice,
 };
 use parking_lot::Mutex;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant as TokioInstant, sleep, sleep_until, timeout};
 use tracing::{debug, info, warn};
 
 use crate::host_service::config::sanitize_device_name;
@@ -36,6 +40,10 @@ use crate::ws_channel::{ChannelInbound, EncryptedChannel, HostSocket, spawn_encr
 
 const DIRECT_PAIR_RATE_WINDOW_MS: u64 = 60_000;
 const DIRECT_PAIR_MAX_ATTEMPTS_PER_WINDOW: usize = 5;
+const MAX_CONCURRENT_READ_RPCS: usize = 8;
+const CHAT_DELTA_COALESCE_LAN: Duration = Duration::from_millis(12);
+const CHAT_DELTA_COALESCE_RELAY: Duration = Duration::from_millis(45);
+const CHAT_DELTA_COALESCE_FLUSH_BYTES: usize = 16 * 1024;
 
 struct DirectPairInFlightGuard {
     host: RemoteHostService,
@@ -53,32 +61,46 @@ impl RemoteHostService {
         mut sock: HostSocket,
         path: RemoteConnectionPath,
     ) {
-        let negotiated = match sock.negotiate_preface().await {
-            Ok(pref) => pref,
+        let negotiated = match sock.read_v4_init_packet().await {
+            Ok(init) => init,
             Err(err) => {
-                debug!(error = %err, "host preface negotiation failed");
+                debug!(error = %err, "host v4 init packet failed");
                 return;
             }
         };
 
         match negotiated.ty {
             PrefaceType::Pairing => {
-                self.handle_pairing_handshake(sock, &negotiated.prologue)
+                self.handle_pairing_handshake(sock, &negotiated.prologue, &negotiated.noise_msg1)
                     .await;
             }
             PrefaceType::DirectPairing => {
-                self.handle_direct_pairing_handshake(sock, &negotiated.prologue)
-                    .await;
+                self.handle_direct_pairing_handshake(
+                    sock,
+                    &negotiated.prologue,
+                    &negotiated.noise_msg1,
+                )
+                .await;
             }
             PrefaceType::Channel => {
-                self.handle_channel_handshake(sock, &negotiated.prologue, path)
-                    .await;
+                self.handle_channel_handshake(
+                    sock,
+                    &negotiated.prologue,
+                    &negotiated.noise_msg1,
+                    path,
+                )
+                .await;
             }
             PrefaceType::Rejected => {}
         }
     }
 
-    pub(super) async fn handle_pairing_handshake(&self, mut sock: HostSocket, prologue: &[u8]) {
+    pub(super) async fn handle_pairing_handshake(
+        &self,
+        mut sock: HostSocket,
+        prologue: &[u8],
+        msg1: &[u8],
+    ) {
         let Some((psk, pairing_mode)) = self.inner.pairing.lock().current_session() else {
             let _ = sock
                 .send_close(WS_CLOSE_PAIRING_FAILED, "no active pairing")
@@ -95,17 +117,7 @@ impl RemoteHostService {
                 }
             };
 
-        let msg1 = match timeout(
-            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
-            sock.read_binary_msg(true),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => return,
-        };
-
-        let hello_raw = match handshake.read_message(&msg1) {
+        let hello_raw = match handshake.read_message(msg1) {
             Ok(raw) => raw,
             Err(_) => {
                 self.inner.pairing.lock().record_failure();
@@ -181,6 +193,7 @@ impl RemoteHostService {
         &self,
         mut sock: HostSocket,
         prologue: &[u8],
+        msg1: &[u8],
     ) {
         let guard_result: Result<DirectPairInFlightGuard, &'static str> = {
             let mut state = self.inner.direct_pair.lock();
@@ -222,18 +235,8 @@ impl RemoteHostService {
             }
         };
 
-        // Message 1: -> e
-        let msg1 = match timeout(
-            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
-            sock.read_binary_msg(true),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => return,
-        };
-
-        if handshake.read_message(&msg1).is_err() {
+        // Message 1: -> e (already included in the combined v4 init packet).
+        if handshake.read_message(msg1).is_err() {
             let _ = sock
                 .send_close(WS_CLOSE_PAIRING_FAILED, "direct pairing failed")
                 .await;
@@ -446,6 +449,7 @@ impl RemoteHostService {
         &self,
         mut sock: HostSocket,
         prologue: &[u8],
+        msg1: &[u8],
         path: RemoteConnectionPath,
     ) {
         let mut handshake = match NoiseHandshake::responder_ik(&self.inner.host_key, prologue) {
@@ -453,17 +457,7 @@ impl RemoteHostService {
             Err(_) => return,
         };
 
-        let msg1 = match timeout(
-            Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
-            sock.read_binary_msg(true),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => return,
-        };
-
-        let hello_raw = match handshake.read_message(&msg1) {
+        let hello_raw = match handshake.read_message(msg1) {
             Ok(raw) => raw,
             Err(_) => {
                 let _ = sock
@@ -614,22 +608,58 @@ impl RemoteHostService {
         };
         let _ = channel.send_control(&ready);
 
-        // Per-connection subscription handles, live scopes, and pending binary uploads.
-        let mut session = RpcSessionState::new(scopes);
+        // Per-connection subscription handles, live scopes, and active streams.
+        let mut session = RpcSessionState::new(scopes, path);
+        let read_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_READ_RPCS));
+        let (session_closed_tx, session_closed_rx) = watch::channel(false);
 
         while let Some(inbound) = rx.recv().await {
             match inbound {
                 ChannelInbound::Control(msg) => match *msg {
                     RemoteControlMessage::Request { id, command } => {
-                        let response = self
-                            .handle_rpc_command(&device_id, &channel, *command, &mut session)
-                            .await;
+                        let command = *command;
 
-                        let reply = RemoteControlMessage::Response {
-                            id,
-                            result: response,
-                        };
-                        let _ = channel.send_control_async(&reply).await;
+                        if Self::is_concurrent_read_only(&command) {
+                            let host = self.clone();
+                            let ch = channel.clone();
+                            let granted = session.current_scopes();
+                            let sem = Arc::clone(&read_sem);
+                            let mut closed_rx = session_closed_rx.clone();
+
+                            tokio::spawn(async move {
+                                let permit = tokio::select! {
+                                    biased;
+                                    _ = closed_rx.changed() => return,
+                                    permit = sem.acquire_owned() => permit,
+                                };
+
+                                let Ok(_permit) = permit else {
+                                    return;
+                                };
+
+                                let response = tokio::select! {
+                                    biased;
+                                    _ = closed_rx.changed() => return,
+                                    res = host.handle_concurrent_read_rpc(granted, command) => res,
+                                };
+
+                                let reply = RemoteControlMessage::Response {
+                                    id,
+                                    result: response,
+                                };
+                                let _ = ch.send_response_async(&reply).await;
+                            });
+                        } else {
+                            let response = self
+                                .handle_rpc_command(&device_id, &channel, command, &mut session)
+                                .await;
+
+                            let reply = RemoteControlMessage::Response {
+                                id,
+                                result: response,
+                            };
+                            let _ = channel.send_response_async(&reply).await;
+                        }
                     }
                     RemoteControlMessage::Response { id, result } => {
                         if let Some(tx) = duplex_waiters.lock().remove(&id) {
@@ -638,11 +668,6 @@ impl RemoteHostService {
                     }
                     RemoteControlMessage::Event { .. } => {}
                 },
-                ChannelInbound::Binary { transfer_id, bytes } => {
-                    if let Some(meta) = session.pending_uploads.remove(&transfer_id) {
-                        self.finish_blob_upload(meta, bytes).await;
-                    }
-                }
                 ChannelInbound::StreamData { stream, bytes } => {
                     self.handle_stream_data(&channel, stream, bytes, &mut session)
                         .await;
@@ -669,6 +694,7 @@ impl RemoteHostService {
             }
         }
 
+        let _ = session_closed_tx.send(true);
         session.abort_all();
         duplex_waiters.lock().clear();
 
@@ -694,23 +720,208 @@ pub(super) async fn send_remote_event(channel: &EncryptedChannel, event: RemoteE
     channel.send_control_async(&msg).await.is_ok()
 }
 
+fn is_urgent_delta(delta: &ChatDelta) -> bool {
+    delta.ops.iter().any(|op| {
+        matches!(
+            op,
+            ViewOp::SetStreaming {
+                streaming: false,
+                ..
+            } | ViewOp::ReplaceSlot {
+                slot: ViewSlotDelta::Phase(_)
+                    | ViewSlotDelta::PendingPermissions(_)
+                    | ViewSlotDelta::PendingQuestions(_)
+                    | ViewSlotDelta::PendingUrlElicitations(_)
+                    | ViewSlotDelta::LastError(_)
+                    | ViewSlotDelta::LatestPlanArtifact(_),
+            }
+        )
+    })
+}
+
+fn estimated_delta_text_bytes(delta: &ChatDelta) -> usize {
+    delta
+        .ops
+        .iter()
+        .map(|op| match op {
+            ViewOp::AppendText { delta, .. } => delta.len(),
+            ViewOp::SpliceItems { items, .. } => items.len() * 256,
+            _ => 32,
+        })
+        .sum()
+}
+
+/// Attempts to coalesce `incoming` into `acc` when both target the same chat and carry contiguous
+/// revisions. Returns `Err(incoming)` when the revisions are non-contiguous so callers flush `acc`
+/// first and send `incoming` separately.
+fn coalesce_chat_delta(acc: &mut ChatDelta, incoming: ChatDelta) -> Result<(), ChatDelta> {
+    if acc.chat_id != incoming.chat_id || acc.to_revision != incoming.from_revision {
+        return Err(incoming);
+    }
+
+    acc.to_revision = incoming.to_revision;
+
+    for op in incoming.ops {
+        match op {
+            ViewOp::AppendText { item_id, delta } => {
+                if let Some(ViewOp::AppendText {
+                    item_id: prev_id,
+                    delta: prev_delta,
+                }) = acc.ops.last_mut()
+                    && *prev_id == item_id
+                {
+                    prev_delta.push_str(&delta);
+                    continue;
+                }
+
+                acc.ops.push(ViewOp::AppendText { item_id, delta });
+            }
+            ViewOp::ReplaceSlot { slot } => {
+                if let Some(ViewOp::ReplaceSlot { slot: prev_slot }) = acc.ops.last_mut()
+                    && mem::discriminant(prev_slot) == mem::discriminant(&slot)
+                {
+                    *prev_slot = slot;
+                    continue;
+                }
+
+                acc.ops.push(ViewOp::ReplaceSlot { slot });
+            }
+            other => acc.ops.push(other),
+        }
+    }
+
+    Ok(())
+}
+
 pub(super) fn spawn_chat_delta_forwarder(
     service: RemoteHostService,
     channel: EncryptedChannel,
     mut delta_rx: broadcast::Receiver<ChatDelta>,
+    path: RemoteConnectionPath,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            match delta_rx.recv().await {
-                Ok(mut delta) => {
-                    service.enrich_chat_delta_config_options(&mut delta).await;
+    let coalesce_window = match path {
+        RemoteConnectionPath::Lan => CHAT_DELTA_COALESCE_LAN,
+        RemoteConnectionPath::Relay | RemoteConnectionPath::Offline => CHAT_DELTA_COALESCE_RELAY,
+    };
 
-                    if !send_remote_event(&channel, RemoteEvent::ChatDelta { delta }).await {
-                        break;
+    tokio::spawn(async move {
+        let mut pending: Option<ChatDelta> = None;
+        let mut flush_deadline: Option<TokioInstant> = None;
+
+        loop {
+            if let Some(deadline) = flush_deadline {
+                tokio::select! {
+                    biased;
+
+                    recv = delta_rx.recv() => {
+                        match recv {
+                            Ok(mut delta) => {
+                                service.enrich_chat_delta_config_options(&mut delta).await;
+                                let urgent = is_urgent_delta(&delta);
+
+                                if let Some(acc) = pending.as_mut() {
+                                    match coalesce_chat_delta(acc, delta) {
+                                        Ok(()) => {
+                                            if urgent
+                                                || estimated_delta_text_bytes(acc)
+                                                    >= CHAT_DELTA_COALESCE_FLUSH_BYTES
+                                            {
+                                                let to_send = pending.take().unwrap();
+                                                flush_deadline = None;
+
+                                                if !send_remote_event(
+                                                    &channel,
+                                                    RemoteEvent::ChatDelta { delta: to_send },
+                                                )
+                                                .await
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        Err(next_delta) => {
+                                            let prev = pending.take().unwrap();
+                                            flush_deadline = None;
+
+                                            if !send_remote_event(
+                                                &channel,
+                                                RemoteEvent::ChatDelta { delta: prev },
+                                            )
+                                            .await
+                                            {
+                                                break;
+                                            }
+
+                                            if urgent
+                                                || estimated_delta_text_bytes(&next_delta)
+                                                    >= CHAT_DELTA_COALESCE_FLUSH_BYTES
+                                            {
+                                                if !send_remote_event(
+                                                    &channel,
+                                                    RemoteEvent::ChatDelta { delta: next_delta },
+                                                )
+                                                .await
+                                                {
+                                                    break;
+                                                }
+                                            } else {
+                                                pending = Some(next_delta);
+                                                flush_deadline =
+                                                    Some(TokioInstant::now() + coalesce_window);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => {
+                                if let Some(to_send) = pending.take() {
+                                    let _ = send_remote_event(
+                                        &channel,
+                                        RemoteEvent::ChatDelta { delta: to_send },
+                                    )
+                                    .await;
+                                }
+
+                                break;
+                            }
+                        }
+                    }
+
+                    _ = sleep_until(deadline) => {
+                        flush_deadline = None;
+
+                        if let Some(to_send) = pending.take()
+                            && !send_remote_event(
+                                &channel,
+                                RemoteEvent::ChatDelta { delta: to_send },
+                            )
+                            .await
+                        {
+                            break;
+                        }
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => break,
+            } else {
+                match delta_rx.recv().await {
+                    Ok(mut delta) => {
+                        service.enrich_chat_delta_config_options(&mut delta).await;
+
+                        if is_urgent_delta(&delta)
+                            || estimated_delta_text_bytes(&delta) >= CHAT_DELTA_COALESCE_FLUSH_BYTES
+                        {
+                            if !send_remote_event(&channel, RemoteEvent::ChatDelta { delta }).await
+                            {
+                                break;
+                            }
+                        } else {
+                            pending = Some(delta);
+                            flush_deadline = Some(TokioInstant::now() + coalesce_window);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
             }
         }
     })
@@ -771,12 +982,69 @@ pub(super) fn spawn_subagent_forwarder(
     })
 }
 
+/// Computes a minimal incremental chunk delta between `prev` and `next`.
+///
+/// Returns `None` when chunks are identical, `Some((false, appended))` when `next` strictly extends
+/// `prev`, or `Some((true, full_next))` when the head diverged (e.g., ring-buffer truncation).
+fn compute_bgtask_output_delta(
+    prev: &[BackgroundTaskOutputChunk],
+    next: &[BackgroundTaskOutputChunk],
+) -> Option<(bool, Vec<BackgroundTaskOutputChunk>)> {
+    if prev == next {
+        return None;
+    }
+
+    if prev.is_empty() {
+        return Some((false, next.to_vec()));
+    }
+
+    if next.len() < prev.len() {
+        return Some((true, next.to_vec()));
+    }
+
+    let prefix_len = prev.len() - 1;
+
+    if prev[..prefix_len] != next[..prefix_len] {
+        return Some((true, next.to_vec()));
+    }
+
+    let prev_last = &prev[prefix_len];
+    let next_last = &next[prefix_len];
+
+    if prev_last.channel != next_last.channel
+        || prev_last.gap_before != next_last.gap_before
+        || !next_last.text.starts_with(&prev_last.text)
+    {
+        return Some((true, next.to_vec()));
+    }
+
+    let mut appended = Vec::new();
+
+    if next_last.text.len() > prev_last.text.len() {
+        appended.push(BackgroundTaskOutputChunk {
+            text: next_last.text[prev_last.text.len()..].to_string(),
+            channel: next_last.channel,
+            at_ms: next_last.at_ms,
+            gap_before: None,
+        });
+    }
+
+    appended.extend_from_slice(&next[prev.len()..]);
+
+    if appended.is_empty() {
+        None
+    } else {
+        Some((false, appended))
+    }
+}
+
 pub(super) fn spawn_bgtask_poller(
     runtime: Arc<ChatRuntime>,
     channel: EncryptedChannel,
     chat_id: ChatId,
     task_id: BackgroundTaskId,
-    mut last_len: usize,
+    mut last_chunks: Vec<BackgroundTaskOutputChunk>,
+    mut last_summary: BackgroundTask,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -789,19 +1057,33 @@ pub(super) fn spawn_bgtask_poller(
                 break;
             };
 
-            let current_len: usize = snap.chunks.iter().map(|c| c.text.len()).sum();
+            let chunk_delta = compute_bgtask_output_delta(&last_chunks, &snap.chunks);
+            let summary_changed = snap.summary != last_summary;
 
-            if current_len != last_len || !snap.streaming {
-                last_len = current_len;
+            if chunk_delta.is_some() || summary_changed || !snap.streaming {
+                let (replace, chunks) = match chunk_delta {
+                    Some((replace, chunks)) => {
+                        last_chunks = snap.chunks;
+                        (Some(replace), chunks)
+                    }
+                    None => (Some(false), Vec::new()),
+                };
+
+                let summary = if summary_changed {
+                    last_summary = snap.summary.clone();
+                    Some(snap.summary)
+                } else {
+                    None
+                };
 
                 let delta = BackgroundTaskOutputDelta {
                     chat_id: chat_id.clone(),
                     task_id: task_id.clone(),
-                    summary: Some(snap.summary),
-                    chunks: snap.chunks,
+                    summary,
+                    chunks,
                     truncated: Some(snap.truncated),
                     streaming: Some(snap.streaming),
-                    replace: Some(true),
+                    replace,
                 };
 
                 if !send_remote_event(
@@ -832,4 +1114,134 @@ async fn send_direct_pair_outcome(
     let plaintext = serde_json::to_vec(outcome).map_err(|_| ())?;
     let ciphertext = transport.encrypt(&plaintext).map_err(|_| ())?;
     sock.send_binary(ciphertext).await.map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::slice;
+
+    use nmd_base::id::TranscriptItemId;
+    use nmd_protocol::chat::{BackgroundTaskOutputChannel, ChatPhase};
+
+    use super::*;
+
+    #[test]
+    fn coalesce_chat_delta_merges_append_text_and_dedups_adjacent_slots() {
+        let chat_id = ChatId::from("chat-1");
+        let item_id = TranscriptItemId::from("msg-1");
+
+        let mut acc = ChatDelta {
+            chat_id: chat_id.clone(),
+            from_revision: 1,
+            to_revision: 2,
+            ops: vec![
+                ViewOp::AppendText {
+                    item_id: item_id.clone(),
+                    delta: "Hel".to_string(),
+                },
+                ViewOp::ReplaceSlot {
+                    slot: ViewSlotDelta::LastModelActivityAtMs(Some(100)),
+                },
+            ],
+        };
+
+        let next = ChatDelta {
+            chat_id: chat_id.clone(),
+            from_revision: 2,
+            to_revision: 3,
+            ops: vec![
+                ViewOp::ReplaceSlot {
+                    slot: ViewSlotDelta::LastModelActivityAtMs(Some(200)),
+                },
+                ViewOp::AppendText {
+                    item_id: item_id.clone(),
+                    delta: "lo ".to_string(),
+                },
+                ViewOp::AppendText {
+                    item_id: item_id.clone(),
+                    delta: "world".to_string(),
+                },
+            ],
+        };
+
+        coalesce_chat_delta(&mut acc, next).unwrap();
+
+        assert_eq!(acc.from_revision, 1);
+        assert_eq!(acc.to_revision, 3);
+        assert_eq!(acc.ops.len(), 3);
+        assert_eq!(
+            acc.ops[1],
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotDelta::LastModelActivityAtMs(Some(200)),
+            }
+        );
+        assert_eq!(
+            acc.ops[2],
+            ViewOp::AppendText {
+                item_id,
+                delta: "lo world".to_string(),
+            }
+        );
+
+        let gap = ChatDelta {
+            chat_id,
+            from_revision: 9,
+            to_revision: 10,
+            ops: vec![ViewOp::ReplaceSlot {
+                slot: ViewSlotDelta::Phase(ChatPhase::Ready),
+            }],
+        };
+        assert!(coalesce_chat_delta(&mut acc, gap).is_err());
+    }
+
+    #[test]
+    fn bgtask_delta_sends_incremental_append_and_falls_back_on_truncation() {
+        let c1 = BackgroundTaskOutputChunk {
+            text: "line 1\n".to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Stdout),
+            at_ms: Some(1),
+            gap_before: None,
+        };
+
+        let c1_extended = BackgroundTaskOutputChunk {
+            text: "line 1\nline 2\n".to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Stdout),
+            at_ms: Some(2),
+            gap_before: None,
+        };
+
+        let c2 = BackgroundTaskOutputChunk {
+            text: "err\n".to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Stderr),
+            at_ms: Some(3),
+            gap_before: None,
+        };
+
+        // Identical produces no delta.
+        assert_eq!(
+            compute_bgtask_output_delta(slice::from_ref(&c1), slice::from_ref(&c1)),
+            None
+        );
+
+        // Extending last chunk + appending new chunk produces replace=false incremental delta.
+        let (replace, appended) =
+            compute_bgtask_output_delta(slice::from_ref(&c1), &[c1_extended.clone(), c2.clone()])
+                .unwrap();
+        assert!(!replace);
+        assert_eq!(appended.len(), 2);
+        assert_eq!(appended[0].text, "line 2\n");
+        assert_eq!(appended[1], c2);
+
+        // Head eviction/truncation falls back to replace=true.
+        let truncated = BackgroundTaskOutputChunk {
+            text: "line 2\nline 3\n".to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Stdout),
+            at_ms: Some(4),
+            gap_before: Some(true),
+        };
+        let (replace, full) =
+            compute_bgtask_output_delta(&[c1_extended, c2], slice::from_ref(&truncated)).unwrap();
+        assert!(replace);
+        assert_eq!(full, vec![truncated]);
+    }
 }

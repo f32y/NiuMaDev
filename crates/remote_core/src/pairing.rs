@@ -434,7 +434,7 @@ mod tests {
         };
         let uri = original.to_uri().unwrap();
 
-        assert!(uri.starts_with("nmd://pair?v=3&"));
+        assert!(uri.starts_with("nmd://pair?v=4&"));
         assert!(!uri.contains("mode=mutual"));
 
         let parsed = PairingUri::parse(&uri).unwrap();

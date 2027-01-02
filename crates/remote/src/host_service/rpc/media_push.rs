@@ -1,7 +1,6 @@
-//! Binary blob transfer, HTML render retrieval, and push notification registration RPC helpers.
+//! Streamed binary blob transfer, HTML render retrieval, and push notification registration RPC helpers.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -14,19 +13,18 @@ use nmd_remote_core::protocol::{
     RemoteBlobPutResult, RemoteError, RemoteErrorCode, RemotePushRegistration,
 };
 use nmd_storage::records::RemoteDevicePushUpdate;
-use nmd_storage::utils::sha256_hex;
 use serde_json::Value;
-use tracing::warn;
 use url::Url;
 
+use crate::host_service::RemoteHostService;
 use crate::host_service::rpc::{RpcSessionState, ok_response, to_json_value};
-use crate::host_service::{PendingBlobUpload, RemoteHostService};
 use crate::push_sender::push_key_aad;
 use crate::ws_channel::EncryptedChannel;
 
 impl RemoteHostService {
     pub(super) async fn rpc_blob_put_init(
         &self,
+        channel: &EncryptedChannel,
         media_type: String,
         byte_length: u64,
         sha256: String,
@@ -55,24 +53,14 @@ impl RemoteHostService {
             });
         }
 
-        let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
-
-        session.pending_uploads.insert(
-            transfer_id,
-            PendingBlobUpload {
-                media_type,
-                byte_length,
-                sha256,
-            },
-        );
-
-        to_json_value(RemoteBlobPutResult::UploadReady { transfer_id })
+        self.open_blob_upload_stream(channel, media_type, byte_length, sha256, session)
     }
 
     pub(super) async fn rpc_blob_get(
         &self,
         channel: &EncryptedChannel,
         blob_id: BlobId,
+        session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
         let blobs = Arc::clone(self.inner.runtime.blobs());
 
@@ -86,13 +74,20 @@ impl RemoteHostService {
             })?
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Blob not found"))?;
 
-        self.spawn_binary_download(channel, stored.reference.media_type, stored.bytes)
+        self.open_memory_download_stream(
+            channel,
+            stored.reference.media_type,
+            None,
+            stored.bytes,
+            session,
+        )
     }
 
     pub(super) async fn rpc_html_render_get(
         &self,
         channel: &EncryptedChannel,
         render_id: HtmlRenderId,
+        session: &mut RpcSessionState,
     ) -> Result<Value, RemoteError> {
         let renders = Arc::clone(self.inner.runtime.html_renders());
 
@@ -108,10 +103,12 @@ impl RemoteHostService {
 
         let secured_html = inject_csp_meta_into_html(&stored.html);
 
-        self.spawn_binary_download(
+        self.open_memory_download_stream(
             channel,
             "text/html; charset=utf-8".to_string(),
+            None,
             secured_html.into_bytes(),
+            session,
         )
     }
 
@@ -191,38 +188,5 @@ impl RemoteHostService {
             .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
 
         ok_response()
-    }
-
-    pub(crate) async fn finish_blob_upload(&self, meta: PendingBlobUpload, bytes: Vec<u8>) {
-        if bytes.len() as u64 != meta.byte_length {
-            warn!("discarded blob upload: byte length mismatch");
-            return;
-        }
-
-        let blobs = Arc::clone(self.inner.runtime.blobs());
-
-        let result = run_blocking(move || {
-            let digest = sha256_hex(&bytes);
-
-            if digest != meta.sha256 {
-                return Err("sha256 mismatch".to_string());
-            }
-
-            blobs
-                .put(&bytes, &meta.media_type)
-                .map(|_| ())
-                .map_err(|err| err.to_string())
-        })
-        .await;
-
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(reason)) => {
-                warn!(reason = %reason, "discarded or failed storing uploaded blob");
-            }
-            Err(err) => {
-                warn!(error = %err, "blob upload worker panicked");
-            }
-        }
     }
 }

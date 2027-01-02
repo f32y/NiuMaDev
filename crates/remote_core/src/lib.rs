@@ -1,16 +1,15 @@
-//! Pure v3 remote protocol primitives shared across the desktop host and mobile core.
+//! Pure v4 remote protocol primitives shared across the desktop host, mobile, and web cores.
 
 pub use crate::base32::{decode_crockford, encode_crockford_lower, format_grouped_device_id};
 pub use crate::error::RemoteCoreError;
 pub use crate::frame::{
-    BINARY_CHUNK_HEADER_LEN, BinaryChunkHeader, BinaryTransferAssembler,
-    DEFAULT_STREAM_WINDOW_BYTES, FLAG_MORE, FRAME_HEADER_LEN, FrameReassembler, FrameType,
-    MAX_BINARY_TRANSFER_BYTES, MAX_FRAGMENTS_PER_MESSAGE, MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES,
-    MAX_PENDING_STREAMS, MAX_TOTAL_PENDING_BYTES, RawFrame, STREAM_CLOSE_CANCELLED,
-    STREAM_CLOSE_ERROR, STREAM_CLOSE_MAX_REASON_BYTES, STREAM_CLOSE_OK,
-    STREAM_WINDOW_REFILL_THRESHOLD, STREAM_WINDOW_UPDATE_LEN, StreamClosePayload,
-    StreamFlowController, decode_binary_chunk, decode_frame, decode_stream_window_update,
-    encode_binary_chunks, encode_frames, encode_stream_window_update,
+    COMPRESS_MIN_BYTES, DEFAULT_STREAM_WINDOW_BYTES, FLAG_COMPRESSED, FLAG_MORE, FRAME_HEADER_LEN,
+    FrameReassembler, FrameType, MAX_BINARY_TRANSFER_BYTES, MAX_FRAGMENTS_PER_MESSAGE,
+    MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES, MAX_PENDING_STREAMS, MAX_TOTAL_PENDING_BYTES, RawFrame,
+    ReassembledFrame, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_ERROR, STREAM_CLOSE_MAX_REASON_BYTES,
+    STREAM_CLOSE_OK, STREAM_WINDOW_REFILL_THRESHOLD, STREAM_WINDOW_UPDATE_LEN, StreamClosePayload,
+    StreamFlowController, decode_frame, decode_stream_window_update, decompress_payload_bounded,
+    encode_frames, encode_frames_with_flags, encode_stream_window_update, maybe_compress_payload,
 };
 pub use crate::grouper::{
     BackgroundTaskGroupRow, DiffLine, DiffLineType, FileDiffSummary, GroupedRow, SubagentGroupRow,
@@ -26,7 +25,8 @@ pub use crate::noise::{
 };
 pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{
-    PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceType, build_noise_prologue, negotiate_preface,
+    PREFACE_LEN, PREFACE_MAGIC, Preface, PrefaceType, build_noise_prologue, decode_init_packet,
+    encode_init_packet, negotiate_preface,
 };
 pub use crate::push::{
     MAX_SEALED_PUSH_B64_LEN, build_bounded_push_payload, derive_collapse_id, open_push_payload,

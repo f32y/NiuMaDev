@@ -4,9 +4,9 @@ use crate::protocol::REMOTE_PROTOCOL_MAJOR;
 pub const PREFACE_MAGIC: [u8; 4] = *b"NMDR";
 pub const PREFACE_LEN: usize = 7;
 
-const PROLOGUE_CHANNEL: &[u8] = b"NiuMaDev remote v3";
-const PROLOGUE_PAIRING: &[u8] = b"NiuMaDev pair v3";
-const PROLOGUE_DIRECT_PAIRING: &[u8] = b"NiuMaDev direct-pair v3";
+const PROLOGUE_CHANNEL: &[u8] = b"NiuMaDev remote v4";
+const PROLOGUE_PAIRING: &[u8] = b"NiuMaDev pair v4";
+const PROLOGUE_DIRECT_PAIRING: &[u8] = b"NiuMaDev direct-pair v4";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -29,7 +29,8 @@ impl PrefaceType {
     }
 }
 
-/// 7-byte cleartext header exchanged before Noise handshake messages to negotiate major version.
+/// 7-byte cleartext header prepended to the first Noise handshake message in v4 (0 extra RTT)
+/// or sent standalone as a rejection notice (`PrefaceType::Rejected`) on version mismatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preface {
     pub ty: PrefaceType,
@@ -110,7 +111,7 @@ impl Preface {
     }
 }
 
-/// Negotiates a client preface offer on the host and returns the answer preface.
+/// Validates a client v4 preface header on the host against [`REMOTE_PROTOCOL_MAJOR`].
 pub fn negotiate_preface(offer: Preface) -> Result<Preface, RemoteCoreError> {
     if offer.ty == PrefaceType::Rejected {
         return Err(RemoteCoreError::Malformed("client sent rejected preface"));
@@ -133,11 +134,10 @@ pub fn negotiate_preface(offer: Preface) -> Result<Preface, RemoteCoreError> {
     })
 }
 
-/// Binds both cleartext preface frames into the Noise prologue to detect downgrade tampering.
+/// Binds the cleartext v4 preface header into the Noise prologue to detect downgrade tampering.
 pub fn build_noise_prologue(
     ty: PrefaceType,
-    offer: &[u8; PREFACE_LEN],
-    answer: &[u8; PREFACE_LEN],
+    header: &[u8; PREFACE_LEN],
 ) -> Result<Vec<u8>, RemoteCoreError> {
     let label = match ty {
         PrefaceType::Channel => PROLOGUE_CHANNEL,
@@ -150,12 +150,34 @@ pub fn build_noise_prologue(
         }
     };
 
-    let mut prologue = Vec::with_capacity(label.len() + PREFACE_LEN * 2);
+    let mut prologue = Vec::with_capacity(label.len() + PREFACE_LEN);
     prologue.extend_from_slice(label);
-    prologue.extend_from_slice(offer);
-    prologue.extend_from_slice(answer);
+    prologue.extend_from_slice(header);
 
     Ok(prologue)
+}
+
+/// Packs the 7-byte v4 preface header and first Noise handshake message into a single binary frame.
+pub fn encode_init_packet(header: Preface, noise_msg1: &[u8]) -> Vec<u8> {
+    let prefix = header.encode();
+    let mut out = Vec::with_capacity(PREFACE_LEN + noise_msg1.len());
+    out.extend_from_slice(&prefix);
+    out.extend_from_slice(noise_msg1);
+    out
+}
+
+/// Decodes and validates a combined v4 init frame (`[7-byte Preface][Noise msg1]`).
+pub fn decode_init_packet(raw: &[u8]) -> Result<(Preface, &[u8]), RemoteCoreError> {
+    if raw.len() < PREFACE_LEN {
+        return Err(RemoteCoreError::Malformed(
+            "init packet shorter than 7-byte preface header",
+        ));
+    }
+
+    let offer = Preface::decode(&raw[..PREFACE_LEN])?;
+    let validated = negotiate_preface(offer)?;
+
+    Ok((validated, &raw[PREFACE_LEN..]))
 }
 
 #[cfg(test)]
@@ -163,34 +185,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preface_encode_decode_and_negotiation() {
+    fn preface_encode_decode_and_init_packet_roundtrip() {
         let offer = Preface::channel_offer();
         let bytes = offer.encode();
         let parsed = Preface::decode(&bytes).unwrap();
         assert_eq!(parsed, offer);
-        let answer = negotiate_preface(parsed).unwrap();
-        assert_eq!(answer.major, 3);
-        assert_eq!(answer.ty, PrefaceType::Channel);
-        let prologue =
-            build_noise_prologue(PrefaceType::Channel, &bytes, &answer.encode()).unwrap();
-        assert!(prologue.starts_with(b"NiuMaDev remote v3"));
-        assert_eq!(prologue.len(), b"NiuMaDev remote v3".len() + 14);
+        let validated = negotiate_preface(parsed).unwrap();
+        assert_eq!(validated.major, 4);
+        assert_eq!(validated.ty, PrefaceType::Channel);
+
+        let prologue = build_noise_prologue(PrefaceType::Channel, &bytes).unwrap();
+        assert!(prologue.starts_with(b"NiuMaDev remote v4"));
+        assert_eq!(prologue.len(), b"NiuMaDev remote v4".len() + PREFACE_LEN);
+
+        let msg1 = b"noise-msg1-bytes";
+        let init_packet = encode_init_packet(offer, msg1);
+        let (decoded_pref, decoded_msg1) = decode_init_packet(&init_packet).unwrap();
+        assert_eq!(decoded_pref, validated);
+        assert_eq!(decoded_msg1, msg1);
     }
 
     #[test]
-    fn preface_rejects_v2_offer() {
-        let v2_offer = Preface {
+    fn preface_rejects_v3_offer() {
+        let v3_offer = Preface {
             ty: PrefaceType::Channel,
-            major: 2,
-            min_major: 2,
+            major: 3,
+            min_major: 3,
         };
 
         assert!(matches!(
-            negotiate_preface(v2_offer),
+            negotiate_preface(v3_offer),
             Err(RemoteCoreError::VersionMismatch {
-                offered_min: 2,
-                offered_max: 2,
-                supported: 3
+                offered_min: 3,
+                offered_max: 3,
+                supported: 4
             })
         ));
     }

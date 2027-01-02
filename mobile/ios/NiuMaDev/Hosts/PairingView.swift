@@ -55,7 +55,7 @@ struct PairingView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel(tr("Manual Pairing Link"))
 
-                        TextField("nmd://pair?v=3&... / https://.../#pair=...", text: $manualUri, axis: .vertical)
+                        TextField("nmd://pair?v=4&... / https://.../#pair=...", text: $manualUri, axis: .vertical)
                             .accessibilityIdentifier("pairing.manualInput")
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

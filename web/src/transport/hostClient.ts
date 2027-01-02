@@ -46,11 +46,20 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
-interface PendingBinary {
-  resolve: (bytes: Uint8Array) => void;
-  reject: (err: Error) => void;
+type InboundStreamEvent =
+  | { kind: "data"; bytes: Uint8Array }
+  | { kind: "window_update"; creditBytes: number }
+  | { kind: "close"; code: number; reason: string }
+  | { kind: "control"; bytes: Uint8Array };
+
+interface PendingStream {
+  onEvent: (event: InboundStreamEvent) => void;
+  onError: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+const STREAM_CHUNK_BYTES = 32 * 1024;
+const STREAM_CLOSE_OK = 0;
 
 interface ActiveSession {
   transport: ByteTransport;
@@ -86,8 +95,8 @@ export class WebHostClient {
   private lanUpgradeInFlight = false;
 
   private pendingRpcs = new Map<string, PendingRpc>();
-  private pendingBinaries = new Map<number, PendingBinary>();
-  private earlyBinaries = new Map<number, Uint8Array>();
+  private pendingStreams = new Map<number, PendingStream>();
+  private earlyStreams = new Map<number, InboundStreamEvent[]>();
 
   constructor(
     hostId: string,
@@ -296,10 +305,105 @@ export class WebHostClient {
       throw new Error("Host disconnected during blob upload");
     }
 
-    const packets = session.noise.encryptBinaryTransfer(init.transferId, bytes) as Uint8Array[];
+    const streamId = init.streamId;
+    const { rpcTimeoutMs } = getTransportConstants();
+    let sendCredit = Math.max(1, init.windowBytes);
+    let creditWake: (() => void) | null = null;
+    let ackResolve: (() => void) | null = null;
+    let ackReject: ((err: Error) => void) | null = null;
 
-    for (const pkt of packets) {
-      await session.transport.sendBinary(pkt);
+    const ackPromise = new Promise<void>((resolve, reject) => {
+      ackResolve = resolve;
+      ackReject = reject;
+    });
+
+    const cleanup = () => {
+      const entry = this.pendingStreams.get(streamId);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pendingStreams.delete(streamId);
+      }
+    };
+
+    const failStream = (err: Error) => {
+      cleanup();
+      creditWake?.();
+      creditWake = null;
+      ackReject?.(err);
+    };
+
+    const timer = setTimeout(() => {
+      failStream(new Error("Blob upload timed out"));
+    }, rpcTimeoutMs);
+
+    const handleEvent = (ev: InboundStreamEvent) => {
+      if (ev.kind === "window_update") {
+        sendCredit += ev.creditBytes;
+        creditWake?.();
+        creditWake = null;
+      } else if (ev.kind === "close") {
+        cleanup();
+        if (ev.code === STREAM_CLOSE_OK) {
+          ackResolve?.();
+        } else {
+          ackReject?.(new Error(ev.reason || `Blob upload rejected (code ${ev.code})`));
+        }
+      }
+    };
+
+    this.pendingStreams.set(streamId, {
+      onEvent: handleEvent,
+      onError: failStream,
+      timer,
+    });
+
+    const early = this.earlyStreams.get(streamId);
+    if (early) {
+      this.earlyStreams.delete(streamId);
+      for (const ev of early) handleEvent(ev);
+    }
+
+    try {
+      let offset = 0;
+
+      while (offset < bytes.byteLength) {
+        if (this.active !== session) {
+          throw new Error("Host disconnected during blob upload");
+        }
+
+        if (sendCredit <= 0) {
+          await new Promise<void>((resolve) => {
+            creditWake = resolve;
+          });
+          continue;
+        }
+
+        const grant = Math.min(bytes.byteLength - offset, STREAM_CHUNK_BYTES, sendCredit);
+        sendCredit -= grant;
+        const slice = bytes.subarray(offset, offset + grant);
+        const packets = session.noise.encryptStreamData(streamId, slice) as Uint8Array[];
+
+        for (const pkt of packets) {
+          await session.transport.sendBinary(pkt);
+        }
+
+        offset += grant;
+      }
+
+      const closePackets = session.noise.encryptStreamClose(
+        streamId,
+        STREAM_CLOSE_OK,
+        sha256,
+      ) as Uint8Array[];
+
+      for (const pkt of closePackets) {
+        await session.transport.sendBinary(pkt);
+      }
+
+      await ackPromise;
+    } catch (err) {
+      cleanup();
+      throw err;
     }
 
     await putCachedBlob(sha256, mediaType, bytes);
@@ -338,22 +442,84 @@ export class WebHostClient {
     command: RemoteCommand | Record<string, unknown>,
   ): Promise<{ bytes: Uint8Array; meta: RemoteBinaryTransferMeta }> {
     const meta = await this.request<RemoteBinaryTransferMeta>(command);
-    const early = this.earlyBinaries.get(meta.transferId);
+    const session = this.active;
 
-    if (early) {
-      this.earlyBinaries.delete(meta.transferId);
-
-      return { bytes: early, meta };
+    if (!session) {
+      throw new Error("Host disconnected during binary download");
     }
+
+    const streamId = meta.streamId;
+    const refillThreshold = Math.max(1, Math.floor(meta.windowBytes / 4));
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let pendingRefill = 0;
 
     const { rpcTimeoutMs } = getTransportConstants();
     const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+      const finish = (err?: Error) => {
+        const entry = this.pendingStreams.get(streamId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          this.pendingStreams.delete(streamId);
+        }
+
+        if (err) {
+          reject(err);
+          return;
+        }
+
+        const out = new Uint8Array(totalBytes);
+        let pos = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, pos);
+          pos += chunk.byteLength;
+        }
+        resolve(out);
+      };
+
       const timer = setTimeout(() => {
-        this.pendingBinaries.delete(meta.transferId);
-        reject(new Error("Binary transfer timed out"));
+        finish(new Error("Binary transfer timed out"));
       }, rpcTimeoutMs);
 
-      this.pendingBinaries.set(meta.transferId, { resolve, reject, timer });
+      const handleEvent = (ev: InboundStreamEvent) => {
+        if (ev.kind === "data") {
+          chunks.push(ev.bytes);
+          totalBytes += ev.bytes.byteLength;
+          pendingRefill += ev.bytes.byteLength;
+
+          if (pendingRefill >= refillThreshold && this.active === session) {
+            const grant = pendingRefill;
+            pendingRefill = 0;
+
+            try {
+              const pkts = session.noise.encryptStreamWindowUpdate(streamId, grant) as Uint8Array[];
+              for (const pkt of pkts) {
+                void session.transport.sendBinary(pkt).catch(() => undefined);
+              }
+            } catch {
+              // Ignore window update encryption errors; stream timeout will recover.
+            }
+          }
+        } else if (ev.kind === "close") {
+          if (ev.code === STREAM_CLOSE_OK) {
+            finish();
+          } else {
+            finish(new Error(ev.reason || `Binary download failed (code ${ev.code})`));
+          }
+        }
+      };
+
+      this.pendingStreams.set(streamId, {
+        onEvent: handleEvent,
+        onError: (err) => finish(err),
+        timer,
+      });
+
+      const early = this.earlyStreams.get(streamId);
+      if (early) {
+        this.earlyStreams.delete(streamId);
+        for (const ev of early) handleEvent(ev);
+      }
     });
 
     return { bytes, meta };
@@ -614,7 +780,10 @@ export class WebHostClient {
       | { kind: "control"; json: string }
       | { kind: "ping"; bytes: Uint8Array }
       | { kind: "pong" }
-      | { kind: "binary"; transferId: number; bytes: Uint8Array };
+      | { kind: "stream_data"; stream: number; bytes: Uint8Array }
+      | { kind: "stream_window_update"; stream: number; creditBytes: number }
+      | { kind: "stream_close"; stream: number; code: number; reason: string }
+      | { kind: "stream_control"; stream: number; bytes: Uint8Array };
 
     try {
       decoded = session.noise.decryptFrame(ciphertext, performance.now());
@@ -645,15 +814,32 @@ export class WebHostClient {
       return;
     }
 
-    if (decoded.kind === "binary") {
-      const waiter = this.pendingBinaries.get(decoded.transferId);
+    if (
+      decoded.kind === "stream_data" ||
+      decoded.kind === "stream_window_update" ||
+      decoded.kind === "stream_close" ||
+      decoded.kind === "stream_control"
+    ) {
+      const streamEvent: InboundStreamEvent =
+        decoded.kind === "stream_data"
+          ? { kind: "data", bytes: decoded.bytes }
+          : decoded.kind === "stream_window_update"
+            ? { kind: "window_update", creditBytes: decoded.creditBytes }
+            : decoded.kind === "stream_close"
+              ? { kind: "close", code: decoded.code, reason: decoded.reason }
+              : { kind: "control", bytes: decoded.bytes };
+
+      const waiter = this.pendingStreams.get(decoded.stream);
 
       if (waiter) {
-        clearTimeout(waiter.timer);
-        this.pendingBinaries.delete(decoded.transferId);
-        waiter.resolve(decoded.bytes);
-      } else if (this.earlyBinaries.size < getTransportConstants().earlyBinaryBufferCap) {
-        this.earlyBinaries.set(decoded.transferId, decoded.bytes);
+        waiter.onEvent(streamEvent);
+      } else if (
+        this.earlyStreams.has(decoded.stream) ||
+        this.earlyStreams.size < getTransportConstants().earlyBinaryBufferCap
+      ) {
+        const list = this.earlyStreams.get(decoded.stream) ?? [];
+        list.push(streamEvent);
+        this.earlyStreams.set(decoded.stream, list);
       }
 
       return;
@@ -778,13 +964,13 @@ export class WebHostClient {
 
     this.pendingRpcs.clear();
 
-    for (const [, waiter] of this.pendingBinaries) {
+    for (const [, waiter] of this.pendingStreams) {
       clearTimeout(waiter.timer);
-      waiter.reject(new Error(reason));
+      waiter.onError(new Error(reason));
     }
 
-    this.pendingBinaries.clear();
-    this.earlyBinaries.clear();
+    this.pendingStreams.clear();
+    this.earlyStreams.clear();
   }
 
   private setState(next: HostConnectionState): void {

@@ -694,7 +694,8 @@
     },
     {
       "status": "upload_ready",
-      "transferId": 42
+      "streamId": 42,
+      "windowBytes": 1048576
     }
   ],
   "events": [
@@ -705,7 +706,7 @@
         "hostName": "Studio Mac",
         "platform": "macos",
         "appVersion": "3.0.0",
-        "protocolVersion": 3,
+        "protocolVersion": 4,
         "lanAddresses": [
           "192.168.1.20:47470"
         ],

@@ -87,7 +87,8 @@ impl RemoteHostService {
                 channel.clone(),
                 chat_id,
                 task_id,
-                snapshot.chunks.iter().map(|c| c.text.len()).sum(),
+                snapshot.chunks.clone(),
+                snapshot.summary.clone(),
             );
             session.attached_bgtasks.insert(key, poll_handle);
         }

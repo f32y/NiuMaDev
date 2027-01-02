@@ -28,11 +28,11 @@ use nmd_remote_core::sync::{
 use nmd_remote_core::{
     ChatViewReplica, ClientHandshakeMachine, DecodedTransportPacket, DeltaApplyOutcome, DeviceKey,
     DialErrorKind, EncryptedFrameCodec, FrameType, PagePrependRequest, PairedHostEndpoints,
-    PairingUri, PrependOutcome, PushRegistrationPlanInput, TranscriptStreamKey, TransportConstants,
-    allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
+    PairingUri, PrependOutcome, PushRegistrationPlanInput, StreamClosePayload, TranscriptStreamKey,
+    TransportConstants, allocate_monotonic_hello_ms, classify_ws_close, compute_diff_payload_json,
     compute_push_registration_fingerprint, decode_public_key_b64, dial_error_priority,
-    encode_public_key_b64, format_grouped_device_id, merge_host_hello_endpoints, open_push_payload,
-    render_chat_payload_json, seal_push_payload,
+    encode_public_key_b64, encode_stream_window_update, format_grouped_device_id,
+    merge_host_hello_endpoints, open_push_payload, render_chat_payload_json, seal_push_payload,
 };
 use serde::de::value::{Error as DeValueError, StrDeserializer};
 use serde::{Deserialize, Serialize};
@@ -322,7 +322,7 @@ fn new_client_handshake(
     Ok(ClientHandshakeMachine::new(local_key, host_public_key, psk))
 }
 
-/// Drives the client side of the v3 Preface + 1-RTT Noise IK / IKpsk1 handshake.
+/// Drives the client side of the v4 1-RTT Noise IK / IKpsk1 handshake (7-byte preface prepended to msg1).
 #[wasm_bindgen]
 pub struct WasmHandshake {
     machine: ClientHandshakeMachine,
@@ -348,23 +348,12 @@ impl WasmHandshake {
         Ok(Self { machine })
     }
 
-    #[wasm_bindgen(js_name = prefaceOffer)]
-    pub fn preface_offer(&self) -> Vec<u8> {
-        self.machine.preface_offer().to_vec()
-    }
-
-    #[wasm_bindgen(js_name = processPrefaceAnswer)]
-    pub fn process_preface_answer(
-        &mut self,
-        answer_bytes: &[u8],
-        client_hello_json: &str,
-    ) -> Result<Vec<u8>, JsValue> {
+    #[wasm_bindgen(js_name = buildInitPacket)]
+    pub fn build_init_packet(&mut self, client_hello_json: &str) -> Result<Vec<u8>, JsValue> {
         let hello: RemoteClientHello = serde_json::from_str(client_hello_json)
             .map_err(|err| js_err(format!("invalid RemoteClientHello JSON: {err}")))?;
 
-        self.machine
-            .process_preface_answer(answer_bytes, &hello)
-            .map_err(js_err)
+        self.machine.build_init_packet(&hello).map_err(js_err)
     }
 
     #[wasm_bindgen]
@@ -446,27 +435,64 @@ impl WasmTransport {
         Ok(vecs_to_js_array(packets))
     }
 
-    #[wasm_bindgen(js_name = encryptBinaryTransfer)]
-    pub fn encrypt_binary_transfer(
+    #[wasm_bindgen(js_name = encryptStreamData)]
+    pub fn encrypt_stream_data(&mut self, stream: u32, bytes: &[u8]) -> Result<Array, JsValue> {
+        let packets = self
+            .codec
+            .encrypt_stream_framed(stream, FrameType::StreamData, bytes)
+            .map_err(js_err)?;
+        Ok(vecs_to_js_array(packets))
+    }
+
+    #[wasm_bindgen(js_name = encryptStreamWindowUpdate)]
+    pub fn encrypt_stream_window_update(
         &mut self,
-        transfer_id: f64,
-        bytes: &[u8],
+        stream: u32,
+        credit_bytes: u32,
     ) -> Result<Array, JsValue> {
-        if !transfer_id.is_finite() || transfer_id < 0.0 {
-            return Err(js_err("transferId must be a non-negative finite number"));
+        let payload = encode_stream_window_update(credit_bytes);
+        let packets = self
+            .codec
+            .encrypt_stream_framed(stream, FrameType::StreamWindowUpdate, &payload)
+            .map_err(js_err)?;
+        Ok(vecs_to_js_array(packets))
+    }
+
+    #[wasm_bindgen(js_name = encryptStreamClose)]
+    pub fn encrypt_stream_close(
+        &mut self,
+        stream: u32,
+        code: u16,
+        reason: &str,
+    ) -> Result<Array, JsValue> {
+        let payload = StreamClosePayload {
+            code,
+            reason: reason.to_string(),
         }
+        .encode()
+        .map_err(js_err)?;
 
         let packets = self
             .codec
-            .encrypt_binary(transfer_id as u64, bytes)
+            .encrypt_stream_framed(stream, FrameType::StreamClose, &payload)
             .map_err(js_err)?;
 
         Ok(vecs_to_js_array(packets))
     }
 
+    #[wasm_bindgen(js_name = encryptStreamControl)]
+    pub fn encrypt_stream_control(&mut self, stream: u32, bytes: &[u8]) -> Result<Array, JsValue> {
+        let packets = self
+            .codec
+            .encrypt_stream_framed(stream, FrameType::StreamControl, bytes)
+            .map_err(js_err)?;
+        Ok(vecs_to_js_array(packets))
+    }
+
     /// Decrypts one encrypted Noise packet and returns `null` (incomplete fragment) or an event object:
     /// `{ kind: "control", json }`, `{ kind: "ping", bytes }`, `{ kind: "pong" }`,
-    /// or `{ kind: "binary", transferId, bytes }`.
+    /// `{ kind: "stream_data", stream, bytes }`, `{ kind: "stream_window_update", stream, creditBytes }`,
+    /// `{ kind: "stream_close", stream, code, reason }`, or `{ kind: "stream_control", stream, bytes }`.
     #[wasm_bindgen(js_name = decryptFrame)]
     pub fn decrypt_frame(&mut self, ciphertext: &[u8], now_ms: f64) -> Result<JsValue, JsValue> {
         let ms = if now_ms.is_finite() && now_ms >= 0.0 {
@@ -505,19 +531,6 @@ impl WasmTransport {
             DecodedTransportPacket::Pong => {
                 let obj = Object::new();
                 Reflect::set(&obj, &"kind".into(), &"pong".into())?;
-                Ok(obj.into())
-            }
-            DecodedTransportPacket::Binary { transfer_id, bytes } => {
-                let obj = Object::new();
-                Reflect::set(&obj, &"kind".into(), &"binary".into())?;
-                Reflect::set(&obj, &"transferId".into(), &(transfer_id as f64).into())?;
-
-                Reflect::set(
-                    &obj,
-                    &"bytes".into(),
-                    &Uint8Array::from(bytes.as_slice()).into(),
-                )?;
-
                 Ok(obj.into())
             }
             DecodedTransportPacket::StreamData { stream, bytes } => {
@@ -1161,7 +1174,9 @@ pub fn normalize_provider_logo_key_wasm(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use nmd_remote_core::protocol::{REMOTE_PROTOCOL_MAJOR, RemoteDevicePlatform, RemoteHostHello};
-    use nmd_remote_core::{NoiseHandshake, Preface, build_noise_prologue, negotiate_preface};
+    use nmd_remote_core::{
+        NoiseHandshake, STREAM_CLOSE_OK, build_noise_prologue, decode_init_packet,
+    };
 
     use super::*;
 
@@ -1178,28 +1193,23 @@ mod tests {
             Some(&psk_b64),
         )
         .unwrap();
-        let offer_bytes = *client_hs.preface_offer();
-        let offer = Preface::decode(&offer_bytes).unwrap();
-        let answer = negotiate_preface(offer).unwrap();
-        let answer_bytes = answer.encode();
-        let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes).unwrap();
 
         let client_hello = RemoteClientHello {
             device_name: "Chrome on macOS".to_string(),
             platform: RemoteDevicePlatform::Web,
-            app_version: "3.0.0-web".to_string(),
+            app_version: "4.0.0-web".to_string(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             hello_ms: 1_700_000_000_000,
             capabilities: Vec::new(),
             host_offer: None,
         };
 
-        let msg1 = client_hs
-            .process_preface_answer(&answer_bytes, &client_hello)
-            .unwrap();
+        let init_packet = client_hs.build_init_packet(&client_hello).unwrap();
+        let (pref, msg1) = decode_init_packet(&init_packet).unwrap();
+        let prologue = build_noise_prologue(pref.ty, &pref.encode()).unwrap();
 
         let mut host_hs = NoiseHandshake::responder_ikpsk1(&host_key, &psk, &prologue).unwrap();
-        let recv_hello_bytes = host_hs.read_message(&msg1).unwrap();
+        let recv_hello_bytes = host_hs.read_message(msg1).unwrap();
         let recv_hello: RemoteClientHello = serde_json::from_slice(&recv_hello_bytes).unwrap();
         assert_eq!(recv_hello.platform, RemoteDevicePlatform::Web);
         assert_eq!(
@@ -1211,7 +1221,7 @@ mod tests {
             host_id: host_key.device_id(),
             host_name: "Studio".to_string(),
             platform: RemoteDevicePlatform::Macos,
-            app_version: "3.0.0".to_string(),
+            app_version: "4.0.0".to_string(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             lan_addresses: vec!["192.168.1.20:47470".to_string()],
             lan_wt_cert_hashes: vec![URL_SAFE_NO_PAD.encode([0x33u8; 32])],
@@ -1230,12 +1240,13 @@ mod tests {
         let mut client_transport = EncryptedFrameCodec::new(client_tx);
         let mut host_transport = EncryptedFrameCodec::new(host_tx);
 
-        // Large control JSON spanning multiple Noise fragments.
+        // Large repetitive control JSON compresses cleanly into a single Noise packet.
         let big_json = format!(r#"{{"kind":"request","payload":"{}"}}"#, "x".repeat(90_000));
         let packets = client_transport
             .encrypt_framed(FrameType::ControlJson, big_json.as_bytes())
             .unwrap();
-        assert!(packets.len() >= 2);
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].len() < 1024);
         let mut received = None;
 
         for pkt in packets {
@@ -1250,22 +1261,47 @@ mod tests {
 
         assert_eq!(received.as_deref(), Some(big_json.as_str()));
 
-        // Binary chunk transfer roundtrip.
+        // Multiplexed stream transfer roundtrip spanning multiple Noise fragments.
         let blob = vec![0xabu8; 150_000];
-        let bin_packets = host_transport.encrypt_binary(42, &blob).unwrap();
+        let stream_packets = host_transport
+            .encrypt_stream_framed(2, FrameType::StreamData, &blob)
+            .unwrap();
+        assert!(stream_packets.len() >= 3);
         let mut got_blob = None;
 
-        for pkt in bin_packets {
+        for pkt in stream_packets {
             match client_transport.decrypt_packet_at_ms(&pkt, 2000).unwrap() {
                 DecodedTransportPacket::Incomplete => {}
-                DecodedTransportPacket::Binary { transfer_id, bytes } => {
-                    assert_eq!(transfer_id, 42);
+                DecodedTransportPacket::StreamData { stream, bytes } => {
+                    assert_eq!(stream, 2);
                     got_blob = Some(bytes);
                 }
-                _ => panic!("unexpected binary event"),
+                _ => panic!("unexpected stream event"),
             }
         }
 
         assert_eq!(got_blob.as_deref(), Some(blob.as_slice()));
+
+        let close_payload = StreamClosePayload {
+            code: STREAM_CLOSE_OK,
+            reason: "done".to_string(),
+        }
+        .encode()
+        .unwrap();
+
+        let close_pkts = host_transport
+            .encrypt_stream_framed(2, FrameType::StreamClose, &close_payload)
+            .unwrap();
+
+        assert_eq!(
+            client_transport
+                .decrypt_packet_at_ms(&close_pkts[0], 2001)
+                .unwrap(),
+            DecodedTransportPacket::StreamClose {
+                stream: 2,
+                code: STREAM_CLOSE_OK,
+                reason: "done".to_string(),
+            }
+        );
     }
 }

@@ -22,9 +22,9 @@ use nmd_chat::runtime::ChatRuntime;
 use nmd_protocol::workspace::ChatType;
 use nmd_remote_core::DeviceKey;
 use nmd_remote_core::protocol::{
-    RemoteBinaryTransferMeta, RemoteBotSummary, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
-    RemoteRelayHint, RemoteRelayStatus, RemoteResponseResult,
+    RemoteBotSummary, RemoteCommand, RemoteConnectionPath, RemoteControlMessage,
+    RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent, RemoteRelayHint,
+    RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::transport_policy::RPC_TIMEOUT_MS;
 use parking_lot::Mutex;
@@ -33,7 +33,6 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 
 use self::config::load_or_create_host_identity;
-use self::rpc::to_json_value;
 use crate::discovery::LanAnnouncer;
 use crate::error::RemoteTransportError;
 use crate::lan::{IncomingLanSocket, LanWebSocketServer};
@@ -112,12 +111,6 @@ impl HostServices {
     }
 }
 
-pub(crate) struct PendingBlobUpload {
-    media_type: String,
-    byte_length: u64,
-    sha256: String,
-}
-
 struct RelaySlot {
     client: Option<RelayHostClient>,
     key: Option<(String, String, String, String)>,
@@ -174,7 +167,6 @@ struct HostInner {
     transport: Mutex<ActiveHostTransport>,
     unread_chats: Mutex<HashSet<ChatId>>,
     next_conn_id: AtomicU64,
-    next_transfer_id: AtomicU64,
     next_duplex_req_id: AtomicU64,
     lan_incoming_tx: mpsc::Sender<IncomingLanSocket>,
     lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
@@ -272,7 +264,6 @@ impl RemoteHostService {
             }),
             unread_chats: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
-            next_transfer_id: AtomicU64::new(1),
             next_duplex_req_id: AtomicU64::new(1),
             lan_incoming_tx,
             lan_wt_incoming_tx,
@@ -776,7 +767,7 @@ impl RemoteHostService {
             id,
             result: response,
         };
-        let _ = channel.send_control_async(&reply).await;
+        let _ = channel.send_response_async(&reply).await;
     }
 
     pub(super) fn publish_inbound_connections(&self) {
@@ -898,29 +889,6 @@ impl RemoteHostService {
                 summary: Box::new(summary),
             });
         }
-    }
-
-    fn spawn_binary_download(
-        &self,
-        channel: &EncryptedChannel,
-        media_type: String,
-        bytes: Vec<u8>,
-    ) -> Result<Value, RemoteError> {
-        let transfer_id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
-
-        let meta = RemoteBinaryTransferMeta {
-            transfer_id,
-            media_type,
-            byte_length: bytes.len() as u64,
-            title: None,
-        };
-
-        let ch = channel.clone();
-        tokio::spawn(async move {
-            let _ = ch.send_binary_transfer(transfer_id, bytes).await;
-        });
-
-        to_json_value(meta)
     }
 
     fn broadcast_event(&self, event: RemoteEvent) {

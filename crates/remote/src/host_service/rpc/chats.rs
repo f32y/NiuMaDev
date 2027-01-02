@@ -110,7 +110,8 @@ impl RemoteHostService {
             )
         };
 
-        let forward_handle = spawn_chat_delta_forwarder(self.clone(), channel.clone(), delta_rx);
+        let forward_handle =
+            spawn_chat_delta_forwarder(self.clone(), channel.clone(), delta_rx, session.path);
         session.attached_chats.insert(chat_id, forward_handle);
 
         to_json_value(attach_result)

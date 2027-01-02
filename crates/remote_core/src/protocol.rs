@@ -36,8 +36,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;
-pub const REMOTE_PAIRING_MAJOR: u32 = 3;
+pub const REMOTE_PROTOCOL_MAJOR: u32 = 4;
+pub const REMOTE_PAIRING_MAJOR: u32 = 4;
 pub const REMOTE_PUSH_PAYLOAD_VERSION: u8 = 3;
 pub const REMOTE_DEFAULT_LAN_PORT: u16 = 47470;
 pub const REMOTE_DEFAULT_WEB_APP_URL: &str = "https://nmd.f32.io";
@@ -2623,8 +2623,10 @@ pub enum RemoteBlobPutResult {
         blob: BlobRef,
     },
     UploadReady {
-        #[serde(rename = "transferId")]
-        transfer_id: u64,
+        #[serde(rename = "streamId")]
+        stream_id: u32,
+        #[serde(rename = "windowBytes")]
+        window_bytes: u32,
     },
 }
 
@@ -2638,7 +2640,8 @@ impl RemoteBlobPutResult {
                 blob: take_req(&mut map, "blob")?,
             }),
             "upload_ready" => Ok(Self::UploadReady {
-                transfer_id: take_req(&mut map, "transferId")?,
+                stream_id: take_req(&mut map, "streamId")?,
+                window_bytes: take_req(&mut map, "windowBytes")?,
             }),
             other => Err(unknown_variant(other, &["already_present", "upload_ready"])),
         }
@@ -2658,11 +2661,12 @@ impl<'de> Deserialize<'de> for RemoteBlobPutResult {
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBinaryTransferMeta {
-    pub transfer_id: u64,
+    pub stream_id: u32,
     pub media_type: String,
     pub byte_length: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    pub window_bytes: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -3006,7 +3010,10 @@ mod tests {
             blocker
         );
 
-        let blob_res = RemoteBlobPutResult::UploadReady { transfer_id: 42 };
+        let blob_res = RemoteBlobPutResult::UploadReady {
+            stream_id: 42,
+            window_bytes: 1024 * 1024,
+        };
         let br_json = serde_json::to_string(&blob_res).expect("serialize blob result");
         assert_eq!(
             serde_json::from_str::<RemoteBlobPutResult>(&br_json).expect("deserialize blob result"),

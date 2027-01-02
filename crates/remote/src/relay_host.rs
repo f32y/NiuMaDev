@@ -16,7 +16,7 @@ use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 use tracing::{debug, warn};
 
 use crate::error::RemoteTransportError;
@@ -95,7 +95,11 @@ impl RelayHostClient {
                     }
                 };
 
-                let connect_result = timeout(CONNECT_TIMEOUT, connect_async(request)).await;
+                let connect_result = timeout(
+                    CONNECT_TIMEOUT,
+                    connect_async_with_config(request, None, true),
+                )
+                .await;
 
                 match connect_result {
                     Ok(Ok((mut ws, _))) => {
@@ -242,7 +246,12 @@ fn spawn_accept_data_socket(
             return;
         };
 
-        match timeout(CONNECT_TIMEOUT, connect_async(request)).await {
+        match timeout(
+            CONNECT_TIMEOUT,
+            connect_async_with_config(request, None, true),
+        )
+        .await
+        {
             Ok(Ok((stream, _))) => {
                 let _ = incoming_tx
                     .send(IncomingRelaySocket { stream, conn_id })

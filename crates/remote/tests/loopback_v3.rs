@@ -26,9 +26,9 @@ use nmd_remote_core::protocol::{
     RemoteRelayHint, RemoteRelayStatus, RemoteResponseResult,
 };
 use nmd_remote_core::{
-    DecodedTransportPacket, DeviceKey, EncryptedFrameCodec, FrameReassembler, FrameType,
-    NoiseHandshake, PairingUri, Preface, PrefaceType, STREAM_CLOSE_OK, StreamClosePayload,
-    build_noise_prologue, decode_frame, encode_frames, encode_stream_window_update,
+    DecodedTransportPacket, DeviceKey, EncryptedFrameCodec, FrameType, NoiseHandshake, PairingUri,
+    Preface, PrefaceType, STREAM_CLOSE_OK, StreamClosePayload, build_noise_prologue,
+    encode_init_packet, encode_stream_window_update,
 };
 use nmd_storage::Database;
 use nmd_storage::blob_store::BlobStore;
@@ -240,7 +240,7 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     assert_eq!(status.lan_addresses.len(), 1);
 
     let pairing = env.host.start_pairing().await.unwrap();
-    assert!(pairing.pairing_uri.starts_with("nmd://pair?v=3&"));
+    assert!(pairing.pairing_uri.starts_with("nmd://pair?v=4&"));
 
     let (client_key, identity, client_store, paired_record) = env
         .pair_client([0x55u8; 32], "Test iPhone", &pairing.pairing_uri)
@@ -310,7 +310,9 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
         .download_html_render(html_ref.render_id)
         .await
         .unwrap();
-    assert_eq!(String::from_utf8(html_bytes).unwrap(), "<h1>Hello v3</h1>");
+    let html_str = String::from_utf8(html_bytes).unwrap();
+    assert!(html_str.contains("<h1>Hello v3</h1>"));
+    assert!(html_str.contains("Content-Security-Policy"));
     assert!(html_meta.media_type.contains("text/html"));
 
     // Revoke device on host and assert client disconnects with Refused.
@@ -402,15 +404,12 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         host_offer: None,
     };
 
-    // 1. Pair over WebTransport using Noise IKpsk1 + RemoteDevicePlatform::Web.
+    // 1. Pair over WebTransport using v4 1-RTT Noise IKpsk1 + RemoteDevicePlatform::Web.
     {
         let conn = wt_client.connect(&url).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
-        let offer = Preface::pairing_offer().encode();
-        wt_send_msg(&mut send, &offer).await;
-        let answer_raw = wt_recv_msg(&mut recv).await;
-        let answer = Preface::decode(&answer_raw).unwrap().encode();
-        let prologue = build_noise_prologue(PrefaceType::Pairing, &offer, &answer).unwrap();
+        let offer = Preface::pairing_offer();
+        let prologue = build_noise_prologue(PrefaceType::Pairing, &offer.encode()).unwrap();
 
         let mut hs = NoiseHandshake::initiator_ikpsk1(
             &web_key,
@@ -423,7 +422,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         let msg1 = hs
             .write_message(&serde_json::to_vec(&web_hello(1000)).unwrap())
             .unwrap();
-        wt_send_msg(&mut send, &msg1).await;
+        wt_send_msg(&mut send, &encode_init_packet(offer, &msg1)).await;
         let msg2 = wt_recv_msg(&mut recv).await;
         let host_hello: RemoteHostHello =
             serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
@@ -431,35 +430,33 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         assert_eq!(host_hello.lan_wt_cert_hashes, parsed.lan_wt_cert_hashes);
     }
 
-    // 2. Open an authenticated channel over WebTransport using Noise IK and send Ping RPC.
+    // 2. Open an authenticated channel over WebTransport using v4 1-RTT Noise IK and send Ping RPC.
     {
         let conn = wt_client.connect(&url).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
-        let offer = Preface::channel_offer().encode();
-        wt_send_msg(&mut send, &offer).await;
-        let answer_raw = wt_recv_msg(&mut recv).await;
-        let answer = Preface::decode(&answer_raw).unwrap().encode();
-        let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &answer).unwrap();
+        let offer = Preface::channel_offer();
+        let prologue = build_noise_prologue(PrefaceType::Channel, &offer.encode()).unwrap();
         let mut hs =
             NoiseHandshake::initiator_ik(&web_key, &parsed.host_public_key, &prologue).unwrap();
 
         let msg1 = hs
             .write_message(&serde_json::to_vec(&web_hello(2000)).unwrap())
             .unwrap();
-        wt_send_msg(&mut send, &msg1).await;
+        wt_send_msg(&mut send, &encode_init_packet(offer, &msg1)).await;
         let msg2 = wt_recv_msg(&mut recv).await;
         let _host_hello: RemoteHostHello =
             serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
-        let mut transport = hs.into_transport().unwrap();
-        let mut reassembler = FrameReassembler::new();
+        let mut codec = EncryptedFrameCodec::new(hs.into_transport().unwrap());
 
-        // First inbound message is HostReady event.
+        // First inbound message is HostReady event (transparently decompressed by codec).
         let ready_ct = wt_recv_msg(&mut recv).await;
-        let ready_pt = transport.decrypt(&ready_ct).unwrap();
-        let (_, _, ready_payload) = reassembler
-            .push_at_ms(decode_frame(&ready_pt).unwrap(), 100)
-            .unwrap()
-            .unwrap();
+
+        let DecodedTransportPacket::ControlJson(ready_payload) =
+            codec.decrypt_packet_at_ms(&ready_ct, 100).unwrap()
+        else {
+            panic!("expected ControlJson HostReady packet");
+        };
+
         let ready_msg: RemoteControlMessage = serde_json::from_slice(&ready_payload).unwrap();
         assert!(matches!(
             ready_msg,
@@ -484,22 +481,24 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
             command: Box::new(RemoteCommand::Ping),
         };
 
-        for frame in encode_frames(
-            0,
-            FrameType::ControlJson,
-            &serde_json::to_vec(&ping_req).unwrap(),
-        )
-        .unwrap()
+        for pkt in codec
+            .encrypt_framed(
+                FrameType::ControlJson,
+                &serde_json::to_vec(&ping_req).unwrap(),
+            )
+            .unwrap()
         {
-            wt_send_msg(&mut send, &transport.encrypt(&frame).unwrap()).await;
+            wt_send_msg(&mut send, &pkt).await;
         }
 
         let resp_ct = wt_recv_msg(&mut recv).await;
-        let resp_pt = transport.decrypt(&resp_ct).unwrap();
-        let (_, _, resp_payload) = reassembler
-            .push_at_ms(decode_frame(&resp_pt).unwrap(), 200)
-            .unwrap()
-            .unwrap();
+
+        let DecodedTransportPacket::ControlJson(resp_payload) =
+            codec.decrypt_packet_at_ms(&resp_ct, 200).unwrap()
+        else {
+            panic!("expected ControlJson Ping response");
+        };
+
         let resp_msg: RemoteControlMessage = serde_json::from_slice(&resp_payload).unwrap();
 
         assert!(matches!(
@@ -1276,8 +1275,7 @@ fn multiplexed_stream_codec_roundtrips_nonzero_streams_and_rejects_mismatched_st
     let client_key = DeviceKey::generate().unwrap();
     let host_key = DeviceKey::generate().unwrap();
     let offer = Preface::channel_offer().encode();
-    let answer = Preface::channel_offer().encode();
-    let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &answer).unwrap();
+    let prologue = build_noise_prologue(PrefaceType::Channel, &offer).unwrap();
 
     let mut initiator =
         NoiseHandshake::initiator_ik(&client_key, host_key.public_bytes(), &prologue).unwrap();
@@ -3484,4 +3482,87 @@ async fn relay_discovery_and_direct_mutual_pairing_e2e() {
     env_a.host.shutdown();
     env_b.host.shutdown();
     relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn v4_large_streamed_blob_and_concurrent_read_rpcs() {
+    let env = TestRemoteHost::start().await;
+    let _chat = env
+        .seed_workspace_and_chat("ws-v4", "V4 Repo", "V4 Remote Chat")
+        .await;
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("V4 Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(47499),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x66u8; 32], "V4 Client", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::Auto,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "v4 client reached online",
+    )
+    .await;
+
+    // 1. Upload & download a 1.5 MiB PNG blob (exceeds 1 MiB default stream credit window,
+    //    verifying StreamWindowUpdate credit refills on both upload and download over stream > 0).
+    let mut large_blob: Vec<u8> = (0usize..(1536 * 1024))
+        .map(|i| ((i.wrapping_mul(31)) ^ (i >> 7)) as u8)
+        .collect();
+    large_blob[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    let uploaded = client
+        .upload_blob("image/png".to_string(), large_blob.clone())
+        .await
+        .expect("large streamed blob upload should succeed");
+    assert_eq!(uploaded.byte_length, large_blob.len() as u64);
+
+    let (downloaded, meta) = client
+        .download_blob(uploaded.blob_id)
+        .await
+        .expect("large streamed blob download should succeed");
+    assert_eq!(meta.byte_length, large_blob.len() as u64);
+    assert_eq!(downloaded, large_blob);
+
+    // 2. Dispatch concurrent read-only RPCs in parallel over a single connection.
+    let (r_ping, r_info, r_ws, r_chats, r_diag) = tokio::join!(
+        client.request(RemoteCommand::Ping),
+        client.request(RemoteCommand::HostInfo),
+        client.request(RemoteCommand::WorkspaceList),
+        client.request(RemoteCommand::ChatList {
+            workspace_id: None,
+            include_closed: false,
+            include_archived: false,
+        }),
+        client.request(RemoteCommand::WorkbenchDiagnostics),
+    );
+
+    assert!(r_ping.is_ok());
+    assert!(r_info.is_ok());
+    assert!(r_ws.is_ok());
+    assert!(r_chats.is_ok());
+    assert!(r_diag.is_ok());
+
+    client.shutdown();
+    env.host.shutdown();
 }

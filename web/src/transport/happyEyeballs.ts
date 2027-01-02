@@ -101,26 +101,8 @@ async function runNoiseHandshake(
     : WasmHandshake.newChannel(deviceKey, hostPublicKeyB64);
 
   try {
-    const offer = hs.prefaceOffer();
-    await transport.sendBinary(offer);
-
-    const answer = await transport.recvBinary(handshakeTimeoutMs);
-    let msg1: Uint8Array;
-
-    try {
-      msg1 = hs.processPrefaceAnswer(answer, JSON.stringify(clientHello));
-    } catch (err) {
-      const text = String(err);
-
-      if (text.startsWith("version_mismatch:")) {
-        const major = Number(text.split(":")[1] ?? 0);
-        throw new TransportDialError("version_mismatch", `Host protocol v${major}`, major);
-      }
-
-      throw new TransportDialError("transport", text);
-    }
-
-    await transport.sendBinary(msg1);
+    const initPacket = hs.buildInitPacket(JSON.stringify(clientHello));
+    await transport.sendBinary(initPacket);
 
     let msg2: Uint8Array;
 
@@ -137,10 +119,24 @@ async function runNoiseHandshake(
         throw err;
       }
 
-      throw new TransportDialError("closed_after_preface", "Host closed after Noise msg1");
+      throw new TransportDialError("closed_after_preface", "Host closed after v4 handshake init");
     }
 
-    const result = hs.finish(msg2);
+    let result;
+
+    try {
+      result = hs.finish(msg2);
+    } catch (err) {
+      const text = String(err);
+
+      if (text.startsWith("version_mismatch:")) {
+        const major = Number(text.split(":")[1] ?? 0);
+        throw new TransportDialError("version_mismatch", `Host protocol v${major}`, major);
+      }
+
+      throw new TransportDialError("transport", text);
+    }
+
     const hostHello = JSON.parse(result.hostHelloJson()) as RemoteHostHello;
     const noise = result.takeTransport();
     result.free();

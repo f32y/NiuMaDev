@@ -132,7 +132,7 @@ impl RemoteSettingsPanel {
 
         let peer_uri_input = cx.new(|cx| {
             TextInputView::with_rounded(
-                "Paste nmd://pair?v=3&... link from another computer",
+                "Paste nmd://pair?v=4&... link from another computer",
                 "",
                 cx,
             )

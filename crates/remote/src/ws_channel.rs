@@ -31,7 +31,7 @@ use nmd_remote_core::{
     encode_stream_window_update,
 };
 #[cfg(feature = "host")]
-use nmd_remote_core::{Preface, PrefaceType, build_noise_prologue, negotiate_preface};
+use nmd_remote_core::{Preface, PrefaceType, build_noise_prologue, decode_init_packet};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 #[cfg(any(feature = "client", feature = "host"))]
@@ -74,6 +74,11 @@ const OUTBOUND_BULK_QUEUE_CAP: usize = 128;
 #[cfg(any(feature = "client", feature = "host"))]
 const INBOUND_QUEUE_CAP: usize = 256;
 
+/// Control responses larger than 16 KiB downgrade to the medium-priority queue so small interactive
+/// commands, permission responses, and keepalive pings never wait behind bulk snapshots or diffs.
+#[cfg(any(feature = "client", feature = "host"))]
+const LARGE_CONTROL_RESPONSE_BYTES: usize = 16 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelCloseReason {
     Normal,
@@ -88,10 +93,6 @@ pub enum ChannelCloseReason {
 #[derive(Debug)]
 pub enum ChannelInbound {
     Control(Box<RemoteControlMessage>),
-    Binary {
-        transfer_id: u64,
-        bytes: Vec<u8>,
-    },
     StreamData {
         stream: u32,
         bytes: Vec<u8>,
@@ -115,18 +116,14 @@ pub enum ChannelInbound {
 #[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
 enum HighOutboundPacket {
     Control(Arc<[u8]>),
-    /// Legacy stream-0 `BinaryChunk` transfers must stay strictly FIFO with stream-0
-    /// `ControlJson` so follow-up RPCs referencing an uploaded blob cannot overtake its bytes.
-    Binary {
-        transfer_id: u64,
-        bytes: Vec<u8>,
-    },
     PingProbe,
     Close(u16, String),
 }
 
 #[cfg_attr(not(any(feature = "client", feature = "host")), allow(dead_code))]
 enum MediumOutboundPacket {
+    /// Large non-urgent control responses (> 16 KiB) yielded to high-priority control & keepalive.
+    ControlJson(Arc<[u8]>),
     Control {
         stream: u32,
         bytes: Vec<u8>,
@@ -201,15 +198,27 @@ impl EncryptedChannel {
             .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
     }
 
-    pub async fn send_binary_transfer(
+    /// Sends an RPC response, routing large payloads (> 16 KiB) through the medium-priority queue
+    /// so small interactive commands and keepalive pings preempt heavy snapshots/diffs.
+    pub async fn send_response_async(
         &self,
-        transfer_id: u64,
-        bytes: Vec<u8>,
+        message: &RemoteControlMessage,
     ) -> Result<(), RemoteTransportError> {
-        self.high_tx
-            .send(HighOutboundPacket::Binary { transfer_id, bytes })
-            .await
-            .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+        let json =
+            serde_json::to_vec(message).map_err(|err| RemoteTransportError::Core(err.into()))?;
+        let shared: Arc<[u8]> = Arc::from(json);
+
+        if shared.len() > LARGE_CONTROL_RESPONSE_BYTES {
+            self.medium_tx
+                .send(MediumOutboundPacket::ControlJson(shared))
+                .await
+                .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+        } else {
+            self.high_tx
+                .send(HighOutboundPacket::Control(shared))
+                .await
+                .map_err(|_| RemoteTransportError::ChannelClosed("channel closed".into()))
+        }
     }
 
     pub async fn send_stream_data(
@@ -337,11 +346,12 @@ pub enum RawTransportSocket {
 #[cfg(feature = "host")]
 pub type HostSocket = RawTransportSocket;
 
-/// Output of host preface negotiation before reading Noise msg1.
+/// Decoded v4 initial handshake packet (`[7-byte Preface][Noise msg1]`).
 #[cfg(feature = "host")]
-pub struct NegotiatedHostPreface {
+pub struct NegotiatedHostInit {
     pub ty: PrefaceType,
     pub prologue: Vec<u8>,
+    pub noise_msg1: Vec<u8>,
 }
 
 #[cfg(any(feature = "client", feature = "host"))]
@@ -430,32 +440,37 @@ impl RawTransportSocket {
     }
 
     #[cfg(feature = "host")]
-    pub async fn negotiate_preface(
+    pub async fn read_v4_init_packet(
         &mut self,
-    ) -> Result<NegotiatedHostPreface, RemoteTransportError> {
+    ) -> Result<NegotiatedHostInit, RemoteTransportError> {
         timeout(HANDSHAKE_TIMEOUT, async {
-            let offer_raw = self.read_binary_msg(false).await?;
-            let offer = Preface::decode(&offer_raw)?;
+            let raw = self.read_binary_msg(false).await?;
 
-            let answer = match negotiate_preface(offer) {
-                Ok(answer) => answer,
+            let (preface, msg1) = match decode_init_packet(&raw) {
+                Ok(pair) => pair,
                 Err(err) => {
-                    let rejected = Preface::rejected().encode();
-                    let _ = self.send_binary(rejected.to_vec()).await;
-                    let _ = self
-                        .send_close(WS_CLOSE_VERSION_MISMATCH, "version mismatch")
-                        .await;
+                    if matches!(
+                        err,
+                        nmd_remote_core::RemoteCoreError::VersionMismatch { .. }
+                    ) {
+                        let rejected = Preface::rejected().encode();
+                        let _ = self.send_binary(rejected.to_vec()).await;
+                        let _ = self
+                            .send_close(WS_CLOSE_VERSION_MISMATCH, "version mismatch")
+                            .await;
+                    }
+
                     return Err(RemoteTransportError::Core(err));
                 }
             };
 
-            let offer_bytes = offer.encode();
-            let answer_bytes = answer.encode();
-            self.send_binary(answer_bytes.to_vec()).await?;
-            let prologue = build_noise_prologue(offer.ty, &offer_bytes, &answer_bytes)?;
-            Ok(NegotiatedHostPreface {
-                ty: offer.ty,
+            let header_bytes = preface.encode();
+            let prologue = build_noise_prologue(preface.ty, &header_bytes)?;
+
+            Ok(NegotiatedHostInit {
+                ty: preface.ty,
                 prologue,
+                noise_msg1: msg1.to_vec(),
             })
         })
         .await
@@ -536,16 +551,6 @@ pub(crate) fn spawn_encrypted_socket(
                                 break ChannelCloseReason::Transport(err.to_string());
                             }
                         }
-                        Some(HighOutboundPacket::Binary { transfer_id, bytes }) => {
-                            let packets = match codec.encrypt_binary(transfer_id, &bytes) {
-                                Ok(packets) => packets,
-                                Err(err) => break ChannelCloseReason::ProtocolError(err.to_string()),
-                            };
-
-                            if let Err(err) = send_encrypted_packets(&mut sock, packets).await {
-                                break ChannelCloseReason::Transport(err.to_string());
-                            }
-                        }
                         Some(HighOutboundPacket::PingProbe) => {
                             if ping_sent_at.is_none() {
                                 let packets = match codec.encrypt_framed(FrameType::Ping, &[]) {
@@ -615,11 +620,6 @@ pub(crate) fn spawn_encrypted_socket(
                                         }
                                     }
                                 }
-                                DecodedTransportPacket::Binary { transfer_id, bytes } => {
-                                    if in_tx.send(ChannelInbound::Binary { transfer_id, bytes }).await.is_err() {
-                                        break ChannelCloseReason::Normal;
-                                    }
-                                }
                                 DecodedTransportPacket::StreamData { stream, bytes } => {
                                     if in_tx.send(ChannelInbound::StreamData { stream, bytes }).await.is_err() {
                                         break ChannelCloseReason::Normal;
@@ -682,6 +682,9 @@ pub(crate) fn spawn_encrypted_socket(
                     };
 
                     let encoded = match packet {
+                        MediumOutboundPacket::ControlJson(json) => {
+                            codec.encrypt_framed(FrameType::ControlJson, &json)
+                        }
                         MediumOutboundPacket::Control { stream, bytes } => {
                             codec.encrypt_stream_framed(stream, FrameType::StreamControl, &bytes)
                         }
@@ -799,7 +802,7 @@ pub fn classify_close_frame(frame: Option<&CloseFrame>) -> ChannelCloseReason {
     }
 }
 
-/// Runs the client half of the v3 Preface + 1-RTT Noise IK (or IKpsk1) handshake.
+/// Runs the client half of the v4 1-RTT Noise IK (or IKpsk1) handshake.
 #[cfg(feature = "client")]
 pub async fn client_handshake(
     ws: RemoteWsStream,
@@ -835,13 +838,10 @@ pub async fn client_handshake_with_timeout(
         HandshakeError::VersionMismatch { host_major } => {
             RemoteTransportError::VersionMismatch { host_major }
         }
-        HandshakeError::PrefaceKindMismatch => {
-            RemoteTransportError::WebSocket("preface kind mismatch".into())
-        }
         HandshakeError::InvalidHostHello(err) => RemoteTransportError::Core(err.into()),
         HandshakeError::Core(err) => RemoteTransportError::Core(err),
-        HandshakeError::PrefaceNotCompleted => {
-            RemoteTransportError::WebSocket("handshake preface not completed".into())
+        HandshakeError::InitNotBuilt => {
+            RemoteTransportError::WebSocket("handshake init packet not built".into())
         }
     };
 
@@ -849,13 +849,11 @@ pub async fn client_handshake_with_timeout(
         let mut machine =
             ClientHandshakeMachine::new(local_key.clone(), *host_public_key, psk.copied());
 
-        sock.send_binary(machine.preface_offer().to_vec()).await?;
-        let answer_raw = sock.read_binary_msg(false).await?;
-        let msg1 = machine
-            .process_preface_answer(&answer_raw, client_hello)
+        let init_packet = machine
+            .build_init_packet(client_hello)
             .map_err(map_handshake_err)?;
 
-        sock.send_binary(msg1).await?;
+        sock.send_binary(init_packet).await?;
         let msg2 = sock.read_binary_msg(true).await?;
         let (host_hello, transport) = machine.finish(&msg2).map_err(map_handshake_err)?;
 
@@ -969,7 +967,7 @@ mod tests {
         let client_key = DeviceKey::generate().unwrap();
         let host_key = DeviceKey::generate().unwrap();
         let offer = Preface::channel_offer().encode();
-        let prologue = build_noise_prologue(PrefaceType::Channel, &offer, &offer).unwrap();
+        let prologue = build_noise_prologue(PrefaceType::Channel, &offer).unwrap();
 
         let mut initiator =
             NoiseHandshake::initiator_ik(&client_key, host_key.public_bytes(), &prologue).unwrap();

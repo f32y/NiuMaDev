@@ -1,23 +1,32 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
 use std::str::from_utf8;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 
 use crate::error::RemoteCoreError;
 use crate::noise::MAX_NOISE_PLAINTEXT;
 
 pub const FRAME_HEADER_LEN: usize = 6;
 pub const FLAG_MORE: u8 = 0x01;
+pub const FLAG_COMPRESSED: u8 = 0x02;
+const KNOWN_FLAGS_MASK: u8 = FLAG_MORE | FLAG_COMPRESSED;
+
+pub const COMPRESS_MIN_BYTES: usize = 512;
+const DEFLATE_LEVEL: u32 = 3;
+
 pub const MAX_FRAME_PAYLOAD: usize = MAX_NOISE_PLAINTEXT - FRAME_HEADER_LEN;
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_TOTAL_PENDING_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PENDING_STREAMS: usize = 16;
 pub const MAX_FRAGMENTS_PER_MESSAGE: usize = 1024;
 pub const PARTIAL_TIMEOUT_MS: u64 = 60_000;
-
-pub const BINARY_CHUNK_HEADER_LEN: usize = 24;
 pub const MAX_BINARY_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
-pub const BINARY_CHUNK_DATA_CAP: usize = MAX_FRAME_PAYLOAD - BINARY_CHUNK_HEADER_LEN;
 
 pub const STREAM_WINDOW_UPDATE_LEN: usize = 4;
 pub const STREAM_CLOSE_MAX_REASON_BYTES: usize = 4096;
@@ -29,17 +38,15 @@ pub const STREAM_WINDOW_REFILL_THRESHOLD: u32 = 256 * 1024;
 
 /// Multiplexed frame kind.
 ///
-/// Kinds `0x01..=0x04` are control-channel frames sent on `stream == 0`.
+/// Kinds `0x01..=0x03` are control-channel frames sent on `stream == 0`.
 /// Kinds `0x10..=0x13` are multiplexed data-stream frames sent on `stream > 0`
-/// (serving streaming file transfers today and reserved for future interactive PTY streams).
-/// Kinds `0x14..=0x15` remain reserved for future stream extensions.
+/// (serving streaming file, blob, and HTML render transfers and reserved for future PTY streams).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum FrameType {
     ControlJson = 0x01,
     Ping = 0x02,
     Pong = 0x03,
-    BinaryChunk = 0x04,
     StreamData = 0x10,
     StreamWindowUpdate = 0x11,
     StreamClose = 0x12,
@@ -52,7 +59,6 @@ impl FrameType {
             0x01 => Ok(Self::ControlJson),
             0x02 => Ok(Self::Ping),
             0x03 => Ok(Self::Pong),
-            0x04 => Ok(Self::BinaryChunk),
             0x10 => Ok(Self::StreamData),
             0x11 => Ok(Self::StreamWindowUpdate),
             0x12 => Ok(Self::StreamClose),
@@ -67,6 +73,61 @@ impl FrameType {
             Self::StreamData | Self::StreamWindowUpdate | Self::StreamClose | Self::StreamControl
         )
     }
+
+    pub const fn supports_compression(self) -> bool {
+        matches!(self, Self::ControlJson | Self::StreamControl)
+    }
+}
+
+/// Attempts raw deflate compression when `ty` benefits from compression and `payload` meets
+/// [`COMPRESS_MIN_BYTES`]. Falls back to the uncompressed payload if compression does not shrink it.
+pub fn maybe_compress_payload(ty: FrameType, payload: &[u8]) -> (bool, Cow<'_, [u8]>) {
+    if !ty.supports_compression() || payload.len() < COMPRESS_MIN_BYTES {
+        return (false, Cow::Borrowed(payload));
+    }
+
+    let mut encoder = DeflateEncoder::new(
+        Vec::with_capacity(payload.len() / 2),
+        Compression::new(DEFLATE_LEVEL),
+    );
+
+    if encoder.write_all(payload).is_err() {
+        return (false, Cow::Borrowed(payload));
+    }
+
+    match encoder.finish() {
+        Ok(compressed) if compressed.len() < payload.len() => (true, Cow::Owned(compressed)),
+        _ => (false, Cow::Borrowed(payload)),
+    }
+}
+
+/// Decompresses a raw deflate payload while enforcing a hard upper bound (`max_bytes`) to prevent
+/// zip-bomb memory exhaustion.
+pub fn decompress_payload_bounded(
+    payload: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, RemoteCoreError> {
+    let mut decoder = DeflateDecoder::new(payload).take((max_bytes as u64).saturating_add(1));
+
+    let mut out = Vec::with_capacity(
+        payload
+            .len()
+            .saturating_mul(3)
+            .min(max_bytes.min(256 * 1024)),
+    );
+
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|_| RemoteCoreError::Malformed("invalid deflate frame payload"))?;
+
+    if out.len() > max_bytes {
+        return Err(RemoteCoreError::PayloadTooLarge {
+            actual: out.len(),
+            limit: max_bytes,
+        });
+    }
+
+    Ok(out)
 }
 
 /// Encodes a 4-byte credit window increment for [`FrameType::StreamWindowUpdate`].
@@ -256,12 +317,35 @@ pub struct RawFrame {
     pub payload: Vec<u8>,
 }
 
+/// Completed logical frame output from [`FrameReassembler`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReassembledFrame {
+    pub stream: u32,
+    pub ty: FrameType,
+    pub compressed: bool,
+    pub payload: Vec<u8>,
+}
+
 /// Splits a logical message into one or more framed buffers that each fit inside a Noise message.
 pub fn encode_frames(
     stream: u32,
     ty: FrameType,
     payload: &[u8],
 ) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
+    encode_frames_with_flags(stream, ty, 0, payload)
+}
+
+/// Splits a logical message into one or more framed buffers with `extra_flags`
+/// (e.g. [`FLAG_COMPRESSED`]) on every fragment.
+pub fn encode_frames_with_flags(
+    stream: u32,
+    ty: FrameType,
+    extra_flags: u8,
+    payload: &[u8],
+) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
+    if (extra_flags & !(FLAG_COMPRESSED)) != 0 {
+        return Err(RemoteCoreError::Malformed("unsupported extra frame flags"));
+    }
     if payload.len() > MAX_MESSAGE_BYTES {
         return Err(RemoteCoreError::PayloadTooLarge {
             actual: payload.len(),
@@ -269,7 +353,7 @@ pub fn encode_frames(
         });
     }
     if payload.is_empty() {
-        return Ok(vec![encode_single_frame(stream, ty, 0, &[])]);
+        return Ok(vec![encode_single_frame(stream, ty, extra_flags, &[])]);
     }
 
     let chunks: Vec<&[u8]> = payload.chunks(MAX_FRAME_PAYLOAD).collect();
@@ -282,7 +366,7 @@ pub fn encode_frames(
     let mut out = Vec::with_capacity(chunks.len());
 
     for (index, chunk) in chunks.into_iter().enumerate() {
-        let flags = if index < last_index { FLAG_MORE } else { 0 };
+        let flags = extra_flags | if index < last_index { FLAG_MORE } else { 0 };
         out.push(encode_single_frame(stream, ty, flags, chunk));
     }
 
@@ -309,7 +393,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<RawFrame, RemoteCoreError> {
     let ty = FrameType::from_byte(raw[4])?;
     let flags = raw[5];
 
-    if (flags & !FLAG_MORE) != 0 {
+    if (flags & !KNOWN_FLAGS_MASK) != 0 {
         return Err(RemoteCoreError::Malformed("unknown frame flags"));
     }
 
@@ -332,6 +416,7 @@ pub fn decode_frame(raw: &[u8]) -> Result<RawFrame, RemoteCoreError> {
 
 struct PartialMessage {
     ty: FrameType,
+    compressed: bool,
     bytes: Vec<u8>,
     fragments: usize,
     started_at_ms: u64,
@@ -366,7 +451,7 @@ impl FrameReassembler {
         &mut self,
         frame: RawFrame,
         now: Instant,
-    ) -> Result<Option<(u32, FrameType, Vec<u8>)>, RemoteCoreError> {
+    ) -> Result<Option<ReassembledFrame>, RemoteCoreError> {
         let origin = *self.instant_origin.get_or_insert(now);
         let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
         self.push_at_ms(frame, now_ms)
@@ -376,12 +461,18 @@ impl FrameReassembler {
         &mut self,
         frame: RawFrame,
         now_ms: u64,
-    ) -> Result<Option<(u32, FrameType, Vec<u8>)>, RemoteCoreError> {
+    ) -> Result<Option<ReassembledFrame>, RemoteCoreError> {
         self.evict_expired_at_ms(now_ms);
         let has_more = (frame.flags & FLAG_MORE) != 0;
+        let compressed = (frame.flags & FLAG_COMPRESSED) != 0;
 
         if !has_more && !self.pending.contains_key(&frame.stream) {
-            return Ok(Some((frame.stream, frame.ty, frame.payload)));
+            return Ok(Some(ReassembledFrame {
+                stream: frame.stream,
+                ty: frame.ty,
+                compressed,
+                payload: frame.payload,
+            }));
         }
 
         if let Some(existing) = self.pending.get(&frame.stream) {
@@ -389,6 +480,12 @@ impl FrameReassembler {
                 self.remove_stream(frame.stream);
                 return Err(RemoteCoreError::Malformed(
                     "mismatched fragment kind on stream",
+                ));
+            }
+            if existing.compressed != compressed {
+                self.remove_stream(frame.stream);
+                return Err(RemoteCoreError::Malformed(
+                    "mismatched compression flag on stream",
                 ));
             }
             if existing.fragments >= MAX_FRAGMENTS_PER_MESSAGE {
@@ -424,6 +521,7 @@ impl FrameReassembler {
             .entry(frame.stream)
             .or_insert_with(|| PartialMessage {
                 ty: frame.ty,
+                compressed,
                 bytes: Vec::with_capacity(frame.payload.len()),
                 fragments: 0,
                 started_at_ms: now_ms,
@@ -443,7 +541,12 @@ impl FrameReassembler {
             .total_pending_bytes
             .saturating_sub(completed.bytes.len());
 
-        Ok(Some((frame.stream, completed.ty, completed.bytes)))
+        Ok(Some(ReassembledFrame {
+            stream: frame.stream,
+            ty: completed.ty,
+            compressed: completed.compressed,
+            payload: completed.bytes,
+        }))
     }
 
     pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
@@ -471,256 +574,6 @@ impl FrameReassembler {
     }
 }
 
-/// 24-byte binary transfer chunk header placed at the start of `FrameType::BinaryChunk` payloads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BinaryChunkHeader {
-    pub transfer_id: u64,
-    pub offset: u64,
-    pub total: u64,
-}
-
-/// Encodes a binary payload into sequential `BinaryChunk` frame payloads.
-pub fn encode_binary_chunks(
-    transfer_id: u64,
-    data: &[u8],
-) -> Result<Vec<Vec<u8>>, RemoteCoreError> {
-    if data.len() > MAX_BINARY_TRANSFER_BYTES {
-        return Err(RemoteCoreError::PayloadTooLarge {
-            actual: data.len(),
-            limit: MAX_BINARY_TRANSFER_BYTES,
-        });
-    }
-
-    let total = data.len() as u64;
-
-    if data.is_empty() {
-        return Ok(vec![encode_binary_chunk_payload(
-            BinaryChunkHeader {
-                transfer_id,
-                offset: 0,
-                total: 0,
-            },
-            &[],
-        )]);
-    }
-
-    let mut out = Vec::new();
-    let mut offset: usize = 0;
-
-    while offset < data.len() {
-        let end = (offset + BINARY_CHUNK_DATA_CAP).min(data.len());
-
-        let header = BinaryChunkHeader {
-            transfer_id,
-            offset: offset as u64,
-            total,
-        };
-        out.push(encode_binary_chunk_payload(header, &data[offset..end]));
-        offset = end;
-    }
-
-    Ok(out)
-}
-
-fn encode_binary_chunk_payload(header: BinaryChunkHeader, data: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(BINARY_CHUNK_HEADER_LEN + data.len());
-    buf.extend_from_slice(&header.transfer_id.to_le_bytes());
-    buf.extend_from_slice(&header.offset.to_le_bytes());
-    buf.extend_from_slice(&header.total.to_le_bytes());
-    buf.extend_from_slice(data);
-    buf
-}
-
-pub fn decode_binary_chunk(payload: &[u8]) -> Result<(BinaryChunkHeader, &[u8]), RemoteCoreError> {
-    if payload.len() < BINARY_CHUNK_HEADER_LEN {
-        return Err(RemoteCoreError::Malformed(
-            "binary chunk shorter than 24-byte header",
-        ));
-    }
-
-    let transfer_id = u64::from_le_bytes(
-        payload[0..8]
-            .try_into()
-            .map_err(|_| RemoteCoreError::Malformed("transfer_id bytes"))?,
-    );
-
-    let offset = u64::from_le_bytes(
-        payload[8..16]
-            .try_into()
-            .map_err(|_| RemoteCoreError::Malformed("offset bytes"))?,
-    );
-
-    let total = u64::from_le_bytes(
-        payload[16..24]
-            .try_into()
-            .map_err(|_| RemoteCoreError::Malformed("total bytes"))?,
-    );
-
-    if total > MAX_BINARY_TRANSFER_BYTES as u64 {
-        return Err(RemoteCoreError::PayloadTooLarge {
-            actual: total as usize,
-            limit: MAX_BINARY_TRANSFER_BYTES,
-        });
-    }
-
-    let data = &payload[BINARY_CHUNK_HEADER_LEN..];
-
-    if offset.saturating_add(data.len() as u64) > total {
-        return Err(RemoteCoreError::Malformed(
-            "binary chunk exceeds declared total",
-        ));
-    }
-
-    Ok((
-        BinaryChunkHeader {
-            transfer_id,
-            offset,
-            total,
-        },
-        data,
-    ))
-}
-
-struct PendingBinaryTransfer {
-    total: usize,
-    bytes: Vec<u8>,
-    started_at_ms: u64,
-}
-
-/// Reassembles sequential `BinaryChunk` transfers by `transfer_id`.
-pub struct BinaryTransferAssembler {
-    pending: HashMap<u64, PendingBinaryTransfer>,
-    total_pending_bytes: usize,
-    #[cfg(not(target_arch = "wasm32"))]
-    instant_origin: Option<Instant>,
-}
-
-impl Default for BinaryTransferAssembler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BinaryTransferAssembler {
-    pub fn new() -> Self {
-        Self {
-            pending: HashMap::new(),
-            total_pending_bytes: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            instant_origin: None,
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn push_chunk(
-        &mut self,
-        payload: &[u8],
-        now: Instant,
-    ) -> Result<Option<(u64, Vec<u8>)>, RemoteCoreError> {
-        let origin = *self.instant_origin.get_or_insert(now);
-        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
-        self.push_chunk_at_ms(payload, now_ms)
-    }
-
-    pub fn push_chunk_at_ms(
-        &mut self,
-        payload: &[u8],
-        now_ms: u64,
-    ) -> Result<Option<(u64, Vec<u8>)>, RemoteCoreError> {
-        self.evict_expired_at_ms(now_ms);
-        let (header, data) = decode_binary_chunk(payload)?;
-        let total = header.total as usize;
-        let offset = header.offset as usize;
-
-        if total == 0 && offset == 0 && data.is_empty() {
-            return Ok(Some((header.transfer_id, Vec::new())));
-        }
-
-        if let Some(existing) = self.pending.get(&header.transfer_id) {
-            if existing.total != total {
-                self.remove_transfer(header.transfer_id);
-                return Err(RemoteCoreError::Malformed("binary transfer total changed"));
-            }
-            if existing.bytes.len() != offset {
-                self.remove_transfer(header.transfer_id);
-                return Err(RemoteCoreError::Malformed(
-                    "out-of-order binary chunk offset",
-                ));
-            }
-        } else {
-            if offset != 0 {
-                return Err(RemoteCoreError::Malformed(
-                    "binary transfer must start at offset 0",
-                ));
-            }
-            if self.pending.len() >= MAX_PENDING_STREAMS {
-                return Err(RemoteCoreError::ReassemblyLimit(
-                    "too many pending binary transfers",
-                ));
-            }
-        }
-
-        if self.total_pending_bytes + data.len() > MAX_TOTAL_PENDING_BYTES {
-            return Err(RemoteCoreError::ReassemblyLimit(
-                "pending binary bytes exceeded",
-            ));
-        }
-
-        self.total_pending_bytes += data.len();
-
-        let entry =
-            self.pending
-                .entry(header.transfer_id)
-                .or_insert_with(|| PendingBinaryTransfer {
-                    total,
-                    bytes: Vec::with_capacity(total.min(256 * 1024)),
-                    started_at_ms: now_ms,
-                });
-        entry.bytes.extend_from_slice(data);
-
-        if entry.bytes.len() < entry.total {
-            return Ok(None);
-        }
-
-        let completed =
-            self.pending
-                .remove(&header.transfer_id)
-                .ok_or(RemoteCoreError::Malformed(
-                    "missing completed binary transfer",
-                ))?;
-
-        self.total_pending_bytes = self
-            .total_pending_bytes
-            .saturating_sub(completed.bytes.len());
-
-        Ok(Some((header.transfer_id, completed.bytes)))
-    }
-
-    pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
-        let expired: Vec<u64> = self
-            .pending
-            .iter()
-            .filter_map(|(&id, pending)| {
-                if now_ms.saturating_sub(pending.started_at_ms) >= PARTIAL_TIMEOUT_MS {
-                    Some(id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        for id in expired {
-            self.remove_transfer(id);
-        }
-    }
-
-    fn remove_transfer(&mut self, id: u64) {
-        if let Some(removed) = self.pending.remove(&id) {
-            self.total_pending_bytes = self.total_pending_bytes.saturating_sub(removed.bytes.len());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,7 +582,8 @@ mod tests {
     fn fragmented_frame_roundtrip_and_interleaving() {
         let big = vec![0xab; MAX_FRAME_PAYLOAD * 2 + 123];
         let ping_frames = encode_frames(0, FrameType::Ping, &[]).unwrap();
-        let big_frames = encode_frames(0, FrameType::ControlJson, &big).unwrap();
+        let big_frames =
+            encode_frames_with_flags(0, FrameType::ControlJson, FLAG_COMPRESSED, &big).unwrap();
         assert_eq!(ping_frames.len(), 1);
         assert_eq!(big_frames.len(), 3);
 
@@ -741,22 +595,60 @@ mod tests {
         assert_eq!(reassembler.push(f1, now).unwrap(), None);
         let f2 = decode_frame(&big_frames[2]).unwrap();
         let completed = reassembler.push(f2, now).unwrap().unwrap();
-        assert_eq!(completed.0, 0);
-        assert_eq!(completed.1, FrameType::ControlJson);
-        assert_eq!(completed.2, big);
+        assert_eq!(completed.stream, 0);
+        assert_eq!(completed.ty, FrameType::ControlJson);
+        assert!(completed.compressed);
+        assert_eq!(completed.payload, big);
     }
 
     #[test]
-    fn binary_chunk_roundtrip() {
-        let payload = vec![0x7f; BINARY_CHUNK_DATA_CAP + 4096];
-        let chunks = encode_binary_chunks(77, &payload).unwrap();
-        assert_eq!(chunks.len(), 2);
+    fn deflate_compression_threshold_fallback_and_zip_bomb_guard() {
+        // Below threshold: never compressed.
+        let small = br#"{"kind":"event","type":"ping"}"#;
+        let (used, out) = maybe_compress_payload(FrameType::ControlJson, small);
+        assert!(!used);
+        assert_eq!(out.as_ref(), small);
+
+        // Large repetitive JSON compresses dramatically.
+        let big_json = format!(
+            r#"{{"items":[{}]}}"#,
+            vec![r#"{"chatId":"c1","title":"Refactor protocol","status":"completed"}"#; 100]
+                .join(",")
+        );
+        let (used, compressed) =
+            maybe_compress_payload(FrameType::ControlJson, big_json.as_bytes());
+        assert!(used);
+        assert!(compressed.len() < big_json.len() / 4);
+        let restored = decompress_payload_bounded(&compressed, MAX_MESSAGE_BYTES).unwrap();
+        assert_eq!(restored, big_json.as_bytes());
+
+        // Zip bomb guard rejects payloads expanding past max_bytes.
+        let err = decompress_payload_bounded(&compressed, 128).unwrap_err();
+        assert!(matches!(err, RemoteCoreError::PayloadTooLarge { .. }));
+
+        // StreamData is never compressed.
+        let (used_stream, _) = maybe_compress_payload(FrameType::StreamData, big_json.as_bytes());
+        assert!(!used_stream);
+    }
+
+    #[test]
+    fn fragmented_mismatched_compression_flag_rejected() {
+        let big = vec![0x42; MAX_FRAME_PAYLOAD + 100];
+        let frames =
+            encode_frames_with_flags(0, FrameType::ControlJson, FLAG_COMPRESSED, &big).unwrap();
+        assert_eq!(frames.len(), 2);
+
         let now = Instant::now();
-        let mut assembler = BinaryTransferAssembler::new();
-        assert_eq!(assembler.push_chunk(&chunks[0], now).unwrap(), None);
-        let done = assembler.push_chunk(&chunks[1], now).unwrap().unwrap();
-        assert_eq!(done.0, 77);
-        assert_eq!(done.1, payload);
+        let mut reassembler = FrameReassembler::new();
+        let f0 = decode_frame(&frames[0]).unwrap();
+        assert_eq!(reassembler.push(f0, now).unwrap(), None);
+
+        let mut f1 = decode_frame(&frames[1]).unwrap();
+        f1.flags &= !FLAG_COMPRESSED;
+        assert!(matches!(
+            reassembler.push(f1, now),
+            Err(RemoteCoreError::Malformed(_))
+        ));
     }
 
     #[test]

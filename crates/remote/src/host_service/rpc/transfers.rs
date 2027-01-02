@@ -5,18 +5,21 @@ use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_tokio::run_blocking;
 use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::open_regular_file_no_follow_allow_empty;
 use nmd_remote_core::protocol::{
-    RemoteError, RemoteErrorCode, RemoteFileTransferDirection, RemoteFileTransferOpenResult,
+    RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteError, RemoteErrorCode,
+    RemoteFileTransferDirection, RemoteFileTransferOpenResult,
 };
 use nmd_remote_core::{
-    DEFAULT_STREAM_WINDOW_BYTES, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_ERROR, STREAM_CLOSE_OK,
-    StreamFlowController,
+    DEFAULT_STREAM_WINDOW_BYTES, MAX_BINARY_TRANSFER_BYTES, STREAM_CLOSE_CANCELLED,
+    STREAM_CLOSE_ERROR, STREAM_CLOSE_OK, StreamFlowController,
 };
+use nmd_storage::utils::sha256_hex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::fs::{File as TokioFile, remove_file as remove_file_async};
@@ -494,6 +497,228 @@ impl RemoteHostService {
             relative_path: clean_rel,
             byte_length: byte_length.unwrap_or(0),
             sha256: expected_sha256,
+            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+        })
+    }
+
+    /// Streams an in-memory binary payload (blob or HTML render) to the client over a non-zero
+    /// multiplexed bulk stream with credit flow control and zero extra start-RTT.
+    pub(super) fn open_memory_download_stream(
+        &self,
+        channel: &EncryptedChannel,
+        media_type: String,
+        title: Option<String>,
+        bytes: Vec<u8>,
+        session: &mut RpcSessionState,
+    ) -> Result<Value, RemoteError> {
+        if bytes.len() > MAX_BINARY_TRANSFER_BYTES {
+            return Err(RemoteError::new(
+                RemoteErrorCode::PayloadTooLarge,
+                "Binary payload exceeds transfer limit",
+            ));
+        }
+
+        let byte_length = bytes.len() as u64;
+        let stream_id = session.allocate_stream_id();
+        let (credit_tx, mut credit_rx) = mpsc::unbounded_channel::<u32>();
+        let ch = channel.clone();
+
+        let task = tokio::spawn(async move {
+            let mut flow = StreamFlowController::default();
+            let mut offset = 0usize;
+
+            while offset < bytes.len() {
+                let remaining = bytes.len() - offset;
+                let desired = remaining.min(STREAM_CHUNK_BYTES);
+                let granted = flow.take_send_budget(desired);
+
+                if granted == 0 {
+                    let Some(credit) = credit_rx.recv().await else {
+                        return;
+                    };
+
+                    if flow.apply_remote_credit(credit).is_err() {
+                        let _ = ch
+                            .send_stream_close(
+                                stream_id,
+                                STREAM_CLOSE_ERROR,
+                                "invalid stream window update",
+                            )
+                            .await;
+
+                        return;
+                    }
+
+                    continue;
+                }
+
+                let chunk = bytes[offset..offset + granted].to_vec();
+
+                if ch.send_stream_data(stream_id, chunk).await.is_err() {
+                    return;
+                }
+
+                offset += granted;
+            }
+
+            let _ = ch.send_stream_close(stream_id, STREAM_CLOSE_OK, "").await;
+        });
+
+        session.active_downloads.insert(
+            stream_id,
+            ActiveDownloadStream {
+                start_tx: None,
+                credit_tx,
+                task,
+            },
+        );
+
+        to_json_value(RemoteBinaryTransferMeta {
+            stream_id,
+            media_type,
+            byte_length,
+            title,
+            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+        })
+    }
+
+    /// Opens a flow-controlled multiplexed upload stream for a content-addressed chat blob.
+    pub(super) fn open_blob_upload_stream(
+        &self,
+        channel: &EncryptedChannel,
+        media_type: String,
+        byte_length: u64,
+        expected_sha256: String,
+        session: &mut RpcSessionState,
+    ) -> Result<Value, RemoteError> {
+        if byte_length > MAX_BINARY_TRANSFER_BYTES as u64 {
+            return Err(RemoteError::new(
+                RemoteErrorCode::PayloadTooLarge,
+                "Blob exceeds 16 MiB transfer limit",
+            ));
+        }
+
+        let stream_id = session.allocate_stream_id();
+        let (tx, mut rx) = mpsc::channel::<UploadStreamMsg>(UPLOAD_QUEUE_CAP);
+        let ch = channel.clone();
+        let blobs = Arc::clone(self.inner.runtime.blobs());
+
+        let task = tokio::spawn(async move {
+            let mut flow = StreamFlowController::default();
+            let mut buf = Vec::with_capacity((byte_length as usize).min(256 * 1024));
+
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    UploadStreamMsg::Data(chunk) => {
+                        let next_len = buf.len().saturating_add(chunk.len());
+
+                        if next_len as u64 > byte_length {
+                            let _ = ch
+                                .send_stream_close(
+                                    stream_id,
+                                    STREAM_CLOSE_ERROR,
+                                    "blob upload exceeded declared byte length",
+                                )
+                                .await;
+
+                            return;
+                        }
+
+                        if flow.record_received(chunk.len()).is_err() {
+                            let _ = ch
+                                .send_stream_close(
+                                    stream_id,
+                                    STREAM_CLOSE_ERROR,
+                                    "blob upload exceeded stream credit window",
+                                )
+                                .await;
+
+                            return;
+                        }
+
+                        buf.extend_from_slice(&chunk);
+
+                        if let Some(refill) = flow.release_consumed(chunk.len())
+                            && ch
+                                .send_stream_window_update(stream_id, refill)
+                                .await
+                                .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    UploadStreamMsg::Close { code, .. } => {
+                        if code != STREAM_CLOSE_OK {
+                            return;
+                        }
+
+                        if buf.len() as u64 != byte_length {
+                            let _ = ch
+                                .send_stream_close(
+                                    stream_id,
+                                    STREAM_CLOSE_ERROR,
+                                    "blob upload truncated before declared byte length",
+                                )
+                                .await;
+
+                            return;
+                        }
+
+                        let expected = expected_sha256.clone();
+                        let media = media_type.clone();
+                        let blobs_store = Arc::clone(&blobs);
+
+                        let stored = run_blocking(move || {
+                            let digest = sha256_hex(&buf);
+
+                            if !digest.eq_ignore_ascii_case(expected.trim()) {
+                                return Err("blob SHA-256 mismatch".to_string());
+                            }
+
+                            blobs_store
+                                .put(&buf, &media)
+                                .map(|_| digest)
+                                .map_err(|err| err.to_string())
+                        })
+                        .await;
+
+                        match stored {
+                            Ok(Ok(digest)) => {
+                                let _ = ch
+                                    .send_stream_close(stream_id, STREAM_CLOSE_OK, digest)
+                                    .await;
+                            }
+                            Ok(Err(reason)) => {
+                                warn!(reason = %reason, "discarded or failed storing uploaded blob");
+                                let _ = ch
+                                    .send_stream_close(stream_id, STREAM_CLOSE_ERROR, reason)
+                                    .await;
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "blob upload worker panicked");
+
+                                let _ = ch
+                                    .send_stream_close(
+                                        stream_id,
+                                        STREAM_CLOSE_ERROR,
+                                        err.to_string(),
+                                    )
+                                    .await;
+                            }
+                        }
+
+                        return;
+                    }
+                }
+            }
+        });
+
+        session
+            .active_uploads
+            .insert(stream_id, ActiveUploadStream { tx, task });
+
+        to_json_value(RemoteBlobPutResult::UploadReady {
+            stream_id,
             window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
         })
     }

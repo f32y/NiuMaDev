@@ -21,8 +21,8 @@ use nmd_chat::error::ChatError;
 use nmd_protocol::chat::{PermissionDecision, QuestionDecision, StoredComposerDraft, UrlDecision};
 use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote_core::protocol::{
-    PromptSubmitIntent, RemoteCapabilityScopes, RemoteCommand, RemoteError, RemoteErrorCode,
-    RemoteHostConfigUpdate, RemoteResponseResult, UrlElicitationAction,
+    PromptSubmitIntent, RemoteCapabilityScopes, RemoteCommand, RemoteConnectionPath, RemoteError,
+    RemoteErrorCode, RemoteHostConfigUpdate, RemoteResponseResult, UrlElicitationAction,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -35,29 +35,29 @@ use crate::host_service::rpc::transfers::{
     ActiveDownloadStream, ActiveUploadStream, FileTransferOpenRequest,
 };
 use crate::host_service::rpc::workbench::{McpServerUpsertRequest, WorkspaceTrustApproveRequest};
-use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, PendingBlobUpload, RemoteHostService, now_ms};
+use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService, now_ms};
 use crate::ws_channel::EncryptedChannel;
 
 /// Per-connection subscription handles, live device scopes, and in-flight transfer streams.
 pub(crate) struct RpcSessionState {
     pub(super) scopes: Arc<AtomicU32>,
+    pub(super) path: RemoteConnectionPath,
     pub(super) attached_chats: HashMap<ChatId, JoinHandle<()>>,
     pub(super) attached_subagents: HashMap<(ChatId, SubagentId), JoinHandle<()>>,
     pub(super) attached_bgtasks: HashMap<(ChatId, BackgroundTaskId), JoinHandle<()>>,
-    pub(super) pending_uploads: HashMap<u64, PendingBlobUpload>,
     next_stream_id: u32,
     active_downloads: HashMap<u32, ActiveDownloadStream>,
     active_uploads: HashMap<u32, ActiveUploadStream>,
 }
 
 impl RpcSessionState {
-    pub(crate) fn new(scopes: Arc<AtomicU32>) -> Self {
+    pub(crate) fn new(scopes: Arc<AtomicU32>, path: RemoteConnectionPath) -> Self {
         Self {
             scopes,
+            path,
             attached_chats: HashMap::new(),
             attached_subagents: HashMap::new(),
             attached_bgtasks: HashMap::new(),
-            pending_uploads: HashMap::new(),
             next_stream_id: 2,
             active_downloads: HashMap::new(),
             active_uploads: HashMap::new(),
@@ -98,6 +98,198 @@ impl RpcSessionState {
 }
 
 impl RemoteHostService {
+    /// Returns `true` for session-independent read-only RPCs that can safely execute concurrently
+    /// without mutating per-connection subscriptions/streams or reordering stateful writes.
+    pub(crate) fn is_concurrent_read_only(command: &RemoteCommand) -> bool {
+        matches!(
+            command,
+            RemoteCommand::Ping
+                | RemoteCommand::HostInfo
+                | RemoteCommand::WorkspaceList
+                | RemoteCommand::WorkspaceSearchFiles { .. }
+                | RemoteCommand::ProviderList
+                | RemoteCommand::ProviderGetQuotas
+                | RemoteCommand::FeedSnapshot
+                | RemoteCommand::BotList
+                | RemoteCommand::BotGetDetail { .. }
+                | RemoteCommand::BotGetItemDetail { .. }
+                | RemoteCommand::BotReadFiles { .. }
+                | RemoteCommand::ChatList { .. }
+                | RemoteCommand::ChatGetCachedView { .. }
+                | RemoteCommand::ChatLoadPage { .. }
+                | RemoteCommand::ChatOutline { .. }
+                | RemoteCommand::SubagentLoadPage { .. }
+                | RemoteCommand::FsListDir { .. }
+                | RemoteCommand::FsStat { .. }
+                | RemoteCommand::FsReadText { .. }
+                | RemoteCommand::WorkspaceGitStatus { .. }
+                | RemoteCommand::WorkspaceGitDiff { .. }
+                | RemoteCommand::WorkspaceGitBranches { .. }
+                | RemoteCommand::SideChatList { .. }
+                | RemoteCommand::ChatsSearch { .. }
+                | RemoteCommand::WorkspaceListRemoved
+                | RemoteCommand::WorkspaceTrustList { .. }
+                | RemoteCommand::McpServerList { .. }
+                | RemoteCommand::WorkbenchDiagnostics
+                | RemoteCommand::RemotePeersList
+        )
+    }
+
+    pub(crate) async fn handle_concurrent_read_rpc(
+        &self,
+        scopes: RemoteCapabilityScopes,
+        command: RemoteCommand,
+    ) -> RemoteResponseResult {
+        match self.dispatch_read_only_rpc(scopes, command).await {
+            Ok(data) => RemoteResponseResult::Ok { data },
+            Err(error) => RemoteResponseResult::Err { error },
+        }
+    }
+
+    async fn dispatch_read_only_rpc(
+        &self,
+        granted: RemoteCapabilityScopes,
+        command: RemoteCommand,
+    ) -> Result<Value, RemoteError> {
+        if let Some(required) = command.required_scope()
+            && !granted.contains(required)
+        {
+            return Err(RemoteError::new(
+                RemoteErrorCode::Forbidden,
+                format!("Device lacks required permission: {}", required.as_str()),
+            ));
+        }
+
+        let rt = &self.inner.runtime;
+
+        match command {
+            RemoteCommand::Ping => Ok(json!({ "ok": true, "atMs": now_ms() })),
+            RemoteCommand::HostInfo => to_json_value(self.build_host_info().await),
+            RemoteCommand::WorkspaceList => to_json_value(self.list_remote_workspaces().await),
+            RemoteCommand::WorkspaceSearchFiles {
+                workspace_id,
+                query,
+                limit,
+            } => {
+                let workspace = self.resolve_workspace(&workspace_id).await?;
+                let max_results = limit.unwrap_or(25).clamp(1, 100) as usize;
+                let result = rt
+                    .file_index()
+                    .search(&workspace, &query, max_results)
+                    .await;
+
+                to_json_value(result.files)
+            }
+            RemoteCommand::ProviderList => to_json_value(self.list_remote_providers().await),
+            RemoteCommand::ProviderGetQuotas => to_json_value(rt.get_provider_quotas()),
+            RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
+            RemoteCommand::BotList => self.rpc_bot_list().await,
+            RemoteCommand::BotGetDetail { bot_id } => self.rpc_bot_get_detail(bot_id).await,
+            RemoteCommand::BotGetItemDetail { item_id } => {
+                self.rpc_bot_get_item_detail(item_id).await
+            }
+            RemoteCommand::BotReadFiles { bot_id } => self.rpc_bot_read_files(bot_id).await,
+            RemoteCommand::ChatList {
+                workspace_id,
+                include_closed,
+                include_archived,
+            } => {
+                let chats = self
+                    .list_remote_chats_filtered(workspace_id, include_closed, include_archived)
+                    .await;
+                to_json_value(chats)
+            }
+            RemoteCommand::ChatGetCachedView { chat_id, page_size } => {
+                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
+                to_json_value(self.build_cached_chat_snapshot(&chat_id, limit).await?)
+            }
+            RemoteCommand::ChatLoadPage {
+                chat_id,
+                before_index,
+                page_size,
+            } => {
+                self.rpc_chat_load_page(chat_id, before_index, page_size)
+                    .await
+            }
+            RemoteCommand::ChatOutline { chat_id } => {
+                to_json_value(rt.outline(&chat_id).await.map_err(chat_err)?)
+            }
+            RemoteCommand::SubagentLoadPage {
+                chat_id,
+                subagent_id,
+                before_index,
+                page_size,
+            } => {
+                let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
+
+                let page = rt
+                    .load_subagent_page(&chat_id, &subagent_id, before_index as usize, limit)
+                    .await
+                    .ok_or_else(|| {
+                        RemoteError::new(RemoteErrorCode::NotFound, "Subagent page not found")
+                    })?;
+
+                to_json_value(page)
+            }
+            RemoteCommand::FsListDir {
+                workspace_id,
+                relative_path,
+                show_hidden,
+            } => {
+                self.rpc_fs_list_dir(workspace_id, relative_path, show_hidden)
+                    .await
+            }
+            RemoteCommand::FsStat {
+                workspace_id,
+                relative_path,
+            } => self.rpc_fs_stat(workspace_id, relative_path).await,
+            RemoteCommand::FsReadText {
+                workspace_id,
+                relative_path,
+                max_bytes,
+            } => {
+                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes)
+                    .await
+            }
+            RemoteCommand::WorkspaceGitStatus { workspace_id } => {
+                self.rpc_workspace_git_status(workspace_id).await
+            }
+            RemoteCommand::WorkspaceGitDiff {
+                workspace_id,
+                path,
+                staged,
+                max_bytes,
+            } => {
+                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes)
+                    .await
+            }
+            RemoteCommand::WorkspaceGitBranches { workspace_id } => {
+                self.rpc_workspace_git_branches(workspace_id).await
+            }
+            RemoteCommand::SideChatList { parent_chat_id } => {
+                self.rpc_side_chat_list(parent_chat_id).await
+            }
+            RemoteCommand::ChatsSearch {
+                query,
+                workspace_id,
+                limit,
+            } => self.rpc_chats_search(query, workspace_id, limit).await,
+            RemoteCommand::WorkspaceListRemoved => self.rpc_workspace_list_removed().await,
+            RemoteCommand::WorkspaceTrustList { workspace_id } => {
+                self.rpc_workspace_trust_list(workspace_id).await
+            }
+            RemoteCommand::McpServerList { workspace_id } => {
+                self.rpc_mcp_server_list(workspace_id).await
+            }
+            RemoteCommand::WorkbenchDiagnostics => self.rpc_workbench_diagnostics().await,
+            RemoteCommand::RemotePeersList => self.rpc_remote_peers_list().await,
+            _ => Err(RemoteError::new(
+                RemoteErrorCode::Internal,
+                "Command is not concurrent read-only",
+            )),
+        }
+    }
+
     pub(super) async fn handle_rpc_command(
         &self,
         device_id: &DeviceId,
@@ -545,12 +737,14 @@ impl RemoteHostService {
                 byte_length,
                 sha256,
             } => {
-                self.rpc_blob_put_init(media_type, byte_length, sha256, session)
+                self.rpc_blob_put_init(channel, media_type, byte_length, sha256, session)
                     .await
             }
-            RemoteCommand::BlobGet { blob_id } => self.rpc_blob_get(channel, blob_id).await,
+            RemoteCommand::BlobGet { blob_id } => {
+                self.rpc_blob_get(channel, blob_id, session).await
+            }
             RemoteCommand::HtmlRenderGet { render_id } => {
-                self.rpc_html_render_get(channel, render_id).await
+                self.rpc_html_render_get(channel, render_id, session).await
             }
             RemoteCommand::PushRegister { registration } => {
                 self.rpc_push_register(device_id, registration).await

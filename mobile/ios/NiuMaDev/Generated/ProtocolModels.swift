@@ -3,7 +3,7 @@
 import Foundation
 
 enum ProtocolConstants {
-    static let remoteProtocolMajor: UInt32 = 3
+    static let remoteProtocolMajor: UInt32 = 4
     static let wsCloseVersionMismatch: UInt16 = 4400
     static let wsClosePairingFailed: UInt16 = 4401
     static let wsCloseDeviceRevoked: UInt16 = 4403
@@ -523,6 +523,140 @@ struct BlobRef: Codable, Hashable, Sendable {
     let byteLength: UInt64
 }
 
+struct BotAutomationPipeline: Codable, Hashable, Sendable {
+    let workspaceId: String?
+    let cwd: String?
+    let maxConcurrentItems: UInt32
+    let taskTimeoutSecs: UInt32
+    let targets: [BotPipelineTarget]
+    let summary: BotPipelineSummaryConfig
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId
+        case cwd
+        case maxConcurrentItems
+        case taskTimeoutSecs
+        case targets
+        case summary
+    }
+
+    init(
+        workspaceId: String? = nil,
+        cwd: String? = nil,
+        maxConcurrentItems: UInt32,
+        taskTimeoutSecs: UInt32,
+        targets: [BotPipelineTarget],
+        summary: BotPipelineSummaryConfig
+    ) {
+        self.workspaceId = workspaceId
+        self.cwd = cwd
+        self.maxConcurrentItems = maxConcurrentItems
+        self.taskTimeoutSecs = taskTimeoutSecs
+        self.targets = targets
+        self.summary = summary
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        maxConcurrentItems = try container.decodeIfPresent(UInt32.self, forKey: .maxConcurrentItems) ?? 1
+        taskTimeoutSecs = try container.decodeIfPresent(UInt32.self, forKey: .taskTimeoutSecs) ?? 1800
+        targets = try container.decode([BotPipelineTarget].self, forKey: .targets)
+        summary = try container.decode(BotPipelineSummaryConfig.self, forKey: .summary)
+    }
+}
+
+struct BotAutomationPrecheck: Codable, Hashable, Sendable {
+    let command: String
+    let timeoutSecs: UInt32
+    let cwd: String?
+    let mode: BotScriptMode?
+
+    private enum CodingKeys: String, CodingKey {
+        case command
+        case timeoutSecs
+        case cwd
+        case mode
+    }
+
+    init(
+        command: String,
+        timeoutSecs: UInt32,
+        cwd: String? = nil,
+        mode: BotScriptMode? = nil
+    ) {
+        self.command = command
+        self.timeoutSecs = timeoutSecs
+        self.cwd = cwd
+        self.mode = mode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        command = try container.decode(String.self, forKey: .command)
+        timeoutSecs = try container.decodeIfPresent(UInt32.self, forKey: .timeoutSecs) ?? 60
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        mode = try container.decodeIfPresent(BotScriptMode.self, forKey: .mode)
+    }
+}
+
+struct BotAutomationPrecheckResult: Codable, Hashable, Sendable {
+    let command: String
+    let exitCode: Int32?
+    let timedOut: Bool?
+    let durationMs: UInt64
+    let stdout: String
+    let stderr: String
+    let truncated: Bool?
+    let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case command
+        case exitCode
+        case timedOut
+        case durationMs
+        case stdout
+        case stderr
+        case truncated
+        case error
+    }
+
+    init(
+        command: String,
+        exitCode: Int32? = nil,
+        timedOut: Bool? = nil,
+        durationMs: UInt64,
+        stdout: String,
+        stderr: String,
+        truncated: Bool? = nil,
+        error: String? = nil
+    ) {
+        self.command = command
+        self.exitCode = exitCode
+        self.timedOut = timedOut
+        self.durationMs = durationMs
+        self.stdout = stdout
+        self.stderr = stderr
+        self.truncated = truncated
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        command = try container.decode(String.self, forKey: .command)
+        exitCode = try container.decodeIfPresent(Int32.self, forKey: .exitCode)
+        timedOut = try container.decodeIfPresent(Bool.self, forKey: .timedOut)
+        durationMs = try container.decode(UInt64.self, forKey: .durationMs)
+        stdout = try container.decodeIfPresent(String.self, forKey: .stdout) ?? ""
+        stderr = try container.decodeIfPresent(String.self, forKey: .stderr) ?? ""
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 enum BotAutomationRunStatus: RawRepresentable, Codable, Hashable, Sendable {
     case pending
     case prechecking
@@ -664,6 +798,52 @@ enum BotAutomationSchedule: Codable, Hashable, Sendable {
     }
 }
 
+enum BotAutomationTargetMode: Codable, Hashable, Sendable {
+    case newChat
+    case homeChat
+    case specificChat(chat_id: String)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case chat_id
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+
+        switch type {
+        case "newChat":
+            self = .newChat
+        case "homeChat":
+            self = .homeChat
+        case "specificChat":
+            self = .specificChat(
+                chat_id: try container.decode(String.self, forKey: .chat_id)
+            )
+        default:
+            self = .unknown(type)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .newChat:
+            try container.encode("newChat", forKey: .type)
+        case .homeChat:
+            try container.encode("homeChat", forKey: .type)
+        case .specificChat(let chat_id):
+            try container.encode("specificChat", forKey: .type)
+            try container.encode(chat_id, forKey: .chat_id)
+        case .unknown(let type):
+            try container.encode(type, forKey: .type)
+        }
+    }
+}
+
 enum BotAutomationTriggerType: RawRepresentable, Codable, Hashable, Sendable {
     case scheduled
     case manual
@@ -684,6 +864,56 @@ enum BotAutomationTriggerType: RawRepresentable, Codable, Hashable, Sendable {
         case .scheduled: "scheduled"
         case .manual: "manual"
         case .catchUp: "catch_up"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct BotItemLink: Codable, Hashable, Sendable {
+    let linkType: BotItemLinkType
+    let target: String
+    let label: String?
+}
+
+enum BotItemLinkType: RawRepresentable, Codable, Hashable, Sendable {
+    case chat
+    case worktree
+    case pr
+    case url
+    case file
+    case automation
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "chat": self = .chat
+        case "worktree": self = .worktree
+        case "pr": self = .pr
+        case "url": self = .url
+        case "file": self = .file
+        case "automation": self = .automation
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .chat: "chat"
+        case .worktree: "worktree"
+        case .pr: "pr"
+        case .url: "url"
+        case .file: "file"
+        case .automation: "automation"
         case .unknown(let value): value
         }
     }
@@ -735,6 +965,227 @@ enum BotItemStatus: RawRepresentable, Codable, Hashable, Sendable {
         case .needsYou: "needs_you"
         case .done: "done"
         case .canceled: "canceled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct BotPipelineItemRun: Codable, Hashable, Sendable {
+    let itemKey: String
+    let label: String?
+    let status: BotPipelineItemStatus
+    let tasks: [BotPipelineTaskRun]?
+    let summaryChatId: String?
+    let summaryText: String?
+    let errorText: String?
+    let startedAtMs: UInt64?
+    let finishedAtMs: UInt64?
+}
+
+enum BotPipelineItemStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case running
+    case summarizing
+    case succeeded
+    case partialSucceeded
+    case failed
+    case cancelled
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "summarizing": self = .summarizing
+        case "succeeded": self = .succeeded
+        case "partial_succeeded": self = .partialSucceeded
+        case "failed": self = .failed
+        case "cancelled": self = .cancelled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .summarizing: "summarizing"
+        case .succeeded: "succeeded"
+        case .partialSucceeded: "partial_succeeded"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct BotPipelineSummaryConfig: Codable, Hashable, Sendable {
+    let mode: BotSummaryMode
+    let promptTemplate: String?
+    let alertOnScriptError: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case promptTemplate
+        case alertOnScriptError
+    }
+
+    init(mode: BotSummaryMode, promptTemplate: String? = nil, alertOnScriptError: Bool) {
+        self.mode = mode
+        self.promptTemplate = promptTemplate
+        self.alertOnScriptError = alertOnScriptError
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decodeIfPresent(BotSummaryMode.self, forKey: .mode) ?? .llmToHomeChat
+        promptTemplate = try container.decodeIfPresent(String.self, forKey: .promptTemplate)
+        alertOnScriptError = try container.decodeIfPresent(Bool.self, forKey: .alertOnScriptError) ?? true
+    }
+}
+
+struct BotPipelineTarget: Codable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let providerId: String
+    let modelOverride: String?
+    let thoughtLevelOverride: String?
+    let permissionMode: String?
+    let promptTemplate: String
+    let reportPathTemplate: String?
+}
+
+struct BotPipelineTaskRun: Codable, Hashable, Sendable {
+    let targetId: String
+    let targetName: String
+    let providerId: String
+    let modelOverride: String?
+    let thoughtLevelOverride: String?
+    let chatId: String?
+    let reportPath: String?
+    let status: BotPipelineTaskStatus
+    let summaryText: String?
+    let errorText: String?
+    let startedAtMs: UInt64?
+    let finishedAtMs: UInt64?
+}
+
+enum BotPipelineTaskStatus: RawRepresentable, Codable, Hashable, Sendable {
+    case pending
+    case running
+    case succeeded
+    case failed
+    case timedOut
+    case cancelled
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "succeeded": self = .succeeded
+        case "failed": self = .failed
+        case "timed_out": self = .timedOut
+        case "cancelled": self = .cancelled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .succeeded: "succeeded"
+        case .failed: "failed"
+        case .timedOut: "timed_out"
+        case .cancelled: "cancelled"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum BotScriptMode: RawRepresentable, Codable, Hashable, Sendable {
+    case exitCode
+    case jsonFanOut
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "exit_code": self = .exitCode
+        case "json_fan_out": self = .jsonFanOut
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .exitCode: "exit_code"
+        case .jsonFanOut: "json_fan_out"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum BotSummaryMode: RawRepresentable, Codable, Hashable, Sendable {
+    case llmToHomeChat
+    case directToHomeChat
+    case none
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "llm_to_home_chat": self = .llmToHomeChat
+        case "direct_to_home_chat": self = .directToHomeChat
+        case "none": self = .none
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .llmToHomeChat: "llm_to_home_chat"
+        case .directToHomeChat: "direct_to_home_chat"
+        case .none: "none"
         case .unknown(let value): value
         }
     }
@@ -1798,6 +2249,14 @@ struct DiffResultPayload: Codable, Hashable, Sendable {
     let unifiedPatch: String
 }
 
+struct DiscoveredProviderModel: Codable, Hashable, Sendable {
+    let slug: String
+    let name: String
+    let description: String?
+    let isDefault: Bool?
+    let options: [ModelOptionDescriptor]?
+}
+
 struct FileDiffSummary: Codable, Hashable, Sendable {
     let path: String
     let changeType: ToolDiffChangeType
@@ -2014,6 +2473,73 @@ struct HtmlRenderRef: Codable, Hashable, Sendable {
 struct McpPermissionTarget: Codable, Hashable, Sendable {
     let serverName: String
     let toolName: String?
+}
+
+struct ModelOptionChoice: Codable, Hashable, Sendable {
+    let value: String
+    let label: String
+    let description: String?
+    let isDefault: Bool?
+}
+
+enum ModelOptionDescriptor: Codable, Hashable, Sendable {
+    case select(id: String, label: String, description: String?, choices: [ModelOptionChoice])
+    case boolean(id: String, label: String, description: String?, defaultValue: Bool?)
+    case unknown(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case id
+        case label
+        case description
+        case choices
+        case defaultValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+
+        switch type {
+        case "select":
+            self = .select(
+                id: try container.decode(String.self, forKey: .id),
+                label: try container.decode(String.self, forKey: .label),
+                description: try container.decodeIfPresent(String.self, forKey: .description),
+                choices: try container.decodeIfPresent([ModelOptionChoice].self, forKey: .choices) ?? []
+            )
+        case "boolean":
+            self = .boolean(
+                id: try container.decode(String.self, forKey: .id),
+                label: try container.decode(String.self, forKey: .label),
+                description: try container.decodeIfPresent(String.self, forKey: .description),
+                defaultValue: try container.decodeIfPresent(Bool.self, forKey: .defaultValue)
+            )
+        default:
+            self = .unknown(type)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+
+        switch self {
+        case .select(let id, let label, let description, let choices):
+            try container.encode("select", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(label, forKey: .label)
+            try container.encodeIfPresent(description, forKey: .description)
+            try container.encode(choices, forKey: .choices)
+        case .boolean(let id, let label, let description, let defaultValue):
+            try container.encode("boolean", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(label, forKey: .label)
+            try container.encodeIfPresent(description, forKey: .description)
+            try container.encodeIfPresent(defaultValue, forKey: .defaultValue)
+        case .unknown(let type):
+            try container.encode(type, forKey: .type)
+        }
+    }
 }
 
 struct NoticeItem: Codable, Hashable, Sendable {
@@ -3349,6 +3875,9 @@ struct RemoteBotAutomationRunSummary: Codable, Hashable, Sendable {
     let startedAtMs: UInt64?
     let finishedAtMs: UInt64?
     let chatId: String?
+    let precheck: BotAutomationPrecheckResult?
+    let itemRuns: [BotPipelineItemRun]?
+    let scriptErrors: [String]?
     let summaryText: String?
     let errorText: String?
     let createdAtMs: UInt64
@@ -3361,13 +3890,97 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
     let prompt: String?
     let schedule: BotAutomationSchedule
     let timezone: String?
+    let targetMode: BotAutomationTargetMode
+    let precheck: BotAutomationPrecheck?
+    let pipeline: BotAutomationPipeline?
     let enabled: Bool
     let once: Bool?
+    let missedRunGraceMs: UInt64
     let hasPrecheck: Bool?
     let hasPipeline: Bool?
     let nextRunAtMs: UInt64?
     let lastRunAtMs: UInt64?
     let updatedAtMs: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case automationId
+        case botId
+        case name
+        case prompt
+        case schedule
+        case timezone
+        case targetMode
+        case precheck
+        case pipeline
+        case enabled
+        case once
+        case missedRunGraceMs
+        case hasPrecheck
+        case hasPipeline
+        case nextRunAtMs
+        case lastRunAtMs
+        case updatedAtMs
+    }
+
+    init(
+        automationId: String,
+        botId: String,
+        name: String,
+        prompt: String? = nil,
+        schedule: BotAutomationSchedule,
+        timezone: String? = nil,
+        targetMode: BotAutomationTargetMode,
+        precheck: BotAutomationPrecheck? = nil,
+        pipeline: BotAutomationPipeline? = nil,
+        enabled: Bool,
+        once: Bool? = nil,
+        missedRunGraceMs: UInt64,
+        hasPrecheck: Bool? = nil,
+        hasPipeline: Bool? = nil,
+        nextRunAtMs: UInt64? = nil,
+        lastRunAtMs: UInt64? = nil,
+        updatedAtMs: UInt64
+    ) {
+        self.automationId = automationId
+        self.botId = botId
+        self.name = name
+        self.prompt = prompt
+        self.schedule = schedule
+        self.timezone = timezone
+        self.targetMode = targetMode
+        self.precheck = precheck
+        self.pipeline = pipeline
+        self.enabled = enabled
+        self.once = once
+        self.missedRunGraceMs = missedRunGraceMs
+        self.hasPrecheck = hasPrecheck
+        self.hasPipeline = hasPipeline
+        self.nextRunAtMs = nextRunAtMs
+        self.lastRunAtMs = lastRunAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        automationId = try container.decode(String.self, forKey: .automationId)
+        botId = try container.decode(String.self, forKey: .botId)
+        name = try container.decode(String.self, forKey: .name)
+        prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
+        schedule = try container.decode(BotAutomationSchedule.self, forKey: .schedule)
+        timezone = try container.decodeIfPresent(String.self, forKey: .timezone)
+        targetMode = try container.decode(BotAutomationTargetMode.self, forKey: .targetMode)
+        precheck = try container.decodeIfPresent(BotAutomationPrecheck.self, forKey: .precheck)
+        pipeline = try container.decodeIfPresent(BotAutomationPipeline.self, forKey: .pipeline)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        once = try container.decodeIfPresent(Bool.self, forKey: .once)
+        missedRunGraceMs = try container.decodeIfPresent(UInt64.self, forKey: .missedRunGraceMs) ?? 0
+        hasPrecheck = try container.decodeIfPresent(Bool.self, forKey: .hasPrecheck)
+        hasPipeline = try container.decodeIfPresent(Bool.self, forKey: .hasPipeline)
+        nextRunAtMs = try container.decodeIfPresent(UInt64.self, forKey: .nextRunAtMs)
+        lastRunAtMs = try container.decodeIfPresent(UInt64.self, forKey: .lastRunAtMs)
+        updatedAtMs = try container.decode(UInt64.self, forKey: .updatedAtMs)
+    }
 }
 
 struct RemoteBotDetailPayload: Codable, Hashable, Sendable {
@@ -3375,6 +3988,38 @@ struct RemoteBotDetailPayload: Codable, Hashable, Sendable {
     let items: [RemoteBotItemSummary]?
     let automations: [RemoteBotAutomationSummary]?
     let recentRuns: [RemoteBotAutomationRunSummary]?
+}
+
+enum RemoteBotFileKind: RawRepresentable, Codable, Hashable, Sendable {
+    case soul
+    case memory
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "soul": self = .soul
+        case "memory": self = .memory
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .soul: "soul"
+        case .memory: "memory"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 struct RemoteBotItemSummary: Codable, Hashable, Sendable {
@@ -3388,6 +4033,7 @@ struct RemoteBotItemSummary: Codable, Hashable, Sendable {
     let status: BotItemStatus
     let waitNote: String?
     let question: BotItemQuestion?
+    let links: [BotItemLink]?
     let version: UInt64
     let lastActivityAtMs: UInt64
     let createdAtMs: UInt64
@@ -3400,6 +4046,9 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
     let slug: String
     let workspaceId: String
     let providerId: String
+    let modelOverride: String?
+    let thoughtLevelOverride: String?
+    let permissionMode: String?
     let avatarEmoji: String?
     let avatarColor: String?
     let homeChatId: String?
@@ -3415,6 +4064,9 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
         case slug
         case workspaceId
         case providerId
+        case modelOverride
+        case thoughtLevelOverride
+        case permissionMode
         case avatarEmoji
         case avatarColor
         case homeChatId
@@ -3431,6 +4083,9 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
         slug: String,
         workspaceId: String,
         providerId: String,
+        modelOverride: String? = nil,
+        thoughtLevelOverride: String? = nil,
+        permissionMode: String? = nil,
         avatarEmoji: String? = nil,
         avatarColor: String? = nil,
         homeChatId: String? = nil,
@@ -3445,6 +4100,9 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
         self.slug = slug
         self.workspaceId = workspaceId
         self.providerId = providerId
+        self.modelOverride = modelOverride
+        self.thoughtLevelOverride = thoughtLevelOverride
+        self.permissionMode = permissionMode
         self.avatarEmoji = avatarEmoji
         self.avatarColor = avatarColor
         self.homeChatId = homeChatId
@@ -3463,6 +4121,9 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
         slug = try container.decode(String.self, forKey: .slug)
         workspaceId = try container.decode(String.self, forKey: .workspaceId)
         providerId = try container.decode(String.self, forKey: .providerId)
+        modelOverride = try container.decodeIfPresent(String.self, forKey: .modelOverride)
+        thoughtLevelOverride = try container.decodeIfPresent(String.self, forKey: .thoughtLevelOverride)
+        permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
         avatarEmoji = try container.decodeIfPresent(String.self, forKey: .avatarEmoji)
         avatarColor = try container.decodeIfPresent(String.self, forKey: .avatarColor)
         homeChatId = try container.decodeIfPresent(String.self, forKey: .homeChatId)
@@ -3473,6 +4134,54 @@ struct RemoteBotSummary: Codable, Hashable, Sendable {
         updatedAtMs = try container.decode(UInt64.self, forKey: .updatedAtMs)
     }
 }
+
+enum RemoteCapabilityScope: RawRepresentable, Codable, Hashable, Sendable {
+    case chatControl
+    case botControl
+    case workspaceFsRead
+    case workspaceFsWrite
+    case workbenchAdmin
+    case terminalRead
+    case terminalExec
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "chat_control": self = .chatControl
+        case "bot_control": self = .botControl
+        case "workspace_fs_read": self = .workspaceFsRead
+        case "workspace_fs_write": self = .workspaceFsWrite
+        case "workbench_admin": self = .workbenchAdmin
+        case "terminal_read": self = .terminalRead
+        case "terminal_exec": self = .terminalExec
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .chatControl: "chat_control"
+        case .botControl: "bot_control"
+        case .workspaceFsRead: "workspace_fs_read"
+        case .workspaceFsWrite: "workspace_fs_write"
+        case .workbenchAdmin: "workbench_admin"
+        case .terminalRead: "terminal_read"
+        case .terminalExec: "terminal_exec"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 
 struct RemoteChatSummary: Codable, Hashable, Sendable {
     let chatId: String
@@ -3485,6 +4194,7 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let parentChatId: String?
     let botId: String?
     let phase: ChatPhase
+    let pinned: Bool?
     let isHibernated: Bool
     let hasPendingPermission: Bool
     let hasPendingQuestion: Bool
@@ -3499,6 +4209,7 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let changedFilesCount: UInt32
     let createdAtMs: UInt64
     let updatedAtMs: UInt64
+    let lastActivityAtMs: UInt64?
 }
 
 enum RemoteCommand: Codable, Hashable, Sendable {
@@ -3511,7 +4222,7 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case providerGetQuotas
     case providerRefreshQuota(providerId: String?, force: Bool)
     case feedSnapshot
-    case chatList(workspaceId: String?)
+    case chatList(workspaceId: String?, includeClosed: Bool?, includeArchived: Bool?)
     case chatCreate(workspaceId: String, providerId: String, title: String?)
     case chatLoad(chatId: String)
     case chatGetCachedView(chatId: String, pageSize: UInt32?)
@@ -3520,6 +4231,7 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case chatDetach(chatId: String)
     case chatOutline(chatId: String)
     case chatRename(chatId: String, title: String)
+    case chatSetPinned(chatId: String, pinned: Bool)
     case chatHibernate(chatId: String)
     case chatClose(chatId: String)
     case chatArchive(chatId: String)
@@ -3566,6 +4278,52 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case botCancelAutomationRun(runId: String)
     case pushRegister(registration: RemotePushRegistration)
     case pushUnregister
+    case fsListDir(workspaceId: String, relativePath: String?, showHidden: Bool?)
+    case fsStat(workspaceId: String, relativePath: String)
+    case fsReadText(workspaceId: String, relativePath: String, maxBytes: UInt32?)
+    case fsWriteText(workspaceId: String, relativePath: String, content: String, expectedSha256: String?)
+    case fsMkdir(workspaceId: String, relativePath: String)
+    case fsRename(workspaceId: String, fromPath: String, toPath: String)
+    case fsDelete(workspaceId: String, relativePath: String, permanent: Bool?)
+    case fileTransferOpen(workspaceId: String, relativePath: String, direction: RemoteFileTransferDirection, byteLength: UInt64?, expectedSha256: String?)
+    case workspaceGitStatus(workspaceId: String)
+    case workspaceGitDiff(workspaceId: String, path: String?, staged: Bool?, maxBytes: UInt32?)
+    case workspaceGitBranches(workspaceId: String)
+    case workspaceGitAction(workspaceId: String, action: RemoteGitActionKind, paths: [String]?, message: String?, branch: String?)
+    case sideChatList(parentChatId: String)
+    case sideChatCreate(parentChatId: String, title: String?)
+    case sideChatPromote(chatId: String)
+    case sideChatDelete(chatId: String)
+    case chatsSearch(query: String, workspaceId: String?, limit: UInt32?)
+    case workspaceAdd(name: String, rootPath: String, defaultProviderId: String?)
+    case workspaceUpdate(workspaceId: String, name: String?, defaultProviderId: String?, pinned: Bool?)
+    case workspaceRemove(workspaceId: String, keepData: Bool?)
+    case workspaceHibernateAll(workspaceId: String)
+    case workspaceCloseTabs(workspaceId: String, keepChatId: String?)
+    case workspaceListRemoved
+    case workspaceRestore(workspaceId: String)
+    case workspaceTrustList(workspaceId: String)
+    case workspaceTrustApprove(workspaceId: String, targetKey: String, latestHash: String?, alwaysTrust: Bool?, approvedFiles: [String]?)
+    case botCreate(name: String, providerId: String, description: String?, modelOverride: String?, thoughtLevelOverride: String?, permissionMode: String?, avatarEmoji: String?, avatarColor: String?)
+    case botUpdate(botId: String, name: String?, paused: Bool?, providerId: String?, modelOverride: String?, thoughtLevelOverride: String?, permissionMode: String?, avatarEmoji: String?, avatarColor: String?)
+    case botDelete(botId: String, removeHomeDir: Bool?)
+    case botCreateItem(botId: String, title: String, description: String?, doneMeans: String?, status: BotItemStatus?, originChatId: String?)
+    case botGetItemDetail(itemId: String)
+    case botReadFiles(botId: String)
+    case botWriteFile(botId: String, file: RemoteBotFileKind, content: String)
+    case botUndoMemoryHistory(botId: String, historyId: Int64)
+    case botAutomationUpsert(automationId: String?, botId: String, name: String, prompt: String, schedule: BotAutomationSchedule, timezone: String?, targetMode: BotAutomationTargetMode?, precheck: BotAutomationPrecheck?, pipeline: BotAutomationPipeline?, clearPrecheck: Bool?, clearPipeline: Bool?, enabled: Bool?, missedRunGraceMs: UInt64?)
+    case botAutomationDelete(automationId: String)
+    case botDryRunAutomationScript(botId: String, precheck: BotAutomationPrecheck, pipeline: BotAutomationPipeline?)
+    case providerSetEnabled(providerId: String, enabled: Bool)
+    case providerProbe(providerId: String)
+    case mcpServerList(workspaceId: String?)
+    case mcpServerUpsert(id: String?, name: String, scope: RemoteMcpServerScope, workspaceId: String?, transport: RemoteMcpTransportKind, command: String?, args: [String]?, url: String?, enabled: Bool?)
+    case mcpServerDelete(serverId: String)
+    case workbenchDiagnostics
+    case remotePeersList
+    case remotePeerSetScopes(deviceId: String, scopes: RemoteCapabilityScopes)
+    case remotePeerRevoke(deviceId: String)
     case unknown(String)
 
     private enum CodingKeys: String, CodingKey {
@@ -3576,11 +4334,14 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case limit
         case providerId
         case force
+        case includeClosed
+        case includeArchived
         case title
         case chatId
         case pageSize
         case sinceRevision
         case beforeIndex
+        case pinned
         case targetTurn
         case scope
         case text
@@ -3613,6 +4374,57 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case enabled
         case runId
         case registration
+        case relativePath
+        case showHidden
+        case maxBytes
+        case content
+        case expectedSha256
+        case fromPath
+        case toPath
+        case permanent
+        case direction
+        case path
+        case staged
+        case paths
+        case message
+        case branch
+        case parentChatId
+        case rootPath
+        case defaultProviderId
+        case keepData
+        case keepChatId
+        case targetKey
+        case latestHash
+        case alwaysTrust
+        case approvedFiles
+        case description
+        case modelOverride
+        case thoughtLevelOverride
+        case permissionMode
+        case avatarEmoji
+        case avatarColor
+        case removeHomeDir
+        case doneMeans
+        case originChatId
+        case file
+        case historyId
+        case prompt
+        case schedule
+        case timezone
+        case targetMode
+        case precheck
+        case pipeline
+        case clearPrecheck
+        case clearPipeline
+        case missedRunGraceMs
+        case id
+        case transport
+        case command
+        case args
+        case url
+        case serverId
+        case deviceId
+        case scopes
     }
 
     init(from decoder: Decoder) throws {
@@ -3649,7 +4461,9 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             self = .feedSnapshot
         case "chat_list":
             self = .chatList(
-                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId)
+                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId),
+                includeClosed: try container.decodeIfPresent(Bool.self, forKey: .includeClosed),
+                includeArchived: try container.decodeIfPresent(Bool.self, forKey: .includeArchived)
             )
         case "chat_create":
             self = .chatCreate(
@@ -3690,6 +4504,11 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             self = .chatRename(
                 chatId: try container.decode(String.self, forKey: .chatId),
                 title: try container.decode(String.self, forKey: .title)
+            )
+        case "chat_set_pinned":
+            self = .chatSetPinned(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                pinned: try container.decode(Bool.self, forKey: .pinned)
             )
         case "chat_hibernate":
             self = .chatHibernate(
@@ -3917,6 +4736,270 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             )
         case "push_unregister":
             self = .pushUnregister
+        case "fs_list_dir":
+            self = .fsListDir(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decodeIfPresent(String.self, forKey: .relativePath),
+                showHidden: try container.decodeIfPresent(Bool.self, forKey: .showHidden)
+            )
+        case "fs_stat":
+            self = .fsStat(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath)
+            )
+        case "fs_read_text":
+            self = .fsReadText(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath),
+                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes)
+            )
+        case "fs_write_text":
+            self = .fsWriteText(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath),
+                content: try container.decode(String.self, forKey: .content),
+                expectedSha256: try container.decodeIfPresent(String.self, forKey: .expectedSha256)
+            )
+        case "fs_mkdir":
+            self = .fsMkdir(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath)
+            )
+        case "fs_rename":
+            self = .fsRename(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                fromPath: try container.decode(String.self, forKey: .fromPath),
+                toPath: try container.decode(String.self, forKey: .toPath)
+            )
+        case "fs_delete":
+            self = .fsDelete(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath),
+                permanent: try container.decodeIfPresent(Bool.self, forKey: .permanent)
+            )
+        case "file_transfer_open":
+            self = .fileTransferOpen(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                relativePath: try container.decode(String.self, forKey: .relativePath),
+                direction: try container.decode(RemoteFileTransferDirection.self, forKey: .direction),
+                byteLength: try container.decodeIfPresent(UInt64.self, forKey: .byteLength),
+                expectedSha256: try container.decodeIfPresent(String.self, forKey: .expectedSha256)
+            )
+        case "workspace_git_status":
+            self = .workspaceGitStatus(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId)
+            )
+        case "workspace_git_diff":
+            self = .workspaceGitDiff(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                path: try container.decodeIfPresent(String.self, forKey: .path),
+                staged: try container.decodeIfPresent(Bool.self, forKey: .staged),
+                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes)
+            )
+        case "workspace_git_branches":
+            self = .workspaceGitBranches(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId)
+            )
+        case "workspace_git_action":
+            self = .workspaceGitAction(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                action: try container.decode(RemoteGitActionKind.self, forKey: .action),
+                paths: try container.decodeIfPresent([String].self, forKey: .paths),
+                message: try container.decodeIfPresent(String.self, forKey: .message),
+                branch: try container.decodeIfPresent(String.self, forKey: .branch)
+            )
+        case "side_chat_list":
+            self = .sideChatList(
+                parentChatId: try container.decode(String.self, forKey: .parentChatId)
+            )
+        case "side_chat_create":
+            self = .sideChatCreate(
+                parentChatId: try container.decode(String.self, forKey: .parentChatId),
+                title: try container.decodeIfPresent(String.self, forKey: .title)
+            )
+        case "side_chat_promote":
+            self = .sideChatPromote(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "side_chat_delete":
+            self = .sideChatDelete(
+                chatId: try container.decode(String.self, forKey: .chatId)
+            )
+        case "chats_search":
+            self = .chatsSearch(
+                query: try container.decode(String.self, forKey: .query),
+                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId),
+                limit: try container.decodeIfPresent(UInt32.self, forKey: .limit)
+            )
+        case "workspace_add":
+            self = .workspaceAdd(
+                name: try container.decode(String.self, forKey: .name),
+                rootPath: try container.decode(String.self, forKey: .rootPath),
+                defaultProviderId: try container.decodeIfPresent(String.self, forKey: .defaultProviderId)
+            )
+        case "workspace_update":
+            self = .workspaceUpdate(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                name: try container.decodeIfPresent(String.self, forKey: .name),
+                defaultProviderId: try container.decodeIfPresent(String.self, forKey: .defaultProviderId),
+                pinned: try container.decodeIfPresent(Bool.self, forKey: .pinned)
+            )
+        case "workspace_remove":
+            self = .workspaceRemove(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                keepData: try container.decodeIfPresent(Bool.self, forKey: .keepData)
+            )
+        case "workspace_hibernate_all":
+            self = .workspaceHibernateAll(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId)
+            )
+        case "workspace_close_tabs":
+            self = .workspaceCloseTabs(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                keepChatId: try container.decodeIfPresent(String.self, forKey: .keepChatId)
+            )
+        case "workspace_list_removed":
+            self = .workspaceListRemoved
+        case "workspace_restore":
+            self = .workspaceRestore(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId)
+            )
+        case "workspace_trust_list":
+            self = .workspaceTrustList(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId)
+            )
+        case "workspace_trust_approve":
+            self = .workspaceTrustApprove(
+                workspaceId: try container.decode(String.self, forKey: .workspaceId),
+                targetKey: try container.decode(String.self, forKey: .targetKey),
+                latestHash: try container.decodeIfPresent(String.self, forKey: .latestHash),
+                alwaysTrust: try container.decodeIfPresent(Bool.self, forKey: .alwaysTrust),
+                approvedFiles: try container.decodeIfPresent([String].self, forKey: .approvedFiles)
+            )
+        case "bot_create":
+            self = .botCreate(
+                name: try container.decode(String.self, forKey: .name),
+                providerId: try container.decode(String.self, forKey: .providerId),
+                description: try container.decodeIfPresent(String.self, forKey: .description),
+                modelOverride: try container.decodeIfPresent(String.self, forKey: .modelOverride),
+                thoughtLevelOverride: try container.decodeIfPresent(String.self, forKey: .thoughtLevelOverride),
+                permissionMode: try container.decodeIfPresent(String.self, forKey: .permissionMode),
+                avatarEmoji: try container.decodeIfPresent(String.self, forKey: .avatarEmoji),
+                avatarColor: try container.decodeIfPresent(String.self, forKey: .avatarColor)
+            )
+        case "bot_update":
+            self = .botUpdate(
+                botId: try container.decode(String.self, forKey: .botId),
+                name: try container.decodeIfPresent(String.self, forKey: .name),
+                paused: try container.decodeIfPresent(Bool.self, forKey: .paused),
+                providerId: try container.decodeIfPresent(String.self, forKey: .providerId),
+                modelOverride: try container.decodeIfPresent(String.self, forKey: .modelOverride),
+                thoughtLevelOverride: try container.decodeIfPresent(String.self, forKey: .thoughtLevelOverride),
+                permissionMode: try container.decodeIfPresent(String.self, forKey: .permissionMode),
+                avatarEmoji: try container.decodeIfPresent(String.self, forKey: .avatarEmoji),
+                avatarColor: try container.decodeIfPresent(String.self, forKey: .avatarColor)
+            )
+        case "bot_delete":
+            self = .botDelete(
+                botId: try container.decode(String.self, forKey: .botId),
+                removeHomeDir: try container.decodeIfPresent(Bool.self, forKey: .removeHomeDir)
+            )
+        case "bot_create_item":
+            self = .botCreateItem(
+                botId: try container.decode(String.self, forKey: .botId),
+                title: try container.decode(String.self, forKey: .title),
+                description: try container.decodeIfPresent(String.self, forKey: .description),
+                doneMeans: try container.decodeIfPresent(String.self, forKey: .doneMeans),
+                status: try container.decodeIfPresent(BotItemStatus.self, forKey: .status),
+                originChatId: try container.decodeIfPresent(String.self, forKey: .originChatId)
+            )
+        case "bot_get_item_detail":
+            self = .botGetItemDetail(
+                itemId: try container.decode(String.self, forKey: .itemId)
+            )
+        case "bot_read_files":
+            self = .botReadFiles(
+                botId: try container.decode(String.self, forKey: .botId)
+            )
+        case "bot_write_file":
+            self = .botWriteFile(
+                botId: try container.decode(String.self, forKey: .botId),
+                file: try container.decode(RemoteBotFileKind.self, forKey: .file),
+                content: try container.decode(String.self, forKey: .content)
+            )
+        case "bot_undo_memory_history":
+            self = .botUndoMemoryHistory(
+                botId: try container.decode(String.self, forKey: .botId),
+                historyId: try container.decode(Int64.self, forKey: .historyId)
+            )
+        case "bot_automation_upsert":
+            self = .botAutomationUpsert(
+                automationId: try container.decodeIfPresent(String.self, forKey: .automationId),
+                botId: try container.decode(String.self, forKey: .botId),
+                name: try container.decode(String.self, forKey: .name),
+                prompt: try container.decode(String.self, forKey: .prompt),
+                schedule: try container.decode(BotAutomationSchedule.self, forKey: .schedule),
+                timezone: try container.decodeIfPresent(String.self, forKey: .timezone),
+                targetMode: try container.decodeIfPresent(BotAutomationTargetMode.self, forKey: .targetMode),
+                precheck: try container.decodeIfPresent(BotAutomationPrecheck.self, forKey: .precheck),
+                pipeline: try container.decodeIfPresent(BotAutomationPipeline.self, forKey: .pipeline),
+                clearPrecheck: try container.decodeIfPresent(Bool.self, forKey: .clearPrecheck),
+                clearPipeline: try container.decodeIfPresent(Bool.self, forKey: .clearPipeline),
+                enabled: try container.decodeIfPresent(Bool.self, forKey: .enabled),
+                missedRunGraceMs: try container.decodeIfPresent(UInt64.self, forKey: .missedRunGraceMs)
+            )
+        case "bot_automation_delete":
+            self = .botAutomationDelete(
+                automationId: try container.decode(String.self, forKey: .automationId)
+            )
+        case "bot_dry_run_automation_script":
+            self = .botDryRunAutomationScript(
+                botId: try container.decode(String.self, forKey: .botId),
+                precheck: try container.decode(BotAutomationPrecheck.self, forKey: .precheck),
+                pipeline: try container.decodeIfPresent(BotAutomationPipeline.self, forKey: .pipeline)
+            )
+        case "provider_set_enabled":
+            self = .providerSetEnabled(
+                providerId: try container.decode(String.self, forKey: .providerId),
+                enabled: try container.decode(Bool.self, forKey: .enabled)
+            )
+        case "provider_probe":
+            self = .providerProbe(
+                providerId: try container.decode(String.self, forKey: .providerId)
+            )
+        case "mcp_server_list":
+            self = .mcpServerList(
+                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId)
+            )
+        case "mcp_server_upsert":
+            self = .mcpServerUpsert(
+                id: try container.decodeIfPresent(String.self, forKey: .id),
+                name: try container.decode(String.self, forKey: .name),
+                scope: try container.decode(RemoteMcpServerScope.self, forKey: .scope),
+                workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId),
+                transport: try container.decode(RemoteMcpTransportKind.self, forKey: .transport),
+                command: try container.decodeIfPresent(String.self, forKey: .command),
+                args: try container.decodeIfPresent([String].self, forKey: .args),
+                url: try container.decodeIfPresent(String.self, forKey: .url),
+                enabled: try container.decodeIfPresent(Bool.self, forKey: .enabled)
+            )
+        case "mcp_server_delete":
+            self = .mcpServerDelete(
+                serverId: try container.decode(String.self, forKey: .serverId)
+            )
+        case "workbench_diagnostics":
+            self = .workbenchDiagnostics
+        case "remote_peers_list":
+            self = .remotePeersList
+        case "remote_peer_set_scopes":
+            self = .remotePeerSetScopes(
+                deviceId: try container.decode(String.self, forKey: .deviceId),
+                scopes: try container.decode(RemoteCapabilityScopes.self, forKey: .scopes)
+            )
+        case "remote_peer_revoke":
+            self = .remotePeerRevoke(
+                deviceId: try container.decode(String.self, forKey: .deviceId)
+            )
         default:
             self = .unknown(op)
         }
@@ -3950,9 +5033,11 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode(force, forKey: .force)
         case .feedSnapshot:
             try container.encode("feed_snapshot", forKey: .op)
-        case .chatList(let workspaceId):
+        case .chatList(let workspaceId, let includeClosed, let includeArchived):
             try container.encode("chat_list", forKey: .op)
             try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(includeClosed, forKey: .includeClosed)
+            try container.encodeIfPresent(includeArchived, forKey: .includeArchived)
         case .chatCreate(let workspaceId, let providerId, let title):
             try container.encode("chat_create", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
@@ -3985,6 +5070,10 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode("chat_rename", forKey: .op)
             try container.encode(chatId, forKey: .chatId)
             try container.encode(title, forKey: .title)
+        case .chatSetPinned(let chatId, let pinned):
+            try container.encode("chat_set_pinned", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(pinned, forKey: .pinned)
         case .chatHibernate(let chatId):
             try container.encode("chat_hibernate", forKey: .op)
             try container.encode(chatId, forKey: .chatId)
@@ -4167,6 +5256,227 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode(registration, forKey: .registration)
         case .pushUnregister:
             try container.encode("push_unregister", forKey: .op)
+        case .fsListDir(let workspaceId, let relativePath, let showHidden):
+            try container.encode("fs_list_dir", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(relativePath, forKey: .relativePath)
+            try container.encodeIfPresent(showHidden, forKey: .showHidden)
+        case .fsStat(let workspaceId, let relativePath):
+            try container.encode("fs_stat", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+        case .fsReadText(let workspaceId, let relativePath, let maxBytes):
+            try container.encode("fs_read_text", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+            try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+        case .fsWriteText(let workspaceId, let relativePath, let content, let expectedSha256):
+            try container.encode("fs_write_text", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+            try container.encode(content, forKey: .content)
+            try container.encodeIfPresent(expectedSha256, forKey: .expectedSha256)
+        case .fsMkdir(let workspaceId, let relativePath):
+            try container.encode("fs_mkdir", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+        case .fsRename(let workspaceId, let fromPath, let toPath):
+            try container.encode("fs_rename", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(fromPath, forKey: .fromPath)
+            try container.encode(toPath, forKey: .toPath)
+        case .fsDelete(let workspaceId, let relativePath, let permanent):
+            try container.encode("fs_delete", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+            try container.encodeIfPresent(permanent, forKey: .permanent)
+        case .fileTransferOpen(let workspaceId, let relativePath, let direction, let byteLength, let expectedSha256):
+            try container.encode("file_transfer_open", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(relativePath, forKey: .relativePath)
+            try container.encode(direction, forKey: .direction)
+            try container.encodeIfPresent(byteLength, forKey: .byteLength)
+            try container.encodeIfPresent(expectedSha256, forKey: .expectedSha256)
+        case .workspaceGitStatus(let workspaceId):
+            try container.encode("workspace_git_status", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+        case .workspaceGitDiff(let workspaceId, let path, let staged, let maxBytes):
+            try container.encode("workspace_git_diff", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(path, forKey: .path)
+            try container.encodeIfPresent(staged, forKey: .staged)
+            try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+        case .workspaceGitBranches(let workspaceId):
+            try container.encode("workspace_git_branches", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+        case .workspaceGitAction(let workspaceId, let action, let paths, let message, let branch):
+            try container.encode("workspace_git_action", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(action, forKey: .action)
+            try container.encodeIfPresent(paths, forKey: .paths)
+            try container.encodeIfPresent(message, forKey: .message)
+            try container.encodeIfPresent(branch, forKey: .branch)
+        case .sideChatList(let parentChatId):
+            try container.encode("side_chat_list", forKey: .op)
+            try container.encode(parentChatId, forKey: .parentChatId)
+        case .sideChatCreate(let parentChatId, let title):
+            try container.encode("side_chat_create", forKey: .op)
+            try container.encode(parentChatId, forKey: .parentChatId)
+            try container.encodeIfPresent(title, forKey: .title)
+        case .sideChatPromote(let chatId):
+            try container.encode("side_chat_promote", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .sideChatDelete(let chatId):
+            try container.encode("side_chat_delete", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+        case .chatsSearch(let query, let workspaceId, let limit):
+            try container.encode("chats_search", forKey: .op)
+            try container.encode(query, forKey: .query)
+            try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(limit, forKey: .limit)
+        case .workspaceAdd(let name, let rootPath, let defaultProviderId):
+            try container.encode("workspace_add", forKey: .op)
+            try container.encode(name, forKey: .name)
+            try container.encode(rootPath, forKey: .rootPath)
+            try container.encodeIfPresent(defaultProviderId, forKey: .defaultProviderId)
+        case .workspaceUpdate(let workspaceId, let name, let defaultProviderId, let pinned):
+            try container.encode("workspace_update", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(name, forKey: .name)
+            try container.encodeIfPresent(defaultProviderId, forKey: .defaultProviderId)
+            try container.encodeIfPresent(pinned, forKey: .pinned)
+        case .workspaceRemove(let workspaceId, let keepData):
+            try container.encode("workspace_remove", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(keepData, forKey: .keepData)
+        case .workspaceHibernateAll(let workspaceId):
+            try container.encode("workspace_hibernate_all", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+        case .workspaceCloseTabs(let workspaceId, let keepChatId):
+            try container.encode("workspace_close_tabs", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encodeIfPresent(keepChatId, forKey: .keepChatId)
+        case .workspaceListRemoved:
+            try container.encode("workspace_list_removed", forKey: .op)
+        case .workspaceRestore(let workspaceId):
+            try container.encode("workspace_restore", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+        case .workspaceTrustList(let workspaceId):
+            try container.encode("workspace_trust_list", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+        case .workspaceTrustApprove(let workspaceId, let targetKey, let latestHash, let alwaysTrust, let approvedFiles):
+            try container.encode("workspace_trust_approve", forKey: .op)
+            try container.encode(workspaceId, forKey: .workspaceId)
+            try container.encode(targetKey, forKey: .targetKey)
+            try container.encodeIfPresent(latestHash, forKey: .latestHash)
+            try container.encodeIfPresent(alwaysTrust, forKey: .alwaysTrust)
+            try container.encodeIfPresent(approvedFiles, forKey: .approvedFiles)
+        case .botCreate(let name, let providerId, let description, let modelOverride, let thoughtLevelOverride, let permissionMode, let avatarEmoji, let avatarColor):
+            try container.encode("bot_create", forKey: .op)
+            try container.encode(name, forKey: .name)
+            try container.encode(providerId, forKey: .providerId)
+            try container.encodeIfPresent(description, forKey: .description)
+            try container.encodeIfPresent(modelOverride, forKey: .modelOverride)
+            try container.encodeIfPresent(thoughtLevelOverride, forKey: .thoughtLevelOverride)
+            try container.encodeIfPresent(permissionMode, forKey: .permissionMode)
+            try container.encodeIfPresent(avatarEmoji, forKey: .avatarEmoji)
+            try container.encodeIfPresent(avatarColor, forKey: .avatarColor)
+        case .botUpdate(let botId, let name, let paused, let providerId, let modelOverride, let thoughtLevelOverride, let permissionMode, let avatarEmoji, let avatarColor):
+            try container.encode("bot_update", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encodeIfPresent(name, forKey: .name)
+            try container.encodeIfPresent(paused, forKey: .paused)
+            try container.encodeIfPresent(providerId, forKey: .providerId)
+            try container.encodeIfPresent(modelOverride, forKey: .modelOverride)
+            try container.encodeIfPresent(thoughtLevelOverride, forKey: .thoughtLevelOverride)
+            try container.encodeIfPresent(permissionMode, forKey: .permissionMode)
+            try container.encodeIfPresent(avatarEmoji, forKey: .avatarEmoji)
+            try container.encodeIfPresent(avatarColor, forKey: .avatarColor)
+        case .botDelete(let botId, let removeHomeDir):
+            try container.encode("bot_delete", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encodeIfPresent(removeHomeDir, forKey: .removeHomeDir)
+        case .botCreateItem(let botId, let title, let description, let doneMeans, let status, let originChatId):
+            try container.encode("bot_create_item", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(title, forKey: .title)
+            try container.encodeIfPresent(description, forKey: .description)
+            try container.encodeIfPresent(doneMeans, forKey: .doneMeans)
+            try container.encodeIfPresent(status, forKey: .status)
+            try container.encodeIfPresent(originChatId, forKey: .originChatId)
+        case .botGetItemDetail(let itemId):
+            try container.encode("bot_get_item_detail", forKey: .op)
+            try container.encode(itemId, forKey: .itemId)
+        case .botReadFiles(let botId):
+            try container.encode("bot_read_files", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+        case .botWriteFile(let botId, let file, let content):
+            try container.encode("bot_write_file", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(file, forKey: .file)
+            try container.encode(content, forKey: .content)
+        case .botUndoMemoryHistory(let botId, let historyId):
+            try container.encode("bot_undo_memory_history", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(historyId, forKey: .historyId)
+        case .botAutomationUpsert(let automationId, let botId, let name, let prompt, let schedule, let timezone, let targetMode, let precheck, let pipeline, let clearPrecheck, let clearPipeline, let enabled, let missedRunGraceMs):
+            try container.encode("bot_automation_upsert", forKey: .op)
+            try container.encodeIfPresent(automationId, forKey: .automationId)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(name, forKey: .name)
+            try container.encode(prompt, forKey: .prompt)
+            try container.encode(schedule, forKey: .schedule)
+            try container.encodeIfPresent(timezone, forKey: .timezone)
+            try container.encodeIfPresent(targetMode, forKey: .targetMode)
+            try container.encodeIfPresent(precheck, forKey: .precheck)
+            try container.encodeIfPresent(pipeline, forKey: .pipeline)
+            try container.encodeIfPresent(clearPrecheck, forKey: .clearPrecheck)
+            try container.encodeIfPresent(clearPipeline, forKey: .clearPipeline)
+            try container.encodeIfPresent(enabled, forKey: .enabled)
+            try container.encodeIfPresent(missedRunGraceMs, forKey: .missedRunGraceMs)
+        case .botAutomationDelete(let automationId):
+            try container.encode("bot_automation_delete", forKey: .op)
+            try container.encode(automationId, forKey: .automationId)
+        case .botDryRunAutomationScript(let botId, let precheck, let pipeline):
+            try container.encode("bot_dry_run_automation_script", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(precheck, forKey: .precheck)
+            try container.encodeIfPresent(pipeline, forKey: .pipeline)
+        case .providerSetEnabled(let providerId, let enabled):
+            try container.encode("provider_set_enabled", forKey: .op)
+            try container.encode(providerId, forKey: .providerId)
+            try container.encode(enabled, forKey: .enabled)
+        case .providerProbe(let providerId):
+            try container.encode("provider_probe", forKey: .op)
+            try container.encode(providerId, forKey: .providerId)
+        case .mcpServerList(let workspaceId):
+            try container.encode("mcp_server_list", forKey: .op)
+            try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+        case .mcpServerUpsert(let id, let name, let scope, let workspaceId, let transport, let command, let args, let url, let enabled):
+            try container.encode("mcp_server_upsert", forKey: .op)
+            try container.encodeIfPresent(id, forKey: .id)
+            try container.encode(name, forKey: .name)
+            try container.encode(scope, forKey: .scope)
+            try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
+            try container.encode(transport, forKey: .transport)
+            try container.encodeIfPresent(command, forKey: .command)
+            try container.encodeIfPresent(args, forKey: .args)
+            try container.encodeIfPresent(url, forKey: .url)
+            try container.encodeIfPresent(enabled, forKey: .enabled)
+        case .mcpServerDelete(let serverId):
+            try container.encode("mcp_server_delete", forKey: .op)
+            try container.encode(serverId, forKey: .serverId)
+        case .workbenchDiagnostics:
+            try container.encode("workbench_diagnostics", forKey: .op)
+        case .remotePeersList:
+            try container.encode("remote_peers_list", forKey: .op)
+        case .remotePeerSetScopes(let deviceId, let scopes):
+            try container.encode("remote_peer_set_scopes", forKey: .op)
+            try container.encode(deviceId, forKey: .deviceId)
+            try container.encode(scopes, forKey: .scopes)
+        case .remotePeerRevoke(let deviceId):
+            try container.encode("remote_peer_revoke", forKey: .op)
+            try container.encode(deviceId, forKey: .deviceId)
         case .unknown(let op):
             try container.encode(op, forKey: .op)
         }
@@ -4343,6 +5653,82 @@ struct RemoteFeedEntry: Codable, Hashable, Sendable {
     let blocker: RemoteFeedBlocker?
 }
 
+enum RemoteFileTransferDirection: RawRepresentable, Codable, Hashable, Sendable {
+    case download
+    case upload
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "download": self = .download
+        case "upload": self = .upload
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .download: "download"
+        case .upload: "upload"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum RemoteGitActionKind: RawRepresentable, Codable, Hashable, Sendable {
+    case stage
+    case unstage
+    case commit
+    case checkout
+    case pull
+    case push
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "stage": self = .stage
+        case "unstage": self = .unstage
+        case "commit": self = .commit
+        case "checkout": self = .checkout
+        case "pull": self = .pull
+        case "push": self = .push
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .stage: "stage"
+        case .unstage: "unstage"
+        case .commit: "commit"
+        case .checkout: "checkout"
+        case .pull: "pull"
+        case .push: "push"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct RemoteHostInfo: Codable, Hashable, Sendable {
     let hostId: String
     let hostName: String
@@ -4358,6 +5744,73 @@ struct RemoteHostInfo: Codable, Hashable, Sendable {
     let bots: [RemoteBotSummary]?
 }
 
+enum RemoteMcpServerScope: RawRepresentable, Codable, Hashable, Sendable {
+    case global
+    case workspace
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "global": self = .global
+        case "workspace": self = .workspace
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .global: "global"
+        case .workspace: "workspace"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum RemoteMcpTransportKind: RawRepresentable, Codable, Hashable, Sendable {
+    case stdio
+    case http
+    case sse
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "stdio": self = .stdio
+        case "http": self = .http
+        case "sse": self = .sse
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .stdio: "stdio"
+        case .http: "http"
+        case .sse: "sse"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct RemoteProviderSummary: Codable, Hashable, Sendable {
     let id: String
     let providerType: ProviderType
@@ -4365,6 +5818,7 @@ struct RemoteProviderSummary: Codable, Hashable, Sendable {
     let icon: String?
     let accentColor: String?
     let enabled: Bool
+    let models: [DiscoveredProviderModel]?
 }
 
 enum RemotePushEnvironment: RawRepresentable, Codable, Hashable, Sendable {
@@ -4470,7 +5924,9 @@ struct RemoteWorkspaceSummary: Codable, Hashable, Sendable {
     let rootPath: String
     let defaultProviderId: String?
     let gitBranch: String?
+    let changedFilesCount: UInt32?
     let temporary: Bool?
+    let pinned: Bool?
     let updatedAtMs: UInt64
 }
 
