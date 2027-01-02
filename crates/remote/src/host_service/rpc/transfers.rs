@@ -12,12 +12,13 @@ use gpui_tokio::run_blocking;
 use nmd_base::id::WorkspaceId;
 use nmd_platform::fs::open_regular_file_no_follow_allow_empty;
 use nmd_remote_core::protocol::{
-    RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteError, RemoteErrorCode,
-    RemoteFileTransferDirection, RemoteFileTransferOpenResult,
+    RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteConnectionPath, RemoteError,
+    RemoteErrorCode, RemoteFileTransferDirection, RemoteFileTransferOpenResult,
 };
 use nmd_remote_core::{
-    DEFAULT_STREAM_WINDOW_BYTES, MAX_BINARY_TRANSFER_BYTES, STREAM_CLOSE_CANCELLED,
-    STREAM_CLOSE_ERROR, STREAM_CLOSE_OK, StreamFlowController,
+    DEFAULT_STREAM_WINDOW_BYTES, MAX_BINARY_TRANSFER_BYTES, RELAY_STREAM_WINDOW_BYTES,
+    RELAY_STREAM_WINDOW_REFILL_THRESHOLD, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_ERROR,
+    STREAM_CLOSE_OK, STREAM_WINDOW_REFILL_THRESHOLD, StreamFlowController,
 };
 use nmd_storage::utils::sha256_hex;
 use serde_json::Value;
@@ -35,6 +36,16 @@ use crate::ws_channel::EncryptedChannel;
 
 const STREAM_CHUNK_BYTES: usize = 32 * 1024;
 const UPLOAD_QUEUE_CAP: usize = 64;
+
+fn stream_window_for_path(path: RemoteConnectionPath) -> (u32, u32) {
+    match path {
+        RemoteConnectionPath::Relay | RemoteConnectionPath::Offline => (
+            RELAY_STREAM_WINDOW_BYTES,
+            RELAY_STREAM_WINDOW_REFILL_THRESHOLD,
+        ),
+        RemoteConnectionPath::Lan => (DEFAULT_STREAM_WINDOW_BYTES, STREAM_WINDOW_REFILL_THRESHOLD),
+    }
+}
 
 static UPLOAD_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -154,6 +165,7 @@ impl RemoteHostService {
         let (start_tx, start_rx) = oneshot::channel();
         let (credit_tx, mut credit_rx) = mpsc::unbounded_channel::<u32>();
         let ch = channel.clone();
+        let (window_bytes, refill_threshold) = stream_window_for_path(session.path);
 
         let task = tokio::spawn(async move {
             // Wait until the client registers its receiver and signals start via StreamControl.
@@ -162,7 +174,7 @@ impl RemoteHostService {
             }
 
             let mut file = TokioFile::from_std(file);
-            let mut flow = StreamFlowController::default();
+            let mut flow = StreamFlowController::new(window_bytes, refill_threshold);
             let mut hasher = Sha256::new();
             let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
 
@@ -236,7 +248,7 @@ impl RemoteHostService {
             relative_path: clean_rel,
             byte_length: total_bytes,
             sha256: None,
-            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+            window_bytes,
         })
     }
 
@@ -289,10 +301,11 @@ impl RemoteHostService {
         let (tx, mut rx) = mpsc::channel::<UploadStreamMsg>(UPLOAD_QUEUE_CAP);
         let ch = channel.clone();
         let expected_hash_clone = expected_sha256.clone();
+        let (window_bytes, refill_threshold) = stream_window_for_path(session.path);
 
         let task = tokio::spawn(async move {
             let mut file = Some(TokioFile::from_std(std_file));
-            let mut flow = StreamFlowController::default();
+            let mut flow = StreamFlowController::new(window_bytes, refill_threshold);
             let mut hasher = Sha256::new();
             let mut received: u64 = 0;
 
@@ -497,7 +510,7 @@ impl RemoteHostService {
             relative_path: clean_rel,
             byte_length: byte_length.unwrap_or(0),
             sha256: expected_sha256,
-            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+            window_bytes,
         })
     }
 
@@ -522,9 +535,10 @@ impl RemoteHostService {
         let stream_id = session.allocate_stream_id();
         let (credit_tx, mut credit_rx) = mpsc::unbounded_channel::<u32>();
         let ch = channel.clone();
+        let (window_bytes, refill_threshold) = stream_window_for_path(session.path);
 
         let task = tokio::spawn(async move {
-            let mut flow = StreamFlowController::default();
+            let mut flow = StreamFlowController::new(window_bytes, refill_threshold);
             let mut offset = 0usize;
 
             while offset < bytes.len() {
@@ -578,7 +592,7 @@ impl RemoteHostService {
             media_type,
             byte_length,
             title,
-            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+            window_bytes,
         })
     }
 
@@ -602,9 +616,10 @@ impl RemoteHostService {
         let (tx, mut rx) = mpsc::channel::<UploadStreamMsg>(UPLOAD_QUEUE_CAP);
         let ch = channel.clone();
         let blobs = Arc::clone(self.inner.runtime.blobs());
+        let (window_bytes, refill_threshold) = stream_window_for_path(session.path);
 
         let task = tokio::spawn(async move {
-            let mut flow = StreamFlowController::default();
+            let mut flow = StreamFlowController::new(window_bytes, refill_threshold);
             let mut buf = Vec::with_capacity((byte_length as usize).min(256 * 1024));
 
             while let Some(msg) = rx.recv().await {
@@ -719,7 +734,7 @@ impl RemoteHostService {
 
         to_json_value(RemoteBlobPutResult::UploadReady {
             stream_id,
-            window_bytes: DEFAULT_STREAM_WINDOW_BYTES,
+            window_bytes,
         })
     }
 

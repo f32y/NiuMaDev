@@ -4,12 +4,14 @@ pub use crate::base32::{decode_crockford, encode_crockford_lower, format_grouped
 pub use crate::error::RemoteCoreError;
 pub use crate::frame::{
     COMPRESS_MIN_BYTES, DEFAULT_STREAM_WINDOW_BYTES, FLAG_COMPRESSED, FLAG_MORE, FRAME_HEADER_LEN,
-    FrameReassembler, FrameType, MAX_BINARY_TRANSFER_BYTES, MAX_FRAGMENTS_PER_MESSAGE,
-    MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES, MAX_PENDING_STREAMS, MAX_TOTAL_PENDING_BYTES, RawFrame,
-    ReassembledFrame, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_ERROR, STREAM_CLOSE_MAX_REASON_BYTES,
-    STREAM_CLOSE_OK, STREAM_WINDOW_REFILL_THRESHOLD, STREAM_WINDOW_UPDATE_LEN, StreamClosePayload,
-    StreamFlowController, decode_frame, decode_stream_window_update, decompress_payload_bounded,
-    encode_frames, encode_frames_with_flags, encode_stream_window_update, maybe_compress_payload,
+    FrameReassembler, FrameType, LengthPrefixedFrameReader, MAX_BINARY_TRANSFER_BYTES,
+    MAX_FRAGMENTS_PER_MESSAGE, MAX_FRAME_PAYLOAD, MAX_MESSAGE_BYTES, MAX_PENDING_STREAMS,
+    MAX_TOTAL_PENDING_BYTES, RELAY_STREAM_WINDOW_BYTES, RELAY_STREAM_WINDOW_REFILL_THRESHOLD,
+    RawFrame, ReassembledFrame, STREAM_CLOSE_CANCELLED, STREAM_CLOSE_ERROR,
+    STREAM_CLOSE_MAX_REASON_BYTES, STREAM_CLOSE_OK, STREAM_WINDOW_REFILL_THRESHOLD,
+    STREAM_WINDOW_UPDATE_LEN, StreamClosePayload, StreamFlowController, decode_frame,
+    decode_stream_window_update, decompress_payload_bounded, encode_frames,
+    encode_frames_with_flags, encode_stream_window_update, maybe_compress_payload,
 };
 pub use crate::grouper::{
     BackgroundTaskGroupRow, DiffLine, DiffLineType, FileDiffSummary, GroupedRow, SubagentGroupRow,
@@ -21,7 +23,8 @@ pub use crate::identity::{
 };
 pub use crate::noise::{
     MAX_NOISE_MESSAGE, MAX_NOISE_PLAINTEXT, NOISE_PATTERN_IK, NOISE_PATTERN_IKPSK1, NoiseHandshake,
-    NoiseTransport, derive_pairing_sas_code,
+    NoiseTransport, TRANSPORT_LANE_BULK, TRANSPORT_LANE_CONTROL, TransportLane,
+    derive_pairing_sas_code,
 };
 pub use crate::pairing::{PAIRING_PSK_LEN, PairingUri};
 pub use crate::preface::{
@@ -53,12 +56,13 @@ pub use crate::session_codec::{
 pub use crate::transport_policy::{
     DialErrorKind, EARLY_BINARY_BUFFER_CAP, HANDSHAKE_TIMEOUT_MS, KEEPALIVE_IDLE_MS,
     KEEPALIVE_PONG_TIMEOUT_MS, LAN_DIAL_TIMEOUT_MS, LAN_HEAD_START_MS, MAX_WT_MESSAGE_BYTES,
-    PairedHostEndpoints, RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_STAGGER_DELAY_MS,
-    RELAY_TICKET_PREFETCH_MS, RELAY_TO_LAN_UPGRADE_INTERVAL_MS, RPC_TIMEOUT_MS, TransportConstants,
+    PairedHostEndpoints, RELAY_DIAL_TIMEOUT_MS, RELAY_OPEN_TIMEOUT_MS, RELAY_QUIC_MUX_ALPN,
+    RELAY_STAGGER_DELAY_MS, RELAY_TICKET_PREFETCH_MS, RELAY_TO_LAN_UPGRADE_INTERVAL_MS,
+    RPC_TIMEOUT_MS, RelayQuicOpenHeader, RelayQuicStreamLane, TransportConstants,
     WAKEUP_PING_TIMEOUT_MS, WEB_DIAL_TIMEOUT_MS, WS_CLOSE_DEVICE_REVOKED, WS_CLOSE_GOING_AWAY,
     WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT, WS_CLOSE_NORMAL, WS_CLOSE_PAIRING_FAILED,
-    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH,
-    WsCloseClassification, WsCloseKind, allocate_monotonic_hello_ms, classify_ws_close,
+    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_RELAY_QUOTA, WS_CLOSE_VERSION_MISMATCH, WS_MUX_OPEN_HEADER,
+    WsCloseClassification, WsCloseKind, WsMuxFrame, allocate_monotonic_hello_ms, classify_ws_close,
     classify_ws_close_code, classify_ws_close_to_retry_failure, dial_error_priority,
     duplex_stream_id_is_initiator, duplex_tie_break_keeps_outbound, is_terminal_ws_close_code,
     merge_host_hello_endpoints, pick_higher_priority_failure,

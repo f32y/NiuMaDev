@@ -22,10 +22,10 @@ use nmd_protocol::chat::{ChatDelta, ChatSnapshot, ConversationOutline};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, DirectPairTarget, DiscoveredLanHost, HostConnectionState,
     InboundConnectionSnapshot, LanBrowser, MutualPairingOutcome, NetworkPreference,
-    PairedHostRecord, PairedHostStore, RelayOnlineHost, RemoteDelegationBackend,
-    RemoteDelegationPeerInfo, RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef,
-    RemoteHostClient, RemoteHostService, RemoteTransportError, fetch_relay_online_hosts,
-    pair_direct_mutual, pair_mutual_with_uri,
+    PairedHostRecord, PairedHostStore, PersistentTlsSessionStore, RelayOnlineHost,
+    RelayQuicMuxPool, RelayWsMuxPool, RemoteDelegationBackend, RemoteDelegationPeerInfo,
+    RemoteDelegationProviderRef, RemoteDelegationWorkspaceRef, RemoteHostClient, RemoteHostService,
+    RemoteTransportError, fetch_relay_online_hosts, pair_direct_mutual, pair_mutual_with_uri,
 };
 use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
@@ -993,6 +993,8 @@ struct PeerManagerActor {
     identity: ClientIdentityMeta,
     lan_browser: Option<LanBrowser>,
     http_client: reqwest::Client,
+    quic_mux_pool: RelayQuicMuxPool,
+    ws_mux_pool: RelayWsMuxPool,
     clients: HashMap<DeviceId, RemoteHostClient>,
     connection_epochs: HashMap<DeviceId, u64>,
     bot_detail_epochs: BTreeMap<(DeviceId, Option<BotId>), u64>,
@@ -1025,6 +1027,8 @@ impl PeerManagerActor {
     ) -> Self {
         let (events_tx, _) = broadcast::channel(EVENT_BUS_CAP);
 
+        let tls_store = PersistentTlsSessionStore::with_paired_store(Arc::clone(&store));
+
         Self {
             host_service,
             db,
@@ -1032,6 +1036,8 @@ impl PeerManagerActor {
             identity,
             lan_browser,
             http_client: reqwest::Client::new(),
+            quic_mux_pool: RelayQuicMuxPool::spawn_with_session_store(tls_store),
+            ws_mux_pool: RelayWsMuxPool::spawn(),
             clients: HashMap::new(),
             connection_epochs: HashMap::new(),
             bot_detail_epochs: BTreeMap::new(),
@@ -1601,6 +1607,8 @@ impl PeerManagerActor {
             NetworkPreference::Auto,
             self.events_tx.clone(),
         );
+        client.set_relay_quic_mux_pool(Some(self.quic_mux_pool.clone()));
+        client.set_relay_ws_mux_pool(Some(self.ws_mux_pool.clone()));
         client.set_duplex_host(Some(self.host_service.clone()));
 
         if let Some(lan) = self.discovered_lan.get(&record.host_id) {

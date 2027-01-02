@@ -69,12 +69,15 @@ use wtransport::{ClientConfig as WtClientConfig, Endpoint as WtEndpoint};
 use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
 use crate::host_service::{RemoteHostService, RpcSessionState};
+use crate::relay_mux::{RelayQuicMuxPool, open_and_write_host_frames};
+use crate::relay_ws_mux::{RelayWsMuxPool, WsMuxOpenError};
 use crate::store::{PairedHostRecord, PairedHostStore};
+use crate::tls_session_store::PersistentTlsSessionStore;
 use crate::utils::{shared_tls_connector, to_ws_origin};
 use crate::ws_channel::{
-    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx, RawTransportSocket,
-    WebTransportBiStream, client_finish_or_send_handshake, client_socket_handshake_with_timeout,
-    spawn_encrypted_client_socket,
+    ChannelCloseReason, ChannelInbound, EncryptedChannel, EncryptedChannelRx, QuicMuxBiStream,
+    RawTransportSocket, WebTransportBiStream, client_finish_or_send_handshake,
+    client_socket_handshake_with_timeout, spawn_encrypted_client_socket,
 };
 
 const LAN_HEAD_START: Duration = Duration::from_millis(LAN_HEAD_START_MS);
@@ -239,6 +242,8 @@ struct PendingWaiters {
 #[derive(Default)]
 struct ClientHandshakeState {
     relay_wt_endpoint: Option<RelayWebTransportEndpoint>,
+    relay_quic_mux_pool: Option<RelayQuicMuxPool>,
+    relay_ws_mux_pool: Option<RelayWsMuxPool>,
     session_resume: Option<ActiveResumeState>,
     catalog_cursor: Option<RemoteCatalogCursor>,
     initial_attach: Option<RemoteInitialChatAttach>,
@@ -310,6 +315,8 @@ struct DialTarget<'a> {
     relay: Option<&'a RemoteRelayHint>,
     preferred_relay_url: Option<&'a str>,
     relay_wt: Option<&'a RelayWebTransportEndpoint>,
+    relay_quic_mux: Option<&'a RelayQuicMuxPool>,
+    relay_ws_mux: Option<&'a RelayWsMuxPool>,
     preference: NetworkPreference,
 }
 
@@ -348,6 +355,8 @@ pub async fn pair_mutual_with_uri(
         relay: uri.relay.as_ref(),
         preferred_relay_url: None,
         relay_wt: None,
+        relay_quic_mux: None,
+        relay_ws_mux: None,
         preference: NetworkPreference::Auto,
     };
 
@@ -636,6 +645,18 @@ impl RemoteHostClient {
     /// Configures an explicit VPS Relay WebTransport endpoint (e.g., custom port or self-signed hash).
     pub fn set_relay_webtransport_endpoint(&self, endpoint: Option<RelayWebTransportEndpoint>) {
         self.inner.handshake_state.lock().relay_wt_endpoint = endpoint;
+    }
+
+    /// Attaches a shared [`RelayQuicMuxPool`] so multiple remote hosts behind the same VPS Relay
+    /// reuse one persistent `nmd-relay-v4` QUIC connection with TLS 1.3 0-RTT Early Data.
+    pub fn set_relay_quic_mux_pool(&self, pool: Option<RelayQuicMuxPool>) {
+        self.inner.handshake_state.lock().relay_quic_mux_pool = pool;
+    }
+
+    /// Attaches a shared [`RelayWsMuxPool`] so multiple remote hosts behind the same VPS Relay
+    /// multiplex over one persistent `/v4/client/mux` WebSocket when UDP/QUIC is unavailable.
+    pub fn set_relay_ws_mux_pool(&self, pool: Option<RelayWsMuxPool>) {
+        self.inner.handshake_state.lock().relay_ws_mux_pool = pool;
     }
 
     /// Returns the currently tracked host session ID and last acknowledged event sequence number.
@@ -1597,12 +1618,24 @@ impl RemoteHostClient {
 
                 let preferred_relay = client.inner.last_winning_relay_url.lock().clone();
 
-                let relay_wt = client
-                    .inner
-                    .handshake_state
-                    .lock()
-                    .relay_wt_endpoint
-                    .clone();
+                let (relay_wt, mut relay_quic_mux, relay_ws_mux) = {
+                    let hs = client.inner.handshake_state.lock();
+                    (
+                        hs.relay_wt_endpoint.clone(),
+                        hs.relay_quic_mux_pool.clone(),
+                        hs.relay_ws_mux_pool.clone(),
+                    )
+                };
+
+                if relay_wt.is_some() && relay_quic_mux.is_none() {
+                    let tls_store = PersistentTlsSessionStore::with_paired_store(Arc::clone(
+                        &client.inner.store,
+                    ));
+                    let spawned = RelayQuicMuxPool::spawn_with_session_store(tls_store);
+                    let mut hs = client.inner.handshake_state.lock();
+                    let pool = hs.relay_quic_mux_pool.get_or_insert(spawned);
+                    relay_quic_mux = Some(pool.clone());
+                }
 
                 let lan_addresses = client.effective_lan_addresses(&record.lan_addresses);
 
@@ -1613,6 +1646,8 @@ impl RemoteHostClient {
                     relay: record.relay.as_ref(),
                     preferred_relay_url: preferred_relay.as_deref(),
                     relay_wt: relay_wt.as_ref(),
+                    relay_quic_mux: relay_quic_mux.as_ref(),
+                    relay_ws_mux: relay_ws_mux.as_ref(),
                     preference: pref,
                 };
 
@@ -1994,6 +2029,8 @@ impl RemoteHostClient {
             relay: None,
             preferred_relay_url: None,
             relay_wt: None,
+            relay_quic_mux: None,
+            relay_ws_mux: None,
             preference: NetworkPreference::LanOnly,
         };
 
@@ -2335,10 +2372,18 @@ async fn race_dial_and_handshake(
             let host_id = target.host_id.clone();
             let access_key = relay_access_key.clone();
             let params = params.clone();
+            let mux_pool = target.relay_quic_mux.cloned();
 
             set.spawn(async move {
                 CandidateResult::Relay(
-                    dial_relay_wt_and_handshake(&host_id, &wt_cfg, &access_key, &params).await,
+                    dial_relay_quic_or_wt_and_handshake(
+                        &host_id,
+                        &wt_cfg,
+                        mux_pool.as_ref(),
+                        &access_key,
+                        &params,
+                    )
+                    .await,
                 )
             });
         }
@@ -2351,10 +2396,18 @@ async fn race_dial_and_handshake(
         let host_id = target.host_id.clone();
         let access_key = relay_access_key.clone();
         let params = params.clone();
+        let ws_mux_pool = target.relay_ws_mux.cloned();
 
         set.spawn(async move {
             CandidateResult::Relay(
-                dial_relay_and_handshake(&host_id, &relay_url, &access_key, &params).await,
+                dial_relay_and_handshake(
+                    &host_id,
+                    &relay_url,
+                    ws_mux_pool.as_ref(),
+                    &access_key,
+                    &params,
+                )
+                .await,
             )
         });
 
@@ -2587,10 +2640,85 @@ async fn dial_relay_raw_ws(
 async fn dial_relay_and_handshake(
     host_id: &DeviceId,
     relay_url: &str,
+    ws_mux_pool: Option<&RelayWsMuxPool>,
     access_key: &str,
     params: &HandshakeParams,
 ) -> Result<HandshakenStream, RemoteTransportError> {
     let started = Instant::now();
+
+    if let Some(pool) = ws_mux_pool {
+        let mut machine = ClientHandshakeMachine::new(
+            params.device_key.clone(),
+            params.host_public_key,
+            params.psk,
+        );
+
+        let init_packet = machine
+            .build_init_packet(&params.client_hello)
+            .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+        match pool
+            .open_host_channel(relay_url, host_id, access_key, init_packet.clone())
+            .await
+        {
+            Ok(mux_ch) => {
+                match client_finish_or_send_handshake(
+                    RawTransportSocket::WsMux(mux_ch),
+                    machine,
+                    init_packet,
+                    true,
+                    params.timeout,
+                )
+                .await
+                {
+                    Ok((sock, transport, host_hello)) => {
+                        debug!(
+                            host = %host_id.as_str(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "relay WS mux Noise handshake completed"
+                        );
+
+                        return Ok((
+                            sock,
+                            transport,
+                            host_hello,
+                            RemoteConnectionPath::Relay,
+                            Some(relay_url.to_string()),
+                        ));
+                    }
+                    Err(err)
+                        if matches!(
+                            err,
+                            RemoteTransportError::HostOffline | RemoteTransportError::DeviceRevoked
+                        ) =>
+                    {
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        debug!(
+                            host = %host_id.as_str(),
+                            error = %err,
+                            "relay WS mux handshake failed; falling back to single-host WS"
+                        );
+                    }
+                }
+            }
+            Err(WsMuxOpenError::Unsupported) => {
+                debug!(
+                    host = %host_id.as_str(),
+                    relay_url,
+                    "relay WS mux unsupported; using single-host WS"
+                );
+            }
+            Err(WsMuxOpenError::Transport(err)) => {
+                debug!(
+                    host = %host_id.as_str(),
+                    error = %err,
+                    "relay WS mux open failed; falling back to single-host WS"
+                );
+            }
+        }
+    }
 
     let mut machine = ClientHandshakeMachine::new(
         params.device_key.clone(),
@@ -2633,6 +2761,141 @@ async fn dial_relay_and_handshake(
         host_hello,
         RemoteConnectionPath::Relay,
         Some(relay_url.to_string()),
+    ))
+}
+
+async fn dial_relay_quic_or_wt_and_handshake(
+    host_id: &DeviceId,
+    wt_endpoint: &RelayWebTransportEndpoint,
+    mux_pool: Option<&RelayQuicMuxPool>,
+    access_key: &str,
+    params: &HandshakeParams,
+) -> Result<HandshakenStream, RemoteTransportError> {
+    if let Some(pool) = mux_pool {
+        match dial_relay_quic_mux_and_handshake(host_id, wt_endpoint, pool, access_key, params)
+            .await
+        {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err,
+                    RemoteTransportError::HostOffline | RemoteTransportError::DeviceRevoked
+                ) =>
+            {
+                return Err(err);
+            }
+            Err(err) => {
+                debug!(
+                    host = %host_id.as_str(),
+                    error = %err,
+                    "native QUIC mux dial failed; falling back to h3 WebTransport"
+                );
+            }
+        }
+    }
+
+    dial_relay_wt_and_handshake(host_id, wt_endpoint, access_key, params).await
+}
+
+async fn dial_relay_quic_mux_and_handshake(
+    host_id: &DeviceId,
+    wt_endpoint: &RelayWebTransportEndpoint,
+    pool: &RelayQuicMuxPool,
+    access_key: &str,
+    params: &HandshakeParams,
+) -> Result<HandshakenStream, RemoteTransportError> {
+    let started = Instant::now();
+
+    let mut machine = ClientHandshakeMachine::new(
+        params.device_key.clone(),
+        params.host_public_key,
+        params.psk,
+    );
+
+    let init_packet = machine
+        .build_init_packet(&params.client_hello)
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    let opened = pool
+        .open_host_stream(
+            &wt_endpoint.url,
+            &wt_endpoint.cert_hashes_b64url,
+            host_id,
+            access_key,
+            &init_packet,
+        )
+        .await?;
+
+    let finish_res = client_finish_or_send_handshake(
+        RawTransportSocket::QuicMux(Box::new(opened.stream)),
+        machine,
+        init_packet.clone(),
+        true,
+        params.timeout,
+    )
+    .await;
+
+    let (sock, transport, host_hello) = match finish_res {
+        Ok(done) => done,
+        Err(first_err) => {
+            // If 0-RTT early data was rejected by the relay after we already wrote the stream,
+            // retry once over the now-established 1-RTT connection.
+            let was_zero_rtt_rejected = if let Some(ref rx) = opened.zero_rtt_watch {
+                let mut watch_rx = rx.as_ref().clone();
+                matches!(
+                    watch_rx.wait_for(|v| v.is_some()).await.ok().as_deref(),
+                    Some(Some(false))
+                )
+            } else {
+                false
+            };
+
+            if !was_zero_rtt_rejected {
+                return Err(first_err);
+            }
+
+            let mut retry_machine = ClientHandshakeMachine::new(
+                params.device_key.clone(),
+                params.host_public_key,
+                params.psk,
+            );
+
+            let retry_init = retry_machine
+                .build_init_packet(&params.client_hello)
+                .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+            let (ctrl_send, ctrl_recv, bulk) =
+                open_and_write_host_frames(&opened.conn, host_id, access_key, &retry_init)
+                    .await
+                    .map_err(|_| first_err)?;
+
+            client_finish_or_send_handshake(
+                RawTransportSocket::QuicMux(Box::new(QuicMuxBiStream::new(
+                    ctrl_send, ctrl_recv, bulk,
+                ))),
+                retry_machine,
+                retry_init,
+                true,
+                params.timeout,
+            )
+            .await?
+        }
+    };
+
+    debug!(
+        host = %host_id.as_str(),
+        reused_connection = opened.reused_connection,
+        zero_rtt_candidate = opened.zero_rtt_watch.is_some(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "relay native QUIC mux handshake completed"
+    );
+
+    Ok((
+        sock,
+        transport,
+        host_hello,
+        RemoteConnectionPath::Relay,
+        Some(wt_endpoint.url.clone()),
     ))
 }
 

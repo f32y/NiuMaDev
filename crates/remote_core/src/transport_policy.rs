@@ -1,6 +1,8 @@
 //! Pure v3 remote transport policy: WebSocket close codes, timing constants,
 //! dial error ranking, host endpoint merging, and monotonic `hello_ms` allocation.
 
+use std::str::from_utf8;
+
 use nmd_base::id::DeviceId;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
@@ -34,6 +36,159 @@ pub const WAKEUP_PING_TIMEOUT_MS: u64 = 2_000;
 pub const EARLY_BINARY_BUFFER_CAP: usize = 16;
 pub const RELAY_TO_LAN_UPGRADE_INTERVAL_MS: u64 = 120_000;
 pub const MAX_WT_MESSAGE_BYTES: usize = 65_535 + 1024;
+
+/// ALPN protocol for native VPS Relay Raw QUIC connections supporting 0-RTT early data and
+/// single-connection multi-host stream multiplexing alongside browser WebTransport (`h3`).
+pub const RELAY_QUIC_MUX_ALPN: &[u8] = b"nmd-relay-v4";
+
+/// HTTP Upgrade header holding a base64url-encoded initial `WsMuxFrame::Open` on `/v4/client/mux`
+/// so cold mux connects achieve the same 2-RTT latency as `/v4/client/{hostId}`.
+pub const WS_MUX_OPEN_HEADER: &str = "x-nmd-mux-open";
+
+/// QUIC stream lane inside a single `nmd-relay-v4` host session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayQuicStreamLane {
+    #[default]
+    Control,
+    Bulk,
+}
+
+/// Per-stream open header sent as the first length-prefixed frame on a `nmd-relay-v4` QUIC stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayQuicOpenHeader {
+    pub host_id: String,
+    pub authorization: String,
+    #[serde(default)]
+    pub lane: RelayQuicStreamLane,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_token: Option<String>,
+}
+
+const WS_MUX_TAG_OPEN: u8 = 0x01;
+const WS_MUX_TAG_DATA: u8 = 0x02;
+const WS_MUX_TAG_CLOSE: u8 = 0x03;
+
+/// Multiplexed frame sent as a WebSocket binary message on VPS Relay `/v4/client/mux`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WsMuxFrame {
+    Open {
+        channel_id: u32,
+        host_id: String,
+        init_packet: Vec<u8>,
+    },
+    Data {
+        channel_id: u32,
+        payload: Vec<u8>,
+    },
+    Close {
+        channel_id: u32,
+        code: u16,
+        reason: String,
+    },
+}
+
+impl WsMuxFrame {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Open {
+                channel_id,
+                host_id,
+                init_packet,
+            } => {
+                let host_bytes = host_id.as_bytes();
+                let host_len = u16::try_from(host_bytes.len()).unwrap_or(u16::MAX);
+                let mut out = Vec::with_capacity(7 + usize::from(host_len) + init_packet.len());
+                out.push(WS_MUX_TAG_OPEN);
+                out.extend_from_slice(&channel_id.to_le_bytes());
+                out.extend_from_slice(&host_len.to_le_bytes());
+                out.extend_from_slice(&host_bytes[..usize::from(host_len)]);
+                out.extend_from_slice(init_packet);
+
+                out
+            }
+            Self::Data {
+                channel_id,
+                payload,
+            } => {
+                let mut out = Vec::with_capacity(5 + payload.len());
+                out.push(WS_MUX_TAG_DATA);
+                out.extend_from_slice(&channel_id.to_le_bytes());
+                out.extend_from_slice(payload);
+                out
+            }
+            Self::Close {
+                channel_id,
+                code,
+                reason,
+            } => {
+                let reason_bytes = reason.as_bytes();
+                let mut out = Vec::with_capacity(7 + reason_bytes.len());
+                out.push(WS_MUX_TAG_CLOSE);
+                out.extend_from_slice(&channel_id.to_le_bytes());
+                out.extend_from_slice(&code.to_le_bytes());
+                out.extend_from_slice(reason_bytes);
+
+                out
+            }
+        }
+    }
+
+    pub fn decode(raw: &[u8]) -> Result<Self, &'static str> {
+        if raw.len() < 5 {
+            return Err("ws mux frame too short");
+        }
+
+        let tag = raw[0];
+        let channel_id = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
+        let body = &raw[5..];
+
+        match tag {
+            WS_MUX_TAG_OPEN => {
+                if body.len() < 2 {
+                    return Err("ws mux open frame missing host_id length");
+                }
+
+                let host_len = u16::from_le_bytes([body[0], body[1]]) as usize;
+
+                if body.len() < 2 + host_len {
+                    return Err("ws mux open frame truncated host_id");
+                }
+
+                let host_id = from_utf8(&body[2..2 + host_len])
+                    .map_err(|_| "ws mux open frame invalid utf-8 host_id")?
+                    .to_string();
+                let init_packet = body[2 + host_len..].to_vec();
+
+                Ok(Self::Open {
+                    channel_id,
+                    host_id,
+                    init_packet,
+                })
+            }
+            WS_MUX_TAG_DATA => Ok(Self::Data {
+                channel_id,
+                payload: body.to_vec(),
+            }),
+            WS_MUX_TAG_CLOSE => {
+                if body.len() < 2 {
+                    return Err("ws mux close frame missing code");
+                }
+
+                let code = u16::from_le_bytes([body[0], body[1]]);
+                let reason = String::from_utf8_lossy(&body[2..]).into_owned();
+
+                Ok(Self::Close {
+                    channel_id,
+                    code,
+                    reason,
+                })
+            }
+            _ => Err("unknown ws mux frame tag"),
+        }
+    }
+}
 
 /// Classified meaning of a WebSocket or WebTransport close code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

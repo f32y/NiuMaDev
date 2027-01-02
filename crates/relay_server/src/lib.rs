@@ -11,6 +11,7 @@ pub mod auth;
 pub mod state;
 pub mod wt;
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -34,7 +35,7 @@ use hyper::service::service_fn;
 use hyper::upgrade::{OnUpgrade, on as upgrade_on};
 use hyper_util::rt::TokioIo;
 use nmd_remote_core::protocol::is_valid_remote_device_id;
-use nmd_remote_core::transport_policy::WS_CLOSE_HOST_OFFLINE;
+use nmd_remote_core::transport_policy::{WS_CLOSE_HOST_OFFLINE, WS_MUX_OPEN_HEADER, WsMuxFrame};
 use parking_lot::RwLock;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -55,7 +56,7 @@ use crate::auth::{
 use crate::state::{
     BindingCheckError, BindingStore, ControlSignal, HostSocketAcquisition, RelayHub, UpgradedWs,
 };
-use crate::wt::WebTransportRuntime;
+use crate::wt::{WebTransportRuntime, resolve_acquired_host_ws};
 
 pub const MAX_RELAY_FRAME_BYTES: usize = 128 * 1024;
 pub const DEFAULT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -323,6 +324,7 @@ async fn handle_request(
                 "apns": false,
                 "standby": true,
                 "piggyback": true,
+                "wsMux": true,
                 "webtransport": wt.is_some()
             }
         });
@@ -416,6 +418,37 @@ async fn handle_request(
             &cors,
             serde_json::json!({ "hosts": hosts }),
             Some((CACHE_CONTROL, HeaderValue::from_static("no-store"))),
+        );
+    }
+
+    if path == "/v4/client/mux" {
+        if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok())
+            && !ctx.cors.is_allowed(origin)
+        {
+            return text_response(StatusCode::FORBIDDEN, &HeaderMap::new(), "forbidden origin");
+        }
+        let Some(client_auth) =
+            authenticate_client_socket(req.headers(), &auth.access_keys, &auth.ticket_key)
+        else {
+            ctx.rate_limiter.record_failed_auth(client_ip);
+            return text_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "unauthorized");
+        };
+        if !ctx.rate_limiter.allow_auth_burst(client_ip) {
+            return text_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                &HeaderMap::new(),
+                "too many requests",
+            );
+        }
+
+        let initial_open = parse_ws_mux_open_header(req.headers());
+
+        return handle_client_mux_upgrade(
+            req,
+            client_auth.user,
+            client_auth.subprotocol,
+            initial_open,
+            ctx,
         );
     }
 
@@ -997,6 +1030,400 @@ fn handle_client_upgrade(
     });
 
     build_ws_upgrade_response(&ws_key, subprotocol)
+}
+
+const MAX_WS_MUX_CHANNELS: usize = 64;
+const WS_MUX_OUTBOUND_CAP: usize = 256;
+const WS_MUX_CHANNEL_CAP: usize = 64;
+
+fn parse_ws_mux_open_header(headers: &HeaderMap) -> Option<WsMuxFrame> {
+    let raw = headers.get(WS_MUX_OPEN_HEADER)?.to_str().ok()?.trim();
+
+    if raw.is_empty() || raw.len() > 16 * 1024 {
+        return None;
+    }
+
+    let decoded = URL_SAFE_NO_PAD.decode(raw).ok()?;
+
+    match WsMuxFrame::decode(&decoded).ok()? {
+        frame @ WsMuxFrame::Open { .. } => Some(frame),
+        _ => None,
+    }
+}
+
+fn handle_client_mux_upgrade(
+    req: Request<Incoming>,
+    user: String,
+    subprotocol: Option<&'static str>,
+    initial_open: Option<WsMuxFrame>,
+    ctx: Arc<AppContext>,
+) -> Response<RespBody> {
+    let Some(ws_key) = validate_ws_upgrade_headers(req.headers()) else {
+        return text_response(
+            StatusCode::UPGRADE_REQUIRED,
+            &HeaderMap::new(),
+            "upgrade required",
+        );
+    };
+
+    let on_upgrade = upgrade_on(req);
+
+    tokio::spawn(async move {
+        let (out_tx, out_rx) = mpsc::channel::<WsMuxFrame>(WS_MUX_OUTBOUND_CAP);
+        let mut channels: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
+
+        // Start opening a piggybacked initial channel in parallel with HTTP 101 completion so
+        // warm standby receives Noise msg1 immediately (keeping cold connect at 2 RTT).
+        if let Some(WsMuxFrame::Open {
+            channel_id,
+            host_id,
+            init_packet,
+        }) = initial_open
+        {
+            spawn_ws_mux_channel(
+                channel_id,
+                host_id,
+                init_packet,
+                &user,
+                &ctx,
+                &out_tx,
+                &mut channels,
+            );
+        }
+
+        let Ok(client_ws) = upgrade_to_ws(on_upgrade).await else {
+            return;
+        };
+
+        run_client_ws_mux(client_ws, user, ctx, out_tx, out_rx, channels).await;
+    });
+
+    build_ws_upgrade_response(&ws_key, subprotocol)
+}
+
+fn spawn_ws_mux_channel(
+    channel_id: u32,
+    host_id: String,
+    init_packet: Vec<u8>,
+    user: &str,
+    ctx: &Arc<AppContext>,
+    out_tx: &mpsc::Sender<WsMuxFrame>,
+    channels: &mut HashMap<u32, mpsc::Sender<Vec<u8>>>,
+) {
+    if channel_id == 0
+        || channels.len() >= MAX_WS_MUX_CHANNELS
+        || !is_valid_remote_device_id(&host_id)
+    {
+        let _ = out_tx.try_send(WsMuxFrame::Close {
+            channel_id,
+            code: 1002,
+            reason: "invalid mux open".into(),
+        });
+        return;
+    }
+
+    if !ctx.bindings.verify_owner(&host_id, user) {
+        let _ = out_tx.try_send(WsMuxFrame::Close {
+            channel_id,
+            code: WS_CLOSE_HOST_OFFLINE,
+            reason: "host offline".into(),
+        });
+        return;
+    }
+
+    let Some(acquired) = ctx.hub.acquire_host_socket(&host_id) else {
+        let _ = out_tx.try_send(WsMuxFrame::Close {
+            channel_id,
+            code: WS_CLOSE_HOST_OFFLINE,
+            reason: "host offline".into(),
+        });
+        return;
+    };
+
+    let (to_host_tx, to_host_rx) = mpsc::channel::<Vec<u8>>(WS_MUX_CHANNEL_CAP);
+    channels.insert(channel_id, to_host_tx);
+
+    let bridge_ctx = Arc::clone(ctx);
+    let bridge_out = out_tx.clone();
+
+    tokio::spawn(async move {
+        bridge_ws_mux_host_channel(
+            channel_id,
+            host_id,
+            acquired,
+            init_packet,
+            to_host_rx,
+            bridge_out,
+            bridge_ctx,
+        )
+        .await;
+    });
+}
+
+async fn bridge_ws_mux_host_channel(
+    channel_id: u32,
+    host_id: String,
+    acquired: HostSocketAcquisition,
+    init_packet: Vec<u8>,
+    mut to_host_rx: mpsc::Receiver<Vec<u8>>,
+    out_tx: mpsc::Sender<WsMuxFrame>,
+    ctx: Arc<AppContext>,
+) {
+    let mut shutdown_rx = ctx.shutdown_tx.subscribe();
+    let accept_timeout = ctx.accept_timeout;
+
+    let Some(mut host_ws) =
+        resolve_acquired_host_ws(acquired, &ctx, &host_id, accept_timeout, &mut shutdown_rx).await
+    else {
+        let _ = out_tx
+            .send(WsMuxFrame::Close {
+                channel_id,
+                code: WS_CLOSE_HOST_OFFLINE,
+                reason: "host unavailable".into(),
+            })
+            .await;
+
+        return;
+    };
+
+    if !init_packet.is_empty()
+        && host_ws
+            .send(Message::Binary(init_packet.into()))
+            .await
+            .is_err()
+    {
+        let _ = out_tx
+            .send(WsMuxFrame::Close {
+                channel_id,
+                code: WS_CLOSE_HOST_OFFLINE,
+                reason: "host closed".into(),
+            })
+            .await;
+
+        return;
+    }
+
+    let mut close_code: u16 = 1000;
+    let mut close_reason = String::new();
+
+    loop {
+        tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    let _ = host_ws
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Away,
+                            reason: "server shutting down".into(),
+                        }))
+                        .await;
+
+                    close_code = 1001;
+                    close_reason = "server shutting down".into();
+
+                    break;
+                }
+            }
+
+            inbound = to_host_rx.recv() => {
+                match inbound {
+                    Some(bytes) => {
+                        if bytes.len() > MAX_RELAY_FRAME_BYTES {
+                            let _ = host_ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::Size,
+                                    reason: "message too large".into(),
+                                }))
+                                .await;
+
+                            close_code = 1009;
+                            close_reason = "message too large".into();
+
+                            break;
+                        }
+
+                        if host_ws.send(Message::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        let _ = host_ws
+                            .close(Some(CloseFrame {
+                                code: CloseCode::Normal,
+                                reason: "client closed".into(),
+                            }))
+                            .await;
+
+                        return;
+                    }
+                }
+            }
+
+            ws_msg = host_ws.next() => {
+                match ws_msg {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if bytes.len() > MAX_RELAY_FRAME_BYTES {
+                            let _ = host_ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::Size,
+                                    reason: "message too large".into(),
+                                }))
+                                .await;
+
+                            close_code = 1009;
+                            close_reason = "message too large".into();
+
+                            break;
+                        }
+
+                        if out_tx
+                            .send(WsMuxFrame::Data {
+                                channel_id,
+                                payload: bytes.to_vec(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            let _ = host_ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::Normal,
+                                    reason: "client closed".into(),
+                                }))
+                                .await;
+
+                            return;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if host_ws.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_)))
+                    | Some(Ok(Message::Frame(_)))
+                    | Some(Ok(Message::Text(_))) => {}
+                    Some(Ok(Message::Close(frame))) => {
+                        if let Some(cf) = frame {
+                            close_code = cf.code.into();
+                            close_reason = cf.reason.to_string();
+                        }
+                        break;
+                    }
+                    Some(Err(_)) | None => break,
+                }
+            }
+        }
+    }
+
+    let _ = out_tx
+        .send(WsMuxFrame::Close {
+            channel_id,
+            code: close_code,
+            reason: close_reason,
+        })
+        .await;
+}
+
+async fn run_client_ws_mux(
+    mut client_ws: UpgradedWs,
+    user: String,
+    ctx: Arc<AppContext>,
+    out_tx: mpsc::Sender<WsMuxFrame>,
+    mut out_rx: mpsc::Receiver<WsMuxFrame>,
+    mut channels: HashMap<u32, mpsc::Sender<Vec<u8>>>,
+) {
+    let mut shutdown_rx = ctx.shutdown_tx.subscribe();
+
+    loop {
+        tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    let _ = client_ws
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Away,
+                            reason: "server shutting down".into(),
+                        }))
+                        .await;
+
+                    break;
+                }
+            }
+
+            outbound = out_rx.recv() => {
+                let Some(frame) = outbound else {
+                    break;
+                };
+
+                if let WsMuxFrame::Close { channel_id, .. } = &frame {
+                    channels.remove(channel_id);
+                }
+
+                let encoded = frame.encode();
+
+                if client_ws.send(Message::Binary(encoded.into())).await.is_err() {
+                    break;
+                }
+            }
+
+            inbound = client_ws.next() => {
+                match inbound {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        let Ok(frame) = WsMuxFrame::decode(&bytes) else {
+                            let _ = client_ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::Protocol,
+                                    reason: "invalid mux frame".into(),
+                                }))
+                                .await;
+
+                            break;
+                        };
+
+                        match frame {
+                            WsMuxFrame::Open {
+                                channel_id,
+                                host_id,
+                                init_packet,
+                            } => {
+                                spawn_ws_mux_channel(
+                                    channel_id,
+                                    host_id,
+                                    init_packet,
+                                    &user,
+                                    &ctx,
+                                    &out_tx,
+                                    &mut channels,
+                                );
+                            }
+                            WsMuxFrame::Data {
+                                channel_id,
+                                payload,
+                            } => {
+                                if let Some(tx) = channels.get(&channel_id)
+                                    && tx.send(payload).await.is_err()
+                                {
+                                    channels.remove(&channel_id);
+                                }
+                            }
+                            WsMuxFrame::Close { channel_id, .. } => {
+                                channels.remove(&channel_id);
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if client_ws.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_)))
+                    | Some(Ok(Message::Frame(_)))
+                    | Some(Ok(Message::Text(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                }
+            }
+        }
+    }
+
+    channels.clear();
 }
 
 fn handle_host_accept_upgrade(

@@ -1,4 +1,4 @@
-use snow::{Builder, HandshakeState, TransportState};
+use snow::{Builder, HandshakeState, StatelessTransportState};
 
 use crate::error::RemoteCoreError;
 use crate::identity::{DeviceKey, slice_to_key};
@@ -15,6 +15,43 @@ pub const NOISE_TAG_LEN: usize = 16;
 
 /// Maximum plaintext bytes that fit in a single encrypted Noise transport message.
 pub const MAX_NOISE_PLAINTEXT: usize = MAX_NOISE_MESSAGE - NOISE_TAG_LEN;
+
+/// Cleartext 1-byte lane tag prepended to every post-handshake encrypted packet (and bound as AEAD
+/// AAD) so zero-knowledge QUIC relays can route Control (`0x00`) and Bulk (`0x01`) onto isolated
+/// QUIC streams without breaking Noise nonce ordering.
+pub const TRANSPORT_LANE_CONTROL: u8 = 0x00;
+
+pub const TRANSPORT_LANE_BULK: u8 = 0x01;
+
+/// Independent post-handshake encryption lane sharing a Noise session with disjoint nonces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TransportLane {
+    Control = TRANSPORT_LANE_CONTROL,
+    Bulk = TRANSPORT_LANE_BULK,
+}
+
+impl TransportLane {
+    pub const fn from_byte(byte: u8) -> Result<Self, RemoteCoreError> {
+        match byte {
+            TRANSPORT_LANE_CONTROL => Ok(Self::Control),
+            TRANSPORT_LANE_BULK => Ok(Self::Bulk),
+            _ => Err(RemoteCoreError::Malformed("unsupported transport lane tag")),
+        }
+    }
+
+    pub const fn as_byte(self) -> u8 {
+        self as u8
+    }
+
+    const fn nonce_for_seq(self, seq: u64) -> Result<u64, RemoteCoreError> {
+        // Partition the 64-bit Noise nonce space into even nonces (Control) and odd nonces (Bulk).
+        if seq >= (u64::MAX / 2) {
+            return Err(RemoteCoreError::Malformed("noise lane nonce exhausted"));
+        }
+        Ok((seq << 1) | (self.as_byte() as u64))
+    }
+}
 
 /// Noise handshake wrapper supporting 1-RTT IK (paired channels) and IKpsk1 (QR pairing).
 pub struct NoiseHandshake {
@@ -159,8 +196,15 @@ impl NoiseHandshake {
     }
 
     pub fn into_transport(self) -> Result<NoiseTransport, RemoteCoreError> {
-        let state = self.state.into_transport_mode()?;
-        Ok(NoiseTransport { state })
+        let state = self.state.into_stateless_transport_mode()?;
+
+        Ok(NoiseTransport {
+            state,
+            tx_ctrl_seq: 0,
+            tx_bulk_seq: 0,
+            rx_ctrl_seq: 0,
+            rx_bulk_seq: 0,
+        })
     }
 }
 
@@ -173,13 +217,27 @@ pub fn derive_pairing_sas_code(handshake_hash: &[u8]) -> String {
     format!("{:03}-{:03}", code / 1000, code % 1000)
 }
 
-/// Post-handshake Noise transport cipher state.
+/// Post-handshake Noise transport cipher state with independent Control (even nonce) and Bulk
+/// (odd nonce) lanes so QUIC transports can deliver Control and Bulk on separate streams in any
+/// relative order without AEAD nonce desynchronization.
 pub struct NoiseTransport {
-    state: TransportState,
+    state: StatelessTransportState,
+    tx_ctrl_seq: u64,
+    tx_bulk_seq: u64,
+    rx_ctrl_seq: u64,
+    rx_bulk_seq: u64,
 }
 
 impl NoiseTransport {
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, RemoteCoreError> {
+        self.encrypt_lane(TransportLane::Control, plaintext)
+    }
+
+    pub fn encrypt_lane(
+        &mut self,
+        lane: TransportLane,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, RemoteCoreError> {
         if plaintext.len() > MAX_NOISE_PLAINTEXT {
             return Err(RemoteCoreError::PayloadTooLarge {
                 actual: plaintext.len(),
@@ -187,14 +245,40 @@ impl NoiseTransport {
             });
         }
 
-        let mut buf = vec![0u8; plaintext.len() + NOISE_TAG_LEN];
-        let written = self.state.write_message(plaintext, &mut buf)?;
-        buf.truncate(written);
+        let seq = match lane {
+            TransportLane::Control => self.tx_ctrl_seq,
+            TransportLane::Bulk => self.tx_bulk_seq,
+        };
+
+        let nonce = lane.nonce_for_seq(seq)?;
+        let lane_byte = lane.as_byte();
+
+        let mut buf = vec![0u8; 1 + plaintext.len() + NOISE_TAG_LEN];
+        buf[0] = lane_byte;
+
+        let written = self.state.write_message_with_additional_data(
+            nonce,
+            &[lane_byte],
+            plaintext,
+            &mut buf[1..],
+        )?;
+        buf.truncate(1 + written);
+
+        match lane {
+            TransportLane::Control => self.tx_ctrl_seq += 1,
+            TransportLane::Bulk => self.tx_bulk_seq += 1,
+        }
 
         Ok(buf)
     }
 
-    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, RemoteCoreError> {
+    pub fn decrypt(&mut self, packet: &[u8]) -> Result<Vec<u8>, RemoteCoreError> {
+        let Some((&lane_byte, ciphertext)) = packet.split_first() else {
+            return Err(RemoteCoreError::Malformed("empty noise transport packet"));
+        };
+
+        let lane = TransportLane::from_byte(lane_byte)?;
+
         if ciphertext.len() < NOISE_TAG_LEN {
             return Err(RemoteCoreError::Malformed(
                 "noise ciphertext shorter than tag",
@@ -207,9 +291,27 @@ impl NoiseTransport {
             });
         }
 
+        let seq = match lane {
+            TransportLane::Control => self.rx_ctrl_seq,
+            TransportLane::Bulk => self.rx_bulk_seq,
+        };
+
+        let nonce = lane.nonce_for_seq(seq)?;
+
         let mut buf = vec![0u8; ciphertext.len()];
-        let read = self.state.read_message(ciphertext, &mut buf)?;
+
+        let read = self.state.read_message_with_additional_data(
+            nonce,
+            &[lane_byte],
+            ciphertext,
+            &mut buf,
+        )?;
         buf.truncate(read);
+
+        match lane {
+            TransportLane::Control => self.rx_ctrl_seq += 1,
+            TransportLane::Bulk => self.rx_bulk_seq += 1,
+        }
 
         Ok(buf)
     }
@@ -299,5 +401,45 @@ mod tests {
         let mut resp_tx = resp.into_transport().unwrap();
         let ct = resp_tx.encrypt(b"approved").unwrap();
         assert_eq!(init_tx.decrypt(&ct).unwrap(), b"approved");
+    }
+
+    #[test]
+    fn dual_lane_noise_allows_inter_lane_reordering_and_authenticates_lane_tag() {
+        let host = DeviceKey::generate().unwrap();
+        let client = DeviceKey::generate().unwrap();
+        let prologue = b"NiuMaDev dual-lane-test";
+        let mut init =
+            NoiseHandshake::initiator_ik(&client, host.public_bytes(), prologue).unwrap();
+        let mut resp = NoiseHandshake::responder_ik(&host, prologue).unwrap();
+        let m1 = init.write_message(b"c").unwrap();
+        let _ = resp.read_message(&m1).unwrap();
+        let m2 = resp.write_message(b"h").unwrap();
+        let _ = init.read_message(&m2).unwrap();
+
+        let mut sender = resp.into_transport().unwrap();
+        let mut receiver = init.into_transport().unwrap();
+
+        let bulk1 = sender
+            .encrypt_lane(TransportLane::Bulk, b"chunk-1")
+            .unwrap();
+        let bulk2 = sender
+            .encrypt_lane(TransportLane::Bulk, b"chunk-2")
+            .unwrap();
+        let ctrl1 = sender
+            .encrypt_lane(TransportLane::Control, b"ping-urgent")
+            .unwrap();
+
+        assert_eq!(bulk1[0], TRANSPORT_LANE_BULK);
+        assert_eq!(ctrl1[0], TRANSPORT_LANE_CONTROL);
+
+        // Tampering with the cleartext lane byte must fail AEAD verification.
+        let mut tampered = ctrl1.clone();
+        tampered[0] = TRANSPORT_LANE_BULK;
+        assert!(receiver.decrypt(&tampered).is_err());
+
+        // Control packet arrives ahead of queued bulk packets and decrypts cleanly.
+        assert_eq!(receiver.decrypt(&ctrl1).unwrap(), b"ping-urgent");
+        assert_eq!(receiver.decrypt(&bulk1).unwrap(), b"chunk-1");
+        assert_eq!(receiver.decrypt(&bulk2).unwrap(), b"chunk-2");
     }
 }

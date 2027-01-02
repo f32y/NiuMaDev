@@ -14,7 +14,7 @@ use crate::frame::{
     encode_frames_with_flags, maybe_compress_payload,
 };
 use crate::identity::DeviceKey;
-use crate::noise::{NoiseHandshake, NoiseTransport};
+use crate::noise::{NoiseHandshake, NoiseTransport, TransportLane};
 use crate::preface::{PREFACE_LEN, Preface, PrefaceType, build_noise_prologue, encode_init_packet};
 use crate::protocol::{RemoteClientHello, RemoteHostHello};
 
@@ -194,10 +194,20 @@ impl EncryptedFrameCodec {
         let (compressed, encoded_payload) = maybe_compress_payload(ty, payload);
         let extra_flags = if compressed { FLAG_COMPRESSED } else { 0 };
         let frames = encode_frames_with_flags(stream, ty, extra_flags, &encoded_payload)?;
+
+        // Keep StreamClose on the Bulk lane alongside StreamData so normal stream EOF cannot
+        // overtake in-flight bulk chunks on dual-stream QUIC while Control RPCs, Pings, and
+        // StreamWindowUpdate refills remain isolated on the high-priority Control lane.
+        let lane = if matches!(ty, FrameType::StreamData | FrameType::StreamClose) {
+            TransportLane::Bulk
+        } else {
+            TransportLane::Control
+        };
+
         let mut out = Vec::with_capacity(frames.len());
 
         for plain in frames {
-            out.push(self.noise.encrypt(&plain)?);
+            out.push(self.noise.encrypt_lane(lane, &plain)?);
         }
 
         Ok(out)

@@ -4469,3 +4469,252 @@ async fn v4_ms3_initial_attach_session_resume_and_vps_webtransport_relay() {
     env.host.shutdown();
     relay.shutdown().await;
 }
+
+#[tokio::test]
+async fn v4_vps_quic_zero_rtt_and_single_connection_multiplexing() {
+    use nmd_base::FieldUpdate;
+    use nmd_relay_server::{
+        AccessKeysSource, RelayServer, RelayServerConfig, RelayWebTransportConfig,
+        RelayWebTransportTls,
+    };
+    use nmd_remote::RelayQuicMuxPool;
+    use nmd_remote_core::protocol::{RemoteHostConfigUpdate, RemoteRelayHint};
+    use sha2::{Digest, Sha256};
+
+    const ACCESS_KEY: &str = "quic-0rtt-mux-key";
+
+    let key_hash = hex::encode(Sha256::digest(ACCESS_KEY.as_bytes()));
+    let keys_json = serde_json::json!({ "owner": key_hash }).to_string();
+
+    let relay = RelayServer::bind(RelayServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        access_keys: AccessKeysSource::InlineJson(keys_json),
+        ticket_secret: Some("quic-mux-ticket".to_string()),
+        cors_origins: Some("https://nmd.f32.io".to_string()),
+        trusted_proxies: RelayServerConfig::default_trusted_proxies(),
+        bindings_path: None,
+        accept_timeout: Duration::from_secs(5),
+        webtransport: Some(RelayWebTransportConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            tls: RelayWebTransportTls::SelfSigned {
+                subject_alt_names: vec!["localhost".to_string(), "127.0.0.1".to_string()],
+            },
+        }),
+    })
+    .await
+    .expect("start dual-ALPN QUIC VPS relay");
+
+    let relay_url = format!("http://{}", relay.local_addr());
+    let wt_addr = relay.wt_local_addr().expect("QUIC listener bound");
+    let wt_hash = relay
+        .wt_cert_sha256_b64url()
+        .expect("self-signed QUIC cert hash")
+        .to_string();
+
+    // 1. Start two independent hosts attached to the same VPS Relay.
+    let env_a = TestRemoteHost::start().await;
+    let env_b = TestRemoteHost::start().await;
+
+    for (env, name) in [(&env_a, "Mux Host Alpha"), (&env_b, "Mux Host Beta")] {
+        env.host
+            .update_config(RemoteHostConfigUpdate {
+                enabled: Some(true),
+                device_name: Some(name.to_string()),
+                lan_enabled: Some(true),
+                lan_port: Some(free_loopback_port()),
+                lan_announce: Some(false),
+                relay_url: FieldUpdate::Set(relay_url.clone()),
+                relay_access_key: FieldUpdate::Set(ACCESS_KEY.to_string()),
+                ..RemoteHostConfigUpdate::default()
+            })
+            .await
+            .expect("attach host to VPS relay");
+
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if env.host.status().await.relay.status == RemoteRelayStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("host connected to VPS relay");
+    }
+
+    sleep(Duration::from_millis(120)).await;
+
+    // 2. Pair a single client device with BOTH Host A and Host B and share one RelayQuicMuxPool.
+    let client_dir = tempdir().unwrap();
+    let secrets =
+        ClientSecretStore::open_with_key(client_dir.path().to_path_buf(), [0x55u8; 32]).unwrap();
+    let store = Arc::new(PairedHostStore::open(secrets).unwrap());
+    let client_key = store.load_or_create_device_key().unwrap();
+
+    let identity = ClientIdentityMeta {
+        device_name: "Mux Client".to_string(),
+        platform: RemoteDevicePlatform::Macos,
+        app_version: "4.0.0".to_string(),
+    };
+
+    let pairing_a = env_a.host.start_pairing().await.unwrap();
+    let pairing_b = env_b.host.start_pairing().await.unwrap();
+
+    let mut rec_a = pair_with_uri(&client_key, &identity, &pairing_a.pairing_uri)
+        .await
+        .expect("pair host A");
+    let mut rec_b = pair_with_uri(&client_key, &identity, &pairing_b.pairing_uri)
+        .await
+        .expect("pair host B");
+
+    // Clear LAN and WS relay URLs so both clients can ONLY connect via the VPS QUIC endpoint.
+    for rec in [&mut rec_a, &mut rec_b] {
+        rec.lan_addresses.clear();
+        rec.lan_wss_urls.clear();
+
+        rec.relay = Some(RemoteRelayHint {
+            url: String::new(),
+            access_key: ACCESS_KEY.to_string(),
+            fallback_urls: Vec::new(),
+        });
+
+        store.upsert(rec.clone()).unwrap();
+    }
+
+    let shared_pool = RelayQuicMuxPool::spawn();
+    let wt_endpoint = RelayWebTransportEndpoint {
+        url: format!("https://127.0.0.1:{}", wt_addr.port()),
+        cert_hashes_b64url: vec![wt_hash],
+    };
+
+    let (client_a, mut events_a) = TestRemoteHost::spawn_client(
+        &rec_a,
+        client_key.clone(),
+        identity.clone(),
+        Arc::clone(&store),
+        NetworkPreference::LanOnly,
+    );
+    client_a.set_relay_quic_mux_pool(Some(shared_pool.clone()));
+    client_a.set_relay_webtransport_endpoint(Some(wt_endpoint.clone()));
+    client_a.set_network_preference(NetworkPreference::RelayOnly);
+    client_a.retry_now();
+
+    wait_client_state(
+        &mut events_a,
+        |s| {
+            matches!(
+                s,
+                HostConnectionState::Online {
+                    path: RemoteConnectionPath::Relay
+                }
+            )
+        },
+        "client A online over native QUIC mux",
+    )
+    .await;
+
+    let ping_a = client_a.request(RemoteCommand::Ping).await.expect("Ping A");
+    assert_eq!(ping_a["ok"].as_bool(), Some(true));
+
+    // 3. Connect client B over the SAME shared pool -> must reuse the single QUIC connection!
+    let (client_b, mut events_b) = TestRemoteHost::spawn_client(
+        &rec_b,
+        client_key,
+        identity,
+        Arc::clone(&store),
+        NetworkPreference::LanOnly,
+    );
+    client_b.set_relay_quic_mux_pool(Some(shared_pool.clone()));
+    client_b.set_relay_webtransport_endpoint(Some(wt_endpoint));
+    client_b.set_network_preference(NetworkPreference::RelayOnly);
+    client_b.retry_now();
+
+    wait_client_state(
+        &mut events_b,
+        |s| {
+            matches!(
+                s,
+                HostConnectionState::Online {
+                    path: RemoteConnectionPath::Relay
+                }
+            )
+        },
+        "client B online over reused QUIC mux connection",
+    )
+    .await;
+
+    let (res_a, res_b) = tokio::try_join!(
+        client_a.request(RemoteCommand::Ping),
+        client_b.request(RemoteCommand::Ping),
+    )
+    .expect("concurrent RPCs to Host A and Host B over single shared QUIC connection");
+    assert_eq!(res_a["ok"].as_bool(), Some(true));
+    assert_eq!(res_b["ok"].as_bool(), Some(true));
+
+    let stats_mux = shared_pool.stats();
+    assert_eq!(
+        stats_mux.connections_established, 1,
+        "Host A and Host B must multiplex over a single Client<->Relay QUIC connection: {stats_mux:?}"
+    );
+    assert!(
+        stats_mux.reused_connection_streams >= 1,
+        "Host B must reuse the existing QUIC connection without a new handshake: {stats_mux:?}"
+    );
+    assert!(stats_mux.streams_opened >= 2);
+
+    // 4. Drop the underlying QUIC transport (preserving cached TLS 1.3 session tickets) and
+    // reconnect client A to verify real QUIC 0-RTT Early Data acceptance end-to-end.
+    sleep(Duration::from_millis(80)).await;
+    client_b.shutdown();
+    shared_pool.drop_active_connections().await;
+
+    wait_client_state(
+        &mut events_a,
+        |s| !matches!(s, HostConnectionState::Online { .. }),
+        "client A observes QUIC transport reset",
+    )
+    .await;
+
+    client_a.retry_now();
+
+    wait_client_state(
+        &mut events_a,
+        |s| {
+            matches!(
+                s,
+                HostConnectionState::Online {
+                    path: RemoteConnectionPath::Relay
+                }
+            )
+        },
+        "client A reconnected via QUIC 0-RTT",
+    )
+    .await;
+
+    let ping_after_0rtt = client_a
+        .request(RemoteCommand::Ping)
+        .await
+        .expect("Ping A after QUIC 0-RTT reconnect");
+    assert_eq!(ping_after_0rtt["ok"].as_bool(), Some(true));
+
+    // Wait briefly for the async ZeroRttAccepted future to record acceptance.
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if shared_pool.stats().zero_rtt_accepted >= 1 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("VPS Relay must accept TLS 1.3 QUIC 0-RTT Early Data on reconnect");
+
+    let stats_0rtt = shared_pool.stats();
+    assert!(stats_0rtt.zero_rtt_attempts >= 1, "{stats_0rtt:?}");
+    assert!(stats_0rtt.zero_rtt_accepted >= 1, "{stats_0rtt:?}");
+
+    client_a.shutdown();
+    env_a.host.shutdown();
+    env_b.host.shutdown();
+    relay.shutdown().await;
+}

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
+use std::mem;
 use std::str::from_utf8;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -35,6 +36,12 @@ pub const STREAM_CLOSE_CANCELLED: u16 = 1;
 pub const STREAM_CLOSE_ERROR: u16 = 2;
 pub const DEFAULT_STREAM_WINDOW_BYTES: u32 = 1024 * 1024;
 pub const STREAM_WINDOW_REFILL_THRESHOLD: u32 = 256 * 1024;
+
+/// Smaller stream credit window for Relay paths to prevent Relay bufferbloat on 500 Kbps–2 Mbps
+/// links while staying well above BDP (64–128 KiB covers up to ~4 Mbps @ 250 ms RTT).
+pub const RELAY_STREAM_WINDOW_BYTES: u32 = 128 * 1024;
+
+pub const RELAY_STREAM_WINDOW_REFILL_THRESHOLD: u32 = 64 * 1024;
 
 /// Multiplexed frame kind.
 ///
@@ -574,6 +581,78 @@ impl FrameReassembler {
     }
 }
 
+/// Cancel-safe incremental reader for `[u32-le length][payload]` framing over byte streams
+/// (QUIC / WebTransport). Storing this state outside `tokio::select!` loops guarantees that
+/// cancelling a read branch midway through a fragmented frame never loses bytes or corrupts framing.
+#[derive(Clone, Debug, Default)]
+pub struct LengthPrefixedFrameReader {
+    len_buf: [u8; 4],
+    len_pos: usize,
+    payload: Vec<u8>,
+    payload_pos: usize,
+}
+
+impl LengthPrefixedFrameReader {
+    /// Returns the mutable destination slice for the next cancel-safe `read()` call.
+    pub fn next_read_slice(&mut self) -> &mut [u8] {
+        if self.len_pos < 4 {
+            &mut self.len_buf[self.len_pos..]
+        } else {
+            &mut self.payload[self.payload_pos..]
+        }
+    }
+
+    /// Returns `true` when no bytes of an incomplete frame are currently buffered.
+    pub fn is_at_frame_boundary(&self) -> bool {
+        self.len_pos == 0 && self.payload_pos == 0
+    }
+
+    /// Records `n` newly read bytes into the current frame buffer.
+    ///
+    /// Returns `Ok(Some(frame))` once a full frame is assembled, `Ok(None)` when more bytes are
+    /// needed, or `Err(frame_len)` if the decoded length exceeds `max_frame_bytes`.
+    pub fn advance(&mut self, n: usize, max_frame_bytes: usize) -> Result<Option<Vec<u8>>, usize> {
+        if self.len_pos < 4 {
+            self.len_pos += n;
+
+            if self.len_pos == 4 {
+                let len = u32::from_le_bytes(self.len_buf) as usize;
+
+                if len > max_frame_bytes {
+                    self.reset();
+                    return Err(len);
+                }
+
+                if len == 0 {
+                    self.reset();
+                    return Ok(Some(Vec::new()));
+                }
+
+                self.payload = vec![0u8; len];
+                self.payload_pos = 0;
+            }
+
+            Ok(None)
+        } else {
+            self.payload_pos += n;
+
+            if self.payload_pos == self.payload.len() {
+                let frame = mem::take(&mut self.payload);
+                self.reset();
+                Ok(Some(frame))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.len_pos = 0;
+        self.payload.clear();
+        self.payload_pos = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,5 +762,40 @@ mod tests {
         };
         let raw = close.encode().unwrap();
         assert_eq!(StreamClosePayload::decode(&raw).unwrap(), close);
+    }
+
+    #[test]
+    fn length_prefixed_frame_reader_handles_arbitrary_splits_and_bounds() {
+        let mut reader = LengthPrefixedFrameReader::default();
+        assert!(reader.is_at_frame_boundary());
+
+        let msg1 = b"hello world";
+        let msg2 = b"quic";
+        let mut encoded = Vec::new();
+        encoded.extend_from_slice(&(msg1.len() as u32).to_le_bytes());
+        encoded.extend_from_slice(msg1);
+        encoded.extend_from_slice(&(msg2.len() as u32).to_le_bytes());
+        encoded.extend_from_slice(msg2);
+
+        // Feed 1 byte at a time to simulate worst-case fragmentation / select! preemption.
+        let mut decoded = Vec::new();
+
+        for &byte in &encoded {
+            let slice = reader.next_read_slice();
+            slice[0] = byte;
+            if let Some(frame) = reader.advance(1, 1024).unwrap() {
+                decoded.push(frame);
+            }
+        }
+
+        assert!(reader.is_at_frame_boundary());
+        assert_eq!(decoded, vec![msg1.to_vec(), msg2.to_vec()]);
+
+        // Oversized header returns Err(len) and resets state.
+        let oversize = (2048u32).to_le_bytes();
+        let slice = reader.next_read_slice();
+        slice.copy_from_slice(&oversize);
+        assert_eq!(reader.advance(4, 1024), Err(2048));
+        assert!(reader.is_at_frame_boundary());
     }
 }

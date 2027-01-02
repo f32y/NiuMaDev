@@ -26,10 +26,16 @@ pub use crate::mcp_tools::{
     RemoteDelegationMcpProvider, RemoteDelegationPeerInfo, RemoteDelegationProviderRef,
     RemoteDelegationWorkspaceRef,
 };
+#[cfg(feature = "client")]
+pub use crate::relay_mux::{RelayQuicMuxPool, RelayQuicMuxStats};
+#[cfg(feature = "client")]
+pub use crate::relay_ws_mux::{RelayWsMuxPool, RelayWsMuxStats};
 #[cfg(all(feature = "client", feature = "host"))]
 pub use crate::store::SqlitePairedPeerStore;
 #[cfg(feature = "client")]
 pub use crate::store::{ClientSecretStore, PairedHostRecord, PairedHostStore};
+#[cfg(feature = "client")]
+pub use crate::tls_session_store::{PersistentTlsSessionStore, TlsSessionStoreStats};
 pub use crate::ws_channel::{
     ChannelCloseReason, ChannelInbound, EncryptedChannel, WS_CLOSE_DEVICE_REVOKED,
     WS_CLOSE_HOST_OFFLINE, WS_CLOSE_KEEPALIVE_TIMEOUT, WS_CLOSE_RELAY_QUOTA,
@@ -60,7 +66,13 @@ pub mod push_sender;
 #[cfg(feature = "host")]
 pub mod relay_host;
 #[cfg(feature = "client")]
+pub mod relay_mux;
+#[cfg(feature = "client")]
+pub mod relay_ws_mux;
+#[cfg(feature = "client")]
 pub mod store;
+#[cfg(feature = "client")]
+pub mod tls_session_store;
 pub mod ws_channel;
 
 #[cfg(any(feature = "client", feature = "host"))]

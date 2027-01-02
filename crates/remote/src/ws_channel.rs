@@ -27,8 +27,8 @@ use nmd_remote_core::transport_policy::{WsCloseKind, classify_ws_close_code};
 use nmd_remote_core::{ClientHandshakeMachine, DeviceKey, HandshakeError};
 #[cfg(any(feature = "client", feature = "host"))]
 use nmd_remote_core::{
-    DecodedTransportPacket, EncryptedFrameCodec, FrameType, NoiseTransport, StreamClosePayload,
-    encode_stream_window_update,
+    DecodedTransportPacket, EncryptedFrameCodec, FrameType, LengthPrefixedFrameReader,
+    NoiseTransport, StreamClosePayload, TRANSPORT_LANE_BULK, encode_stream_window_update,
 };
 #[cfg(feature = "host")]
 use nmd_remote_core::{Preface, PrefaceType, build_noise_prologue, decode_init_packet};
@@ -44,8 +44,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 #[cfg(any(feature = "client", feature = "host"))]
 use tracing::warn;
-#[cfg(any(feature = "client", feature = "host"))]
-use wtransport::error::StreamReadExactError;
+#[cfg(feature = "client")]
+use wtransport::quinn::{
+    ReadError as QuicReadError, RecvStream as QuicRecvStream, SendStream as QuicSendStream,
+    VarInt as QuicVarInt,
+};
 #[cfg(any(feature = "client", feature = "host"))]
 use wtransport::{
     Connection as WtConnection, RecvStream as WtRecvStream, SendStream as WtSendStream, VarInt,
@@ -345,11 +348,103 @@ pub struct WebTransportBiStream {
     pub recv: WtRecvStream,
 }
 
-/// Unified binary message socket supporting LAN/Relay WebSockets and LAN/Relay WebTransport streams.
+/// Dedicated low-priority QUIC bulk stream paired with a [`QuicMuxBiStream`] control stream.
+#[cfg(feature = "client")]
+pub struct QuicMuxBulkStream {
+    pub send: QuicSendStream,
+    pub recv: QuicRecvStream,
+    pub reader: LengthPrefixedFrameReader,
+}
+
+#[cfg(feature = "client")]
+impl QuicMuxBulkStream {
+    pub fn new(send: QuicSendStream, recv: QuicRecvStream) -> Self {
+        Self {
+            send,
+            recv,
+            reader: LengthPrefixedFrameReader::default(),
+        }
+    }
+}
+
+/// Client-side bidirectional stream pair over a shared native `nmd-relay-v4` QUIC mux connection.
+#[cfg(feature = "client")]
+pub struct QuicMuxBiStream {
+    pub ctrl_send: QuicSendStream,
+    pub ctrl_recv: QuicRecvStream,
+    pub bulk: Option<QuicMuxBulkStream>,
+}
+
+#[cfg(feature = "client")]
+impl QuicMuxBiStream {
+    pub fn new(
+        ctrl_send: QuicSendStream,
+        ctrl_recv: QuicRecvStream,
+        bulk: Option<QuicMuxBulkStream>,
+    ) -> Self {
+        Self {
+            ctrl_send,
+            ctrl_recv,
+            bulk,
+        }
+    }
+}
+
+/// Outbound frame delivered from a [`WsMuxChannel`] into its shared `/v4/client/mux` WebSocket.
+#[cfg(feature = "client")]
+pub(crate) enum WsMuxOutMsg {
+    Data {
+        channel_id: u32,
+        payload: Vec<u8>,
+    },
+    Close {
+        channel_id: u32,
+        code: u16,
+        reason: String,
+    },
+}
+
+/// Inbound frame delivered from a shared `/v4/client/mux` WebSocket into one [`WsMuxChannel`].
+#[cfg(feature = "client")]
+pub(crate) enum WsMuxInMsg {
+    Binary(Vec<u8>),
+    Closed { code: u16, reason: String },
+}
+
+/// Virtual bidirectional host channel multiplexed over a shared VPS Relay `/v4/client/mux` WS.
+#[cfg(feature = "client")]
+pub struct WsMuxChannel {
+    channel_id: u32,
+    out_tx: mpsc::Sender<WsMuxOutMsg>,
+    in_rx: mpsc::Receiver<WsMuxInMsg>,
+    closed: bool,
+}
+
+#[cfg(feature = "client")]
+impl WsMuxChannel {
+    pub(crate) fn new(
+        channel_id: u32,
+        out_tx: mpsc::Sender<WsMuxOutMsg>,
+        in_rx: mpsc::Receiver<WsMuxInMsg>,
+    ) -> Self {
+        Self {
+            channel_id,
+            out_tx,
+            in_rx,
+            closed: false,
+        }
+    }
+}
+
+/// Unified binary message socket supporting LAN/Relay WebSockets, WebTransport, WS mux, and QUIC mux.
 #[cfg(any(feature = "client", feature = "host"))]
 pub enum RawTransportSocket {
     Ws(Box<RemoteWsStream>),
     Wt(WebTransportBiStream),
+    #[cfg(feature = "client")]
+    QuicMux(Box<QuicMuxBiStream>),
+    #[cfg(feature = "client")]
+    WsMux(WsMuxChannel),
     #[cfg(feature = "host")]
     LanWt(IncomingWebTransportStream),
 }
@@ -374,6 +469,25 @@ impl RawTransportSocket {
                 .await
                 .map_err(|err| RemoteTransportError::WebSocket(err.to_string())),
             Self::Wt(wt) => send_wt_stream_binary(&mut wt.send, bytes).await,
+            #[cfg(feature = "client")]
+            Self::QuicMux(mux) => {
+                let is_bulk = bytes.first() == Some(&TRANSPORT_LANE_BULK);
+
+                if is_bulk && let Some(bulk) = mux.bulk.as_mut() {
+                    send_quic_mux_binary(&mut bulk.send, bytes).await
+                } else {
+                    send_quic_mux_binary(&mut mux.ctrl_send, bytes).await
+                }
+            }
+            #[cfg(feature = "client")]
+            Self::WsMux(mux) => mux
+                .out_tx
+                .send(WsMuxOutMsg::Data {
+                    channel_id: mux.channel_id,
+                    payload: bytes,
+                })
+                .await
+                .map_err(|_| RemoteTransportError::ChannelClosed("relay WS mux closed".into())),
             #[cfg(feature = "host")]
             Self::LanWt(wt) => send_wt_stream_binary(&mut wt.send, bytes).await,
         }
@@ -387,6 +501,30 @@ impl RawTransportSocket {
         match self {
             Self::Ws(ws) => send_ws_close(ws, code, reason).await,
             Self::Wt(wt) => send_wt_stream_close(&wt.connection, &mut wt.send, code, reason).await,
+            #[cfg(feature = "client")]
+            Self::QuicMux(mux) => {
+                if let Some(bulk) = mux.bulk.as_mut() {
+                    let _ = send_quic_mux_close(&mut bulk.send, &mut bulk.recv, code);
+                }
+                send_quic_mux_close(&mut mux.ctrl_send, &mut mux.ctrl_recv, code)
+            }
+            #[cfg(feature = "client")]
+            Self::WsMux(mux) => {
+                if !mux.closed {
+                    mux.closed = true;
+
+                    let _ = mux
+                        .out_tx
+                        .send(WsMuxOutMsg::Close {
+                            channel_id: mux.channel_id,
+                            code,
+                            reason: reason.to_string(),
+                        })
+                        .await;
+                }
+
+                Ok(())
+            }
             #[cfg(feature = "host")]
             Self::LanWt(wt) => {
                 send_wt_stream_close(&wt.connection, &mut wt.send, code, reason).await
@@ -400,17 +538,23 @@ impl RawTransportSocket {
                 let _ = ws.send(Message::Pong(data.into())).await;
             }
             Self::Wt(_) => {}
+            #[cfg(feature = "client")]
+            Self::QuicMux(_) | Self::WsMux(_) => {}
             #[cfg(feature = "host")]
             Self::LanWt(_) => {}
         }
     }
 
-    async fn recv_event(&mut self) -> RawChannelEvent {
+    async fn recv_event(&mut self, reader: &mut LengthPrefixedFrameReader) -> RawChannelEvent {
         match self {
             Self::Ws(ws) => map_ws_next(ws.next().await),
-            Self::Wt(wt) => recv_wt_stream_event(&mut wt.recv).await,
+            Self::Wt(wt) => recv_wt_stream_event(&mut wt.recv, reader).await,
+            #[cfg(feature = "client")]
+            Self::QuicMux(mux) => recv_quic_mux_dual_event(mux, reader).await,
+            #[cfg(feature = "client")]
+            Self::WsMux(mux) => recv_ws_mux_event(mux).await,
             #[cfg(feature = "host")]
-            Self::LanWt(wt) => recv_wt_stream_event(&mut wt.recv).await,
+            Self::LanWt(wt) => recv_wt_stream_event(&mut wt.recv, reader).await,
         }
     }
 
@@ -418,8 +562,10 @@ impl RawTransportSocket {
         &mut self,
         after_preface: bool,
     ) -> Result<Vec<u8>, RemoteTransportError> {
+        let mut reader = LengthPrefixedFrameReader::default();
+
         loop {
-            match self.recv_event().await {
+            match self.recv_event(&mut reader).await {
                 RawChannelEvent::Binary(bytes) => return Ok(bytes),
                 RawChannelEvent::Ping(data) => self.send_pong(data).await,
                 RawChannelEvent::Pong | RawChannelEvent::Ignore => {}
@@ -530,6 +676,7 @@ pub(crate) fn spawn_encrypted_socket(
 
     tokio::spawn(async move {
         let mut codec = EncryptedFrameCodec::new(transport);
+        let mut frame_reader = LengthPrefixedFrameReader::default();
         let mut last_activity = Instant::now();
         let mut ping_sent_at: Option<Instant> = None;
 
@@ -606,7 +753,7 @@ pub(crate) fn spawn_encrypted_socket(
                     }
                 }
 
-                inbound = sock.recv_event() => {
+                inbound = sock.recv_event(&mut frame_reader) => {
                     match inbound {
                         RawChannelEvent::Binary(ciphertext) => {
                             let recv_now = Instant::now();
@@ -995,31 +1142,165 @@ async fn send_wt_stream_close(
 }
 
 #[cfg(any(feature = "client", feature = "host"))]
-async fn recv_wt_stream_event(recv: &mut WtRecvStream) -> RawChannelEvent {
-    let mut len_buf = [0u8; 4];
+async fn recv_wt_stream_event(
+    recv: &mut WtRecvStream,
+    reader: &mut LengthPrefixedFrameReader,
+) -> RawChannelEvent {
+    loop {
+        match recv.read(reader.next_read_slice()).await {
+            Ok(Some(0)) => continue,
+            Ok(Some(n)) => match reader.advance(n, MAX_WT_MESSAGE_BYTES) {
+                Ok(Some(frame)) => return RawChannelEvent::Binary(frame),
+                Ok(None) => continue,
+                Err(len) => {
+                    return RawChannelEvent::Error(format!(
+                        "WebTransport inbound frame too large ({len} bytes)"
+                    ));
+                }
+            },
+            Ok(None) => return RawChannelEvent::Eof,
+            Err(err) => return RawChannelEvent::Error(err.to_string()),
+        }
+    }
+}
 
-    if let Err(err) = recv.read_exact(&mut len_buf).await {
-        return match err {
-            StreamReadExactError::FinishedEarly(_) => RawChannelEvent::Eof,
-            other => RawChannelEvent::Error(other.to_string()),
-        };
+#[cfg(feature = "client")]
+async fn send_quic_mux_binary(
+    send: &mut QuicSendStream,
+    bytes: Vec<u8>,
+) -> Result<(), RemoteTransportError> {
+    if bytes.len() > MAX_WT_MESSAGE_BYTES {
+        return Err(RemoteTransportError::WebSocket(format!(
+            "QUIC mux frame exceeds limit ({} bytes)",
+            bytes.len()
+        )));
     }
 
-    let len = u32::from_le_bytes(len_buf) as usize;
+    let len_le = (bytes.len() as u32).to_le_bytes();
 
-    if len > MAX_WT_MESSAGE_BYTES {
-        return RawChannelEvent::Error(format!(
-            "WebTransport inbound frame too large ({len} bytes)"
-        ));
+    send.write_all(&len_le)
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))?;
+
+    send.write_all(&bytes)
+        .await
+        .map_err(|err| RemoteTransportError::WebSocket(err.to_string()))
+}
+
+#[cfg(feature = "client")]
+fn send_quic_mux_close(
+    send: &mut QuicSendStream,
+    recv: &mut QuicRecvStream,
+    code: u16,
+) -> Result<(), RemoteTransportError> {
+    // Close only this host stream so sibling hosts sharing the same QUIC connection remain live.
+    if code == 1000 {
+        let _ = send.finish();
+    } else {
+        let var_code = QuicVarInt::from_u32(u32::from(code));
+        let _ = send.reset(var_code);
+        let _ = recv.stop(var_code);
     }
 
-    let mut payload = vec![0u8; len];
+    Ok(())
+}
 
-    if let Err(err) = recv.read_exact(&mut payload).await {
-        return RawChannelEvent::Error(err.to_string());
+#[cfg(feature = "client")]
+async fn recv_quic_mux_dual_event(
+    mux: &mut QuicMuxBiStream,
+    ctrl_reader: &mut LengthPrefixedFrameReader,
+) -> RawChannelEvent {
+    if mux.bulk.is_none() {
+        return recv_quic_mux_event(&mut mux.ctrl_recv, ctrl_reader).await;
     }
 
-    RawChannelEvent::Binary(payload)
+    loop {
+        let bulk_present = mux.bulk.is_some();
+
+        tokio::select! {
+            biased;
+
+            ctrl = recv_quic_mux_event(&mut mux.ctrl_recv, ctrl_reader) => {
+                return ctrl;
+            }
+
+            bulk = async {
+                let lane = mux.bulk.as_mut().expect("guarded by bulk_present");
+                recv_quic_mux_event(&mut lane.recv, &mut lane.reader).await
+            }, if bulk_present => {
+                match bulk {
+                    RawChannelEvent::Binary(bytes) => return RawChannelEvent::Binary(bytes),
+                    RawChannelEvent::Eof | RawChannelEvent::Close(_) | RawChannelEvent::Error(_) => {
+                        mux.bulk = None;
+                    }
+                    other => return other,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "client")]
+fn classify_mux_close_code(code: u16, detail: String) -> ChannelCloseReason {
+    match classify_ws_close_code(code) {
+        WsCloseKind::Normal => ChannelCloseReason::Normal,
+        WsCloseKind::DeviceRevoked => ChannelCloseReason::DeviceRevoked,
+        WsCloseKind::HostOffline => ChannelCloseReason::HostOffline,
+        WsCloseKind::RelayQuotaExceeded => ChannelCloseReason::RelayQuotaExceeded,
+        WsCloseKind::KeepaliveTimeout => ChannelCloseReason::KeepaliveTimeout,
+        WsCloseKind::VersionMismatch | WsCloseKind::PairingFailed => {
+            ChannelCloseReason::ProtocolError(detail)
+        }
+        WsCloseKind::Transport => ChannelCloseReason::Transport(detail),
+    }
+}
+
+#[cfg(feature = "client")]
+async fn recv_ws_mux_event(mux: &mut WsMuxChannel) -> RawChannelEvent {
+    match mux.in_rx.recv().await {
+        Some(WsMuxInMsg::Binary(bytes)) => RawChannelEvent::Binary(bytes),
+        Some(WsMuxInMsg::Closed { code, reason }) => RawChannelEvent::Close(
+            classify_mux_close_code(code, format!("ws mux close {code}: {reason}")),
+        ),
+        None => RawChannelEvent::Eof,
+    }
+}
+
+#[cfg(feature = "client")]
+async fn recv_quic_mux_event(
+    recv: &mut QuicRecvStream,
+    reader: &mut LengthPrefixedFrameReader,
+) -> RawChannelEvent {
+    loop {
+        match recv.read(reader.next_read_slice()).await {
+            Ok(Some(0)) => continue,
+            Ok(Some(n)) => match reader.advance(n, MAX_WT_MESSAGE_BYTES) {
+                Ok(Some(frame)) => return RawChannelEvent::Binary(frame),
+                Ok(None) => continue,
+                Err(len) => {
+                    return RawChannelEvent::Error(format!(
+                        "QUIC mux inbound frame too large ({len} bytes)"
+                    ));
+                }
+            },
+            Ok(None) => return RawChannelEvent::Eof,
+            Err(err) => return map_quic_read_err(err),
+        }
+    }
+}
+
+#[cfg(feature = "client")]
+fn map_quic_read_err(err: QuicReadError) -> RawChannelEvent {
+    match err {
+        QuicReadError::Reset(code) => {
+            let raw_code = u16::try_from(code.into_inner()).unwrap_or(1006);
+            RawChannelEvent::Close(classify_mux_close_code(
+                raw_code,
+                format!("QUIC stream reset ({raw_code})"),
+            ))
+        }
+        other => RawChannelEvent::Error(other.to_string()),
+    }
 }
 
 #[cfg(all(test, feature = "client", feature = "host"))]

@@ -15,6 +15,13 @@ use crate::error::RemoteTransportError;
 #[cfg(feature = "host")]
 pub(crate) const OUTBOUND_RELAY_KEY_AAD: &[u8] = b"remote:outbound_relay_access_key";
 
+/// Returns a `RootCertStore` preloaded with the bundled WebPKI trust anchors.
+pub(crate) fn webpki_root_cert_store() -> RootCertStore {
+    RootCertStore {
+        roots: TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
 /// Returns a process-shared `rustls::ClientConfig` with WebPKI roots and an in-memory TLS 1.3
 /// session ticket cache so repeated WSS dials reuse TLS sessions without extra RTTs.
 pub(crate) fn shared_tls_connector() -> Connector {
@@ -22,9 +29,7 @@ pub(crate) fn shared_tls_connector() -> Connector {
 
     let cfg = TLS_CONFIG.get_or_init(|| {
         let provider = Arc::new(default_provider());
-        let roots = RootCertStore {
-            roots: TLS_SERVER_ROOTS.to_vec(),
-        };
+        let roots = webpki_root_cert_store();
 
         let mut config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -63,7 +68,7 @@ pub fn to_ws_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
 }
 
 /// Converts an `http(s)://` or `ws(s)://` relay base URL into a normalized `http(s)://origin` string.
-#[cfg(any(feature = "host", feature = "client"))]
+#[cfg(feature = "host")]
 pub fn to_http_origin(raw_url: &str) -> Result<String, RemoteTransportError> {
     let mut parsed = Url::parse(raw_url.trim())
         .map_err(|err| RemoteTransportError::Config(format!("invalid relay URL: {err}")))?;

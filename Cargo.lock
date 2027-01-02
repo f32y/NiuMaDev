@@ -4995,6 +4995,7 @@ dependencies = [
  "nmd_remote_core",
  "parking_lot 0.13.0",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

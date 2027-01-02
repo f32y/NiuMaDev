@@ -14,7 +14,8 @@ use nmd_protocol::brand_catalog::resolve_icon_key;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
-    PairedHostStore, RemoteHostClient, pair_with_uri,
+    PairedHostStore, PersistentTlsSessionStore, RelayQuicMuxPool, RelayWsMuxPool, RemoteHostClient,
+    pair_with_uri,
 };
 use nmd_remote_core::protocol::{
     RemoteBotFileKind, RemoteBotSummary, RemoteCapabilityScopes, RemoteChatSummary, RemoteCommand,
@@ -74,6 +75,8 @@ pub struct MobileCore {
     identity: ClientIdentityMeta,
     store: Arc<PairedHostStore>,
     cache: Arc<DiskSnapshotCache>,
+    quic_mux_pool: RelayQuicMuxPool,
+    ws_mux_pool: RelayWsMuxPool,
     state: Arc<Mutex<CoreState>>,
     events_tx: broadcast::Sender<ClientHostEvent>,
     observer: Arc<dyn CoreObserver>,
@@ -116,12 +119,23 @@ impl MobileCore {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let observer: Arc<dyn CoreObserver> = Arc::from(observer);
 
+        let (quic_mux_pool, ws_mux_pool) = {
+            let _guard = runtime.enter();
+            let tls_store = PersistentTlsSessionStore::with_paired_store(Arc::clone(&store));
+            (
+                RelayQuicMuxPool::spawn_with_session_store(tls_store),
+                RelayWsMuxPool::spawn(),
+            )
+        };
+
         let core = Arc::new(Self {
             runtime,
             device_key,
             identity,
             store,
             cache,
+            quic_mux_pool,
+            ws_mux_pool,
             state: Arc::new(Mutex::new(CoreState {
                 clients: HashMap::new(),
                 catalog: HostCatalogSyncEngine::new(),
@@ -1673,6 +1687,8 @@ impl MobileCore {
                 st.network_pref,
                 self.events_tx.clone(),
             );
+            client.set_relay_quic_mux_pool(Some(self.quic_mux_pool.clone()));
+            client.set_relay_ws_mux_pool(Some(self.ws_mux_pool.clone()));
             st.clients.insert(host_id.clone(), client);
 
             st.catalog.step(CatalogSyncInput::RegisterHost { host_id })

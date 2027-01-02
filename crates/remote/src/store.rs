@@ -30,8 +30,10 @@ use crate::utils::OUTBOUND_RELAY_KEY_AAD;
 
 const IDENTITY_FILE: &str = "identity.sealed";
 const HOSTS_FILE: &str = "hosts.sealed";
+const TLS_HINTS_FILE: &str = "tls_hints.sealed";
 const IDENTITY_AAD: &[u8] = b"nmd:mobile:identity:v3";
 const HOSTS_AAD: &[u8] = b"nmd:mobile:hosts:v3";
+const TLS_HINTS_AAD: &[u8] = b"nmd:mobile:tls_hints:v4";
 const NONCE_LEN: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +178,23 @@ impl ClientSecretStore {
         let json = serde_json::to_vec(hosts)
             .map_err(|err| RemoteTransportError::Storage(err.to_string()))?;
         let sealed = self.seal(&json, HOSTS_AAD)?;
+        write_atomic(&path, &sealed)
+    }
+
+    pub fn load_tls_kx_hints(&self) -> Result<Option<Vec<u8>>, RemoteTransportError> {
+        let path = self.state_dir.join(TLS_HINTS_FILE);
+
+        if !path.exists() {
+            return Ok(None);
+        }
+
+        let raw = fs::read(&path)?;
+        self.unseal(&raw, TLS_HINTS_AAD).map(Some)
+    }
+
+    pub fn save_tls_kx_hints(&self, plain: &[u8]) -> Result<(), RemoteTransportError> {
+        let path = self.state_dir.join(TLS_HINTS_FILE);
+        let sealed = self.seal(plain, TLS_HINTS_AAD)?;
         write_atomic(&path, &sealed)
     }
 
@@ -399,6 +418,24 @@ impl PairedHostStore {
             PairedHostBackend::File { secrets, .. } => secrets.load_or_create_device_key(),
             #[cfg(feature = "host")]
             PairedHostBackend::Sqlite { store, .. } => Ok(store.device_key()),
+        }
+    }
+
+    /// Loads encrypted TLS key-exchange hints (`tls_hints.sealed`) when backed by [`ClientSecretStore`].
+    pub fn load_tls_kx_hints(&self) -> Option<Vec<u8>> {
+        match &self.backend {
+            PairedHostBackend::File { secrets, .. } => secrets.load_tls_kx_hints().ok().flatten(),
+            #[cfg(feature = "host")]
+            PairedHostBackend::Sqlite { .. } => None,
+        }
+    }
+
+    /// Atomically persists encrypted TLS key-exchange hints when backed by [`ClientSecretStore`].
+    pub fn save_tls_kx_hints(&self, plain: &[u8]) -> Result<(), RemoteTransportError> {
+        match &self.backend {
+            PairedHostBackend::File { secrets, .. } => secrets.save_tls_kx_hints(plain),
+            #[cfg(feature = "host")]
+            PairedHostBackend::Sqlite { .. } => Ok(()),
         }
     }
 
