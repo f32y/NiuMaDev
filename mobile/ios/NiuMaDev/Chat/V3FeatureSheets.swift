@@ -284,7 +284,6 @@ private final class BackgroundTaskSheetModel {
         handle?.detach()
         handle = nil
         bridge = nil
-        loadingItemIds.removeAll()
     }
 
     func refreshFromHandle() {

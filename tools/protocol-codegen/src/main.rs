@@ -17,12 +17,12 @@ use nmd_remote_core::grouper::GroupedRow;
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteAttachResult, RemoteBackgroundTaskOutputPage,
     RemoteBinaryTransferMeta, RemoteBlobPutResult, RemoteBotDetailPayload, RemoteBotFilePayload,
-    RemoteBotFilesMetaPayload, RemoteBotItemsPage, RemoteBotMemoryHistoryPage, RemoteBotRunsPage,
-    RemoteCatalogCursor, RemoteClientHello, RemoteCommand, RemoteComposerMetaPayload,
-    RemoteConnectionPath, RemoteControlMessage, RemoteEvent, RemoteFeedBlocker, RemoteFeedEntry,
-    RemoteHostDelta, RemoteHostHello, RemoteHostInfo, RemoteInitialChatAttach,
-    RemoteProviderModelsPayload, RemotePushPayload, RemotePushRegistration, RemoteResumeCursor,
-    RemoteTranscriptItemDetail,
+    RemoteBotFilesMetaPayload, RemoteBotItemDetailPayload, RemoteBotItemsPage,
+    RemoteBotMemoryHistoryPage, RemoteBotRunsPage, RemoteCatalogCursor, RemoteClientHello,
+    RemoteCommand, RemoteComposerMetaPayload, RemoteConnectionPath, RemoteControlMessage,
+    RemoteEvent, RemoteFeedBlocker, RemoteFeedEntry, RemoteHostDelta, RemoteHostHello,
+    RemoteHostInfo, RemoteInitialChatAttach, RemoteProviderModelsPayload, RemotePushPayload,
+    RemotePushRegistration, RemoteResumeCursor, RemoteTranscriptItemDetail,
 };
 use nmd_remote_core::push_coordinator::{
     HostPushRegistrationState, PushRegistrationPlan, PushRegistrationPlanInput,
@@ -121,6 +121,7 @@ fn collect_ts_definitions() -> BTreeMap<String, Value> {
     register::<RemoteBackgroundTaskOutputPage>(&mut generator);
     register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotItemDetailPayload>(&mut generator);
     register::<RemoteBotItemsPage>(&mut generator);
     register::<RemoteBotRunsPage>(&mut generator);
     register::<RemoteBotFilesMetaPayload>(&mut generator);
@@ -163,6 +164,7 @@ fn collect_swift_definitions() -> BTreeMap<String, Value> {
     register::<RemoteBackgroundTaskOutputPage>(&mut generator);
     register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotItemDetailPayload>(&mut generator);
     register::<RemoteBotItemsPage>(&mut generator);
     register::<RemoteBotRunsPage>(&mut generator);
     register::<RemoteBotFilesMetaPayload>(&mut generator);

@@ -239,6 +239,24 @@ export type BotAutomationTargetMode =
 
 export type BotAutomationTriggerType = "scheduled" | "manual" | "catch_up";
 
+export interface BotItemEventRecord {
+  id: number;
+  itemId: string;
+  eventType: BotItemEventType;
+  actorType: BotActorType;
+  payload: unknown;
+  createdAtMs: number;
+}
+
+export type BotItemEventType =
+  | "created"
+  | "status_changed"
+  | "comment"
+  | "asked"
+  | "answered"
+  | "linked"
+  | "updated";
+
 export interface BotItemLink {
   linkType: BotItemLinkType;
   target: string;
@@ -1031,6 +1049,11 @@ export interface RemoteBotFilesMetaPayload {
   agentsBytes: number;
   historyCount: number;
   history?: RemoteBotMemoryHistoryMeta[];
+}
+
+export interface RemoteBotItemDetailPayload {
+  item: RemoteBotItemSummary;
+  events?: BotItemEventRecord[];
 }
 
 export interface RemoteBotItemSummary {

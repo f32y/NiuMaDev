@@ -786,7 +786,7 @@ final class AppModel {
         }
 
         let json = try await Task.detached(priority: .userInitiated) {
-            try core.botItemDetailJson(hostId: hostId, itemId: itemId)
+            try core.botGetItemDetailJson(hostId: hostId, itemId: itemId)
         }.value
 
         return try decodeRpcPayload(RemoteBotItemDetailPayload.self, from: json, context: "botItemDetail")

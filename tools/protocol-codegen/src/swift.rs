@@ -50,61 +50,73 @@ pub(crate) fn emit_swift(
     }
 
     out.push_str(&body);
+
     out
 }
 
 fn emit_protocol_constants(out: &mut String, constants: ProtocolConstants<'_>) {
     out.push_str("enum ProtocolConstants {\n");
+
     let _ = writeln!(
         out,
         "    static let remoteProtocolMajor: UInt32 = {}",
         constants.remote_protocol_major
     );
+
     let _ = writeln!(
         out,
         "    static let wsCloseVersionMismatch: UInt16 = {}",
         constants.ws_close_version_mismatch
     );
+
     let _ = writeln!(
         out,
         "    static let wsClosePairingFailed: UInt16 = {}",
         constants.ws_close_pairing_failed
     );
+
     let _ = writeln!(
         out,
         "    static let wsCloseDeviceRevoked: UInt16 = {}",
         constants.ws_close_device_revoked
     );
+
     let _ = writeln!(
         out,
         "    static let wsCloseHostOffline: UInt16 = {}",
         constants.ws_close_host_offline
     );
+
     let _ = writeln!(
         out,
         "    static let wsCloseKeepaliveTimeout: UInt16 = {}",
         constants.ws_close_keepalive_timeout
     );
+
     let _ = writeln!(
         out,
         "    static let wsCloseRelayQuota: UInt16 = {}",
         constants.ws_close_relay_quota
     );
+
     let _ = writeln!(
         out,
         "    static let mcpAllowSessionOptionId = \"{}\"",
         escape_swift_string(constants.mcp_allow_session_option_id)
     );
+
     let _ = writeln!(
         out,
         "    static let mcpAllowAlwaysOptionId = \"{}\"",
         escape_swift_string(constants.mcp_allow_always_option_id)
     );
+
     let _ = writeln!(
         out,
         "    static let htmlRenderDocumentCsp = \"{}\"",
         escape_swift_string(constants.html_render_document_csp)
     );
+
     out.push_str("}\n");
 }
 
@@ -184,10 +196,15 @@ fn emit_definition(
         return;
     }
 
-    if let Some(obj) = schema.as_object()
-        && obj.get("type").and_then(Value::as_str) == Some("object")
-    {
-        emit_struct(out, name, obj, string_enums);
+    if let Some(obj) = schema.as_object() {
+        match obj.get("type").and_then(Value::as_str) {
+            Some("object") => emit_struct(out, name, obj, string_enums),
+            Some("array") => {
+                let aliased = render_swift_type(schema, string_enums);
+                let _ = writeln!(out, "typealias {name} = {aliased}");
+            }
+            _ => {}
+        }
     }
 }
 
@@ -196,6 +213,7 @@ fn emit_string_enum(out: &mut String, name: &str, variants: &[&str]) {
         .iter()
         .filter_map(|raw| {
             let camel = snake_to_camel(raw);
+
             if camel == "unknown" {
                 None
             } else {
@@ -212,6 +230,7 @@ fn emit_string_enum(out: &mut String, name: &str, variants: &[&str]) {
     for (_, case_name) in &known {
         let _ = writeln!(out, "    case {case_name}");
     }
+
     out.push_str("    case unknown(String)\n\n");
 
     out.push_str("    init(rawValue: String) {\n");
@@ -606,6 +625,7 @@ fn union_field_decode_expr(field: &SwiftField) -> String {
         } else {
             "[]"
         };
+
         format!(
             "try container.decodeIfPresent({}.self, forKey: .{key}) ?? {empty}",
             field.base_type

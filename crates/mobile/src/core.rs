@@ -1159,6 +1159,21 @@ impl MobileCore {
         encode_json(&val)
     }
 
+    pub fn bot_get_item_detail_json(
+        &self,
+        host_id: String,
+        item_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotGetItemDetail {
+                item_id: BotItemId::from(item_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
     pub fn bot_get_automation_detail_json(
         &self,
         host_id: String,

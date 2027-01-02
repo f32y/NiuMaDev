@@ -919,6 +919,62 @@ enum BotAutomationTriggerType: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+struct BotItemEventRecord: Codable, Hashable, Sendable {
+    let id: Int64
+    let itemId: String
+    let eventType: BotItemEventType
+    let actorType: BotActorType
+    let payload: AnyJsonValue
+    let createdAtMs: UInt64
+}
+
+enum BotItemEventType: RawRepresentable, Codable, Hashable, Sendable {
+    case created
+    case statusChanged
+    case comment
+    case asked
+    case answered
+    case linked
+    case updated
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "created": self = .created
+        case "status_changed": self = .statusChanged
+        case "comment": self = .comment
+        case "asked": self = .asked
+        case "answered": self = .answered
+        case "linked": self = .linked
+        case "updated": self = .updated
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .created: "created"
+        case .statusChanged: "status_changed"
+        case .comment: "comment"
+        case .asked: "asked"
+        case .answered: "answered"
+        case .linked: "linked"
+        case .updated: "updated"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct BotItemLink: Codable, Hashable, Sendable {
     let linkType: BotItemLinkType
     let target: String
@@ -4110,6 +4166,11 @@ struct RemoteBotFilesMetaPayload: Codable, Hashable, Sendable {
     let history: [RemoteBotMemoryHistoryMeta]?
 }
 
+struct RemoteBotItemDetailPayload: Codable, Hashable, Sendable {
+    let item: RemoteBotItemSummary
+    let events: [BotItemEventRecord]?
+}
+
 struct RemoteBotItemSummary: Codable, Hashable, Sendable {
     let itemId: String
     let botId: String
@@ -4300,6 +4361,7 @@ enum RemoteCapabilityScope: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+typealias RemoteCapabilityScopes = [RemoteCapabilityScope]
 
 struct RemoteCatalogCursor: Codable, Hashable, Sendable {
     let workspacesHash: String
