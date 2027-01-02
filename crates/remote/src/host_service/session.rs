@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant as TokioInstant, sleep, sleep_until, timeout};
 use tracing::{debug, info, warn};
 
+use crate::host_service::compaction::compact_chat_delta;
 use crate::host_service::config::sanitize_device_name;
 use crate::host_service::rpc::RpcSessionState;
 use crate::host_service::{ConnectedClient, RemoteHostService, now_ms};
@@ -517,6 +518,8 @@ impl RemoteHostService {
             .iter()
             .any(|cap| cap == REMOTE_CAP_DUPLEX_V1);
 
+        let client_cursor = client_hello.catalog_cursor;
+
         let handshake_update = RemoteDeviceHandshakeUpdate {
             device_id: paired.device_id.clone(),
             name: client_name.clone(),
@@ -600,11 +603,9 @@ impl RemoteHostService {
 
         self.publish_inbound_connections();
 
-        // Send initial host readiness snapshot immediately after handshake.
+        // Send initial host readiness snapshot or incremental delta immediately after handshake.
         let ready = RemoteControlMessage::Event {
-            event: Box::new(RemoteEvent::HostReady {
-                info: Box::new(self.build_host_info().await),
-            }),
+            event: Box::new(self.build_host_ready_or_delta(client_cursor.as_ref()).await),
         };
         let _ = channel.send_control(&ready);
 
@@ -817,6 +818,7 @@ pub(super) fn spawn_chat_delta_forwarder(
                         match recv {
                             Ok(mut delta) => {
                                 service.enrich_chat_delta_config_options(&mut delta).await;
+                                compact_chat_delta(&mut delta);
                                 let urgent = is_urgent_delta(&delta);
 
                                 if let Some(acc) = pending.as_mut() {
@@ -906,6 +908,7 @@ pub(super) fn spawn_chat_delta_forwarder(
                 match delta_rx.recv().await {
                     Ok(mut delta) => {
                         service.enrich_chat_delta_config_options(&mut delta).await;
+                        compact_chat_delta(&mut delta);
 
                         if is_urgent_delta(&delta)
                             || estimated_delta_text_bytes(&delta) >= CHAT_DELTA_COALESCE_FLUSH_BYTES
@@ -939,9 +942,12 @@ pub(super) fn spawn_subagent_forwarder(
 
         loop {
             let event = match rx.recv().await {
-                Ok(SubagentStreamEvent::Delta { subagent_id, delta })
-                    if subagent_id == active_id =>
-                {
+                Ok(SubagentStreamEvent::Delta {
+                    subagent_id,
+                    mut delta,
+                }) if subagent_id == active_id => {
+                    compact_chat_delta(&mut delta);
+
                     RemoteEvent::SubagentDelta {
                         chat_id: chat_id.clone(),
                         subagent_id,

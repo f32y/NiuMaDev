@@ -2,16 +2,17 @@ use std::collections::HashSet;
 use std::mem;
 use std::sync::Arc;
 
-use nmd_base::id::SubagentId;
+use nmd_base::id::{SubagentId, TranscriptItemId};
 use nmd_chat_core::diff::{
     MaterializedDiffLineType, format_tool_diff_unified_patch, materialize_tool_diff,
 };
 use nmd_chat_core::{
     TurnDiffAccumulator, WorkGroupStepMeta, async_question_replies_to_receipt_entries,
-    extract_focus_label, extract_thought_headline, is_empty_settled_assistant_message,
-    is_internal_progress_tool, is_invisible_work_item, is_suppressed_legacy_subagent_tool,
-    normalize_focus_label_text, normalize_question_receipt_entries,
-    parse_user_message_async_question_replies, summarize_work_group, tool_preview_label,
+    build_turn_diff_file_entry, extract_focus_label, extract_thought_headline,
+    is_empty_settled_assistant_message, is_internal_progress_tool, is_invisible_work_item,
+    is_suppressed_legacy_subagent_tool, normalize_focus_label_text,
+    normalize_question_receipt_entries, parse_user_message_async_question_replies,
+    summarize_work_group, tool_preview_label,
 };
 use nmd_protocol::chat::{
     ArtifactItem, AssistantMessageItem, BackgroundTaskItem, NoticeItem, QuestionAnswerItem,
@@ -49,6 +50,8 @@ pub struct DiffLine {
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<TranscriptItemId>,
     pub path: String,
     pub change_type: ToolDiffChangeType,
     pub added: u32,
@@ -152,7 +155,7 @@ struct GrouperState {
     subagent_parent: Option<Option<SubagentId>>,
     bgtask_buf: Vec<BackgroundTaskItem>,
     bgtask_turn: Option<u32>,
-    turn_diffs: TurnDiffAccumulator,
+    turn_diffs: TurnDiffAccumulator<ToolDiff, TranscriptItemId>,
 }
 
 impl GrouperState {
@@ -375,7 +378,11 @@ pub fn group_transcript_with_focus(
                 state.flush_bgtasks();
 
                 if let Some(diffs) = &tool.diffs {
-                    state.turn_diffs.extend_diffs(diffs);
+                    for diff in diffs {
+                        state
+                            .turn_diffs
+                            .record_with_meta(diff.clone(), tool.id.clone());
+                    }
                 }
 
                 if state.work_turn != Some(tool.turn) {
@@ -496,34 +503,48 @@ pub fn group_transcript_with_focus(
     state.rows
 }
 
-fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut TurnDiffAccumulator) {
+fn flush_turn_diffs(
+    rows: &mut Vec<GroupedRow>,
+    turn: u32,
+    diffs: &mut TurnDiffAccumulator<ToolDiff, TranscriptItemId>,
+) {
     if diffs.is_empty() {
         return;
     }
 
-    let rollup = diffs.drain_rollup();
+    let entries: Vec<(ToolDiff, TranscriptItemId)> = diffs.entries().to_vec();
+    diffs.clear();
 
-    let files: Vec<FileDiffSummary> = rollup
-        .files
-        .into_iter()
-        .map(|entry| FileDiffSummary {
+    let mut files = Vec::with_capacity(entries.len());
+    let mut total_added = 0u32;
+    let mut total_deleted = 0u32;
+    let mut partial = false;
+
+    for (diff, item_id) in entries {
+        let entry = build_turn_diff_file_entry(diff);
+        total_added = total_added.saturating_add(entry.added);
+        total_deleted = total_deleted.saturating_add(entry.deleted);
+        partial |= entry.truncated;
+
+        files.push(FileDiffSummary {
+            item_id: Some(item_id),
             path: entry.path,
             change_type: entry.change_type,
             added: entry.added,
             deleted: entry.deleted,
             truncated: entry.truncated,
             diff: entry.diff,
-        })
-        .collect();
+        });
+    }
 
     if !files.is_empty() {
         rows.push(GroupedRow::TurnDiffRollup(TurnDiffRollup {
             id: format!("diff-rollup-{turn}"),
             turn,
             files,
-            total_added: rollup.total_added,
-            total_deleted: rollup.total_deleted,
-            partial: rollup.partial,
+            total_added,
+            total_deleted,
+            partial,
         }));
     }
 }
@@ -612,7 +633,11 @@ mod tests {
             images: None,
             html_render: None,
             input_text: None,
+            input_bytes: None,
+            input_omitted: false,
             output_text: None,
+            output_bytes: None,
+            output_omitted: false,
             exit_code: None,
             input_summary: None,
             local_image_paths: None,
@@ -656,6 +681,8 @@ mod tests {
                 id: TranscriptItemId::from("th-empty"),
                 turn: 1,
                 text: "  ".to_string(),
+                text_bytes: None,
+                text_omitted: false,
                 streaming: false,
                 created_at_ms: 1_350,
             })),

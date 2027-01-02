@@ -32,54 +32,8 @@
         "name": "Claude Code",
         "icon": "claude",
         "accentColor": "#d97757",
-        "enabled": true
-      }
-    ],
-    "providerQuotas": [
-      {
-        "providerId": "claude",
-        "providerType": "claude",
-        "status": "ok",
-        "source": "sdk",
-        "planType": "max",
-        "email": "dev@example.com",
-        "windows": [
-          {
-            "id": "five_hour",
-            "windowType": "session",
-            "label": "5h Session",
-            "usedPercent": 42.5,
-            "resetsAtMs": 1750018000000,
-            "windowDurationMins": 300
-          }
-        ],
-        "extraUsage": {
-          "unit": "currency",
-          "enabled": true,
-          "currencyCode": "USD",
-          "spent": 12.5,
-          "limit": 50.0,
-          "spentPercent": 25.0,
-          "balance": 37.5
-        },
-        "checkedAtMs": 1750000000000,
-        "updatedAtMs": 1750000000000
-      },
-      {
-        "providerId": "codex",
-        "providerType": "codex",
-        "status": "ok",
-        "source": "rpc",
-        "planType": "pro",
-        "windows": [],
-        "extraUsage": {
-          "unit": "credits",
-          "enabled": true,
-          "balance": 500.0,
-          "unlimited": false
-        },
-        "checkedAtMs": 1750000000000,
-        "updatedAtMs": 1750000000000
+        "enabled": true,
+        "modelCount": 3
       }
     ],
     "chats": [

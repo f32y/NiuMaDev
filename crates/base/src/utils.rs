@@ -143,6 +143,16 @@ pub fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Serde `skip_serializing_if` predicate for zero `u32` fields.
+pub fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// Serde `skip_serializing_if` predicate for zero `u64` fields.
+pub fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// Serde default helper returning `true`.
 pub fn default_true() -> bool {
     true

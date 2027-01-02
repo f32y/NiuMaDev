@@ -1024,6 +1024,7 @@ mod tests {
             change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
+            detail_omitted: false,
         };
 
         let second_file = ToolDiff {
@@ -1033,6 +1034,7 @@ mod tests {
             change_type: Some(ToolDiffChangeType::Added),
             truncated: None,
             precomputed: None,
+            detail_omitted: false,
         };
 
         let latest_edit = ToolDiff {
@@ -1042,6 +1044,7 @@ mod tests {
             change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
+            detail_omitted: false,
         };
 
         acc.extend_diffs(&[first_edit, second_file, latest_edit.clone()]);

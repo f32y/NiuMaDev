@@ -30,7 +30,7 @@ use nmd_remote::{
 use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
     RemoteAttachResult, RemoteBotAutomationRunSummary, RemoteBotAutomationSummary,
-    RemoteBotDetailPayload, RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemDetailPayload,
+    RemoteBotDetailPayload, RemoteBotFileKind, RemoteBotFilePayload, RemoteBotItemDetailPayload,
     RemoteBotItemSummary, RemoteBotSummary, RemoteBotWriteFileResult, RemoteChatSummary,
     RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
     RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
@@ -587,6 +587,8 @@ impl DesktopRemoteClientManager {
                     workspace_id,
                     include_closed,
                     include_archived,
+                    before_updated_at_ms: None,
+                    limit: None,
                 },
             )
             .await?;
@@ -836,13 +838,32 @@ impl DesktopRemoteClientManager {
         .await
     }
 
-    pub async fn read_bot_files(
+    pub async fn read_bot_file(
         &self,
         host_id: DeviceId,
         bot_id: BotId,
-    ) -> Result<RemoteBotFilesPayload, RemoteTransportError> {
-        self.request_typed(host_id, RemoteCommand::BotReadFiles { bot_id })
+        file: RemoteBotFileKind,
+    ) -> Result<RemoteBotFilePayload, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotReadFile { bot_id, file })
             .await
+    }
+
+    pub async fn list_bot_memory_history(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        before_id: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<BotMemoryHistoryEntry>, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotListMemoryHistory {
+                bot_id,
+                before_id,
+                limit,
+            },
+        )
+        .await
     }
 
     pub async fn write_bot_file(
@@ -1580,7 +1601,6 @@ impl PeerManagerActor {
                     tokio::spawn(async move {
                         let cmd = *command;
                         let is_host_info = matches!(cmd, RemoteCommand::HostInfo);
-                        let is_feed = matches!(cmd, RemoteCommand::FeedSnapshot);
 
                         let raw = if prefer_duplex {
                             host_svc.request_duplex_peer(&host_id, cmd).await
@@ -1609,33 +1629,6 @@ impl PeerManagerActor {
                             let _ = tx
                                 .send(PeerActorCommand::CatalogInput(
                                     CatalogSyncInput::HostInfoResponse {
-                                        host_id,
-                                        req_id,
-                                        result,
-                                    },
-                                ))
-                                .await;
-                        } else if is_feed {
-                            let result: SyncRpcResult<Vec<RemoteFeedEntry>> = match raw {
-                                Ok(val) => {
-                                    match serde_json::from_value::<Vec<RemoteFeedEntry>>(val) {
-                                        Ok(entries) => SyncRpcResult::Ok { data: entries },
-                                        Err(err) => SyncRpcResult::Err {
-                                            error: SyncRpcError {
-                                                message: err.to_string(),
-                                                channel_closed: false,
-                                            },
-                                        },
-                                    }
-                                }
-                                Err(err) => SyncRpcResult::Err {
-                                    error: map_transport_sync_error(&err),
-                                },
-                            };
-
-                            let _ = tx
-                                .send(PeerActorCommand::CatalogInput(
-                                    CatalogSyncInput::FeedSnapshotResponse {
                                         host_id,
                                         req_id,
                                         result,

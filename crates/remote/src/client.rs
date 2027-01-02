@@ -161,6 +161,7 @@ impl ClientIdentityMeta {
             hello_ms,
             capabilities,
             host_offer,
+            catalog_cursor: None,
         }
     }
 }

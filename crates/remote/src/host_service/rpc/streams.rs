@@ -1,11 +1,15 @@
 //! Subagent transcript and background task output stream attach RPC helpers.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId};
-use nmd_remote_core::protocol::{RemoteError, RemoteErrorCode};
+use nmd_base::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
+use nmd_remote_core::protocol::{
+    RemoteError, RemoteErrorCode, RemoteItemDetailField, RemoteTranscriptItemDetail,
+};
 use serde_json::Value;
 
+use crate::host_service::compaction::{compact_subagent_snapshot, extract_item_detail};
 use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::{spawn_bgtask_poller, spawn_subagent_forwarder};
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
@@ -28,7 +32,7 @@ impl RemoteHostService {
             prev.abort();
         }
 
-        let (snapshot, mut stream_handle) = rt
+        let (mut snapshot, mut stream_handle) = rt
             .open_subagent(&chat_id, subagent_id.clone(), Some(limit))
             .await
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Subagent not found"))?;
@@ -56,7 +60,74 @@ impl RemoteHostService {
             session.attached_subagents.insert(resolved_key, handle);
         }
 
+        compact_subagent_snapshot(&mut snapshot);
+
         to_json_value(snapshot)
+    }
+
+    pub(super) async fn rpc_subagent_get_item_details(
+        &self,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        item_ids: Vec<TranscriptItemId>,
+        fields: Vec<RemoteItemDetailField>,
+    ) -> Result<Value, RemoteError> {
+        const MAX_DETAIL_BATCH: usize = 32;
+
+        if item_ids.is_empty() {
+            return to_json_value(Vec::<RemoteTranscriptItemDetail>::new());
+        }
+
+        let bounded: Vec<TranscriptItemId> = item_ids.into_iter().take(MAX_DETAIL_BATCH).collect();
+        let wanted: HashSet<&TranscriptItemId> = bounded.iter().collect();
+
+        let mut found = Vec::with_capacity(bounded.len());
+        let mut seen = HashSet::with_capacity(bounded.len());
+
+        if let Some((snapshot, _handle)) = self
+            .inner
+            .runtime
+            .open_subagent(&chat_id, subagent_id.clone(), None)
+            .await
+        {
+            for item in snapshot.view.items {
+                if wanted.contains(item.id()) && seen.insert(item.id().clone()) {
+                    found.push(item);
+                }
+            }
+        }
+
+        let missing: Vec<TranscriptItemId> = bounded
+            .iter()
+            .filter(|id| !seen.contains(*id))
+            .cloned()
+            .collect();
+
+        if !missing.is_empty() {
+            let cid = chat_id.clone();
+            let sid = subagent_id.clone();
+
+            let db_items = self
+                .inner
+                .runtime
+                .db()
+                .read(move |db| db.get_subagent_items_by_ids(&cid, &sid, &missing))
+                .await
+                .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
+
+            for item in db_items {
+                if seen.insert(item.id().clone()) {
+                    found.push(item);
+                }
+            }
+        }
+
+        let details: Vec<RemoteTranscriptItemDetail> = found
+            .iter()
+            .filter_map(|item| extract_item_detail(item, &fields))
+            .collect();
+
+        to_json_value(details)
     }
 
     pub(super) async fn rpc_bgtask_attach(

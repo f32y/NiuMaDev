@@ -28,6 +28,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
+use crate::host_service::compaction::compact_chat_snapshot;
 use crate::host_service::rpc::bots::{
     BotAutomationUpsertRequest, BotCreateItemRequest, BotCreateRequest, BotUpdateRequest,
 };
@@ -108,17 +109,24 @@ impl RemoteHostService {
                 | RemoteCommand::WorkspaceList
                 | RemoteCommand::WorkspaceSearchFiles { .. }
                 | RemoteCommand::ProviderList
+                | RemoteCommand::ProviderGetModels { .. }
                 | RemoteCommand::ProviderGetQuotas
-                | RemoteCommand::FeedSnapshot
                 | RemoteCommand::BotList
                 | RemoteCommand::BotGetDetail { .. }
                 | RemoteCommand::BotGetItemDetail { .. }
-                | RemoteCommand::BotReadFiles { .. }
+                | RemoteCommand::BotGetAutomationDetail { .. }
+                | RemoteCommand::BotGetRunDetail { .. }
+                | RemoteCommand::BotGetFilesMeta { .. }
+                | RemoteCommand::BotReadFile { .. }
+                | RemoteCommand::BotListMemoryHistory { .. }
                 | RemoteCommand::ChatList { .. }
                 | RemoteCommand::ChatGetCachedView { .. }
                 | RemoteCommand::ChatLoadPage { .. }
+                | RemoteCommand::ChatGetItemDetails { .. }
+                | RemoteCommand::ChatGetToolDiff { .. }
                 | RemoteCommand::ChatOutline { .. }
                 | RemoteCommand::SubagentLoadPage { .. }
+                | RemoteCommand::SubagentGetItemDetails { .. }
                 | RemoteCommand::FsListDir { .. }
                 | RemoteCommand::FsStat { .. }
                 | RemoteCommand::FsReadText { .. }
@@ -181,22 +189,48 @@ impl RemoteHostService {
                 to_json_value(result.files)
             }
             RemoteCommand::ProviderList => to_json_value(self.list_remote_providers().await),
+            RemoteCommand::ProviderGetModels { provider_id } => {
+                to_json_value(self.get_remote_provider_models(provider_id).await)
+            }
             RemoteCommand::ProviderGetQuotas => to_json_value(rt.get_provider_quotas()),
-            RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
             RemoteCommand::BotList => self.rpc_bot_list().await,
             RemoteCommand::BotGetDetail { bot_id } => self.rpc_bot_get_detail(bot_id).await,
             RemoteCommand::BotGetItemDetail { item_id } => {
                 self.rpc_bot_get_item_detail(item_id).await
             }
-            RemoteCommand::BotReadFiles { bot_id } => self.rpc_bot_read_files(bot_id).await,
+            RemoteCommand::BotGetAutomationDetail { automation_id } => {
+                self.rpc_bot_get_automation_detail(automation_id).await
+            }
+            RemoteCommand::BotGetRunDetail { run_id } => self.rpc_bot_get_run_detail(run_id).await,
+            RemoteCommand::BotGetFilesMeta { bot_id } => self.rpc_bot_get_files_meta(bot_id).await,
+            RemoteCommand::BotReadFile { bot_id, file } => {
+                self.rpc_bot_read_file(bot_id, file).await
+            }
+            RemoteCommand::BotListMemoryHistory {
+                bot_id,
+                before_id,
+                limit,
+            } => {
+                self.rpc_bot_list_memory_history(bot_id, before_id, limit)
+                    .await
+            }
             RemoteCommand::ChatList {
                 workspace_id,
                 include_closed,
                 include_archived,
+                before_updated_at_ms,
+                limit,
             } => {
                 let chats = self
-                    .list_remote_chats_filtered(workspace_id, include_closed, include_archived)
+                    .list_remote_chats_filtered(
+                        workspace_id,
+                        include_closed,
+                        include_archived,
+                        before_updated_at_ms,
+                        limit,
+                    )
                     .await;
+
                 to_json_value(chats)
             }
             RemoteCommand::ChatGetCachedView { chat_id, page_size } => {
@@ -211,6 +245,23 @@ impl RemoteHostService {
                 self.rpc_chat_load_page(chat_id, before_index, page_size)
                     .await
             }
+            RemoteCommand::ChatGetItemDetails {
+                chat_id,
+                item_ids,
+                fields,
+            } => {
+                self.rpc_chat_get_item_details(chat_id, item_ids, fields)
+                    .await
+            }
+            RemoteCommand::ChatGetToolDiff {
+                chat_id,
+                item_id,
+                path,
+                include_full_texts,
+            } => {
+                self.rpc_chat_get_tool_diff(chat_id, item_id, path, include_full_texts)
+                    .await
+            }
             RemoteCommand::ChatOutline { chat_id } => {
                 to_json_value(rt.outline(&chat_id).await.map_err(chat_err)?)
             }
@@ -222,14 +273,25 @@ impl RemoteHostService {
             } => {
                 let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
 
-                let page = rt
+                let mut page = rt
                     .load_subagent_page(&chat_id, &subagent_id, before_index as usize, limit)
                     .await
                     .ok_or_else(|| {
                         RemoteError::new(RemoteErrorCode::NotFound, "Subagent page not found")
                     })?;
 
+                compact_chat_snapshot(&mut page);
+
                 to_json_value(page)
+            }
+            RemoteCommand::SubagentGetItemDetails {
+                chat_id,
+                subagent_id,
+                item_ids,
+                fields,
+            } => {
+                self.rpc_subagent_get_item_details(chat_id, subagent_id, item_ids, fields)
+                    .await
             }
             RemoteCommand::FsListDir {
                 workspace_id,
@@ -247,8 +309,9 @@ impl RemoteHostService {
                 workspace_id,
                 relative_path,
                 max_bytes,
+                offset_bytes,
             } => {
-                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes)
+                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes, offset_bytes)
                     .await
             }
             RemoteCommand::WorkspaceGitStatus { workspace_id } => {
@@ -259,8 +322,9 @@ impl RemoteHostService {
                 path,
                 staged,
                 max_bytes,
+                offset_bytes,
             } => {
-                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes)
+                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes, offset_bytes)
                     .await
             }
             RemoteCommand::WorkspaceGitBranches { workspace_id } => {
@@ -358,6 +422,9 @@ impl RemoteHostService {
                 to_json_value(result.files)
             }
             RemoteCommand::ProviderList => to_json_value(self.list_remote_providers().await),
+            RemoteCommand::ProviderGetModels { provider_id } => {
+                to_json_value(self.get_remote_provider_models(provider_id).await)
+            }
             RemoteCommand::ProviderGetQuotas => to_json_value(rt.get_provider_quotas()),
             RemoteCommand::ProviderRefreshQuota { provider_id, force } => {
                 let quotas = rt
@@ -366,7 +433,6 @@ impl RemoteHostService {
                     .map_err(chat_err)?;
                 to_json_value(quotas)
             }
-            RemoteCommand::FeedSnapshot => to_json_value(self.build_feed_snapshot().await),
             RemoteCommand::BotList => self.rpc_bot_list().await,
             RemoteCommand::BotOpenHomeChat { bot_id } => self.rpc_bot_open_home_chat(bot_id).await,
             RemoteCommand::BotSetPaused { bot_id, paused } => {
@@ -407,10 +473,19 @@ impl RemoteHostService {
                 workspace_id,
                 include_closed,
                 include_archived,
+                before_updated_at_ms,
+                limit,
             } => {
                 let chats = self
-                    .list_remote_chats_filtered(workspace_id, include_closed, include_archived)
+                    .list_remote_chats_filtered(
+                        workspace_id,
+                        include_closed,
+                        include_archived,
+                        before_updated_at_ms,
+                        limit,
+                    )
                     .await;
+
                 to_json_value(chats)
             }
             RemoteCommand::ChatCreate {
@@ -444,6 +519,23 @@ impl RemoteHostService {
                 page_size,
             } => {
                 self.rpc_chat_load_page(chat_id, before_index, page_size)
+                    .await
+            }
+            RemoteCommand::ChatGetItemDetails {
+                chat_id,
+                item_ids,
+                fields,
+            } => {
+                self.rpc_chat_get_item_details(chat_id, item_ids, fields)
+                    .await
+            }
+            RemoteCommand::ChatGetToolDiff {
+                chat_id,
+                item_id,
+                path,
+                include_full_texts,
+            } => {
+                self.rpc_chat_get_tool_diff(chat_id, item_id, path, include_full_texts)
                     .await
             }
             RemoteCommand::ChatDetach { chat_id } => {
@@ -690,14 +782,25 @@ impl RemoteHostService {
             } => {
                 let limit = page_size.unwrap_or(DEFAULT_CHAT_PAGE_SIZE as u32) as usize;
 
-                let page = rt
+                let mut page = rt
                     .load_subagent_page(&chat_id, &subagent_id, before_index as usize, limit)
                     .await
                     .ok_or_else(|| {
                         RemoteError::new(RemoteErrorCode::NotFound, "Subagent page not found")
                     })?;
 
+                compact_chat_snapshot(&mut page);
+
                 to_json_value(page)
+            }
+            RemoteCommand::SubagentGetItemDetails {
+                chat_id,
+                subagent_id,
+                item_ids,
+                fields,
+            } => {
+                self.rpc_subagent_get_item_details(chat_id, subagent_id, item_ids, fields)
+                    .await
             }
             RemoteCommand::SubagentDetach {
                 chat_id,
@@ -766,8 +869,9 @@ impl RemoteHostService {
                 workspace_id,
                 relative_path,
                 max_bytes,
+                offset_bytes,
             } => {
-                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes)
+                self.rpc_fs_read_text(workspace_id, relative_path, max_bytes, offset_bytes)
                     .await
             }
             RemoteCommand::FsWriteText {
@@ -824,8 +928,9 @@ impl RemoteHostService {
                 path,
                 staged,
                 max_bytes,
+                offset_bytes,
             } => {
-                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes)
+                self.rpc_workspace_git_diff(workspace_id, path, staged, max_bytes, offset_bytes)
                     .await
             }
             RemoteCommand::WorkspaceGitBranches { workspace_id } => {
@@ -980,7 +1085,22 @@ impl RemoteHostService {
             RemoteCommand::BotGetItemDetail { item_id } => {
                 self.rpc_bot_get_item_detail(item_id).await
             }
-            RemoteCommand::BotReadFiles { bot_id } => self.rpc_bot_read_files(bot_id).await,
+            RemoteCommand::BotGetAutomationDetail { automation_id } => {
+                self.rpc_bot_get_automation_detail(automation_id).await
+            }
+            RemoteCommand::BotGetRunDetail { run_id } => self.rpc_bot_get_run_detail(run_id).await,
+            RemoteCommand::BotGetFilesMeta { bot_id } => self.rpc_bot_get_files_meta(bot_id).await,
+            RemoteCommand::BotReadFile { bot_id, file } => {
+                self.rpc_bot_read_file(bot_id, file).await
+            }
+            RemoteCommand::BotListMemoryHistory {
+                bot_id,
+                before_id,
+                limit,
+            } => {
+                self.rpc_bot_list_memory_history(bot_id, before_id, limit)
+                    .await
+            }
             RemoteCommand::BotWriteFile {
                 bot_id,
                 file,

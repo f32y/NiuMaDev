@@ -1,3 +1,4 @@
+pub use nmd_agent_core::diff_builder::build_precomputed_tool_diff;
 pub use nmd_agent_core::{
     ChatError, DEFAULT_COALESCE_MS, agent_client, background_task_output_preview_snapshot,
     ensure_items_diffs_precomputed, error, harness, host_events,

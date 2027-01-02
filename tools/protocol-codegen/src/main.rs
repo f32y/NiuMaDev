@@ -16,9 +16,11 @@ use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_remote_core::grouper::GroupedRow;
 use nmd_remote_core::protocol::{
     REMOTE_PROTOCOL_MAJOR, RemoteAttachResult, RemoteBinaryTransferMeta, RemoteBlobPutResult,
-    RemoteBotDetailPayload, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
-    RemoteControlMessage, RemoteEvent, RemoteFeedBlocker, RemoteFeedEntry, RemoteHostHello,
-    RemoteHostInfo, RemotePushPayload, RemotePushRegistration,
+    RemoteBotDetailPayload, RemoteBotFilePayload, RemoteBotFilesMetaPayload, RemoteCatalogCursor,
+    RemoteClientHello, RemoteCommand, RemoteConnectionPath, RemoteControlMessage, RemoteEvent,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostDelta, RemoteHostHello, RemoteHostInfo,
+    RemoteProviderModelsPayload, RemotePushPayload, RemotePushRegistration,
+    RemoteTranscriptItemDetail,
 };
 use nmd_remote_core::push_coordinator::{
     HostPushRegistrationState, PushRegistrationPlan, PushRegistrationPlanInput,
@@ -108,7 +110,13 @@ fn collect_ts_definitions() -> BTreeMap<String, Value> {
     register::<RemoteClientHello>(&mut generator);
     register::<RemoteHostHello>(&mut generator);
     register::<RemoteHostInfo>(&mut generator);
+    register::<RemoteHostDelta>(&mut generator);
+    register::<RemoteCatalogCursor>(&mut generator);
+    register::<RemoteProviderModelsPayload>(&mut generator);
+    register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotFilesMetaPayload>(&mut generator);
+    register::<RemoteBotFilePayload>(&mut generator);
     register::<RemoteFeedEntry>(&mut generator);
     register::<RemoteFeedBlocker>(&mut generator);
     register::<RemoteAttachResult>(&mut generator);
@@ -137,7 +145,13 @@ fn collect_swift_definitions() -> BTreeMap<String, Value> {
     register::<ConversationOutline>(&mut generator);
     register::<BackgroundTaskOutputSnapshot>(&mut generator);
     register::<RemoteHostInfo>(&mut generator);
+    register::<RemoteHostDelta>(&mut generator);
+    register::<RemoteCatalogCursor>(&mut generator);
+    register::<RemoteProviderModelsPayload>(&mut generator);
+    register::<RemoteTranscriptItemDetail>(&mut generator);
     register::<RemoteBotDetailPayload>(&mut generator);
+    register::<RemoteBotFilesMetaPayload>(&mut generator);
+    register::<RemoteBotFilePayload>(&mut generator);
     register::<RemoteFeedEntry>(&mut generator);
     register::<RemoteFeedBlocker>(&mut generator);
     register::<RemotePushPayload>(&mut generator);

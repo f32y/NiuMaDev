@@ -53,11 +53,43 @@ function ToolStatusIcon({ status }: { status: string }) {
   return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--nmd-accent)" }} />;
 }
 
-function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) {
+function ToolCallCard({
+  hostId,
+  chatId,
+  subagentId,
+  item,
+}: {
+  hostId: string;
+  chatId: string;
+  subagentId?: string;
+  item: ToolCallItem;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const [hydrating, setHydrating] = useState(false);
   const openDiffModal = useAppStore((s) => s.openDiffModal);
   const openHtmlPreview = useAppStore((s) => s.openHtmlPreview);
-  const hasDetails = Boolean(item.outputText || item.diffs?.length || item.images?.length || item.htmlRender);
+  const hydrateItemDetails = useAppStore((s) => s.hydrateItemDetails);
+  const needsHydration = Boolean(item.outputOmitted || item.inputOmitted);
+  const hasDetails = Boolean(
+    item.outputText ||
+      item.outputOmitted ||
+      item.inputOmitted ||
+      item.diffs?.length ||
+      item.images?.length ||
+      item.htmlRender,
+  );
+
+  const toggleExpand = () => {
+    if (!hasDetails) return;
+    const next = !expanded;
+    setExpanded(next);
+    if (next && needsHydration && !hydrating) {
+      setHydrating(true);
+      void hydrateItemDetails(hostId, chatId, [item.id], ["output", "input"], subagentId).finally(
+        () => setHydrating(false),
+      );
+    }
+  };
 
   return (
     <div
@@ -65,7 +97,7 @@ function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) 
       style={{ background: "var(--nmd-card)", borderColor: "var(--nmd-rule)" }}
     >
       <div
-        onClick={() => hasDetails && setExpanded((e) => !e)}
+        onClick={toggleExpand}
         className={`flex items-center justify-between gap-2 px-3 py-2 ${hasDetails ? "cursor-pointer" : ""}`}
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -80,7 +112,11 @@ function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) 
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                openDiffModal(item.diffs![0].path, item.diffs![0]);
+                openDiffModal(item.diffs![0].path, item.diffs![0], {
+                  hostId,
+                  chatId,
+                  itemId: item.id,
+                });
               }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] cursor-pointer"
               style={{ background: "var(--nmd-fill)", color: "var(--nmd-accent)" }}
@@ -128,6 +164,13 @@ function ToolCallCard({ hostId, item }: { hostId: string; item: ToolCallItem }) 
             </div>
           )}
 
+          {hydrating && (
+            <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--nmd-secondary)" }}>
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Loading full output…
+            </div>
+          )}
+
           {item.outputText && (
             <pre
               className="max-h-60 overflow-auto rounded-lg p-2.5 text-[11px] font-mono whitespace-pre-wrap break-words"
@@ -172,14 +215,17 @@ export function formatWorkGroupTitle(row: WorkGroupRow): string {
 export function TranscriptRow({
   hostId,
   chatId,
+  subagentId,
   row,
 }: {
   hostId: string;
   chatId: string;
+  subagentId?: string;
   row: WebGroupedRow;
 }) {
   const locale = useAppStore((s) => s.locale);
   const openDiffModal = useAppStore((s) => s.openDiffModal);
+  const hydrateItemDetails = useAppStore((s) => s.hydrateItemDetails);
   const openSubagent = useAppStore((s) => s.openSubagent);
   const openBgTask = useAppStore((s) => s.openBgTask);
   const reviewArtifact = useAppStore((s) => s.reviewArtifact);
@@ -268,7 +314,18 @@ export function TranscriptRow({
         >
           <button
             type="button"
-            onClick={() => setGroupOpen((o) => !o)}
+            onClick={() => {
+              const next = !groupOpen;
+              setGroupOpen(next);
+              if (next) {
+                const omittedThoughtIds = row.steps
+                  .filter((step) => step.kind === "thought" && step.item.textOmitted)
+                  .map((step) => step.item.id);
+                if (omittedThoughtIds.length > 0) {
+                  void hydrateItemDetails(hostId, chatId, omittedThoughtIds, ["thought"], subagentId);
+                }
+              }
+            }}
             className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer"
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -297,7 +354,13 @@ export function TranscriptRow({
                     {step.item.text}
                   </div>
                 ) : (
-                  <ToolCallCard key={idx} hostId={hostId} item={step.item} />
+                  <ToolCallCard
+                    key={idx}
+                    hostId={hostId}
+                    chatId={chatId}
+                    subagentId={subagentId}
+                    item={step.item}
+                  />
                 ),
               )}
             </div>
@@ -308,6 +371,11 @@ export function TranscriptRow({
     case "single_thought":
       return (
         <details
+          onToggle={(e) => {
+            if ((e.currentTarget as HTMLDetailsElement).open && row.item.textOmitted) {
+              void hydrateItemDetails(hostId, chatId, [row.item.id], ["thought"], subagentId);
+            }
+          }}
           className="rounded-xl border px-3 py-2 text-xs"
           style={{ background: "var(--nmd-sheet)", borderColor: "var(--nmd-rule)" }}
         >
@@ -321,7 +389,7 @@ export function TranscriptRow({
       );
 
     case "single_tool_call":
-      return <ToolCallCard hostId={hostId} item={row.item} />;
+      return <ToolCallCard hostId={hostId} chatId={chatId} subagentId={subagentId} item={row.item} />;
 
     case "turn_diff_rollup":
       return (
@@ -345,7 +413,13 @@ export function TranscriptRow({
               <button
                 key={idx}
                 type="button"
-                onClick={() => openDiffModal(file.path, file.diff)}
+                onClick={() =>
+                  openDiffModal(file.path, file.diff, {
+                    hostId,
+                    chatId,
+                    itemId: file.itemId,
+                  })
+                }
                 className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left cursor-pointer hover:opacity-85"
                 style={{ background: "var(--nmd-fill)" }}
               >

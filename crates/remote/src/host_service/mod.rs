@@ -2,6 +2,7 @@
 
 pub(crate) use self::rpc::RpcSessionState;
 
+mod compaction;
 mod config;
 mod projections;
 mod rpc;
@@ -45,7 +46,7 @@ use crate::ws_channel::{EncryptedChannel, HostSocket};
 const HOST_PRIVKEY_AAD: &[u8] = b"remote:host_private_key";
 pub(crate) const RELAY_ACCESS_KEY_AAD: &[u8] = b"remote:relay_access_key";
 const RELAY_HOST_TOKEN_AAD: &[u8] = b"remote:relay_host_token";
-const DEFAULT_CHAT_PAGE_SIZE: usize = 80;
+const DEFAULT_CHAT_PAGE_SIZE: usize = 40;
 const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const WT_BIND_RETRY_ATTEMPTS: usize = 10;
 const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);

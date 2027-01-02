@@ -158,9 +158,13 @@ async fn main() {
             input_text: Some(Arc::from(
                 "{\n  \"query\": \"ios companion\",\n  \"state\": \"open\"\n}",
             )),
+            input_bytes: None,
+            input_omitted: false,
             output_text: Some(Arc::from(
                 "Found 2 matching issues:\n#128 Liquid Glass composer\n#142 Web pairing QR",
             )),
+            output_bytes: None,
+            output_omitted: false,
             exit_code: None,
             input_summary: None,
             local_image_paths: None,

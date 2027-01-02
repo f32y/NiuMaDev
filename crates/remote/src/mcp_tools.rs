@@ -145,6 +145,8 @@ struct FsReadArgs {
     relative_path: String,
     #[serde(default, alias = "maxBytes")]
     max_bytes: Option<u32>,
+    #[serde(default, alias = "offsetBytes")]
+    offset_bytes: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -180,6 +182,8 @@ struct GitDiffArgs {
     staged: Option<bool>,
     #[serde(default, alias = "maxBytes")]
     max_bytes: Option<u32>,
+    #[serde(default, alias = "offsetBytes")]
+    offset_bytes: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -391,6 +395,7 @@ impl RemoteDelegationMcpProvider {
                 workspace_id: WorkspaceId::from(ws),
                 relative_path: rel,
                 max_bytes: args.max_bytes,
+                offset_bytes: args.offset_bytes,
             },
         )
         .await
@@ -434,6 +439,7 @@ impl RemoteDelegationMcpProvider {
                 path: args.path,
                 staged: args.staged,
                 max_bytes: args.max_bytes,
+                offset_bytes: args.offset_bytes,
             },
         )
         .await

@@ -16,7 +16,9 @@ import {
   type RemoteEvent,
   type RemoteFeedEntry,
   type RemoteHostInfo,
+  type RemoteItemDetailField,
   type RemotePushType,
+  type RemoteTranscriptItemDetail,
   type SubagentRenderPayload,
   type SubagentSummary,
   type SubagentSyncEffect,
@@ -112,6 +114,8 @@ export interface HtmlPreviewState {
 export interface DiffModalState {
   title: string;
   diff: ToolDiff;
+  isLoading?: boolean;
+  error?: string | null;
 }
 
 interface AppStoreState {
@@ -248,8 +252,19 @@ interface AppStoreState {
     extra?: Record<string, unknown>,
   ) => Promise<void>;
 
-  openDiffModal: (title: string, diff: ToolDiff) => void;
+  openDiffModal: (
+    title: string,
+    diff: ToolDiff,
+    context?: { hostId: string; chatId: string; itemId?: string },
+  ) => void;
   closeDiffModal: () => void;
+  hydrateItemDetails: (
+    hostId: string,
+    chatId: string,
+    itemIds: string[],
+    fields: RemoteItemDetailField[],
+    subagentId?: string,
+  ) => Promise<void>;
   openHtmlPreview: (hostId: string, renderId: string, title?: string) => Promise<void>;
   closeHtmlPreview: () => void;
   openSubagent: (hostId: string, chatId: string, subagentId: string) => Promise<void>;
@@ -562,8 +577,11 @@ function buildPersistableHostInfo(
     lanAddresses: rec?.lanAddresses ?? [],
     workspaces: cache.workspaces,
     providers: cache.providers,
-    providerQuotas: cache.providerQuotas ?? [],
     chats: cache.chats,
+    hasMoreChats: cache.hasMoreChats,
+    botsEnabled: cache.botsEnabled,
+    bots: cache.bots,
+    catalogCursor: cache.catalogCursor,
   };
 }
 
@@ -921,9 +939,13 @@ async function executeCatalogEffects(
               ? {
                   workspaces: cached.info.workspaces,
                   providers: cached.info.providers,
-                  providerQuotas: cached.info.providerQuotas ?? [],
+                  providerQuotas: [],
                   chats: cached.info.chats,
+                  hasMoreChats: cached.info.hasMoreChats,
                   feed: cached.feed,
+                  botsEnabled: cached.info.botsEnabled,
+                  bots: cached.info.bots,
+                  catalogCursor: cached.info.catalogCursor,
                 }
               : null;
 
@@ -1024,9 +1046,6 @@ async function executeCatalogEffects(
                 throw new Error("Host is not connected");
               }
               const data = await client.request(eff.command);
-              if (op === "feed_snapshot" && !Array.isArray(data)) {
-                throw new Error("Invalid feed_snapshot response");
-              }
               if (
                 op === "host_info" &&
                 (!data || typeof data !== "object" || !Array.isArray((data as RemoteHostInfo).chats))
@@ -1045,12 +1064,7 @@ async function executeCatalogEffects(
               };
             }
 
-            const responseKind =
-              op === "host_info"
-                ? "host_info_response"
-                : op === "feed_snapshot"
-                  ? "feed_snapshot_response"
-                  : null;
+            const responseKind = op === "host_info" ? "host_info_response" : null;
             if (!responseKind) return;
 
             let next: CatalogSyncEffect[];
@@ -2131,8 +2145,94 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  openDiffModal: (title, diff) => set({ diffModal: { title, diff } }),
+  openDiffModal: (title, diff, context) => {
+    if (!diff.detailOmitted || !context?.itemId) {
+      set({ diffModal: { title, diff, isLoading: false, error: null } });
+      return;
+    }
+
+    set({ diffModal: { title, diff, isLoading: true, error: null } });
+
+    const { hostId, chatId, itemId } = context;
+    void (async () => {
+      try {
+        const client = remoteManager.getClient(hostId);
+        if (!client) throw new Error("Host offline");
+
+        const hydrated = await client.request<ToolDiff>({
+          op: "chat_get_tool_diff",
+          chatId,
+          itemId,
+          path: diff.path,
+        });
+
+        const sel = get().selectedChat;
+        if (sel && sel.hostId === hostId && sel.chatId === chatId) {
+          const effects = stepChatSync({
+            kind: "hydrate_tool_diff",
+            itemId,
+            diff: hydrated,
+          });
+          await executeChatEffects(effects, set, get);
+        }
+
+        set((s) =>
+          s.diffModal && s.diffModal.title === title
+            ? { diffModal: { title, diff: hydrated, isLoading: false, error: null } }
+            : {},
+        );
+      } catch (err) {
+        set((s) =>
+          s.diffModal && s.diffModal.title === title
+            ? { diffModal: { ...s.diffModal, isLoading: false, error: String(err) } }
+            : {},
+        );
+      }
+    })();
+  },
+
   closeDiffModal: () => set({ diffModal: null }),
+
+  hydrateItemDetails: async (hostId, chatId, itemIds, fields, subagentId) => {
+    if (itemIds.length === 0) return;
+    const client = remoteManager.getClient(hostId);
+    if (!client) return;
+
+    try {
+      const details = subagentId
+        ? await client.request<RemoteTranscriptItemDetail[]>({
+            op: "subagent_get_item_details",
+            chatId,
+            subagentId,
+            itemIds,
+            fields,
+          })
+        : await client.request<RemoteTranscriptItemDetail[]>({
+            op: "chat_get_item_details",
+            chatId,
+            itemIds,
+            fields,
+          });
+
+      if (!Array.isArray(details) || details.length === 0) return;
+
+      if (subagentId) {
+        const drawer = get().subagentDrawer;
+        if (drawer && drawer.hostId === hostId && drawer.chatId === chatId) {
+          const effects = stepSubagentSync({ kind: "hydrate_item_details", details });
+          await executeSubagentEffects(effects, set, get);
+        }
+      } else {
+        const sel = get().selectedChat;
+        if (sel && sel.hostId === hostId && sel.chatId === chatId) {
+          const effects = stepChatSync({ kind: "hydrate_item_details", details });
+          await executeChatEffects(effects, set, get);
+        }
+      }
+    } catch (err) {
+      logDiagnostic("warn", "l2", `Failed hydrating item details for ${chatId}: ${String(err)}`);
+    }
+  },
 
   openHtmlPreview: async (hostId, renderId, title = "HTML Preview") => {
     set({
@@ -2286,7 +2386,8 @@ function handleRemoteEvent(
   get: StoreGet,
 ): void {
   switch (event.type) {
-    case "host_ready": {
+    case "host_ready":
+    case "host_delta": {
       clearHostFallbackTimer(hostId);
       const effects = stepCatalogSync({ kind: "incoming_event", hostId, event });
       void executeCatalogEffects(effects, set, get);

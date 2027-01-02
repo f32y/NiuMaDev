@@ -2,9 +2,16 @@ pub use nmd_chat_core::history::{
     PagePrependRequest, PrependOutcome, PrependRejectReason, TranscriptStreamKey,
 };
 
-use nmd_base::id::{ChatId, SubagentId};
+use std::sync::Arc;
+
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
+use nmd_chat_core::grouper::normalize_diff_path_key;
 use nmd_chat_core::history::{DeltaApplyResult, TranscriptWindow};
-use nmd_protocol::chat::{ChatDelta, ChatSnapshot, TranscriptItem, ViewCursor, ViewSlots};
+use nmd_protocol::chat::{
+    ChatDelta, ChatSnapshot, ToolDiff, TranscriptItem, ViewCursor, ViewSlots,
+};
+
+use crate::protocol::RemoteTranscriptItemDetail;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeltaApplyOutcome {
@@ -118,6 +125,99 @@ impl ChatViewReplica {
             self.window.prepend_page(req),
             PrependOutcome::Prepended { inserted_count, .. } if inserted_count > 0
         )
+    }
+
+    /// Merges L2 transcript item details into matching items in the loaded window.
+    ///
+    /// Returns `true` when at least one item was updated.
+    pub fn hydrate_item_details(&mut self, details: &[RemoteTranscriptItemDetail]) -> bool {
+        if details.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+
+        for detail in details {
+            let Some(target) = self
+                .window
+                .items_mut()
+                .iter_mut()
+                .find(|item| *item.id() == detail.item_id)
+            else {
+                continue;
+            };
+
+            match target {
+                TranscriptItem::ToolCall(arc) => {
+                    let needs_input = detail.input_text.is_some();
+                    let needs_output = detail.output_text.is_some();
+                    let needs_diffs = detail.diffs.is_some();
+
+                    if !needs_input && !needs_output && !needs_diffs {
+                        continue;
+                    }
+
+                    let tool = Arc::make_mut(arc);
+
+                    if let Some(input) = detail.input_text.as_ref() {
+                        tool.input_text = Some(Arc::clone(input));
+                        tool.input_omitted = false;
+                        changed = true;
+                    }
+
+                    if let Some(output) = detail.output_text.as_ref() {
+                        tool.output_text = Some(Arc::clone(output));
+                        tool.output_omitted = false;
+                        changed = true;
+                    }
+
+                    if let Some(diffs) = detail.diffs.as_ref() {
+                        tool.diffs = Some(diffs.clone());
+                        changed = true;
+                    }
+                }
+                TranscriptItem::Thought(thought) => {
+                    if let Some(text) = detail.thought_text.as_ref() {
+                        thought.text = text.clone();
+                        thought.text_omitted = false;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        changed
+    }
+
+    /// Merges a hydrated L2 `ToolDiff` into the matching tool call item in the loaded window.
+    pub fn hydrate_tool_diff(&mut self, item_id: &TranscriptItemId, diff: ToolDiff) -> bool {
+        let Some(TranscriptItem::ToolCall(arc)) = self
+            .window
+            .items_mut()
+            .iter_mut()
+            .find(|item| item.id() == item_id)
+        else {
+            return false;
+        };
+
+        let target_key = normalize_diff_path_key(&diff.path);
+        let tool = Arc::make_mut(arc);
+
+        if let Some(diffs) = tool.diffs.as_mut() {
+            if let Some(existing) = diffs
+                .iter_mut()
+                .find(|entry| normalize_diff_path_key(&entry.path) == target_key)
+            {
+                *existing = diff;
+            } else {
+                diffs.push(diff);
+            }
+        } else {
+            tool.diffs = Some(vec![diff]);
+        }
+
+        true
     }
 }
 

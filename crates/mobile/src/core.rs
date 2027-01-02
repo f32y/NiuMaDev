@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nmd_base::id::{
     BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
-    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, WorkspaceId,
+    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::bot::BotItemStatus;
 use nmd_protocol::brand_catalog::resolve_icon_key;
@@ -18,8 +18,8 @@ use nmd_remote::{
 };
 use nmd_remote_core::protocol::{
     RemoteBotFileKind, RemoteBotSummary, RemoteCapabilityScopes, RemoteChatSummary, RemoteCommand,
-    RemoteDevicePlatform, RemoteFeedEntry, RemoteGitActionKind, RemoteHostInfo, RemotePushType,
-    RemoteRelayHint,
+    RemoteDevicePlatform, RemoteGitActionKind, RemoteHostInfo, RemoteItemDetailField,
+    RemotePushType, RemoteRelayHint,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
@@ -653,6 +653,7 @@ impl MobileCore {
                 workspace_id: WorkspaceId::from(workspace_id),
                 relative_path,
                 max_bytes,
+                offset_bytes: None,
             },
         )?;
 
@@ -825,6 +826,7 @@ impl MobileCore {
                 path,
                 staged,
                 max_bytes,
+                offset_bytes: None,
             },
         )?;
 
@@ -1017,15 +1019,172 @@ impl MobileCore {
         encode_json(&val)
     }
 
-    pub fn bot_read_files_json(
+    pub fn provider_get_models_json(
+        &self,
+        host_id: String,
+        provider_id: Option<String>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ProviderGetModels {
+                provider_id: provider_id.map(ProviderId::from),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn chat_get_item_details_json(
+        &self,
+        host_id: String,
+        chat_id: String,
+        item_ids: Vec<String>,
+        fields: Vec<String>,
+    ) -> Result<String, MobileError> {
+        let parsed_fields = parse_detail_fields(fields)?;
+
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ChatGetItemDetails {
+                chat_id: ChatId::from(chat_id),
+                item_ids: item_ids.into_iter().map(TranscriptItemId::from).collect(),
+                fields: parsed_fields,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn chat_get_tool_diff_json(
+        &self,
+        host_id: String,
+        chat_id: String,
+        item_id: String,
+        path: String,
+        include_full_texts: bool,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::ChatGetToolDiff {
+                chat_id: ChatId::from(chat_id),
+                item_id: TranscriptItemId::from(item_id),
+                path,
+                include_full_texts,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn subagent_get_item_details_json(
+        &self,
+        host_id: String,
+        chat_id: String,
+        subagent_id: String,
+        item_ids: Vec<String>,
+        fields: Vec<String>,
+    ) -> Result<String, MobileError> {
+        let parsed_fields = parse_detail_fields(fields)?;
+
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::SubagentGetItemDetails {
+                chat_id: ChatId::from(chat_id),
+                subagent_id: SubagentId::from(subagent_id),
+                item_ids: item_ids.into_iter().map(TranscriptItemId::from).collect(),
+                fields: parsed_fields,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_get_automation_detail_json(
+        &self,
+        host_id: String,
+        automation_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotGetAutomationDetail {
+                automation_id: BotAutomationId::from(automation_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_get_run_detail_json(
+        &self,
+        host_id: String,
+        run_id: String,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotGetRunDetail {
+                run_id: BotAutomationRunId::from(run_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_get_files_meta_json(
         &self,
         host_id: String,
         bot_id: String,
     ) -> Result<String, MobileError> {
         let val = self.host_request(
             host_id,
-            RemoteCommand::BotReadFiles {
+            RemoteCommand::BotGetFilesMeta {
                 bot_id: BotId::from(bot_id),
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_read_file_json(
+        &self,
+        host_id: String,
+        bot_id: String,
+        file: String,
+    ) -> Result<String, MobileError> {
+        let kind = match file.trim().to_ascii_lowercase().as_str() {
+            "soul" => RemoteBotFileKind::Soul,
+            "memory" => RemoteBotFileKind::Memory,
+            "agents" => RemoteBotFileKind::Agents,
+            other => {
+                return Err(MobileError::InvalidInput {
+                    message: format!("Unsupported bot file: {other}"),
+                });
+            }
+        };
+
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotReadFile {
+                bot_id: BotId::from(bot_id),
+                file: kind,
+            },
+        )?;
+
+        encode_json(&val)
+    }
+
+    pub fn bot_list_memory_history_json(
+        &self,
+        host_id: String,
+        bot_id: String,
+        before_id: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<String, MobileError> {
+        let val = self.host_request(
+            host_id,
+            RemoteCommand::BotListMemoryHistory {
+                bot_id: BotId::from(bot_id),
+                before_id,
+                limit,
             },
         )?;
 
@@ -1718,44 +1877,6 @@ fn dispatch_catalog_effects(
                                 result,
                             })
                         }
-                        RemoteCommand::FeedSnapshot => {
-                            let result = match client.request(RemoteCommand::FeedSnapshot).await {
-                                Ok(val) => {
-                                    match serde_json::from_value::<Vec<RemoteFeedEntry>>(val) {
-                                        Ok(feed) => {
-                                            debug!(
-                                                host = %host_id.as_str(),
-                                                entries = feed.len(),
-                                                elapsed_ms = started.elapsed().as_millis() as u64,
-                                                "feed snapshot synced"
-                                            );
-
-                                            SyncRpcResult::ok(feed)
-                                        }
-                                        Err(err) => {
-                                            warn!(host = %host_id.as_str(), error = %err, "FeedSnapshot decode failed");
-                                            SyncRpcResult::err(SyncRpcError::new(err.to_string()))
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(
-                                        host = %host_id.as_str(),
-                                        error = %err,
-                                        elapsed_ms = started.elapsed().as_millis() as u64,
-                                        "FeedSnapshot RPC failed"
-                                    );
-
-                                    SyncRpcResult::err(SyncRpcError::new(err.to_string()))
-                                }
-                            };
-
-                            Some(CatalogSyncInput::FeedSnapshotResponse {
-                                host_id,
-                                req_id,
-                                result,
-                            })
-                        }
                         other => {
                             let _ = client.request(other).await;
                             None
@@ -1791,6 +1912,28 @@ fn dispatch_catalog_effects(
             }
         }
     }
+}
+
+fn parse_detail_fields(fields: Vec<String>) -> Result<Vec<RemoteItemDetailField>, MobileError> {
+    let mut out = Vec::with_capacity(fields.len());
+
+    for raw in fields {
+        let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+            "input" => RemoteItemDetailField::Input,
+            "output" => RemoteItemDetailField::Output,
+            "diffs" => RemoteItemDetailField::Diffs,
+            "thought" => RemoteItemDetailField::Thought,
+            other => {
+                return Err(MobileError::InvalidInput {
+                    message: format!("Unsupported item detail field: {other}"),
+                });
+            }
+        };
+
+        out.push(parsed);
+    }
+
+    Ok(out)
 }
 
 /// Decrypts a sealed v3 ChaCha20-Poly1305 push notification payload into JSON using `host_id` as AAD.

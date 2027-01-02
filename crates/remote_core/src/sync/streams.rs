@@ -1,14 +1,14 @@
 //! Sans-I/O sync state machines for Subagent transcript and Background Task output streams.
 
-use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId};
+use nmd_base::id::{BackgroundTaskId, ChatId, DeviceId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{
-    BackgroundTaskOutputSnapshot, ChatSnapshot, SubagentSummary, SubagentViewSnapshot,
+    BackgroundTaskOutputSnapshot, ChatSnapshot, SubagentSummary, SubagentViewSnapshot, ToolDiff,
 };
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{RemoteCommand, RemoteEvent};
+use crate::protocol::{RemoteCommand, RemoteEvent, RemoteTranscriptItemDetail};
 use crate::render_payload::render_subagent_payload_json;
 use crate::replica::{
     ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
@@ -59,6 +59,15 @@ pub enum SubagentSyncInput {
     LoadPageResponse {
         req_id: u64,
         result: SyncRpcResult<Box<ChatSnapshot>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HydrateItemDetails {
+        details: Vec<RemoteTranscriptItemDetail>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HydrateToolDiff {
+        item_id: TranscriptItemId,
+        diff: Box<ToolDiff>,
     },
     Close,
 }
@@ -401,6 +410,20 @@ impl SubagentSyncEngine {
                             message: err.message,
                         });
                     }
+                }
+            }
+            SubagentSyncInput::HydrateItemDetails { details } => {
+                if let Some(replica) = self.replica.as_mut()
+                    && replica.hydrate_item_details(&details)
+                {
+                    effects.push(SubagentSyncEffect::EmitRenderState);
+                }
+            }
+            SubagentSyncInput::HydrateToolDiff { item_id, diff } => {
+                if let Some(replica) = self.replica.as_mut()
+                    && replica.hydrate_tool_diff(&item_id, *diff)
+                {
+                    effects.push(SubagentSyncEffect::EmitRenderState);
                 }
             }
             SubagentSyncInput::Close => {

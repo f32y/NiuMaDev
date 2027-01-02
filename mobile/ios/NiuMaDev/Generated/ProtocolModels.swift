@@ -523,6 +523,41 @@ struct BlobRef: Codable, Hashable, Sendable {
     let byteLength: UInt64
 }
 
+enum BotActorType: RawRepresentable, Codable, Hashable, Sendable {
+    case owner
+    case bot
+    case system
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "owner": self = .owner
+        case "bot": self = .bot
+        case "system": self = .system
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .owner: "owner"
+        case .bot: "bot"
+        case .system: "system"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 struct BotAutomationPipeline: Codable, Hashable, Sendable {
     let workspaceId: String?
     let cwd: String?
@@ -1206,9 +1241,11 @@ struct CachedHostCatalog: Codable, Hashable, Sendable {
     let providers: [RemoteProviderSummary]
     let providerQuotas: [ProviderQuotaSnapshot]?
     let chats: [RemoteChatSummary]
+    let hasMoreChats: Bool?
     let feed: [RemoteFeedEntry]
     let botsEnabled: Bool?
     let bots: [RemoteBotSummary]?
+    let catalogCursor: RemoteCatalogCursor?
 }
 
 enum CatalogSyncEffect: Codable, Hashable, Sendable {
@@ -2258,6 +2295,7 @@ struct DiscoveredProviderModel: Codable, Hashable, Sendable {
 }
 
 struct FileDiffSummary: Codable, Hashable, Sendable {
+    let itemId: String?
     let path: String
     let changeType: ToolDiffChangeType
     let added: UInt32
@@ -3881,6 +3919,9 @@ struct RemoteBotAutomationRunSummary: Codable, Hashable, Sendable {
     let summaryText: String?
     let errorText: String?
     let createdAtMs: UInt64
+    let itemRunCount: UInt32?
+    let scriptErrorCount: UInt32?
+    let detailOmitted: Bool?
 }
 
 struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
@@ -3901,6 +3942,7 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
     let nextRunAtMs: UInt64?
     let lastRunAtMs: UInt64?
     let updatedAtMs: UInt64
+    let detailOmitted: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case automationId
@@ -3920,6 +3962,7 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
         case nextRunAtMs
         case lastRunAtMs
         case updatedAtMs
+        case detailOmitted
     }
 
     init(
@@ -3939,7 +3982,8 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
         hasPipeline: Bool? = nil,
         nextRunAtMs: UInt64? = nil,
         lastRunAtMs: UInt64? = nil,
-        updatedAtMs: UInt64
+        updatedAtMs: UInt64,
+        detailOmitted: Bool? = nil
     ) {
         self.automationId = automationId
         self.botId = botId
@@ -3958,6 +4002,7 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
         self.nextRunAtMs = nextRunAtMs
         self.lastRunAtMs = lastRunAtMs
         self.updatedAtMs = updatedAtMs
+        self.detailOmitted = detailOmitted
     }
 
     init(from decoder: Decoder) throws {
@@ -3980,6 +4025,7 @@ struct RemoteBotAutomationSummary: Codable, Hashable, Sendable {
         nextRunAtMs = try container.decodeIfPresent(UInt64.self, forKey: .nextRunAtMs)
         lastRunAtMs = try container.decodeIfPresent(UInt64.self, forKey: .lastRunAtMs)
         updatedAtMs = try container.decode(UInt64.self, forKey: .updatedAtMs)
+        detailOmitted = try container.decodeIfPresent(Bool.self, forKey: .detailOmitted)
     }
 }
 
@@ -3993,12 +4039,14 @@ struct RemoteBotDetailPayload: Codable, Hashable, Sendable {
 enum RemoteBotFileKind: RawRepresentable, Codable, Hashable, Sendable {
     case soul
     case memory
+    case agents
     case unknown(String)
 
     init(rawValue: String) {
         switch rawValue {
         case "soul": self = .soul
         case "memory": self = .memory
+        case "agents": self = .agents
         default: self = .unknown(rawValue)
         }
     }
@@ -4007,6 +4055,7 @@ enum RemoteBotFileKind: RawRepresentable, Codable, Hashable, Sendable {
         switch self {
         case .soul: "soul"
         case .memory: "memory"
+        case .agents: "agents"
         case .unknown(let value): value
         }
     }
@@ -4020,6 +4069,22 @@ enum RemoteBotFileKind: RawRepresentable, Codable, Hashable, Sendable {
         var container = encoder.singleValueContainer()
         try container.encode(rawValue)
     }
+}
+
+struct RemoteBotFilePayload: Codable, Hashable, Sendable {
+    let botId: String
+    let file: RemoteBotFileKind
+    let content: String
+    let byteLength: UInt64
+}
+
+struct RemoteBotFilesMetaPayload: Codable, Hashable, Sendable {
+    let botId: String
+    let soulBytes: UInt64
+    let memoryBytes: UInt64
+    let agentsBytes: UInt64
+    let historyCount: UInt32
+    let history: [RemoteBotMemoryHistoryMeta]?
 }
 
 struct RemoteBotItemSummary: Codable, Hashable, Sendable {
@@ -4038,6 +4103,18 @@ struct RemoteBotItemSummary: Codable, Hashable, Sendable {
     let lastActivityAtMs: UInt64
     let createdAtMs: UInt64
     let updatedAtMs: UInt64
+    let detailOmitted: Bool?
+}
+
+struct RemoteBotMemoryHistoryMeta: Codable, Hashable, Sendable {
+    let id: Int64
+    let botId: String
+    let authorType: BotActorType
+    let authorChatId: String?
+    let summary: String
+    let beforeBytes: UInt64
+    let afterBytes: UInt64
+    let createdAtMs: UInt64
 }
 
 struct RemoteBotSummary: Codable, Hashable, Sendable {
@@ -4183,6 +4260,14 @@ enum RemoteCapabilityScope: RawRepresentable, Codable, Hashable, Sendable {
 }
 
 
+struct RemoteCatalogCursor: Codable, Hashable, Sendable {
+    let workspacesHash: String
+    let providersHash: String
+    let botsHash: String
+    let chatsMaxUpdatedAtMs: UInt64
+    let totalOpenChats: UInt32
+}
+
 struct RemoteChatSummary: Codable, Hashable, Sendable {
     let chatId: String
     let workspaceId: String
@@ -4210,6 +4295,7 @@ struct RemoteChatSummary: Codable, Hashable, Sendable {
     let createdAtMs: UInt64
     let updatedAtMs: UInt64
     let lastActivityAtMs: UInt64?
+    let blocker: RemoteFeedBlocker?
 }
 
 enum RemoteCommand: Codable, Hashable, Sendable {
@@ -4219,15 +4305,17 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case workspaceList
     case workspaceSearchFiles(workspaceId: String, query: String, limit: UInt32?)
     case providerList
+    case providerGetModels(providerId: String?)
     case providerGetQuotas
     case providerRefreshQuota(providerId: String?, force: Bool)
-    case feedSnapshot
-    case chatList(workspaceId: String?, includeClosed: Bool?, includeArchived: Bool?)
+    case chatList(workspaceId: String?, includeClosed: Bool?, includeArchived: Bool?, beforeUpdatedAtMs: UInt64?, limit: UInt32?)
     case chatCreate(workspaceId: String, providerId: String, title: String?)
     case chatLoad(chatId: String)
     case chatGetCachedView(chatId: String, pageSize: UInt32?)
     case chatAttach(chatId: String, sinceRevision: UInt64?, pageSize: UInt32?)
     case chatLoadPage(chatId: String, beforeIndex: UInt32, pageSize: UInt32?)
+    case chatGetItemDetails(chatId: String, itemIds: [String], fields: [RemoteItemDetailField]?)
+    case chatGetToolDiff(chatId: String, itemId: String, path: String, includeFullTexts: Bool?)
     case chatDetach(chatId: String)
     case chatOutline(chatId: String)
     case chatRename(chatId: String, title: String)
@@ -4259,6 +4347,7 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case artifactReview(chatId: String, artifactId: String, action: ArtifactReviewAction)
     case subagentAttach(chatId: String, subagentId: String, pageSize: UInt32?)
     case subagentLoadPage(chatId: String, subagentId: String, beforeIndex: UInt32, pageSize: UInt32?)
+    case subagentGetItemDetails(chatId: String, subagentId: String, itemIds: [String], fields: [RemoteItemDetailField]?)
     case subagentDetach(chatId: String, subagentId: String)
     case subagentStop(chatId: String, subagentId: String)
     case backgroundTaskAttach(chatId: String, taskId: String)
@@ -4280,14 +4369,14 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case pushUnregister
     case fsListDir(workspaceId: String, relativePath: String?, showHidden: Bool?)
     case fsStat(workspaceId: String, relativePath: String)
-    case fsReadText(workspaceId: String, relativePath: String, maxBytes: UInt32?)
+    case fsReadText(workspaceId: String, relativePath: String, maxBytes: UInt32?, offsetBytes: UInt64?)
     case fsWriteText(workspaceId: String, relativePath: String, content: String, expectedSha256: String?)
     case fsMkdir(workspaceId: String, relativePath: String)
     case fsRename(workspaceId: String, fromPath: String, toPath: String)
     case fsDelete(workspaceId: String, relativePath: String, permanent: Bool?)
     case fileTransferOpen(workspaceId: String, relativePath: String, direction: RemoteFileTransferDirection, byteLength: UInt64?, expectedSha256: String?)
     case workspaceGitStatus(workspaceId: String)
-    case workspaceGitDiff(workspaceId: String, path: String?, staged: Bool?, maxBytes: UInt32?)
+    case workspaceGitDiff(workspaceId: String, path: String?, staged: Bool?, maxBytes: UInt32?, offsetBytes: UInt64?)
     case workspaceGitBranches(workspaceId: String)
     case workspaceGitAction(workspaceId: String, action: RemoteGitActionKind, paths: [String]?, message: String?, branch: String?)
     case sideChatList(parentChatId: String)
@@ -4309,7 +4398,11 @@ enum RemoteCommand: Codable, Hashable, Sendable {
     case botDelete(botId: String, removeHomeDir: Bool?)
     case botCreateItem(botId: String, title: String, description: String?, doneMeans: String?, status: BotItemStatus?, originChatId: String?)
     case botGetItemDetail(itemId: String)
-    case botReadFiles(botId: String)
+    case botGetAutomationDetail(automationId: String)
+    case botGetRunDetail(runId: String)
+    case botGetFilesMeta(botId: String)
+    case botReadFile(botId: String, file: RemoteBotFileKind)
+    case botListMemoryHistory(botId: String, beforeId: Int64?, limit: UInt32?)
     case botWriteFile(botId: String, file: RemoteBotFileKind, content: String)
     case botUndoMemoryHistory(botId: String, historyId: Int64)
     case botAutomationUpsert(automationId: String?, botId: String, name: String, prompt: String, schedule: BotAutomationSchedule, timezone: String?, targetMode: BotAutomationTargetMode?, precheck: BotAutomationPrecheck?, pipeline: BotAutomationPipeline?, clearPrecheck: Bool?, clearPipeline: Bool?, enabled: Bool?, missedRunGraceMs: UInt64?)
@@ -4336,11 +4429,17 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case force
         case includeClosed
         case includeArchived
+        case beforeUpdatedAtMs
         case title
         case chatId
         case pageSize
         case sinceRevision
         case beforeIndex
+        case itemIds
+        case fields
+        case itemId
+        case path
+        case includeFullTexts
         case pinned
         case targetTurn
         case scope
@@ -4348,7 +4447,6 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case attachments
         case references
         case intent
-        case itemId
         case targetIndex
         case configId
         case value
@@ -4377,13 +4475,13 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case relativePath
         case showHidden
         case maxBytes
+        case offsetBytes
         case content
         case expectedSha256
         case fromPath
         case toPath
         case permanent
         case direction
-        case path
         case staged
         case paths
         case message
@@ -4407,6 +4505,7 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case doneMeans
         case originChatId
         case file
+        case beforeId
         case historyId
         case prompt
         case schedule
@@ -4450,6 +4549,10 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             )
         case "provider_list":
             self = .providerList
+        case "provider_get_models":
+            self = .providerGetModels(
+                providerId: try container.decodeIfPresent(String.self, forKey: .providerId)
+            )
         case "provider_get_quotas":
             self = .providerGetQuotas
         case "provider_refresh_quota":
@@ -4457,13 +4560,13 @@ enum RemoteCommand: Codable, Hashable, Sendable {
                 providerId: try container.decodeIfPresent(String.self, forKey: .providerId),
                 force: try container.decodeIfPresent(Bool.self, forKey: .force) ?? false
             )
-        case "feed_snapshot":
-            self = .feedSnapshot
         case "chat_list":
             self = .chatList(
                 workspaceId: try container.decodeIfPresent(String.self, forKey: .workspaceId),
                 includeClosed: try container.decodeIfPresent(Bool.self, forKey: .includeClosed),
-                includeArchived: try container.decodeIfPresent(Bool.self, forKey: .includeArchived)
+                includeArchived: try container.decodeIfPresent(Bool.self, forKey: .includeArchived),
+                beforeUpdatedAtMs: try container.decodeIfPresent(UInt64.self, forKey: .beforeUpdatedAtMs),
+                limit: try container.decodeIfPresent(UInt32.self, forKey: .limit)
             )
         case "chat_create":
             self = .chatCreate(
@@ -4491,6 +4594,19 @@ enum RemoteCommand: Codable, Hashable, Sendable {
                 chatId: try container.decode(String.self, forKey: .chatId),
                 beforeIndex: try container.decode(UInt32.self, forKey: .beforeIndex),
                 pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
+            )
+        case "chat_get_item_details":
+            self = .chatGetItemDetails(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemIds: try container.decodeIfPresent([String].self, forKey: .itemIds) ?? [],
+                fields: try container.decodeIfPresent([RemoteItemDetailField].self, forKey: .fields)
+            )
+        case "chat_get_tool_diff":
+            self = .chatGetToolDiff(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                itemId: try container.decode(String.self, forKey: .itemId),
+                path: try container.decode(String.self, forKey: .path),
+                includeFullTexts: try container.decodeIfPresent(Bool.self, forKey: .includeFullTexts)
             )
         case "chat_detach":
             self = .chatDetach(
@@ -4651,6 +4767,13 @@ enum RemoteCommand: Codable, Hashable, Sendable {
                 beforeIndex: try container.decode(UInt32.self, forKey: .beforeIndex),
                 pageSize: try container.decodeIfPresent(UInt32.self, forKey: .pageSize)
             )
+        case "subagent_get_item_details":
+            self = .subagentGetItemDetails(
+                chatId: try container.decode(String.self, forKey: .chatId),
+                subagentId: try container.decode(String.self, forKey: .subagentId),
+                itemIds: try container.decodeIfPresent([String].self, forKey: .itemIds) ?? [],
+                fields: try container.decodeIfPresent([RemoteItemDetailField].self, forKey: .fields)
+            )
         case "subagent_detach":
             self = .subagentDetach(
                 chatId: try container.decode(String.self, forKey: .chatId),
@@ -4751,7 +4874,8 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             self = .fsReadText(
                 workspaceId: try container.decode(String.self, forKey: .workspaceId),
                 relativePath: try container.decode(String.self, forKey: .relativePath),
-                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes)
+                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes),
+                offsetBytes: try container.decodeIfPresent(UInt64.self, forKey: .offsetBytes)
             )
         case "fs_write_text":
             self = .fsWriteText(
@@ -4794,7 +4918,8 @@ enum RemoteCommand: Codable, Hashable, Sendable {
                 workspaceId: try container.decode(String.self, forKey: .workspaceId),
                 path: try container.decodeIfPresent(String.self, forKey: .path),
                 staged: try container.decodeIfPresent(Bool.self, forKey: .staged),
-                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes)
+                maxBytes: try container.decodeIfPresent(UInt32.self, forKey: .maxBytes),
+                offsetBytes: try container.decodeIfPresent(UInt64.self, forKey: .offsetBytes)
             )
         case "workspace_git_branches":
             self = .workspaceGitBranches(
@@ -4917,9 +5042,28 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             self = .botGetItemDetail(
                 itemId: try container.decode(String.self, forKey: .itemId)
             )
-        case "bot_read_files":
-            self = .botReadFiles(
+        case "bot_get_automation_detail":
+            self = .botGetAutomationDetail(
+                automationId: try container.decode(String.self, forKey: .automationId)
+            )
+        case "bot_get_run_detail":
+            self = .botGetRunDetail(
+                runId: try container.decode(String.self, forKey: .runId)
+            )
+        case "bot_get_files_meta":
+            self = .botGetFilesMeta(
                 botId: try container.decode(String.self, forKey: .botId)
+            )
+        case "bot_read_file":
+            self = .botReadFile(
+                botId: try container.decode(String.self, forKey: .botId),
+                file: try container.decode(RemoteBotFileKind.self, forKey: .file)
+            )
+        case "bot_list_memory_history":
+            self = .botListMemoryHistory(
+                botId: try container.decode(String.self, forKey: .botId),
+                beforeId: try container.decodeIfPresent(Int64.self, forKey: .beforeId),
+                limit: try container.decodeIfPresent(UInt32.self, forKey: .limit)
             )
         case "bot_write_file":
             self = .botWriteFile(
@@ -5025,19 +5169,22 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encodeIfPresent(limit, forKey: .limit)
         case .providerList:
             try container.encode("provider_list", forKey: .op)
+        case .providerGetModels(let providerId):
+            try container.encode("provider_get_models", forKey: .op)
+            try container.encodeIfPresent(providerId, forKey: .providerId)
         case .providerGetQuotas:
             try container.encode("provider_get_quotas", forKey: .op)
         case .providerRefreshQuota(let providerId, let force):
             try container.encode("provider_refresh_quota", forKey: .op)
             try container.encodeIfPresent(providerId, forKey: .providerId)
             try container.encode(force, forKey: .force)
-        case .feedSnapshot:
-            try container.encode("feed_snapshot", forKey: .op)
-        case .chatList(let workspaceId, let includeClosed, let includeArchived):
+        case .chatList(let workspaceId, let includeClosed, let includeArchived, let beforeUpdatedAtMs, let limit):
             try container.encode("chat_list", forKey: .op)
             try container.encodeIfPresent(workspaceId, forKey: .workspaceId)
             try container.encodeIfPresent(includeClosed, forKey: .includeClosed)
             try container.encodeIfPresent(includeArchived, forKey: .includeArchived)
+            try container.encodeIfPresent(beforeUpdatedAtMs, forKey: .beforeUpdatedAtMs)
+            try container.encodeIfPresent(limit, forKey: .limit)
         case .chatCreate(let workspaceId, let providerId, let title):
             try container.encode("chat_create", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
@@ -5060,6 +5207,17 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode(chatId, forKey: .chatId)
             try container.encode(beforeIndex, forKey: .beforeIndex)
             try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .chatGetItemDetails(let chatId, let itemIds, let fields):
+            try container.encode("chat_get_item_details", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemIds, forKey: .itemIds)
+            try container.encodeIfPresent(fields, forKey: .fields)
+        case .chatGetToolDiff(let chatId, let itemId, let path, let includeFullTexts):
+            try container.encode("chat_get_tool_diff", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(itemId, forKey: .itemId)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(includeFullTexts, forKey: .includeFullTexts)
         case .chatDetach(let chatId):
             try container.encode("chat_detach", forKey: .op)
             try container.encode(chatId, forKey: .chatId)
@@ -5188,6 +5346,12 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode(subagentId, forKey: .subagentId)
             try container.encode(beforeIndex, forKey: .beforeIndex)
             try container.encodeIfPresent(pageSize, forKey: .pageSize)
+        case .subagentGetItemDetails(let chatId, let subagentId, let itemIds, let fields):
+            try container.encode("subagent_get_item_details", forKey: .op)
+            try container.encode(chatId, forKey: .chatId)
+            try container.encode(subagentId, forKey: .subagentId)
+            try container.encode(itemIds, forKey: .itemIds)
+            try container.encodeIfPresent(fields, forKey: .fields)
         case .subagentDetach(let chatId, let subagentId):
             try container.encode("subagent_detach", forKey: .op)
             try container.encode(chatId, forKey: .chatId)
@@ -5265,11 +5429,12 @@ enum RemoteCommand: Codable, Hashable, Sendable {
             try container.encode("fs_stat", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
             try container.encode(relativePath, forKey: .relativePath)
-        case .fsReadText(let workspaceId, let relativePath, let maxBytes):
+        case .fsReadText(let workspaceId, let relativePath, let maxBytes, let offsetBytes):
             try container.encode("fs_read_text", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
             try container.encode(relativePath, forKey: .relativePath)
             try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+            try container.encodeIfPresent(offsetBytes, forKey: .offsetBytes)
         case .fsWriteText(let workspaceId, let relativePath, let content, let expectedSha256):
             try container.encode("fs_write_text", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
@@ -5300,12 +5465,13 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case .workspaceGitStatus(let workspaceId):
             try container.encode("workspace_git_status", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
-        case .workspaceGitDiff(let workspaceId, let path, let staged, let maxBytes):
+        case .workspaceGitDiff(let workspaceId, let path, let staged, let maxBytes, let offsetBytes):
             try container.encode("workspace_git_diff", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
             try container.encodeIfPresent(path, forKey: .path)
             try container.encodeIfPresent(staged, forKey: .staged)
             try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+            try container.encodeIfPresent(offsetBytes, forKey: .offsetBytes)
         case .workspaceGitBranches(let workspaceId):
             try container.encode("workspace_git_branches", forKey: .op)
             try container.encode(workspaceId, forKey: .workspaceId)
@@ -5407,9 +5573,24 @@ enum RemoteCommand: Codable, Hashable, Sendable {
         case .botGetItemDetail(let itemId):
             try container.encode("bot_get_item_detail", forKey: .op)
             try container.encode(itemId, forKey: .itemId)
-        case .botReadFiles(let botId):
-            try container.encode("bot_read_files", forKey: .op)
+        case .botGetAutomationDetail(let automationId):
+            try container.encode("bot_get_automation_detail", forKey: .op)
+            try container.encode(automationId, forKey: .automationId)
+        case .botGetRunDetail(let runId):
+            try container.encode("bot_get_run_detail", forKey: .op)
+            try container.encode(runId, forKey: .runId)
+        case .botGetFilesMeta(let botId):
+            try container.encode("bot_get_files_meta", forKey: .op)
             try container.encode(botId, forKey: .botId)
+        case .botReadFile(let botId, let file):
+            try container.encode("bot_read_file", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encode(file, forKey: .file)
+        case .botListMemoryHistory(let botId, let beforeId, let limit):
+            try container.encode("bot_list_memory_history", forKey: .op)
+            try container.encode(botId, forKey: .botId)
+            try container.encodeIfPresent(beforeId, forKey: .beforeId)
+            try container.encodeIfPresent(limit, forKey: .limit)
         case .botWriteFile(let botId, let file, let content):
             try container.encode("bot_write_file", forKey: .op)
             try container.encode(botId, forKey: .botId)
@@ -5729,6 +5910,23 @@ enum RemoteGitActionKind: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+struct RemoteHostDelta: Codable, Hashable, Sendable {
+    let hostId: String
+    let hostName: String
+    let platform: RemoteDevicePlatform
+    let appVersion: String
+    let protocolVersion: UInt32
+    let lanAddresses: [String]
+    let workspaces: [RemoteWorkspaceSummary]?
+    let providers: [RemoteProviderSummary]?
+    let chats: [RemoteChatSummary]?
+    let chatsFullReplace: Bool?
+    let hasMoreChats: Bool?
+    let botsEnabled: Bool?
+    let bots: [RemoteBotSummary]?
+    let catalogCursor: RemoteCatalogCursor
+}
+
 struct RemoteHostInfo: Codable, Hashable, Sendable {
     let hostId: String
     let hostName: String
@@ -5738,10 +5936,49 @@ struct RemoteHostInfo: Codable, Hashable, Sendable {
     let lanAddresses: [String]
     let workspaces: [RemoteWorkspaceSummary]
     let providers: [RemoteProviderSummary]
-    let providerQuotas: [ProviderQuotaSnapshot]?
     let chats: [RemoteChatSummary]
+    let hasMoreChats: Bool?
     let botsEnabled: Bool?
     let bots: [RemoteBotSummary]?
+    let catalogCursor: RemoteCatalogCursor?
+}
+
+enum RemoteItemDetailField: RawRepresentable, Codable, Hashable, Sendable {
+    case input
+    case output
+    case diffs
+    case thought
+    case unknown(String)
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "input": self = .input
+        case "output": self = .output
+        case "diffs": self = .diffs
+        case "thought": self = .thought
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .input: "input"
+        case .output: "output"
+        case .diffs: "diffs"
+        case .thought: "thought"
+        case .unknown(let value): value
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 enum RemoteMcpServerScope: RawRepresentable, Codable, Hashable, Sendable {
@@ -5811,6 +6048,10 @@ enum RemoteMcpTransportKind: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+struct RemoteProviderModelsPayload: Codable, Hashable, Sendable {
+    let models: [String: [DiscoveredProviderModel]]
+}
+
 struct RemoteProviderSummary: Codable, Hashable, Sendable {
     let id: String
     let providerType: ProviderType
@@ -5818,7 +6059,47 @@ struct RemoteProviderSummary: Codable, Hashable, Sendable {
     let icon: String?
     let accentColor: String?
     let enabled: Bool
-    let models: [DiscoveredProviderModel]?
+    let modelCount: UInt32
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case providerType
+        case name
+        case icon
+        case accentColor
+        case enabled
+        case modelCount
+    }
+
+    init(
+        id: String,
+        providerType: ProviderType,
+        name: String,
+        icon: String? = nil,
+        accentColor: String? = nil,
+        enabled: Bool,
+        modelCount: UInt32
+    ) {
+        self.id = id
+        self.providerType = providerType
+        self.name = name
+        self.icon = icon
+        self.accentColor = accentColor
+        self.enabled = enabled
+        self.modelCount = modelCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        id = try container.decode(String.self, forKey: .id)
+        providerType = try container.decode(ProviderType.self, forKey: .providerType)
+        name = try container.decode(String.self, forKey: .name)
+        icon = try container.decodeIfPresent(String.self, forKey: .icon)
+        accentColor = try container.decodeIfPresent(String.self, forKey: .accentColor)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        modelCount = try container.decodeIfPresent(UInt32.self, forKey: .modelCount) ?? 0
+    }
 }
 
 enum RemotePushEnvironment: RawRepresentable, Codable, Hashable, Sendable {
@@ -5916,6 +6197,14 @@ struct RemoteRelayHint: Codable, Hashable, Sendable {
     let url: String
     let accessKey: String
     let fallbackUrls: [String]?
+}
+
+struct RemoteTranscriptItemDetail: Codable, Hashable, Sendable {
+    let itemId: String
+    let inputText: String?
+    let outputText: String?
+    let diffs: [ToolDiff]?
+    let thoughtText: String?
 }
 
 struct RemoteWorkspaceSummary: Codable, Hashable, Sendable {
@@ -6481,6 +6770,8 @@ struct ThoughtItem: Codable, Hashable, Sendable {
     let id: String
     let turn: UInt32
     let text: String
+    let textBytes: UInt64?
+    let textOmitted: Bool?
     let streaming: Bool
     let createdAtMs: UInt64
 }
@@ -6507,7 +6798,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
     let images: [BlobRef]?
     let htmlRender: HtmlRenderRef?
     let inputText: String?
+    let inputBytes: UInt64?
+    let inputOmitted: Bool?
     let outputText: String?
+    let outputBytes: UInt64?
+    let outputOmitted: Bool?
     let exitCode: Int32?
     let inputSummary: String?
     let localImagePaths: [String]?
@@ -6529,7 +6824,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         case images
         case htmlRender
         case inputText
+        case inputBytes
+        case inputOmitted
         case outputText
+        case outputBytes
+        case outputOmitted
         case exitCode
         case inputSummary
         case localImagePaths
@@ -6552,7 +6851,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         images: [BlobRef]? = nil,
         htmlRender: HtmlRenderRef? = nil,
         inputText: String? = nil,
+        inputBytes: UInt64? = nil,
+        inputOmitted: Bool? = nil,
         outputText: String? = nil,
+        outputBytes: UInt64? = nil,
+        outputOmitted: Bool? = nil,
         exitCode: Int32? = nil,
         inputSummary: String? = nil,
         localImagePaths: [String]? = nil,
@@ -6573,7 +6876,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         self.images = images
         self.htmlRender = htmlRender
         self.inputText = inputText
+        self.inputBytes = inputBytes
+        self.inputOmitted = inputOmitted
         self.outputText = outputText
+        self.outputBytes = outputBytes
+        self.outputOmitted = outputOmitted
         self.exitCode = exitCode
         self.inputSummary = inputSummary
         self.localImagePaths = localImagePaths
@@ -6598,7 +6905,11 @@ struct ToolCallItem: Codable, Hashable, Sendable {
         images = try container.decodeIfPresent([BlobRef].self, forKey: .images)
         htmlRender = try container.decodeIfPresent(HtmlRenderRef.self, forKey: .htmlRender)
         inputText = try container.decodeIfPresent(String.self, forKey: .inputText)
+        inputBytes = try container.decodeIfPresent(UInt64.self, forKey: .inputBytes)
+        inputOmitted = try container.decodeIfPresent(Bool.self, forKey: .inputOmitted)
         outputText = try container.decodeIfPresent(String.self, forKey: .outputText)
+        outputBytes = try container.decodeIfPresent(UInt64.self, forKey: .outputBytes)
+        outputOmitted = try container.decodeIfPresent(Bool.self, forKey: .outputOmitted)
         exitCode = try container.decodeIfPresent(Int32.self, forKey: .exitCode)
         inputSummary = try container.decodeIfPresent(String.self, forKey: .inputSummary)
         localImagePaths = try container.decodeIfPresent([String].self, forKey: .localImagePaths)
@@ -6713,6 +7024,7 @@ struct ToolDiff: Codable, Hashable, Sendable {
     let changeType: ToolDiffChangeType?
     let truncated: Bool?
     let precomputed: PrecomputedToolDiff?
+    let detailOmitted: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case path
@@ -6721,6 +7033,7 @@ struct ToolDiff: Codable, Hashable, Sendable {
         case changeType
         case truncated
         case precomputed
+        case detailOmitted
     }
 
     init(
@@ -6729,7 +7042,8 @@ struct ToolDiff: Codable, Hashable, Sendable {
         newText: String,
         changeType: ToolDiffChangeType? = nil,
         truncated: Bool? = nil,
-        precomputed: PrecomputedToolDiff? = nil
+        precomputed: PrecomputedToolDiff? = nil,
+        detailOmitted: Bool? = nil
     ) {
         self.path = path
         self.oldText = oldText
@@ -6737,6 +7051,7 @@ struct ToolDiff: Codable, Hashable, Sendable {
         self.changeType = changeType
         self.truncated = truncated
         self.precomputed = precomputed
+        self.detailOmitted = detailOmitted
     }
 
     init(from decoder: Decoder) throws {
@@ -6748,6 +7063,7 @@ struct ToolDiff: Codable, Hashable, Sendable {
         changeType = try container.decodeIfPresent(ToolDiffChangeType.self, forKey: .changeType)
         truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         precomputed = try container.decodeIfPresent(PrecomputedToolDiff.self, forKey: .precomputed)
+        detailOmitted = try container.decodeIfPresent(Bool.self, forKey: .detailOmitted)
     }
 }
 

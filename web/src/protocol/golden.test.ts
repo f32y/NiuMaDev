@@ -182,10 +182,8 @@ describe("cross-platform golden JSON fixtures", () => {
     expect(golden.hostInfo.workspaces[0]?.temporary).toBeUndefined();
     expect(golden.hostInfo.workspaces[1]?.temporary).toBe(true);
 
-    // ProviderQuotaSnapshot covers currency and credits extra usage.
-    expect(golden.hostInfo.providerQuotas?.length).toBe(2);
-    expect(golden.hostInfo.providerQuotas?.[0]?.extraUsage?.unit).toBe("currency");
-    expect(golden.hostInfo.providerQuotas?.[1]?.extraUsage?.unit).toBe("credits");
+    // RemoteHostInfo slim v4 omits inline providerQuotas (delivered via provider_quotas event / RPC).
+    expect("providerQuotas" in golden.hostInfo).toBe(false);
 
     // Bug 6: RemoteFeedBlocker.permission.toolName preserves snake_case underscores.
     const blockerKinds = golden.feed.map((entry) => entry.blocker?.kind).filter(Boolean);

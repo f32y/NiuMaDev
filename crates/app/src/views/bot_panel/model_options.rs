@@ -178,15 +178,8 @@ pub(crate) fn resolve_bot_model_options_for_target(
 
     let config_ops = harness.config_ops();
 
-    let default_options = build_prestart_config_options_with_ops(
-        &synthetic,
-        &remote_provider.models,
-        None,
-        None,
-        None,
-        None,
-        config_ops,
-    );
+    let default_options =
+        build_prestart_config_options_with_ops(&synthetic, &[], None, None, None, None, config_ops);
 
     let default_model_label = default_options
         .iter()
@@ -198,7 +191,7 @@ pub(crate) fn resolve_bot_model_options_for_target(
     } else {
         build_prestart_config_options_with_ops(
             &synthetic,
-            &remote_provider.models,
+            &[],
             None,
             None,
             selected_model,
@@ -216,7 +209,7 @@ pub(crate) fn resolve_bot_model_options_for_target(
     let default_thought_label = if selected_thought.is_some() {
         let model_default_opts = build_prestart_config_options_with_ops(
             &synthetic,
-            &remote_provider.models,
+            &[],
             None,
             None,
             selected_model,

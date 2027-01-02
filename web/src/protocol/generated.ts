@@ -174,6 +174,8 @@ export interface BlobRef {
   byteLength: number;
 }
 
+export type BotActorType = "owner" | "bot" | "system";
+
 export interface BotAutomationPipeline {
   workspaceId?: string;
   cwd?: string;
@@ -331,9 +333,11 @@ export interface CachedHostCatalog {
   providers: RemoteProviderSummary[];
   providerQuotas?: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
+  hasMoreChats?: boolean;
   feed: RemoteFeedEntry[];
   botsEnabled?: boolean;
   bots?: RemoteBotSummary[];
+  catalogCursor?: RemoteCatalogCursor;
 }
 
 export type CatalogSyncEffect =
@@ -590,6 +594,7 @@ export interface DiscoveredProviderModel {
 }
 
 export interface FileDiffSummary {
+  itemId?: string;
   path: string;
   changeType: ToolDiffChangeType;
   added: number;
@@ -954,6 +959,9 @@ export interface RemoteBotAutomationRunSummary {
   summaryText?: string;
   errorText?: string;
   createdAtMs: number;
+  itemRunCount?: number;
+  scriptErrorCount?: number;
+  detailOmitted?: boolean;
 }
 
 export interface RemoteBotAutomationSummary {
@@ -974,6 +982,7 @@ export interface RemoteBotAutomationSummary {
   nextRunAtMs?: number;
   lastRunAtMs?: number;
   updatedAtMs: number;
+  detailOmitted?: boolean;
 }
 
 export interface RemoteBotDetailPayload {
@@ -983,7 +992,23 @@ export interface RemoteBotDetailPayload {
   recentRuns?: RemoteBotAutomationRunSummary[];
 }
 
-export type RemoteBotFileKind = "soul" | "memory";
+export type RemoteBotFileKind = "soul" | "memory" | "agents";
+
+export interface RemoteBotFilePayload {
+  botId: string;
+  file: RemoteBotFileKind;
+  content: string;
+  byteLength: number;
+}
+
+export interface RemoteBotFilesMetaPayload {
+  botId: string;
+  soulBytes: number;
+  memoryBytes: number;
+  agentsBytes: number;
+  historyCount: number;
+  history?: RemoteBotMemoryHistoryMeta[];
+}
 
 export interface RemoteBotItemSummary {
   itemId: string;
@@ -1001,6 +1026,18 @@ export interface RemoteBotItemSummary {
   lastActivityAtMs: number;
   createdAtMs: number;
   updatedAtMs: number;
+  detailOmitted?: boolean;
+}
+
+export interface RemoteBotMemoryHistoryMeta {
+  id: number;
+  botId: string;
+  authorType: BotActorType;
+  authorChatId?: string;
+  summary: string;
+  beforeBytes: number;
+  afterBytes: number;
+  createdAtMs: number;
 }
 
 export interface RemoteBotSummary {
@@ -1033,6 +1070,14 @@ export type RemoteCapabilityScope =
 
 export type RemoteCapabilityScopes = RemoteCapabilityScope[];
 
+export interface RemoteCatalogCursor {
+  workspacesHash: string;
+  providersHash: string;
+  botsHash: string;
+  chatsMaxUpdatedAtMs: number;
+  totalOpenChats: number;
+}
+
 export interface RemoteChatSummary {
   chatId: string;
   workspaceId: string;
@@ -1060,6 +1105,7 @@ export interface RemoteChatSummary {
   createdAtMs: number;
   updatedAtMs: number;
   lastActivityAtMs?: number;
+  blocker?: RemoteFeedBlocker;
 }
 
 export interface RemoteClientHello {
@@ -1070,6 +1116,7 @@ export interface RemoteClientHello {
   helloMs: number;
   capabilities?: string[];
   hostOffer?: RemoteHostOffer;
+  catalogCursor?: RemoteCatalogCursor;
 }
 
 export type RemoteCommand =
@@ -1084,14 +1131,16 @@ export type RemoteCommand =
       limit?: number;
     }
   | { op: "provider_list" }
+  | { op: "provider_get_models"; providerId?: string }
   | { op: "provider_get_quotas" }
   | { op: "provider_refresh_quota"; providerId?: string; force: boolean }
-  | { op: "feed_snapshot" }
   | {
       op: "chat_list";
       workspaceId?: string;
       includeClosed?: boolean;
       includeArchived?: boolean;
+      beforeUpdatedAtMs?: number;
+      limit?: number;
     }
   | {
       op: "chat_create";
@@ -1112,6 +1161,19 @@ export type RemoteCommand =
       chatId: string;
       beforeIndex: number;
       pageSize?: number;
+    }
+  | {
+      op: "chat_get_item_details";
+      chatId: string;
+      itemIds: string[];
+      fields?: RemoteItemDetailField[];
+    }
+  | {
+      op: "chat_get_tool_diff";
+      chatId: string;
+      itemId: string;
+      path: string;
+      includeFullTexts?: boolean;
     }
   | { op: "chat_detach"; chatId: string }
   | { op: "chat_outline"; chatId: string }
@@ -1208,6 +1270,13 @@ export type RemoteCommand =
       beforeIndex: number;
       pageSize?: number;
     }
+  | {
+      op: "subagent_get_item_details";
+      chatId: string;
+      subagentId: string;
+      itemIds: string[];
+      fields?: RemoteItemDetailField[];
+    }
   | { op: "subagent_detach"; chatId: string; subagentId: string }
   | { op: "subagent_stop"; chatId: string; subagentId: string }
   | { op: "background_task_attach"; chatId: string; taskId: string }
@@ -1254,6 +1323,7 @@ export type RemoteCommand =
       workspaceId: string;
       relativePath: string;
       maxBytes?: number;
+      offsetBytes?: number;
     }
   | {
       op: "fs_write_text";
@@ -1290,6 +1360,7 @@ export type RemoteCommand =
       path?: string;
       staged?: boolean;
       maxBytes?: number;
+      offsetBytes?: number;
     }
   | { op: "workspace_git_branches"; workspaceId: string }
   | {
@@ -1371,7 +1442,16 @@ export type RemoteCommand =
       originChatId?: string;
     }
   | { op: "bot_get_item_detail"; itemId: string }
-  | { op: "bot_read_files"; botId: string }
+  | { op: "bot_get_automation_detail"; automationId: string }
+  | { op: "bot_get_run_detail"; runId: string }
+  | { op: "bot_get_files_meta"; botId: string }
+  | { op: "bot_read_file"; botId: string; file: RemoteBotFileKind }
+  | {
+      op: "bot_list_memory_history";
+      botId: string;
+      beforeId?: number;
+      limit?: number;
+    }
   | {
       op: "bot_write_file";
       botId: string;
@@ -1456,6 +1536,7 @@ export type RemoteErrorCode =
 
 export type RemoteEvent =
   | { type: "host_ready"; info: RemoteHostInfo }
+  | { type: "host_delta"; delta: RemoteHostDelta }
   | { type: "host_renamed"; hostName: string }
   | { type: "workspaces_changed"; workspaces: RemoteWorkspaceSummary[] }
   | { type: "providers_changed"; providers: RemoteProviderSummary[] }
@@ -1517,6 +1598,23 @@ export type RemoteGitActionKind =
   | "pull"
   | "push";
 
+export interface RemoteHostDelta {
+  hostId: string;
+  hostName: string;
+  platform: RemoteDevicePlatform;
+  appVersion: string;
+  protocolVersion: number;
+  lanAddresses: string[];
+  workspaces?: RemoteWorkspaceSummary[];
+  providers?: RemoteProviderSummary[];
+  chats?: RemoteChatSummary[];
+  chatsFullReplace?: boolean;
+  hasMoreChats?: boolean;
+  botsEnabled?: boolean;
+  bots?: RemoteBotSummary[];
+  catalogCursor: RemoteCatalogCursor;
+}
+
 export interface RemoteHostHello {
   hostId: string;
   hostName: string;
@@ -1540,10 +1638,11 @@ export interface RemoteHostInfo {
   lanAddresses: string[];
   workspaces: RemoteWorkspaceSummary[];
   providers: RemoteProviderSummary[];
-  providerQuotas?: ProviderQuotaSnapshot[];
   chats: RemoteChatSummary[];
+  hasMoreChats?: boolean;
   botsEnabled?: boolean;
   bots?: RemoteBotSummary[];
+  catalogCursor?: RemoteCatalogCursor;
 }
 
 export interface RemoteHostOffer {
@@ -1557,9 +1656,15 @@ export interface RemoteHostOffer {
   relay?: RemoteRelayHint;
 }
 
+export type RemoteItemDetailField = "input" | "output" | "diffs" | "thought";
+
 export type RemoteMcpServerScope = "global" | "workspace";
 
 export type RemoteMcpTransportKind = "stdio" | "http" | "sse";
+
+export interface RemoteProviderModelsPayload {
+  models: Record<string, DiscoveredProviderModel[]>;
+}
 
 export interface RemoteProviderSummary {
   id: string;
@@ -1568,7 +1673,7 @@ export interface RemoteProviderSummary {
   icon?: string;
   accentColor?: string;
   enabled: boolean;
-  models?: DiscoveredProviderModel[];
+  modelCount: number;
 }
 
 export type RemotePushEnvironment = "sandbox" | "production";
@@ -1607,6 +1712,14 @@ export interface RemoteRelayHint {
 export type RemoteResponseResult =
   | { status: "ok"; data: unknown }
   | { status: "err"; error: RemoteError };
+
+export interface RemoteTranscriptItemDetail {
+  itemId: string;
+  inputText?: string;
+  outputText?: string;
+  diffs?: ToolDiff[];
+  thoughtText?: string;
+}
 
 export interface RemoteWorkspaceSummary {
   id: string;
@@ -1746,6 +1859,8 @@ export interface ThoughtItem {
   id: string;
   turn: number;
   text: string;
+  textBytes?: number;
+  textOmitted?: boolean;
   streaming: boolean;
   createdAtMs: number;
 }
@@ -1772,7 +1887,11 @@ export interface ToolCallItem {
   images?: BlobRef[];
   htmlRender?: HtmlRenderRef;
   inputText?: string;
+  inputBytes?: number;
+  inputOmitted?: boolean;
   outputText?: string;
+  outputBytes?: number;
+  outputOmitted?: boolean;
   exitCode?: number;
   inputSummary?: string;
   localImagePaths?: string[];
@@ -1808,6 +1927,7 @@ export interface ToolDiff {
   changeType?: ToolDiffChangeType;
   truncated?: boolean;
   precomputed?: PrecomputedToolDiff;
+  detailOmitted?: boolean;
 }
 
 export type ToolDiffChangeType = "added" | "edited" | "deleted";

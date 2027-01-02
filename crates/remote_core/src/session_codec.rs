@@ -322,6 +322,7 @@ mod tests {
             hello_ms: 100,
             capabilities: Vec::new(),
             host_offer: None,
+            catalog_cursor: None,
         };
 
         let init_packet = client_hs.build_init_packet(&client_hello).unwrap();
@@ -392,6 +393,7 @@ mod tests {
             hello_ms: 100,
             capabilities: Vec::new(),
             host_offer: None,
+            catalog_cursor: None,
         };
         let _ = client_hs.build_init_packet(&client_hello).unwrap();
 

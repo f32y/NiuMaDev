@@ -1,4 +1,4 @@
-//! v3 remote control protocol messages shared between desktop host, mobile, and web clients.
+//! v4 remote control protocol messages shared between desktop host, mobile, and web clients.
 
 pub use nmd_protocol::chat::ChatFeedBucket as RemoteFeedBucket;
 pub use nmd_protocol::remote::{
@@ -7,21 +7,24 @@ pub use nmd_protocol::remote::{
 };
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use nmd_base::format::truncate_utf8_bytes;
 use nmd_base::id::{
     BackgroundTaskId, BlobId, BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId,
-    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, WorkspaceId,
+    DeviceId, HtmlRenderId, McpServerId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
-use nmd_base::utils::{FieldUpdate, is_false};
+use nmd_base::utils::{FieldUpdate, is_false, is_zero_u32, is_zero_u64};
 use nmd_protocol::bot::{
-    BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
-    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
-    BotAutomationTriggerType, BotItemEventRecord, BotItemLink, BotItemQuestion, BotItemRecord,
-    BotItemStatus, BotMemoryHistoryEntry, BotPipelineItemRun, BotSummary,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult,
+    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
+    BotAutomationTargetMode, BotAutomationTriggerType, BotItemEventRecord, BotItemLink,
+    BotItemQuestion, BotItemRecord, BotItemStatus, BotMemoryHistoryEntry, BotPipelineItemRun,
+    BotSummary,
 };
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
-    PermissionOption, RewindScope, SubagentSummary, effective_chat_title,
+    PermissionOption, RewindScope, SubagentSummary, ToolDiff, effective_chat_title,
 };
 use nmd_protocol::json_de::{
     deserialize_with_map, take_default, take_opt, take_req, take_req_string, take_tag,
@@ -141,6 +144,18 @@ pub struct RemoteHostOffer {
     pub relay: Option<RemoteRelayHint>,
 }
 
+/// Content hashes and chat watermarks used for incremental catalog sync on reconnect.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCatalogCursor {
+    pub workspaces_hash: String,
+    pub providers_hash: String,
+    pub bots_hash: String,
+    pub chats_max_updated_at_ms: u64,
+    pub total_open_chats: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +169,8 @@ pub struct RemoteClientHello {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_offer: Option<RemoteHostOffer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_cursor: Option<RemoteCatalogCursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,8 +353,16 @@ pub struct RemoteProviderSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_color: Option<String>,
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<DiscoveredProviderModel>,
+    #[serde(default)]
+    pub model_count: u32,
+}
+
+/// On-demand discovered provider model catalogs returned by `RemoteCommand::ProviderGetModels`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteProviderModelsPayload {
+    pub models: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +430,10 @@ pub struct RemoteFsReadTextPayload {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +509,12 @@ pub struct RemoteGitDiffPayload {
     pub diff: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset_bytes: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,18 +609,90 @@ pub struct RemoteRepoScriptTrustSummary {
 pub enum RemoteBotFileKind {
     Soul,
     Memory,
+    Agents,
 }
 
+/// Lightweight metadata for one Bot memory history audit entry without full markdown snapshots.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteBotFilesPayload {
+pub struct RemoteBotMemoryHistoryMeta {
+    pub id: i64,
     pub bot_id: BotId,
-    pub soul_md: String,
-    pub memory_md: String,
-    pub agents_md: String,
+    pub author_type: BotActorType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_chat_id: Option<ChatId>,
+    pub summary: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub created_at_ms: u64,
+}
+
+impl From<&BotMemoryHistoryEntry> for RemoteBotMemoryHistoryMeta {
+    fn from(entry: &BotMemoryHistoryEntry) -> Self {
+        Self {
+            id: entry.id,
+            bot_id: entry.bot_id.clone(),
+            author_type: entry.author_type,
+            author_chat_id: entry.author_chat_id.clone(),
+            summary: entry.summary.clone(),
+            before_bytes: entry.before_text.len() as u64,
+            after_bytes: entry.after_text.len() as u64,
+            created_at_ms: entry.created_at_ms,
+        }
+    }
+}
+
+/// L1 metadata for a Bot's managed files and memory history returned by `BotGetFilesMeta`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotFilesMetaPayload {
+    pub bot_id: BotId,
+    pub soul_bytes: u64,
+    pub memory_bytes: u64,
+    pub agents_bytes: u64,
+    pub history_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub history: Vec<BotMemoryHistoryEntry>,
+    pub history: Vec<RemoteBotMemoryHistoryMeta>,
+}
+
+/// L2 single Bot file content returned by `BotReadFile`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotFilePayload {
+    pub bot_id: BotId,
+    pub file: RemoteBotFileKind,
+    pub content: String,
+    pub byte_length: u64,
+}
+
+/// Field selector for L2 transcript item detail hydration RPCs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteItemDetailField {
+    Input,
+    Output,
+    Diffs,
+    Thought,
+}
+
+/// Hydrated L2 fields returned by `ChatGetItemDetails` and `SubagentGetItemDetails`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTranscriptItemDetail {
+    pub item_id: TranscriptItemId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_text: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffs: Option<Vec<ToolDiff>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_text: Option<String>,
 }
 
 /// Response returned by `RemoteCommand::BotWriteFile` (backward-compatible with `{ "ok": true }`).
@@ -721,6 +828,8 @@ pub struct RemoteChatSummary {
     pub updated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<RemoteFeedBlocker>,
 }
 
 impl RemoteChatSummary {
@@ -919,6 +1028,35 @@ pub struct RemoteBotItemSummary {
     pub last_activity_at_ms: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detail_omitted: bool,
+}
+
+impl RemoteBotItemSummary {
+    /// Builds an L1 summary omitting large free-form descriptions, completion criteria, and links.
+    pub fn to_l1_summary(item: &BotItemRecord) -> Self {
+        let detail_omitted =
+            !item.description.is_empty() || !item.done_means.is_empty() || !item.links.is_empty();
+
+        Self {
+            item_id: item.id.clone(),
+            bot_id: item.bot_id.clone(),
+            number: item.number,
+            origin_chat_id: item.origin_chat_id.clone(),
+            title: item.title.clone(),
+            description: String::new(),
+            done_means: String::new(),
+            status: item.status,
+            wait_note: item.wait_note.clone(),
+            question: item.question.clone(),
+            links: Vec::new(),
+            version: item.version,
+            last_activity_at_ms: item.last_activity_at_ms,
+            created_at_ms: item.created_at_ms,
+            updated_at_ms: item.updated_at_ms,
+            detail_omitted,
+        }
+    }
 }
 
 impl From<&BotItemRecord> for RemoteBotItemSummary {
@@ -939,6 +1077,7 @@ impl From<&BotItemRecord> for RemoteBotItemSummary {
             last_activity_at_ms: item.last_activity_at_ms,
             created_at_ms: item.created_at_ms,
             updated_at_ms: item.updated_at_ms,
+            detail_omitted: false,
         }
     }
 }
@@ -976,6 +1115,37 @@ pub struct RemoteBotAutomationSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_at_ms: Option<u64>,
     pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detail_omitted: bool,
+}
+
+impl RemoteBotAutomationSummary {
+    /// Builds an L1 summary omitting prompt, precheck script, and pipeline configuration bodies.
+    pub fn to_l1_summary(auto: &BotAutomationRecord) -> Self {
+        let detail_omitted =
+            !auto.prompt.is_empty() || auto.precheck.is_some() || auto.pipeline.is_some();
+
+        Self {
+            automation_id: auto.id.clone(),
+            bot_id: auto.bot_id.clone(),
+            name: auto.name.clone(),
+            prompt: String::new(),
+            schedule: auto.schedule.clone(),
+            timezone: auto.timezone.clone(),
+            target_mode: auto.target_mode.clone(),
+            precheck: None,
+            pipeline: None,
+            enabled: auto.enabled,
+            once: auto.once,
+            missed_run_grace_ms: auto.missed_run_grace_ms,
+            has_precheck: auto.precheck.is_some(),
+            has_pipeline: auto.pipeline.is_some(),
+            next_run_at_ms: auto.next_run_at_ms,
+            last_run_at_ms: auto.last_run_at_ms,
+            updated_at_ms: auto.updated_at_ms,
+            detail_omitted,
+        }
+    }
 }
 
 impl From<&BotAutomationRecord> for RemoteBotAutomationSummary {
@@ -998,6 +1168,7 @@ impl From<&BotAutomationRecord> for RemoteBotAutomationSummary {
             next_run_at_ms: auto.next_run_at_ms,
             last_run_at_ms: auto.last_run_at_ms,
             updated_at_ms: auto.updated_at_ms,
+            detail_omitted: false,
         }
     }
 }
@@ -1030,6 +1201,57 @@ pub struct RemoteBotAutomationRunSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_text: Option<String>,
     pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub item_run_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub script_error_count: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detail_omitted: bool,
+}
+
+fn preview_opt_text(raw: Option<&str>, max_bytes: usize) -> (Option<String>, bool) {
+    let Some(text) = raw else {
+        return (None, false);
+    };
+
+    let preview = truncate_utf8_bytes(text, max_bytes);
+
+    (Some(preview.to_string()), preview.len() < text.len())
+}
+
+impl RemoteBotAutomationRunSummary {
+    /// Builds an L1 run summary omitting per-item runs, full precheck output, and script error lists.
+    pub fn to_l1_summary(run: &BotAutomationRunRecord) -> Self {
+        let (summary_text, summary_trimmed) = preview_opt_text(run.summary_text.as_deref(), 200);
+        let (error_text, error_trimmed) = preview_opt_text(run.error_text.as_deref(), 200);
+
+        let detail_omitted = run.precheck.is_some()
+            || !run.item_runs.is_empty()
+            || !run.script_errors.is_empty()
+            || summary_trimmed
+            || error_trimmed;
+
+        Self {
+            run_id: run.id.clone(),
+            automation_id: run.automation_id.clone(),
+            bot_id: run.bot_id.clone(),
+            trigger_type: run.trigger_type,
+            status: run.status,
+            scheduled_for_ms: run.scheduled_for_ms,
+            started_at_ms: run.started_at_ms,
+            finished_at_ms: run.finished_at_ms,
+            chat_id: run.chat_id.clone(),
+            precheck: None,
+            item_runs: Vec::new(),
+            script_errors: Vec::new(),
+            summary_text,
+            error_text,
+            created_at_ms: run.created_at_ms,
+            item_run_count: run.item_runs.len() as u32,
+            script_error_count: run.script_errors.len() as u32,
+            detail_omitted,
+        }
+    }
 }
 
 impl From<&BotAutomationRunRecord> for RemoteBotAutomationRunSummary {
@@ -1050,6 +1272,9 @@ impl From<&BotAutomationRunRecord> for RemoteBotAutomationRunSummary {
             summary_text: run.summary_text.clone(),
             error_text: run.error_text.clone(),
             created_at_ms: run.created_at_ms,
+            item_run_count: run.item_runs.len() as u32,
+            script_error_count: run.script_errors.len() as u32,
+            detail_omitted: false,
         }
     }
 }
@@ -1080,13 +1305,43 @@ pub struct RemoteHostInfo {
     pub lan_addresses: Vec<String>,
     pub workspaces: Vec<RemoteWorkspaceSummary>,
     pub providers: Vec<RemoteProviderSummary>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_chats: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bots_enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bots: Vec<RemoteBotSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_cursor: Option<RemoteCatalogCursor>,
+}
+
+/// Incremental host catalog delta pushed on reconnect when the client sent `catalog_cursor`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostDelta {
+    pub host_id: DeviceId,
+    pub host_name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub protocol_version: u32,
+    pub lan_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<RemoteWorkspaceSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<RemoteProviderSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chats: Option<Vec<RemoteChatSummary>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chats_full_replace: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_chats: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<Vec<RemoteBotSummary>>,
+    pub catalog_cursor: RemoteCatalogCursor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1165,6 +1420,14 @@ pub enum RemoteCommand {
         limit: Option<u32>,
     },
     ProviderList,
+    ProviderGetModels {
+        #[serde(
+            default,
+            rename = "providerId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_id: Option<ProviderId>,
+    },
     ProviderGetQuotas,
     ProviderRefreshQuota {
         #[serde(
@@ -1176,7 +1439,6 @@ pub enum RemoteCommand {
         #[serde(default)]
         force: bool,
     },
-    FeedSnapshot,
     ChatList {
         #[serde(
             default,
@@ -1188,6 +1450,14 @@ pub enum RemoteCommand {
         include_closed: bool,
         #[serde(default, rename = "includeArchived", skip_serializing_if = "is_false")]
         include_archived: bool,
+        #[serde(
+            default,
+            rename = "beforeUpdatedAtMs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        before_updated_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     ChatCreate {
         #[serde(rename = "workspaceId")]
@@ -1226,6 +1496,23 @@ pub enum RemoteCommand {
         before_index: u32,
         #[serde(default, rename = "pageSize", skip_serializing_if = "Option::is_none")]
         page_size: Option<u32>,
+    },
+    ChatGetItemDetails {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        #[serde(rename = "itemIds")]
+        item_ids: Vec<TranscriptItemId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<RemoteItemDetailField>,
+    },
+    ChatGetToolDiff {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        #[serde(rename = "itemId")]
+        item_id: TranscriptItemId,
+        path: String,
+        #[serde(default, rename = "includeFullTexts", skip_serializing_if = "is_false")]
+        include_full_texts: bool,
     },
     ChatDetach {
         #[serde(rename = "chatId")]
@@ -1415,6 +1702,16 @@ pub enum RemoteCommand {
         #[serde(default, rename = "pageSize", skip_serializing_if = "Option::is_none")]
         page_size: Option<u32>,
     },
+    SubagentGetItemDetails {
+        #[serde(rename = "chatId")]
+        chat_id: ChatId,
+        #[serde(rename = "subagentId")]
+        subagent_id: SubagentId,
+        #[serde(rename = "itemIds")]
+        item_ids: Vec<TranscriptItemId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<RemoteItemDetailField>,
+    },
     SubagentDetach {
         #[serde(rename = "chatId")]
         chat_id: ChatId,
@@ -1543,6 +1840,12 @@ pub enum RemoteCommand {
         relative_path: String,
         #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u32>,
+        #[serde(
+            default,
+            rename = "offsetBytes",
+            skip_serializing_if = "Option::is_none"
+        )]
+        offset_bytes: Option<u64>,
     },
     FsWriteText {
         #[serde(rename = "workspaceId")]
@@ -1611,6 +1914,12 @@ pub enum RemoteCommand {
         staged: Option<bool>,
         #[serde(default, rename = "maxBytes", skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u32>,
+        #[serde(
+            default,
+            rename = "offsetBytes",
+            skip_serializing_if = "Option::is_none"
+        )]
+        offset_bytes: Option<u64>,
     },
     WorkspaceGitBranches {
         #[serde(rename = "workspaceId")]
@@ -1850,9 +2159,30 @@ pub enum RemoteCommand {
         #[serde(rename = "itemId")]
         item_id: BotItemId,
     },
-    BotReadFiles {
+    BotGetAutomationDetail {
+        #[serde(rename = "automationId")]
+        automation_id: BotAutomationId,
+    },
+    BotGetRunDetail {
+        #[serde(rename = "runId")]
+        run_id: BotAutomationRunId,
+    },
+    BotGetFilesMeta {
         #[serde(rename = "botId")]
         bot_id: BotId,
+    },
+    BotReadFile {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        file: RemoteBotFileKind,
+    },
+    BotListMemoryHistory {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(default, rename = "beforeId", skip_serializing_if = "Option::is_none")]
+        before_id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     BotWriteFile {
         #[serde(rename = "botId")]
@@ -1978,18 +2308,21 @@ impl RemoteCommand {
             | Self::HostInfo
             | Self::WorkspaceList
             | Self::ProviderList
+            | Self::ProviderGetModels { .. }
             | Self::ProviderGetQuotas
             | Self::ProviderRefreshQuota { .. }
-            | Self::FeedSnapshot
             | Self::ChatList { .. }
             | Self::ChatLoad { .. }
             | Self::ChatGetCachedView { .. }
             | Self::ChatAttach { .. }
             | Self::ChatLoadPage { .. }
+            | Self::ChatGetItemDetails { .. }
+            | Self::ChatGetToolDiff { .. }
             | Self::ChatDetach { .. }
             | Self::ChatOutline { .. }
             | Self::SubagentAttach { .. }
             | Self::SubagentLoadPage { .. }
+            | Self::SubagentGetItemDetails { .. }
             | Self::SubagentDetach { .. }
             | Self::BackgroundTaskAttach { .. }
             | Self::BackgroundTaskDetach { .. }
@@ -1998,7 +2331,11 @@ impl RemoteCommand {
             | Self::BotList
             | Self::BotGetDetail { .. }
             | Self::BotGetItemDetail { .. }
-            | Self::BotReadFiles { .. }
+            | Self::BotGetAutomationDetail { .. }
+            | Self::BotGetRunDetail { .. }
+            | Self::BotGetFilesMeta { .. }
+            | Self::BotReadFile { .. }
+            | Self::BotListMemoryHistory { .. }
             | Self::SideChatList { .. }
             | Self::ChatsSearch { .. }
             | Self::WorkspaceListRemoved
@@ -2115,16 +2452,20 @@ impl RemoteCommand {
                 limit: take_opt(&mut map, "limit")?,
             }),
             "provider_list" => Ok(Self::ProviderList),
+            "provider_get_models" => Ok(Self::ProviderGetModels {
+                provider_id: take_opt(&mut map, "providerId")?,
+            }),
             "provider_get_quotas" => Ok(Self::ProviderGetQuotas),
             "provider_refresh_quota" => Ok(Self::ProviderRefreshQuota {
                 provider_id: take_opt(&mut map, "providerId")?,
                 force: take_default(&mut map, "force")?,
             }),
-            "feed_snapshot" => Ok(Self::FeedSnapshot),
             "chat_list" => Ok(Self::ChatList {
                 workspace_id: take_opt(&mut map, "workspaceId")?,
                 include_closed: take_default(&mut map, "includeClosed")?,
                 include_archived: take_default(&mut map, "includeArchived")?,
+                before_updated_at_ms: take_opt(&mut map, "beforeUpdatedAtMs")?,
+                limit: take_opt(&mut map, "limit")?,
             }),
             "chat_create" => Ok(Self::ChatCreate {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -2147,6 +2488,17 @@ impl RemoteCommand {
                 chat_id: take_req(&mut map, "chatId")?,
                 before_index: take_req(&mut map, "beforeIndex")?,
                 page_size: take_opt(&mut map, "pageSize")?,
+            }),
+            "chat_get_item_details" => Ok(Self::ChatGetItemDetails {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_ids: take_req(&mut map, "itemIds")?,
+                fields: take_default(&mut map, "fields")?,
+            }),
+            "chat_get_tool_diff" => Ok(Self::ChatGetToolDiff {
+                chat_id: take_req(&mut map, "chatId")?,
+                item_id: take_req(&mut map, "itemId")?,
+                path: take_req_string(&mut map, "path")?,
+                include_full_texts: take_default(&mut map, "includeFullTexts")?,
             }),
             "chat_detach" => Ok(Self::ChatDetach {
                 chat_id: take_req(&mut map, "chatId")?,
@@ -2276,6 +2628,12 @@ impl RemoteCommand {
                 before_index: take_req(&mut map, "beforeIndex")?,
                 page_size: take_opt(&mut map, "pageSize")?,
             }),
+            "subagent_get_item_details" => Ok(Self::SubagentGetItemDetails {
+                chat_id: take_req(&mut map, "chatId")?,
+                subagent_id: take_req(&mut map, "subagentId")?,
+                item_ids: take_req(&mut map, "itemIds")?,
+                fields: take_default(&mut map, "fields")?,
+            }),
             "subagent_detach" => Ok(Self::SubagentDetach {
                 chat_id: take_req(&mut map, "chatId")?,
                 subagent_id: take_req(&mut map, "subagentId")?,
@@ -2355,6 +2713,7 @@ impl RemoteCommand {
                 workspace_id: take_req(&mut map, "workspaceId")?,
                 relative_path: take_req_string(&mut map, "relativePath")?,
                 max_bytes: take_opt(&mut map, "maxBytes")?,
+                offset_bytes: take_opt(&mut map, "offsetBytes")?,
             }),
             "fs_write_text" => Ok(Self::FsWriteText {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -2391,6 +2750,7 @@ impl RemoteCommand {
                 path: take_opt(&mut map, "path")?,
                 staged: take_opt(&mut map, "staged")?,
                 max_bytes: take_opt(&mut map, "maxBytes")?,
+                offset_bytes: take_opt(&mut map, "offsetBytes")?,
             }),
             "workspace_git_branches" => Ok(Self::WorkspaceGitBranches {
                 workspace_id: take_req(&mut map, "workspaceId")?,
@@ -2492,8 +2852,23 @@ impl RemoteCommand {
             "bot_get_item_detail" => Ok(Self::BotGetItemDetail {
                 item_id: take_req(&mut map, "itemId")?,
             }),
-            "bot_read_files" => Ok(Self::BotReadFiles {
+            "bot_get_automation_detail" => Ok(Self::BotGetAutomationDetail {
+                automation_id: take_req(&mut map, "automationId")?,
+            }),
+            "bot_get_run_detail" => Ok(Self::BotGetRunDetail {
+                run_id: take_req(&mut map, "runId")?,
+            }),
+            "bot_get_files_meta" => Ok(Self::BotGetFilesMeta {
                 bot_id: take_req(&mut map, "botId")?,
+            }),
+            "bot_read_file" => Ok(Self::BotReadFile {
+                bot_id: take_req(&mut map, "botId")?,
+                file: take_req(&mut map, "file")?,
+            }),
+            "bot_list_memory_history" => Ok(Self::BotListMemoryHistory {
+                bot_id: take_req(&mut map, "botId")?,
+                before_id: take_opt(&mut map, "beforeId")?,
+                limit: take_opt(&mut map, "limit")?,
             }),
             "bot_write_file" => Ok(Self::BotWriteFile {
                 bot_id: take_req(&mut map, "botId")?,
@@ -2676,6 +3051,9 @@ pub enum RemoteEvent {
     HostReady {
         info: Box<RemoteHostInfo>,
     },
+    HostDelta {
+        delta: Box<RemoteHostDelta>,
+    },
     HostRenamed {
         #[serde(rename = "hostName")]
         host_name: String,
@@ -2749,6 +3127,9 @@ impl RemoteEvent {
         match kind.as_str() {
             "host_ready" => Ok(Self::HostReady {
                 info: Box::new(take_req(&mut map, "info")?),
+            }),
+            "host_delta" => Ok(Self::HostDelta {
+                delta: Box::new(take_req(&mut map, "delta")?),
             }),
             "host_renamed" => Ok(Self::HostRenamed {
                 host_name: take_req_string(&mut map, "hostName")?,

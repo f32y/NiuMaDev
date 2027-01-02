@@ -434,9 +434,11 @@ mod tests {
             providers: Vec::new(),
             provider_quotas: Vec::new(),
             chats: Vec::new(),
+            has_more_chats: false,
             feed: Vec::new(),
             bots_enabled: false,
             bots: Vec::new(),
+            catalog_cursor: None,
         };
 
         cache.save_host_catalog_sync(&h1, &catalog).unwrap();

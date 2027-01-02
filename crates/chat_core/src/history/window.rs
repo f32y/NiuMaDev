@@ -611,6 +611,8 @@ mod tests {
             id: TranscriptItemId::from(id),
             turn,
             text: text.to_string(),
+            text_bytes: None,
+            text_omitted: false,
             streaming,
             created_at_ms: u64::from(turn) * 10 + 2,
         }))

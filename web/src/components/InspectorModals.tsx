@@ -99,48 +99,58 @@ export function InspectorModals() {
             </div>
 
             <div className="flex-1 overflow-auto font-mono text-xs">
-              {computedDiff?.lines.map((line, idx) => {
-                const bg =
-                  line.lineType === "added"
-                    ? "var(--nmd-diff-added-bg)"
-                    : line.lineType === "deleted"
-                      ? "var(--nmd-diff-deleted-bg)"
-                      : line.lineType === "gap"
-                        ? "var(--nmd-fill)"
-                        : "transparent";
+              {diffModal.isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--nmd-accent)" }} />
+                </div>
+              ) : diffModal.error ? (
+                <div className="p-4 text-xs" style={{ color: "var(--nmd-danger)" }}>
+                  {diffModal.error}
+                </div>
+              ) : (
+                computedDiff?.lines.map((line, idx) => {
+                  const bg =
+                    line.lineType === "added"
+                      ? "var(--nmd-diff-added-bg)"
+                      : line.lineType === "deleted"
+                        ? "var(--nmd-diff-deleted-bg)"
+                        : line.lineType === "gap"
+                          ? "var(--nmd-fill)"
+                          : "transparent";
 
-                const fg =
-                  line.lineType === "added"
-                    ? "var(--nmd-diff-added-text)"
-                    : line.lineType === "deleted"
-                      ? "var(--nmd-diff-deleted-text)"
-                      : "var(--nmd-ink)";
+                  const fg =
+                    line.lineType === "added"
+                      ? "var(--nmd-diff-added-text)"
+                      : line.lineType === "deleted"
+                        ? "var(--nmd-diff-deleted-text)"
+                        : "var(--nmd-ink)";
 
-                return (
-                  <div
-                    key={idx}
-                    className="flex px-3 py-0.5 whitespace-pre"
-                    style={{ background: bg, color: fg }}
-                  >
-                    <span className="w-10 shrink-0 text-right pr-2 opacity-50 select-none">
-                      {line.oldLine ?? ""}
-                    </span>
-                    <span className="w-10 shrink-0 text-right pr-3 opacity-50 select-none">
-                      {line.newLine ?? ""}
-                    </span>
-                    <span className="w-4 shrink-0 select-none">
-                      {line.lineType === "added"
-                        ? "+"
-                        : line.lineType === "deleted"
-                          ? "-"
-                          : line.lineType === "gap"
-                            ? "…"
-                            : " "}
-                    </span>
-                    <span className="flex-1">{line.text}</span>
-                  </div>
-                );
-              })}
+                  return (
+                    <div
+                      key={idx}
+                      className="flex px-3 py-0.5 whitespace-pre"
+                      style={{ background: bg, color: fg }}
+                    >
+                      <span className="w-10 shrink-0 text-right pr-2 opacity-50 select-none">
+                        {line.oldLine ?? ""}
+                      </span>
+                      <span className="w-10 shrink-0 text-right pr-3 opacity-50 select-none">
+                        {line.newLine ?? ""}
+                      </span>
+                      <span className="w-4 shrink-0 select-none">
+                        {line.lineType === "added"
+                          ? "+"
+                          : line.lineType === "deleted"
+                            ? "-"
+                            : line.lineType === "gap"
+                              ? "…"
+                              : " "}
+                      </span>
+                      <span className="flex-1">{line.text}</span>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -276,6 +286,7 @@ export function InspectorModals() {
                     key={idx}
                     hostId={subagentDrawer.hostId}
                     chatId={subagentDrawer.chatId}
+                    subagentId={subagentDrawer.subagentId}
                     row={row}
                   />
                 ))

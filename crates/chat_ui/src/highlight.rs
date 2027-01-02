@@ -970,6 +970,7 @@ mod tests {
             change_type: Some(ToolDiffChangeType::Added),
             truncated: None,
             precomputed: None,
+            detail_omitted: false,
         });
         assert!(summary.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES);
 

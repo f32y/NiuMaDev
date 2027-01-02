@@ -2,23 +2,100 @@
 
 use std::collections::HashMap;
 
-use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_base::utils::is_false;
+use nmd_protocol::chat::classify_chat_feed_bucket;
 use nmd_protocol::quota::ProviderQuotaSnapshot;
-use nmd_protocol::workspace::ChatType;
+use nmd_protocol::workspace::ChatLifecycle;
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
-    RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry,
-    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteBotSummary, RemoteCatalogCursor, RemoteChatSummary, RemoteCommand, RemoteEvent,
+    RemoteFeedBlocker, RemoteFeedEntry, RemoteHostDelta, RemoteHostInfo, RemoteProviderSummary,
+    RemoteWorkspaceSummary,
 };
 use crate::sync::connection::HOST_READY_FALLBACK_DELAY_MS;
 use crate::sync::{
     ClientConnectionState, MergedFeedEntry, SyncRpcError, SyncRpcResult, is_remote_visible_chat,
-    is_remote_visible_feed_entry, merge_and_sort_feed_entries,
+    merge_and_sort_feed_entries,
 };
+
+/// Derives Task Feed entries locally from synced workspaces, providers, and chats.
+pub fn derive_feed_entries(
+    workspaces: &[RemoteWorkspaceSummary],
+    providers: &[RemoteProviderSummary],
+    chats: &[RemoteChatSummary],
+) -> Vec<RemoteFeedEntry> {
+    let ws_names: HashMap<&WorkspaceId, &str> = workspaces
+        .iter()
+        .map(|ws| (&ws.id, ws.name.as_str()))
+        .collect();
+    let prov_names: HashMap<&ProviderId, &str> =
+        providers.iter().map(|p| (&p.id, p.name.as_str())).collect();
+
+    let mut entries = Vec::new();
+
+    for chat in chats {
+        if !is_remote_visible_chat(chat) || chat.lifecycle != ChatLifecycle::Open {
+            continue;
+        }
+
+        let blocker = chat.blocker.clone();
+
+        let has_explicit_blocker = matches!(
+            blocker,
+            Some(
+                RemoteFeedBlocker::Permission { .. }
+                    | RemoteFeedBlocker::Question { .. }
+                    | RemoteFeedBlocker::UrlElicitation { .. }
+            )
+        ) || chat.has_pending_permission
+            || chat.has_pending_question
+            || chat.has_pending_url_elicitation;
+
+        let bucket = classify_chat_feed_bucket(
+            chat.phase,
+            chat.is_hibernated,
+            has_explicit_blocker,
+            chat.active_subagent_count as usize,
+            chat.active_bg_task_count as usize,
+            chat.has_artifact_review
+                || matches!(blocker, Some(RemoteFeedBlocker::ArtifactReview { .. })),
+            chat.has_unread,
+        );
+
+        let workspace_name = ws_names
+            .get(&chat.workspace_id)
+            .copied()
+            .unwrap_or("Workspace")
+            .to_string();
+
+        let provider_name = prov_names
+            .get(&chat.provider_id)
+            .copied()
+            .unwrap_or(chat.provider_id.as_str())
+            .to_string();
+
+        entries.push(RemoteFeedEntry {
+            chat: chat.clone(),
+            workspace_name,
+            provider_name,
+            bucket,
+            blocker,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.bucket
+            .sort_rank()
+            .cmp(&b.bucket.sort_rank())
+            .then_with(|| b.chat.updated_at_ms.cmp(&a.chat.updated_at_ms))
+    });
+
+    entries
+}
 
 /// Serializable snapshot of one host's cached catalog and feed for local persistence.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -30,11 +107,15 @@ pub struct CachedHostCatalog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more_chats: bool,
     pub feed: Vec<RemoteFeedEntry>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bots_enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bots: Vec<RemoteBotSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_cursor: Option<RemoteCatalogCursor>,
 }
 
 /// Live in-memory catalog state for one paired host.
@@ -44,15 +125,16 @@ pub struct HostCatalogEntry {
     pub providers: Vec<RemoteProviderSummary>,
     pub provider_quotas: Vec<ProviderQuotaSnapshot>,
     pub chats: Vec<RemoteChatSummary>,
+    pub has_more_chats: bool,
     pub feed: Vec<RemoteFeedEntry>,
     pub bots_enabled: bool,
     pub bots: Vec<RemoteBotSummary>,
+    pub catalog_cursor: Option<RemoteCatalogCursor>,
     pub conn_state: ClientConnectionState,
     pub has_synced: bool,
     pub syncing: bool,
     sync_generation: u64,
     latest_info_req_id: Option<u64>,
-    latest_feed_req_id: Option<u64>,
 }
 
 impl HostCatalogEntry {
@@ -62,14 +144,27 @@ impl HostCatalogEntry {
             providers: self.providers.clone(),
             provider_quotas: self.provider_quotas.clone(),
             chats: self.chats.clone(),
+            has_more_chats: self.has_more_chats,
             feed: self.feed.clone(),
             bots_enabled: self.bots_enabled,
             bots: self.bots.clone(),
+            catalog_cursor: self.catalog_cursor.clone(),
         }
     }
 
     pub fn is_syncing(&self) -> bool {
         self.conn_state.is_online() && (self.syncing || !self.has_synced)
+    }
+
+    fn rebuild_feed(&mut self) -> bool {
+        let next = derive_feed_entries(&self.workspaces, &self.providers, &self.chats);
+
+        if self.feed == next {
+            return false;
+        }
+
+        self.feed = next;
+        true
     }
 }
 
@@ -107,12 +202,6 @@ pub enum CatalogSyncInput {
         host_id: DeviceId,
         req_id: u64,
         result: SyncRpcResult<Box<RemoteHostInfo>>,
-    },
-    #[serde(rename_all = "camelCase")]
-    FeedSnapshotResponse {
-        host_id: DeviceId,
-        req_id: u64,
-        result: SyncRpcResult<Vec<RemoteFeedEntry>>,
     },
     #[serde(rename_all = "camelCase")]
     UserRefreshHost {
@@ -262,14 +351,13 @@ impl HostCatalogSyncEngine {
                         .filter(is_remote_visible_chat)
                         .collect();
 
-                    entry.feed = cached
-                        .feed
-                        .into_iter()
-                        .filter(is_remote_visible_feed_entry)
-                        .collect();
+                    entry.has_more_chats = cached.has_more_chats;
 
                     entry.bots_enabled = cached.bots_enabled;
                     entry.bots = cached.bots;
+                    entry.catalog_cursor = cached.catalog_cursor;
+                    entry.feed =
+                        derive_feed_entries(&entry.workspaces, &entry.providers, &entry.chats);
 
                     effects.push(CatalogSyncEffect::EmitCatalogChanged {
                         host_id: Some(host_id),
@@ -323,7 +411,7 @@ impl HostCatalogSyncEngine {
                 });
 
                 if should_fetch {
-                    self.emit_host_info_and_feed_rpcs(&host_id, &mut effects);
+                    self.emit_host_info_rpc(&host_id, &mut effects);
                 }
             }
             CatalogSyncInput::IncomingEvent { host_id, event } => {
@@ -335,18 +423,6 @@ impl HostCatalogSyncEngine {
                 result,
             } => {
                 self.handle_host_info_response(host_id, req_id, result.into_result(), &mut effects);
-            }
-            CatalogSyncInput::FeedSnapshotResponse {
-                host_id,
-                req_id,
-                result,
-            } => {
-                self.handle_feed_snapshot_response(
-                    host_id,
-                    req_id,
-                    result.into_result(),
-                    &mut effects,
-                );
             }
             CatalogSyncInput::UserRefreshHost { host_id } => {
                 let is_online = self
@@ -367,7 +443,7 @@ impl HostCatalogSyncEngine {
                         feed_changed: false,
                     });
 
-                    self.emit_host_info_and_feed_rpcs(&host_id, &mut effects);
+                    self.emit_host_info_rpc(&host_id, &mut effects);
                 } else {
                     effects.push(CatalogSyncEffect::RetryConnection { host_id });
                 }
@@ -378,7 +454,7 @@ impl HostCatalogSyncEngine {
                     .get(&host_id)
                     .is_some_and(|entry| entry.conn_state.is_online())
                 {
-                    self.emit_feed_rpc(&host_id, &mut effects);
+                    self.emit_host_info_rpc(&host_id, &mut effects);
                 }
             }
             CatalogSyncInput::UpsertChatSummary { host_id, summary } => {
@@ -451,48 +527,26 @@ impl HostCatalogSyncEngine {
         id
     }
 
-    fn emit_host_info_and_feed_rpcs(
-        &mut self,
-        host_id: &DeviceId,
-        effects: &mut Vec<CatalogSyncEffect>,
-    ) {
+    fn emit_host_info_rpc(&mut self, host_id: &DeviceId, effects: &mut Vec<CatalogSyncEffect>) {
         let info_req_id = self.alloc_req_id();
-        let feed_req_id = self.alloc_req_id();
-
         let entry = self.hosts.entry(host_id.clone()).or_default();
         entry.latest_info_req_id = Some(info_req_id);
-        entry.latest_feed_req_id = Some(feed_req_id);
 
         effects.push(CatalogSyncEffect::SendRpc {
             req_id: info_req_id,
             host_id: host_id.clone(),
             command: Box::new(RemoteCommand::HostInfo),
         });
-
-        effects.push(CatalogSyncEffect::SendRpc {
-            req_id: feed_req_id,
-            host_id: host_id.clone(),
-            command: Box::new(RemoteCommand::FeedSnapshot),
-        });
     }
 
-    fn emit_feed_rpc(&mut self, host_id: &DeviceId, effects: &mut Vec<CatalogSyncEffect>) {
-        let feed_req_id = self.alloc_req_id();
-        let entry = self.hosts.entry(host_id.clone()).or_default();
-        entry.latest_feed_req_id = Some(feed_req_id);
-
-        effects.push(CatalogSyncEffect::SendRpc {
-            req_id: feed_req_id,
-            host_id: host_id.clone(),
-            command: Box::new(RemoteCommand::FeedSnapshot),
-        });
-    }
-
-    fn apply_host_info(&mut self, host_id: &DeviceId, info: RemoteHostInfo) -> CachedHostCatalog {
+    fn apply_host_info(
+        &mut self,
+        host_id: &DeviceId,
+        info: RemoteHostInfo,
+    ) -> (bool, CachedHostCatalog) {
         let entry = self.hosts.entry(host_id.clone()).or_default();
         entry.workspaces = info.workspaces;
         entry.providers = info.providers;
-        entry.provider_quotas = info.provider_quotas;
 
         entry.chats = info
             .chats
@@ -500,15 +554,88 @@ impl HostCatalogSyncEngine {
             .filter(is_remote_visible_chat)
             .collect();
 
+        entry.has_more_chats = info.has_more_chats;
+
         entry.bots_enabled = info.bots_enabled;
         entry.bots = info.bots;
+        entry.catalog_cursor = info.catalog_cursor;
+
+        let feed_changed = entry.rebuild_feed();
 
         entry.has_synced = true;
         entry.syncing = false;
         entry.sync_generation = entry.sync_generation.wrapping_add(1);
         entry.latest_info_req_id = None;
 
-        entry.to_cached_catalog()
+        (feed_changed, entry.to_cached_catalog())
+    }
+
+    fn apply_host_delta(
+        &mut self,
+        host_id: &DeviceId,
+        delta: RemoteHostDelta,
+    ) -> (bool, bool, bool, CachedHostCatalog) {
+        let entry = self.hosts.entry(host_id.clone()).or_default();
+        let mut data_changed = false;
+
+        if let Some(workspaces) = delta.workspaces {
+            entry.workspaces = workspaces;
+            data_changed = true;
+        }
+
+        if let Some(providers) = delta.providers {
+            entry.providers = providers;
+            data_changed = true;
+        }
+
+        if let Some(bots_enabled) = delta.bots_enabled {
+            if entry.bots_enabled != bots_enabled {
+                data_changed = true;
+            }
+            entry.bots_enabled = bots_enabled;
+        }
+
+        if let Some(bots) = delta.bots {
+            entry.bots = bots;
+            data_changed = true;
+        }
+
+        if let Some(chats) = delta.chats {
+            if delta.chats_full_replace {
+                entry.chats = chats.into_iter().filter(is_remote_visible_chat).collect();
+            } else {
+                for chat in chats {
+                    if !is_remote_visible_chat(&chat) {
+                        entry.chats.retain(|c| c.chat_id != chat.chat_id);
+                    } else if let Some(existing) =
+                        entry.chats.iter_mut().find(|c| c.chat_id == chat.chat_id)
+                    {
+                        *existing = chat;
+                    } else {
+                        entry.chats.insert(0, chat);
+                    }
+                }
+            }
+
+            entry.has_more_chats = delta.has_more_chats;
+            data_changed = true;
+        }
+
+        let cursor_changed = entry.catalog_cursor.as_ref() != Some(&delta.catalog_cursor);
+        entry.catalog_cursor = Some(delta.catalog_cursor);
+        let feed_changed = entry.rebuild_feed();
+
+        entry.has_synced = true;
+        entry.syncing = false;
+        entry.sync_generation = entry.sync_generation.wrapping_add(1);
+        entry.latest_info_req_id = None;
+
+        (
+            data_changed,
+            feed_changed,
+            cursor_changed,
+            entry.to_cached_catalog(),
+        )
     }
 
     fn upsert_chat_summary(
@@ -520,13 +647,12 @@ impl HostCatalogSyncEngine {
 
         if !is_remote_visible_chat(&summary) {
             let chats_before = entry.chats.len();
-            let feed_before = entry.feed.len();
             entry.chats.retain(|c| c.chat_id != summary.chat_id);
-            entry.feed.retain(|f| f.chat.chat_id != summary.chat_id);
+            let feed_changed = entry.rebuild_feed();
 
             return (
                 entry.chats.len() != chats_before,
-                entry.feed.len() != feed_before,
+                feed_changed,
                 entry.to_cached_catalog(),
             );
         }
@@ -541,7 +667,9 @@ impl HostCatalogSyncEngine {
             entry.chats.insert(0, summary);
         }
 
-        (true, false, entry.to_cached_catalog())
+        let feed_changed = entry.rebuild_feed();
+
+        (true, feed_changed, entry.to_cached_catalog())
     }
 
     fn remove_chat(
@@ -586,7 +714,7 @@ impl HostCatalogSyncEngine {
     ) {
         match event {
             RemoteEvent::HostReady { info } => {
-                let snapshot = self.apply_host_info(&host_id, *info);
+                let (feed_changed, snapshot) = self.apply_host_info(&host_id, *info);
 
                 effects.push(CatalogSyncEffect::WriteHostCache {
                     host_id: host_id.clone(),
@@ -594,13 +722,29 @@ impl HostCatalogSyncEngine {
                 });
 
                 effects.push(CatalogSyncEffect::EmitCatalogChanged {
-                    host_id: Some(host_id.clone()),
+                    host_id: Some(host_id),
                     hosts_changed: true,
                     host_data_changed: true,
-                    feed_changed: false,
+                    feed_changed,
                 });
+            }
+            RemoteEvent::HostDelta { delta } => {
+                let (data_changed, feed_changed, cursor_changed, snapshot) =
+                    self.apply_host_delta(&host_id, *delta);
 
-                self.emit_feed_rpc(&host_id, effects);
+                if data_changed || feed_changed || cursor_changed {
+                    effects.push(CatalogSyncEffect::WriteHostCache {
+                        host_id: host_id.clone(),
+                        snapshot: Box::new(snapshot),
+                    });
+                }
+
+                effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                    host_id: Some(host_id),
+                    hosts_changed: true,
+                    host_data_changed: data_changed,
+                    feed_changed,
+                });
             }
             RemoteEvent::HostRenamed { .. } => {
                 effects.push(CatalogSyncEffect::EmitCatalogChanged {
@@ -613,6 +757,7 @@ impl HostCatalogSyncEngine {
             RemoteEvent::WorkspacesChanged { workspaces } => {
                 let entry = self.hosts.entry(host_id.clone()).or_default();
                 entry.workspaces = workspaces;
+                let feed_changed = entry.rebuild_feed();
                 let snapshot = entry.to_cached_catalog();
 
                 effects.push(CatalogSyncEffect::WriteHostCache {
@@ -624,12 +769,13 @@ impl HostCatalogSyncEngine {
                     host_id: Some(host_id),
                     hosts_changed: false,
                     host_data_changed: true,
-                    feed_changed: false,
+                    feed_changed,
                 });
             }
             RemoteEvent::ProvidersChanged { providers } => {
                 let entry = self.hosts.entry(host_id.clone()).or_default();
                 entry.providers = providers;
+                let feed_changed = entry.rebuild_feed();
                 let snapshot = entry.to_cached_catalog();
 
                 effects.push(CatalogSyncEffect::WriteHostCache {
@@ -641,7 +787,7 @@ impl HostCatalogSyncEngine {
                     host_id: Some(host_id),
                     hosts_changed: false,
                     host_data_changed: true,
-                    feed_changed: false,
+                    feed_changed,
                 });
             }
             RemoteEvent::ProviderQuotas { quotas } => {
@@ -662,8 +808,6 @@ impl HostCatalogSyncEngine {
                 });
             }
             RemoteEvent::ChatSummaryChanged { summary } => {
-                let is_feed_relevant =
-                    summary.chat_type == ChatType::Main && summary.bot_id.is_none();
                 let (changed, feed_changed, snapshot) =
                     self.upsert_chat_summary(&host_id, *summary);
 
@@ -674,20 +818,11 @@ impl HostCatalogSyncEngine {
                     });
 
                     effects.push(CatalogSyncEffect::EmitCatalogChanged {
-                        host_id: Some(host_id.clone()),
+                        host_id: Some(host_id),
                         hosts_changed: false,
                         host_data_changed: changed,
                         feed_changed,
                     });
-                }
-
-                if is_feed_relevant
-                    && self
-                        .hosts
-                        .get(&host_id)
-                        .is_some_and(|entry| entry.conn_state.is_online())
-                {
-                    self.emit_feed_rpc(&host_id, effects);
                 }
             }
             RemoteEvent::ChatDeleted { chat_id } => {
@@ -739,7 +874,7 @@ impl HostCatalogSyncEngine {
 
         match result {
             Ok(info) => {
-                let snapshot = self.apply_host_info(&host_id, *info);
+                let (feed_changed, snapshot) = self.apply_host_info(&host_id, *info);
                 effects.push(CatalogSyncEffect::WriteHostCache {
                     host_id: host_id.clone(),
                     snapshot: Box::new(snapshot),
@@ -749,7 +884,7 @@ impl HostCatalogSyncEngine {
                     host_id: Some(host_id),
                     hosts_changed: true,
                     host_data_changed: true,
-                    feed_changed: false,
+                    feed_changed,
                 });
             }
             Err(_) => {
@@ -773,58 +908,13 @@ impl HostCatalogSyncEngine {
             }
         }
     }
-
-    fn handle_feed_snapshot_response(
-        &mut self,
-        host_id: DeviceId,
-        req_id: u64,
-        result: Result<Vec<RemoteFeedEntry>, SyncRpcError>,
-        effects: &mut Vec<CatalogSyncEffect>,
-    ) {
-        let is_current = self
-            .hosts
-            .get(&host_id)
-            .is_some_and(|entry| entry.latest_feed_req_id == Some(req_id));
-
-        if !is_current {
-            return;
-        }
-
-        if let Some(entry) = self.hosts.get_mut(&host_id) {
-            entry.latest_feed_req_id = None;
-        }
-
-        if let Ok(entries) = result {
-            let visible: Vec<RemoteFeedEntry> = entries
-                .into_iter()
-                .filter(is_remote_visible_feed_entry)
-                .collect();
-
-            if let Some(entry) = self.hosts.get_mut(&host_id) {
-                entry.feed = visible;
-                let snapshot = entry.to_cached_catalog();
-
-                effects.push(CatalogSyncEffect::WriteHostCache {
-                    host_id: host_id.clone(),
-                    snapshot: Box::new(snapshot),
-                });
-
-                effects.push(CatalogSyncEffect::EmitCatalogChanged {
-                    host_id: Some(host_id),
-                    hosts_changed: false,
-                    host_data_changed: false,
-                    feed_changed: true,
-                });
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use nmd_base::id::{ProviderId, WorkspaceId};
     use nmd_protocol::chat::ChatPhase;
-    use nmd_protocol::workspace::ChatLifecycle;
+    use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 
     use super::*;
     use crate::protocol::{RemoteConnectionPath, RemoteDevicePlatform};
@@ -834,15 +924,16 @@ mod tests {
             host_id: DeviceId::from(host_id),
             host_name: "Studio".to_string(),
             platform: RemoteDevicePlatform::Macos,
-            app_version: "3.0.0".to_string(),
-            protocol_version: 3,
+            app_version: "4.0.0".to_string(),
+            protocol_version: 4,
             lan_addresses: Vec::new(),
             workspaces: Vec::new(),
             providers: Vec::new(),
-            provider_quotas: Vec::new(),
             chats,
+            has_more_chats: false,
             bots_enabled: false,
             bots: Vec::new(),
+            catalog_cursor: None,
         }
     }
 
@@ -874,11 +965,12 @@ mod tests {
             created_at_ms: 100,
             updated_at_ms: 200,
             last_activity_at_ms: Some(200),
+            blocker: None,
         }
     }
 
     #[test]
-    fn host_ready_cancels_fallback_timer_and_avoids_duplicate_host_info() {
+    fn host_ready_cancels_fallback_timer_and_derives_feed_locally_without_rpc() {
         let mut engine = HostCatalogSyncEngine::new();
         let host_id = DeviceId::from("host-1");
 
@@ -920,7 +1012,7 @@ mod tests {
             })
             .expect("should schedule 2s fallback timer");
 
-        // HostReady arrives before the 2s timer fires: applies info and requests ONLY FeedSnapshot.
+        // HostReady arrives before the 2s timer fires: derives feed locally with zero extra RPCs.
         let ready = engine.step(CatalogSyncInput::IncomingEvent {
             host_id: host_id.clone(),
             event: Box::new(RemoteEvent::HostReady {
@@ -937,7 +1029,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(rpcs, vec![&RemoteCommand::FeedSnapshot]);
+
+        assert!(rpcs.is_empty());
+        assert_eq!(engine.host(&host_id).unwrap().feed.len(), 1);
+        assert_eq!(
+            engine.host(&host_id).unwrap().feed[0].chat.chat_id.as_str(),
+            "c1"
+        );
 
         // When the stale 2s timer later fires, it is a no-op!
         assert!(
@@ -1097,11 +1195,46 @@ mod tests {
         updated_bot_chat.bot_id = Some(BotId::from("b1"));
 
         let bot_chat_effects = engine.step(CatalogSyncInput::IncomingEvent {
-            host_id,
+            host_id: host_id.clone(),
             event: Box::new(RemoteEvent::ChatSummaryChanged {
                 summary: Box::new(updated_bot_chat),
             }),
         });
         assert!(bot_chat_effects.is_empty());
+
+        // HostDelta with unchanged domains skips replacing workspaces/providers/chats while finishing sync.
+        let cursor = RemoteCatalogCursor {
+            workspaces_hash: "ws-h1".to_string(),
+            providers_hash: "prov-h1".to_string(),
+            bots_hash: "bot-h1".to_string(),
+            chats_max_updated_at_ms: 200,
+            total_open_chats: 1,
+        };
+
+        let delta_effects = engine.step(CatalogSyncInput::IncomingEvent {
+            host_id: host_id.clone(),
+            event: Box::new(RemoteEvent::HostDelta {
+                delta: Box::new(RemoteHostDelta {
+                    host_id: host_id.clone(),
+                    host_name: "Studio".to_string(),
+                    platform: RemoteDevicePlatform::Macos,
+                    app_version: "4.0.0".to_string(),
+                    protocol_version: 4,
+                    lan_addresses: Vec::new(),
+                    workspaces: None,
+                    providers: None,
+                    chats: None,
+                    chats_full_replace: false,
+                    has_more_chats: false,
+                    bots_enabled: None,
+                    bots: None,
+                    catalog_cursor: cursor.clone(),
+                }),
+            }),
+        });
+
+        assert!(!delta_effects.is_empty());
+        assert_eq!(engine.host(&host_id).unwrap().catalog_cursor, Some(cursor));
+        assert_eq!(engine.host(&host_id).unwrap().chats.len(), 1);
     }
 }

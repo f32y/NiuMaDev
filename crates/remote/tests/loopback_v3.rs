@@ -1,5 +1,6 @@
 #![cfg(all(feature = "host", feature = "client"))]
 
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::sync::Arc;
@@ -402,6 +403,7 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
         hello_ms,
         capabilities: Vec::new(),
         host_offer: None,
+        catalog_cursor: None,
     };
 
     // 1. Pair over WebTransport using v4 1-RTT Noise IKpsk1 + RemoteDevicePlatform::Web.
@@ -1659,6 +1661,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
                 workspace_id: ws_id.clone(),
                 relative_path: "src/sub/hello.txt".to_string(),
                 max_bytes: None,
+                offset_bytes: None,
             })
             .await
             .unwrap(),
@@ -1715,6 +1718,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
             workspace_id: ws_id.clone(),
             relative_path: "../outside.txt".to_string(),
             max_bytes: None,
+            offset_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1729,6 +1733,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
             workspace_id: ws_id.clone(),
             relative_path: "escape.txt".to_string(),
             max_bytes: None,
+            offset_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1775,6 +1780,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
             workspace_id: ws_id.clone(),
             relative_path: "bin.dat".to_string(),
             max_bytes: None,
+            offset_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1810,6 +1816,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
             workspace_id: ws_id.clone(),
             relative_path: "src/sub/renamed.txt".to_string(),
             max_bytes: None,
+            offset_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1834,6 +1841,7 @@ async fn workspace_fs_sandbox_enforces_security_concurrency_and_scopes() {
                 workspace_id: ws_id.clone(),
                 relative_path: "src/sub/renamed.txt".to_string(),
                 max_bytes: None,
+                offset_bytes: None,
             })
             .await
             .unwrap(),
@@ -2103,6 +2111,7 @@ async fn workspace_git_status_diff_stage_commit_and_checkout() {
                 path: Some("README.md".to_string()),
                 staged: Some(false),
                 max_bytes: None,
+                offset_bytes: None,
             })
             .await
             .unwrap(),
@@ -2426,9 +2435,9 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
     use nmd_bot::{BotRuntimeService, BotServiceConfig};
     use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode};
     use nmd_remote_core::protocol::{
-        RemoteBotAutomationSummary, RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotSummary,
-        RemoteMcpServerScope, RemoteMcpServerSummary, RemoteMcpTransportKind,
-        RemotePairedPeerSummary, RemoteWorkbenchDiagnosticsPayload,
+        RemoteBotAutomationSummary, RemoteBotFileKind, RemoteBotFilePayload,
+        RemoteBotFilesMetaPayload, RemoteBotSummary, RemoteMcpServerScope, RemoteMcpServerSummary,
+        RemoteMcpTransportKind, RemotePairedPeerSummary, RemoteWorkbenchDiagnosticsPayload,
     };
 
     let env = TestRemoteHost::start().await;
@@ -2519,17 +2528,42 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
         .await
         .unwrap();
 
-    let files: RemoteBotFilesPayload = serde_json::from_value(
+    let files_meta: RemoteBotFilesMetaPayload = serde_json::from_value(
         client
-            .request(RemoteCommand::BotReadFiles {
+            .request(RemoteCommand::BotGetFilesMeta {
                 bot_id: created_bot.bot_id.clone(),
             })
             .await
             .unwrap(),
     )
     .unwrap();
-    assert!(files.soul_md.contains("Ship cleanly."));
-    assert!(files.memory_md.contains("Prefer fast rollback"));
+    assert!(files_meta.soul_bytes > 0);
+    assert!(files_meta.memory_bytes > 0);
+    assert!(files_meta.agents_bytes > 0);
+
+    let soul_file: RemoteBotFilePayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotReadFile {
+                bot_id: created_bot.bot_id.clone(),
+                file: RemoteBotFileKind::Soul,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(soul_file.content.contains("Ship cleanly."));
+
+    let memory_file: RemoteBotFilePayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotReadFile {
+                bot_id: created_bot.bot_id.clone(),
+                file: RemoteBotFileKind::Memory,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(memory_file.content.contains("Prefer fast rollback"));
 
     let auto: RemoteBotAutomationSummary = serde_json::from_value(
         client
@@ -2875,6 +2909,7 @@ async fn duplex_single_channel_asymmetric_nat_bidirectional_rpc_and_scopes() {
                     workspace_id: chat_b.workspace_id.clone(),
                     relative_path: "duplex_note.txt".to_string(),
                     max_bytes: None,
+                    offset_bytes: None,
                 },
             )
             .await
@@ -3553,6 +3588,8 @@ async fn v4_large_streamed_blob_and_concurrent_read_rpcs() {
             workspace_id: None,
             include_closed: false,
             include_archived: false,
+            before_updated_at_ms: None,
+            limit: None,
         }),
         client.request(RemoteCommand::WorkbenchDiagnostics),
     );
@@ -3562,6 +3599,365 @@ async fn v4_large_streamed_blob_and_concurrent_read_rpcs() {
     assert!(r_ws.is_ok());
     assert!(r_chats.is_ok());
     assert!(r_diag.is_ok());
+
+    client.shutdown();
+    env.host.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v4_l1_l2_transcript_hydration_bot_details_and_fs_paging() {
+    use nmd_base::id::{ToolCallId, TranscriptItemId};
+    use nmd_bot::{BotRuntimeService, BotServiceConfig};
+    use nmd_protocol::bot::{BotAutomationSchedule, BotAutomationTargetMode};
+    use nmd_protocol::chat::{
+        ThoughtItem, ToolCallItem, ToolCallStatus, ToolCallType, ToolDiff, ToolDiffChangeType,
+        TranscriptItem,
+    };
+    use nmd_remote_core::protocol::{
+        RemoteAttachResult, RemoteBotAutomationSummary, RemoteBotDetailPayload, RemoteBotSummary,
+        RemoteFsReadTextPayload, RemoteItemDetailField, RemoteProviderModelsPayload,
+        RemoteTranscriptItemDetail,
+    };
+    use nmd_remote_core::{ChatViewReplica, GroupedRow, group_transcript};
+
+    let env = TestRemoteHost::start().await;
+    let chat = env
+        .seed_workspace_and_chat("ws-l1l2", "L1L2 Repo", "L1L2 Chat")
+        .await;
+    let ws_id = chat.workspace_id.clone();
+    let provider_id = chat.provider_id.clone().unwrap();
+
+    // Seed a chat with a large ToolCall (input, output, large diff) and a large settled Thought.
+    let big_input = format!("{{\"payload\":\"{}\"}}", "i".repeat(4_000));
+    let big_output = "stdout line with verbose build output\n".repeat(250);
+    let big_thought = "deep chain of reasoning step\n".repeat(80);
+    let old_file: String = (1..=100).map(|n| format!("old_line_{n}\n")).collect();
+    let new_file: String = (1..=100)
+        .map(|n| format!("new_line_{n}_modified_content\n"))
+        .collect();
+
+    let tool_id = TranscriptItemId::from("tc-l1l2");
+    let thought_id = TranscriptItemId::from("th-l1l2");
+
+    let items = [
+        TranscriptItem::Thought(Box::new(ThoughtItem {
+            id: thought_id.clone(),
+            turn: 1,
+            text: big_thought.clone(),
+            text_bytes: None,
+            text_omitted: false,
+            streaming: false,
+            created_at_ms: 1_000,
+        })),
+        TranscriptItem::ToolCall(Arc::new(ToolCallItem {
+            id: tool_id.clone(),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-l1l2"),
+            name: "edit_file".to_string(),
+            title: "Edit src/big.rs".to_string(),
+            tool_type: ToolCallType::Edit,
+            status: ToolCallStatus::Completed,
+            locations: Vec::new(),
+            diffs: Some(vec![ToolDiff {
+                path: "src/big.rs".to_string(),
+                old_text: Some(old_file.clone()),
+                new_text: new_file.clone(),
+                change_type: Some(ToolDiffChangeType::Edited),
+                truncated: None,
+                precomputed: None,
+                detail_omitted: false,
+            }]),
+            images: None,
+            html_render: None,
+            input_text: Some(Arc::from(big_input.as_str())),
+            input_bytes: None,
+            input_omitted: false,
+            output_text: Some(Arc::from(big_output.as_str())),
+            output_bytes: None,
+            output_omitted: false,
+            exit_code: Some(0),
+            input_summary: None,
+            local_image_paths: None,
+            mcp_target: None,
+            is_internal_progress: false,
+            focus_label: None,
+            created_at_ms: 1_100,
+        })),
+    ];
+
+    let chat_id_db = chat.chat_id.clone();
+
+    env.db
+        .write(move |db| {
+            for (seq, item) in items.iter().enumerate() {
+                db.upsert_transcript_item(&chat_id_db, seq, item)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let bot_service = BotRuntimeService::start(BotServiceConfig {
+        db: env.db.clone(),
+        chat_runtime: Arc::clone(&env.runtime),
+        bots_root: env.dir.path().join("bots-l1l2"),
+    })
+    .await
+    .unwrap();
+    env.host.set_bot_service(Some(bot_service));
+
+    let port = free_loopback_port();
+
+    env.host
+        .update_config(RemoteHostConfigUpdate {
+            enabled: Some(true),
+            device_name: Some("L1L2 Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port),
+            lan_announce: Some(false),
+            ..RemoteHostConfigUpdate::default()
+        })
+        .await
+        .unwrap();
+
+    let pairing = env.host.start_pairing().await.unwrap();
+    let (client_key, identity, client_store, paired_record) = env
+        .pair_client([0x7Au8; 32], "L1L2 Client", &pairing.pairing_uri)
+        .await;
+
+    let (client, mut events_rx) = TestRemoteHost::spawn_client(
+        &paired_record,
+        client_key,
+        identity,
+        client_store,
+        NetworkPreference::LanOnly,
+    );
+
+    wait_client_state(
+        &mut events_rx,
+        |st| {
+            matches!(st, HostConnectionState::Online { path } if *path == RemoteConnectionPath::Lan)
+        },
+        "l1l2 client online",
+    )
+    .await;
+
+    // 1. ChatAttach returns compacted L1 snapshot while preserving exact TurnDiffRollup counts.
+    let attach: RemoteAttachResult = serde_json::from_value(
+        client
+            .request(RemoteCommand::ChatAttach {
+                chat_id: chat.chat_id.clone(),
+                since_revision: None,
+                page_size: Some(40),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    let RemoteAttachResult::Snapshot { snapshot } = attach else {
+        panic!("expected snapshot on first attach");
+    };
+
+    let mut replica = ChatViewReplica::from_snapshot(*snapshot);
+
+    let rows = group_transcript(replica.items(), None);
+
+    let rollup = rows
+        .iter()
+        .find_map(|row| match row {
+            GroupedRow::TurnDiffRollup(r) => Some(r),
+            _ => None,
+        })
+        .expect("TurnDiffRollup present from L1 metadata");
+    assert_eq!(rollup.total_added, 100);
+    assert_eq!(rollup.total_deleted, 100);
+    assert_eq!(rollup.files[0].item_id.as_ref(), Some(&tool_id));
+    assert!(rollup.files[0].diff.detail_omitted);
+
+    let TranscriptItem::Thought(l1_thought) = &replica.items()[0] else {
+        panic!("expected thought");
+    };
+
+    assert!(l1_thought.text_omitted);
+    assert_eq!(l1_thought.text_bytes, Some(big_thought.len() as u64));
+
+    let TranscriptItem::ToolCall(l1_tool) = &replica.items()[1] else {
+        panic!("expected tool call");
+    };
+
+    assert!(l1_tool.input_omitted);
+    assert!(l1_tool.output_omitted);
+
+    // 2. L2 ChatGetItemDetails hydrates thought + tool input/output into the replica.
+    let details: Vec<RemoteTranscriptItemDetail> = serde_json::from_value(
+        client
+            .request(RemoteCommand::ChatGetItemDetails {
+                chat_id: chat.chat_id.clone(),
+                item_ids: vec![thought_id.clone(), tool_id.clone()],
+                fields: vec![
+                    RemoteItemDetailField::Thought,
+                    RemoteItemDetailField::Input,
+                    RemoteItemDetailField::Output,
+                ],
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(details.len(), 2);
+    assert!(replica.hydrate_item_details(&details));
+
+    let TranscriptItem::Thought(h_thought) = &replica.items()[0] else {
+        panic!("expected thought");
+    };
+
+    assert!(!h_thought.text_omitted);
+    assert_eq!(h_thought.text, big_thought);
+
+    let TranscriptItem::ToolCall(h_tool) = &replica.items()[1] else {
+        panic!("expected tool call");
+    };
+
+    assert!(!h_tool.input_omitted);
+    assert!(!h_tool.output_omitted);
+    assert_eq!(h_tool.input_text.as_deref(), Some(big_input.as_str()));
+    assert_eq!(h_tool.output_text.as_deref(), Some(big_output.as_str()));
+
+    // 3. L2 ChatGetToolDiff returns precomputed hunks without raw texts by default, and hydrates replica.
+    let l2_diff: ToolDiff = serde_json::from_value(
+        client
+            .request(RemoteCommand::ChatGetToolDiff {
+                chat_id: chat.chat_id.clone(),
+                item_id: tool_id.clone(),
+                path: "src/big.rs".to_string(),
+                include_full_texts: false,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert!(!l2_diff.detail_omitted);
+    assert!(l2_diff.old_text.is_none());
+    assert!(l2_diff.new_text.is_empty());
+    assert!(!l2_diff.precomputed.as_ref().unwrap().hunks.is_empty());
+    assert!(replica.hydrate_tool_diff(&tool_id, l2_diff));
+
+    // 4. L2 ProviderGetModels succeeds.
+    let models_payload: RemoteProviderModelsPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::ProviderGetModels {
+                provider_id: Some(provider_id.clone()),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(models_payload.models.contains_key(&provider_id));
+
+    // 5. Bot L1 BotGetDetail omits automation prompt; L2 BotGetAutomationDetail returns full prompt.
+    let bot: RemoteBotSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotCreate {
+                name: "L2 Bot".to_string(),
+                provider_id,
+                description: None,
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
+                avatar_emoji: None,
+                avatar_color: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    let created_auto: RemoteBotAutomationSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotAutomationUpsert {
+                automation_id: None,
+                bot_id: bot.bot_id.clone(),
+                name: "Nightly Audit".to_string(),
+                prompt: "Run full security audit and report regressions.".to_string(),
+                schedule: BotAutomationSchedule::Hourly { minute: 15 },
+                timezone: Some("UTC".to_string()),
+                target_mode: Some(BotAutomationTargetMode::HomeChat),
+                precheck: None,
+                pipeline: None,
+                clear_precheck: false,
+                clear_pipeline: false,
+                enabled: Some(true),
+                missed_run_grace_ms: None,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    let l1_bot: RemoteBotDetailPayload = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotGetDetail {
+                bot_id: bot.bot_id.clone(),
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(l1_bot.automations.len(), 1);
+    assert!(l1_bot.automations[0].detail_omitted);
+    assert!(l1_bot.automations[0].prompt.is_empty());
+
+    let l2_auto: RemoteBotAutomationSummary = serde_json::from_value(
+        client
+            .request(RemoteCommand::BotGetAutomationDetail {
+                automation_id: created_auto.automation_id,
+            })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!l2_auto.detail_omitted);
+    assert_eq!(
+        l2_auto.prompt,
+        "Run full security audit and report regressions."
+    );
+
+    // 6. FsReadText offsetBytes paging reassembles multi-byte UTF-8 file cleanly.
+    let utf8_body = "你好世界-remote-v4-chunking\n".repeat(40);
+    fs::write(env.dir.path().join("paged.txt"), &utf8_body).unwrap();
+
+    let mut offset = 0u64;
+    let mut assembled = String::new();
+    let mut chunks = 0usize;
+
+    loop {
+        let page: RemoteFsReadTextPayload = serde_json::from_value(
+            client
+                .request(RemoteCommand::FsReadText {
+                    workspace_id: ws_id.clone(),
+                    relative_path: "paged.txt".to_string(),
+                    max_bytes: Some(256),
+                    offset_bytes: Some(offset),
+                })
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(page.offset_bytes, offset);
+        assembled.push_str(&page.text);
+        chunks += 1;
+
+        match page.next_offset_bytes {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+
+    assert!(chunks >= 3);
+    assert_eq!(assembled, utf8_body);
 
     client.shutdown();
     env.host.shutdown();

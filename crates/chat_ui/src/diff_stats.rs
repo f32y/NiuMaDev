@@ -311,6 +311,7 @@ mod tests {
             change_type: Some(ToolDiffChangeType::Edited),
             truncated: None,
             precomputed: None,
+            detail_omitted: false,
         };
         let summary = compute_tool_diff_summary(&diff);
 
@@ -380,6 +381,7 @@ mod tests {
                 change_type: Some(ToolDiffChangeType::Edited),
                 truncated: None,
                 precomputed: None,
+                detail_omitted: false,
             });
         }
 
@@ -403,6 +405,7 @@ mod tests {
                 change_type: Some(ToolDiffChangeType::Edited),
                 truncated: None,
                 precomputed: None,
+                detail_omitted: false,
             });
         }
 

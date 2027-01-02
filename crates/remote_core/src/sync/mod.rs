@@ -1,7 +1,8 @@
 //! Sans-I/O client sync state machines shared by mobile (`nmd_mobile`) and web (`nmd_web_core`).
 
 pub use crate::sync::catalog::{
-    CachedHostCatalog, CatalogSyncEffect, CatalogSyncInput, HostCatalogEntry, HostCatalogSyncEngine,
+    CachedHostCatalog, CatalogSyncEffect, CatalogSyncInput, HostCatalogEntry,
+    HostCatalogSyncEngine, derive_feed_entries,
 };
 pub use crate::sync::chat::{ChatSyncEffect, ChatSyncEngine, ChatSyncInput};
 pub use crate::sync::connection::{

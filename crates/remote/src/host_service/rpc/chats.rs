@@ -1,17 +1,27 @@
 //! Chat lifecycle, snapshot, attach, fork, and rewind RPC handlers.
 
-use nmd_base::id::{ChatId, ProviderId, WorkspaceId};
+use std::collections::HashSet;
+use std::slice;
+
+use nmd_base::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_chat::runtime::{
     CreateChatRequest, ForkChatRequest, PreStartChatOptions, ResumeChatRequest, RewindChatRequest,
     load_prestart_chat_options,
 };
-use nmd_protocol::chat::{ChatSnapshot, RewindScope, ViewCursor, ViewSlots};
-use nmd_remote_core::protocol::{RemoteAttachResult, RemoteError, RemoteErrorCode};
+use nmd_chat_core::grouper::normalize_diff_path_key;
+use nmd_protocol::chat::{ChatSnapshot, RewindScope, TranscriptItem, ViewCursor, ViewSlots};
+use nmd_remote_core::protocol::{
+    RemoteAttachResult, RemoteError, RemoteErrorCode, RemoteItemDetailField,
+    RemoteTranscriptItemDetail,
+};
 use nmd_storage::mcp::McpServerConfig;
 use nmd_storage::provider::ProviderConfig;
 use nmd_storage::records::{ChatRecord, TranscriptSliceFilter};
 use serde_json::{Value, json};
 
+use crate::host_service::compaction::{
+    compact_chat_delta, compact_chat_snapshot, extract_item_detail, prepare_l2_tool_diff,
+};
 use crate::host_service::rpc::{RpcSessionState, chat_err, to_json_value};
 use crate::host_service::session::spawn_chat_delta_forwarder;
 use crate::host_service::{DEFAULT_CHAT_PAGE_SIZE, RemoteHostService};
@@ -84,6 +94,7 @@ impl RemoteHostService {
         {
             for delta in &mut deltas {
                 self.enrich_chat_delta_config_options(delta).await;
+                compact_chat_delta(delta);
             }
 
             (
@@ -101,6 +112,7 @@ impl RemoteHostService {
 
             self.enrich_snapshot_config_options(&chat_id, &mut snapshot)
                 .await;
+            compact_chat_snapshot(&mut snapshot);
 
             (
                 RemoteAttachResult::Snapshot {
@@ -137,7 +149,7 @@ impl RemoteHostService {
         let start_index = page.cursor_start_index();
         let end_index = start_index.saturating_add(page.items.len());
 
-        to_json_value(ChatSnapshot {
+        let mut snapshot = ChatSnapshot {
             chat_id,
             cursor: ViewCursor {
                 revision,
@@ -147,7 +159,116 @@ impl RemoteHostService {
             },
             items: page.items,
             slots: ViewSlots::default(),
-        })
+        };
+        compact_chat_snapshot(&mut snapshot);
+
+        to_json_value(snapshot)
+    }
+
+    pub(super) async fn load_full_chat_items_by_ids(
+        &self,
+        chat_id: &ChatId,
+        item_ids: &[TranscriptItemId],
+    ) -> Result<Vec<TranscriptItem>, RemoteError> {
+        const MAX_DETAIL_BATCH: usize = 32;
+
+        if item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let bounded: Vec<TranscriptItemId> =
+            item_ids.iter().take(MAX_DETAIL_BATCH).cloned().collect();
+        let wanted: HashSet<&TranscriptItemId> = bounded.iter().collect();
+
+        let mut found = Vec::with_capacity(bounded.len());
+        let mut seen = HashSet::with_capacity(bounded.len());
+
+        if let Some(snapshot) = self.inner.runtime.chat_snapshot(chat_id, None).await {
+            for item in snapshot.items {
+                if wanted.contains(item.id()) && seen.insert(item.id().clone()) {
+                    found.push(item);
+                }
+            }
+        }
+
+        let missing: Vec<TranscriptItemId> = bounded
+            .iter()
+            .filter(|id| !seen.contains(*id))
+            .cloned()
+            .collect();
+
+        if !missing.is_empty() {
+            let cid = chat_id.clone();
+
+            let db_items = self
+                .inner
+                .runtime
+                .db()
+                .read(move |db| db.get_transcript_items_by_ids(&cid, &missing))
+                .await
+                .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
+
+            for item in db_items {
+                if seen.insert(item.id().clone()) {
+                    found.push(item);
+                }
+            }
+        }
+
+        Ok(found)
+    }
+
+    pub(super) async fn rpc_chat_get_item_details(
+        &self,
+        chat_id: ChatId,
+        item_ids: Vec<TranscriptItemId>,
+        fields: Vec<RemoteItemDetailField>,
+    ) -> Result<Value, RemoteError> {
+        let items = self
+            .load_full_chat_items_by_ids(&chat_id, &item_ids)
+            .await?;
+
+        let details: Vec<RemoteTranscriptItemDetail> = items
+            .iter()
+            .filter_map(|item| extract_item_detail(item, &fields))
+            .collect();
+
+        to_json_value(details)
+    }
+
+    pub(super) async fn rpc_chat_get_tool_diff(
+        &self,
+        chat_id: ChatId,
+        item_id: TranscriptItemId,
+        path: String,
+        include_full_texts: bool,
+    ) -> Result<Value, RemoteError> {
+        let items = self
+            .load_full_chat_items_by_ids(&chat_id, slice::from_ref(&item_id))
+            .await?;
+
+        let target_key = normalize_diff_path_key(&path);
+
+        let Some(TranscriptItem::ToolCall(tool)) = items.into_iter().next() else {
+            return Err(RemoteError::new(
+                RemoteErrorCode::NotFound,
+                "Tool call item not found",
+            ));
+        };
+
+        let Some(diff) = tool.diffs.as_ref().and_then(|diffs| {
+            diffs
+                .iter()
+                .find(|entry| normalize_diff_path_key(&entry.path) == target_key)
+                .or_else(|| diffs.iter().find(|entry| entry.path == path))
+        }) else {
+            return Err(RemoteError::new(
+                RemoteErrorCode::NotFound,
+                "Tool diff not found for path",
+            ));
+        };
+
+        to_json_value(prepare_l2_tool_diff(diff, include_full_texts))
     }
 
     pub(super) async fn rpc_chat_fork(

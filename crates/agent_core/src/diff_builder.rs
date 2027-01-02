@@ -87,6 +87,7 @@ pub fn build_precomputed_tool_diff(
                 content_hash,
                 hunks: Vec::new(),
             }),
+            detail_omitted: false,
         };
     }
 
@@ -111,6 +112,7 @@ pub fn build_precomputed_tool_diff(
             content_hash,
             hunks,
         }),
+        detail_omitted: false,
     }
 }
 
@@ -138,6 +140,7 @@ pub fn build_precomputed_unified_diff(
                 content_hash,
                 hunks: Vec::new(),
             }),
+            detail_omitted: false,
         };
     }
     if raw_diff.len() > MAX_RAW_DIFF_INPUT_BYTES || looks_binary(raw_diff) {
@@ -155,6 +158,7 @@ pub fn build_precomputed_unified_diff(
                 content_hash,
                 hunks: Vec::new(),
             }),
+            detail_omitted: false,
         };
     }
 
@@ -178,6 +182,7 @@ pub fn build_precomputed_unified_diff(
                 content_hash,
                 hunks,
             }),
+            detail_omitted: false,
         };
     }
 

@@ -227,6 +227,21 @@ pub fn truncate_chars_bounded(text: &str, max_chars: usize) -> String {
     format!("{}…", prefix.trim_end())
 }
 
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes without splitting a multi-byte character.
+pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+
+    let mut cut = max_bytes;
+
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+
+    &text[..cut]
+}
+
 /// Truncates `text` to at most `max_chars` Unicode scalar values without appending an ellipsis.
 pub fn truncate_chars_plain(text: &str, max_chars: usize) -> String {
     match char_prefix_if_exceeds(text, max_chars) {

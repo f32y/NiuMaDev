@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nmd_base::id::{ChatId, SubagentId};
+use nmd_base::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::chat::{SubagentSummary, TranscriptItem};
 use rusqlite::{Connection, Result as SqliteResult, Row, params};
 use serde::Deserialize;
@@ -199,6 +199,46 @@ impl DbRead<'_> {
             [chat_id.as_str()],
             decode_subagent_row,
         )
+    }
+
+    pub fn get_subagent_items_by_ids(
+        &self,
+        chat_id: &ChatId,
+        subagent_id: &SubagentId,
+        item_ids: &[TranscriptItemId],
+    ) -> Result<Vec<TranscriptItem>, StorageError> {
+        if item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.raw().prepare_cached(
+            "SELECT seq, payload_json FROM subagent_transcript_items
+             WHERE chat_id = ?1 AND subagent_id = ?2 AND item_id = ?3
+             LIMIT 1",
+        )?;
+
+        let mut out = Vec::with_capacity(item_ids.len());
+
+        for item_id in item_ids {
+            let mut rows = stmt.query(params![
+                chat_id.as_str(),
+                subagent_id.as_str(),
+                item_id.as_str(),
+            ])?;
+
+            if let Some(row) = rows.next()? {
+                let seq: i64 = row.get(0)?;
+                let payload_json: String = row.get(1)?;
+
+                if let Some(item) =
+                    decode_subagent_row_payload(chat_id, subagent_id, seq, &payload_json)
+                {
+                    out.push(item);
+                }
+            }
+        }
+
+        Ok(out)
     }
 
     pub fn get_subagent_tail(

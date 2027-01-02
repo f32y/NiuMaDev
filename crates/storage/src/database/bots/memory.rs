@@ -5,7 +5,7 @@ use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
 use rusqlite::{Result as SqliteResult, Row, params};
 
 use crate::database::bots::clamp_usize_limit;
-use crate::database::query_helpers::{RowCursor, exec_cached, query_all, query_opt};
+use crate::database::query_helpers::{RowCursor, exec_cached, query_all, query_opt, query_scalar};
 use crate::database::{DbRead, DbWrite, u64_to_i64};
 use crate::error::StorageError;
 
@@ -55,6 +55,42 @@ impl DbRead<'_> {
             params![bot_id.as_str(), clamp_usize_limit(limit)],
             map_bot_memory_history_row,
         )
+    }
+
+    pub fn list_bot_memory_history_before(
+        &self,
+        bot_id: &BotId,
+        before_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<BotMemoryHistoryEntry>, StorageError> {
+        if let Some(cursor) = before_id {
+            let sql = format!(
+                "SELECT {BOT_MEMORY_HISTORY_SELECT_COLUMNS}
+                 FROM bot_memory_history
+                 WHERE bot_id = ?1 AND id < ?2
+                 ORDER BY id DESC
+                 LIMIT ?3"
+            );
+
+            query_all(
+                self.raw(),
+                &sql,
+                params![bot_id.as_str(), cursor, clamp_usize_limit(limit)],
+                map_bot_memory_history_row,
+            )
+        } else {
+            self.list_bot_memory_history(bot_id, limit)
+        }
+    }
+
+    pub fn count_bot_memory_history(&self, bot_id: &BotId) -> Result<u32, StorageError> {
+        let count: i64 = query_scalar(
+            self.raw(),
+            "SELECT COUNT(*) FROM bot_memory_history WHERE bot_id = ?1",
+            [bot_id.as_str()],
+        )?;
+
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     pub fn get_bot_memory_history_entry(

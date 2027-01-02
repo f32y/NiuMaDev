@@ -13,8 +13,9 @@ use nmd_protocol::bot::{
 };
 use nmd_remote_core::protocol::{
     RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotDetailPayload,
-    RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemDetailPayload, RemoteBotItemSummary,
-    RemoteBotSummary, RemoteBotWriteFileResult, RemoteError, RemoteErrorCode,
+    RemoteBotFileKind, RemoteBotFilePayload, RemoteBotFilesMetaPayload, RemoteBotItemDetailPayload,
+    RemoteBotItemSummary, RemoteBotMemoryHistoryMeta, RemoteBotSummary, RemoteBotWriteFileResult,
+    RemoteError, RemoteErrorCode,
 };
 use serde_json::Value;
 
@@ -181,7 +182,7 @@ impl RemoteHostService {
             .items
             .iter()
             .filter(|item| item.bot_id == bot_id)
-            .map(RemoteBotItemSummary::from)
+            .map(RemoteBotItemSummary::to_l1_summary)
             .collect();
 
         let auto_snap = svc.automations_snapshot();
@@ -190,14 +191,17 @@ impl RemoteHostService {
             .automations
             .iter()
             .filter(|auto| auto.bot_id == bot_id)
-            .map(RemoteBotAutomationSummary::from)
+            .map(RemoteBotAutomationSummary::to_l1_summary)
             .collect();
+
+        const L1_RECENT_RUNS_LIMIT: usize = 20;
 
         let recent_runs: Vec<RemoteBotAutomationRunSummary> = auto_snap
             .recent_runs
             .iter()
             .filter(|run| run.bot_id == bot_id)
-            .map(RemoteBotAutomationRunSummary::from)
+            .take(L1_RECENT_RUNS_LIMIT)
+            .map(RemoteBotAutomationRunSummary::to_l1_summary)
             .collect();
 
         to_json_value(RemoteBotDetailPayload {
@@ -206,6 +210,50 @@ impl RemoteHostService {
             automations,
             recent_runs,
         })
+    }
+
+    pub(super) async fn rpc_bot_get_automation_detail(
+        &self,
+        automation_id: BotAutomationId,
+    ) -> Result<Value, RemoteError> {
+        let _svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let record = self
+            .inner
+            .runtime
+            .db()
+            .read(move |db| db.get_bot_automation(&automation_id))
+            .await
+            .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?
+            .ok_or_else(|| {
+                RemoteError::new(RemoteErrorCode::NotFound, "Bot automation not found")
+            })?;
+
+        to_json_value(RemoteBotAutomationSummary::from(&record))
+    }
+
+    pub(super) async fn rpc_bot_get_run_detail(
+        &self,
+        run_id: BotAutomationRunId,
+    ) -> Result<Value, RemoteError> {
+        let _svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let record = self
+            .inner
+            .runtime
+            .db()
+            .read(move |db| db.get_bot_automation_run(&run_id))
+            .await
+            .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?
+            .ok_or_else(|| {
+                RemoteError::new(RemoteErrorCode::NotFound, "Bot automation run not found")
+            })?;
+
+        to_json_value(RemoteBotAutomationRunSummary::from(&record))
     }
 
     pub(super) async fn rpc_bot_answer_item(
@@ -423,7 +471,7 @@ impl RemoteHostService {
         })
     }
 
-    pub(super) async fn rpc_bot_read_files(&self, bot_id: BotId) -> Result<Value, RemoteError> {
+    pub(super) async fn rpc_bot_get_files_meta(&self, bot_id: BotId) -> Result<Value, RemoteError> {
         let svc = self.bot_service().ok_or_else(|| {
             RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
         })?;
@@ -437,18 +485,99 @@ impl RemoteHostService {
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
 
         let files = svc.read_home_files(bot_id.clone()).await.map_err(bot_err)?;
-        let history = svc
+        let agents_bytes = managed_agents_md(&bot_name).len() as u64;
+        let bid_count = bot_id.clone();
+
+        let history_count = self
+            .inner
+            .runtime
+            .db()
+            .read(move |db| db.count_bot_memory_history(&bid_count))
+            .await
+            .unwrap_or(0);
+
+        let history: Vec<RemoteBotMemoryHistoryMeta> = svc
             .list_memory_history(bot_id.clone(), 25)
             .await
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .iter()
+            .map(RemoteBotMemoryHistoryMeta::from)
+            .collect();
 
-        to_json_value(RemoteBotFilesPayload {
+        to_json_value(RemoteBotFilesMetaPayload {
             bot_id,
-            soul_md: files.soul,
-            memory_md: files.memory,
-            agents_md: managed_agents_md(&bot_name),
+            soul_bytes: files.soul.len() as u64,
+            memory_bytes: files.memory.len() as u64,
+            agents_bytes,
+            history_count,
             history,
         })
+    }
+
+    pub(super) async fn rpc_bot_read_file(
+        &self,
+        bot_id: BotId,
+        file: RemoteBotFileKind,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let bot_name = svc
+            .catalog_snapshot()
+            .bots
+            .iter()
+            .find(|entry| entry.bot.id == bot_id)
+            .map(|entry| entry.bot.name.clone())
+            .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
+
+        let content = match file {
+            RemoteBotFileKind::Soul => {
+                svc.read_home_files(bot_id.clone())
+                    .await
+                    .map_err(bot_err)?
+                    .soul
+            }
+            RemoteBotFileKind::Memory => {
+                svc.read_home_files(bot_id.clone())
+                    .await
+                    .map_err(bot_err)?
+                    .memory
+            }
+            RemoteBotFileKind::Agents => managed_agents_md(&bot_name),
+        };
+
+        let byte_length = content.len() as u64;
+
+        to_json_value(RemoteBotFilePayload {
+            bot_id,
+            file,
+            content,
+            byte_length,
+        })
+    }
+
+    pub(super) async fn rpc_bot_list_memory_history(
+        &self,
+        bot_id: BotId,
+        before_id: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<Value, RemoteError> {
+        let _svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let page_limit = limit.unwrap_or(20).clamp(1, 50) as usize;
+
+        let entries = self
+            .inner
+            .runtime
+            .db()
+            .read(move |db| db.list_bot_memory_history_before(&bot_id, before_id, page_limit))
+            .await
+            .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
+
+        to_json_value(entries)
     }
 
     pub(super) async fn rpc_bot_write_file(
@@ -470,6 +599,12 @@ impl RemoteHostService {
                 .save_owner_memory(bot_id, content)
                 .await
                 .map_err(bot_err)?,
+            RemoteBotFileKind::Agents => {
+                return Err(RemoteError::new(
+                    RemoteErrorCode::BadRequest,
+                    "AGENTS.md is managed and read-only",
+                ));
+            }
         };
 
         to_json_value(RemoteBotWriteFileResult {

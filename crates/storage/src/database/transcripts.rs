@@ -451,6 +451,39 @@ impl DbRead<'_> {
         Ok(seq.map(|value| i64_to_u64(value) as usize))
     }
 
+    pub fn get_transcript_items_by_ids(
+        &self,
+        chat_id: &ChatId,
+        item_ids: &[TranscriptItemId],
+    ) -> Result<Vec<TranscriptItem>, StorageError> {
+        if item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.raw().prepare_cached(
+            "SELECT seq, payload_json FROM transcript_items
+             WHERE chat_id = ?1 AND item_id = ?2
+             LIMIT 1",
+        )?;
+
+        let mut out = Vec::with_capacity(item_ids.len());
+
+        for item_id in item_ids {
+            let mut rows = stmt.query(params![chat_id.as_str(), item_id.as_str()])?;
+
+            if let Some(row) = rows.next()? {
+                let seq: i64 = row.get(0)?;
+                let payload_json: String = row.get(1)?;
+
+                if let Some(item) = decode_transcript_row(chat_id, seq, &payload_json) {
+                    out.push(item);
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
     pub fn get_transcript_tail(
         &self,
         chat_id: &ChatId,

@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 use std::fs;
-use std::io::{Error as IoError, ErrorKind, Read};
+use std::io::{Error as IoError, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -24,7 +24,7 @@ use crate::host_service::RemoteHostService;
 use crate::host_service::rpc::{ok_response, to_json_value};
 
 const MAX_DIR_ENTRIES: usize = 2_000;
-const DEFAULT_TEXT_READ_BYTES: usize = 1024 * 1024;
+const DEFAULT_TEXT_READ_BYTES: usize = 256 * 1024;
 const MAX_TEXT_READ_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -311,11 +311,13 @@ impl RemoteHostService {
         workspace_id: WorkspaceId,
         relative_path: String,
         max_bytes: Option<u32>,
+        offset_bytes: Option<u64>,
     ) -> Result<Value, RemoteError> {
         let root = self.resolve_workspace_root(&workspace_id).await?;
         let limit = max_bytes
             .map(|val| (val as usize).clamp(1, MAX_TEXT_READ_BYTES))
             .unwrap_or(DEFAULT_TEXT_READ_BYTES);
+        let offset = offset_bytes.unwrap_or(0);
 
         let payload = run_blocking(move || -> Result<RemoteFsReadTextPayload, RemoteError> {
             let resolved = resolve_workspace_path(&root, &relative_path, true)?;
@@ -323,7 +325,24 @@ impl RemoteHostService {
                 open_regular_file_no_follow_allow_empty(&resolved.target).map_err(map_fs_io_err)?;
             let total_len = meta.len();
 
-            let mut buf = Vec::with_capacity((total_len as usize).min(limit + 1));
+            if offset >= total_len {
+                return Ok(RemoteFsReadTextPayload {
+                    relative_path: resolved.relative_path,
+                    text: String::new(),
+                    byte_length: total_len,
+                    sha256: sha256_hex(b""),
+                    truncated: false,
+                    offset_bytes: offset,
+                    next_offset_bytes: None,
+                });
+            }
+
+            if offset > 0 {
+                file.seek(SeekFrom::Start(offset)).map_err(map_fs_io_err)?;
+            }
+
+            let remaining = total_len.saturating_sub(offset) as usize;
+            let mut buf = Vec::with_capacity(remaining.min(limit + 1));
             file.by_ref()
                 .take((limit as u64) + 1)
                 .read_to_end(&mut buf)
@@ -342,21 +361,46 @@ impl RemoteHostService {
                 ));
             }
 
-            let text = String::from_utf8(buf).map_err(|_| {
-                RemoteError::new(
-                    RemoteErrorCode::BadRequest,
-                    "File is not valid UTF-8 text; use file transfer instead",
-                )
-            })?;
+            let text = match String::from_utf8(buf) {
+                Ok(text) => text,
+                Err(err) if truncated => {
+                    let valid_up_to = err.utf8_error().valid_up_to();
+                    let bytes = err.into_bytes();
+
+                    if valid_up_to == 0 {
+                        return Err(RemoteError::new(
+                            RemoteErrorCode::BadRequest,
+                            "File is not valid UTF-8 text; use file transfer instead",
+                        ));
+                    }
+
+                    String::from_utf8(bytes[..valid_up_to].to_vec()).map_err(|_| {
+                        RemoteError::new(
+                            RemoteErrorCode::BadRequest,
+                            "File is not valid UTF-8 text; use file transfer instead",
+                        )
+                    })?
+                }
+                Err(_) => {
+                    return Err(RemoteError::new(
+                        RemoteErrorCode::BadRequest,
+                        "File is not valid UTF-8 text; use file transfer instead",
+                    ));
+                }
+            };
 
             let sha256 = sha256_hex(text.as_bytes());
+            let end_offset = offset.saturating_add(text.len() as u64);
+            let next_offset_bytes = (end_offset < total_len).then_some(end_offset);
 
             Ok(RemoteFsReadTextPayload {
                 relative_path: resolved.relative_path,
                 text,
                 byte_length: total_len,
                 sha256,
-                truncated,
+                truncated: truncated || next_offset_bytes.is_some(),
+                offset_bytes: offset,
+                next_offset_bytes,
             })
         })
         .await

@@ -200,7 +200,11 @@ fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript
                 input_text: Some(Arc::from(
                     "{\"query\":\"ios companion\",\"state\":\"open\"}",
                 )),
+                input_bytes: None,
+                input_omitted: false,
                 output_text: Some(Arc::from("Found 2 matching issues")),
+                output_bytes: None,
+                output_omitted: false,
                 exit_code: None,
                 input_summary: None,
                 local_image_paths: None,

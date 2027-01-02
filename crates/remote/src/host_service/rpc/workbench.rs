@@ -411,7 +411,7 @@ impl RemoteHostService {
     ) -> Result<Value, RemoteError> {
         let _ = self.resolve_workspace(&workspace_id).await?;
         let chats = self
-            .list_remote_chats_filtered(Some(workspace_id), false, false)
+            .list_remote_chats_filtered(Some(workspace_id), false, false, None, None)
             .await;
 
         let mut count = 0usize;
@@ -433,7 +433,7 @@ impl RemoteHostService {
     ) -> Result<Value, RemoteError> {
         let _ = self.resolve_workspace(&workspace_id).await?;
         let chats = self
-            .list_remote_chats_filtered(Some(workspace_id), false, false)
+            .list_remote_chats_filtered(Some(workspace_id), false, false, None, None)
             .await;
 
         let mut count = 0usize;

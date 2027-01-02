@@ -1,12 +1,14 @@
 //! Sans-I/O single active chat sync engine over [`ChatViewReplica`].
 
-use nmd_base::id::{ChatId, DeviceId};
-use nmd_protocol::chat::{BlobRef, ChatPhase, ChatSnapshot, FileReference};
+use nmd_base::id::{ChatId, DeviceId, TranscriptItemId};
+use nmd_protocol::chat::{BlobRef, ChatPhase, ChatSnapshot, FileReference, ToolDiff};
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent};
+use crate::protocol::{
+    PromptSubmitIntent, RemoteAttachResult, RemoteCommand, RemoteEvent, RemoteTranscriptItemDetail,
+};
 use crate::render_payload::render_chat_payload_json;
 use crate::replica::{
     ChatViewReplica, DeltaApplyOutcome, PagePrependRequest, PrependOutcome, TranscriptStreamKey,
@@ -86,6 +88,15 @@ pub enum ChatSyncInput {
     },
     IdleHiddenTimeout,
     VisibleResumed,
+    #[serde(rename_all = "camelCase")]
+    HydrateItemDetails {
+        details: Vec<RemoteTranscriptItemDetail>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HydrateToolDiff {
+        item_id: TranscriptItemId,
+        diff: Box<ToolDiff>,
+    },
     Close,
 }
 
@@ -337,6 +348,38 @@ impl ChatSyncEngine {
             }
             ChatSyncInput::VisibleResumed => {
                 self.handle_visible_resumed(&mut effects);
+            }
+            ChatSyncInput::HydrateItemDetails { details } => {
+                if let Some(replica) = self.replica.as_mut()
+                    && replica.hydrate_item_details(&details)
+                {
+                    if let Some(active) = self.active.as_ref() {
+                        effects.push(ChatSyncEffect::WriteChatCache {
+                            host_id: active.host_id.clone(),
+                            chat_id: active.chat_id.clone(),
+                            snapshot: Box::new(replica.snapshot()),
+                            debounced: true,
+                        });
+                    }
+
+                    effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+                }
+            }
+            ChatSyncInput::HydrateToolDiff { item_id, diff } => {
+                if let Some(replica) = self.replica.as_mut()
+                    && replica.hydrate_tool_diff(&item_id, *diff)
+                {
+                    if let Some(active) = self.active.as_ref() {
+                        effects.push(ChatSyncEffect::WriteChatCache {
+                            host_id: active.host_id.clone(),
+                            chat_id: active.chat_id.clone(),
+                            snapshot: Box::new(replica.snapshot()),
+                            debounced: true,
+                        });
+                    }
+
+                    effects.push(ChatSyncEffect::EmitRenderState { immediate: true });
+                }
             }
             ChatSyncInput::Close => {
                 self.handle_close(&mut effects);

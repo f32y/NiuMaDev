@@ -58,6 +58,7 @@ pub(super) fn mock_streaming_factory() -> Arc<dyn AgentClientFactory> {
                             change_type: Some(ToolDiffChangeType::Edited),
                             truncated: None,
                             precomputed: None,
+                            detail_omitted: false,
                         }],
                         output_text: Some("Applied edit".to_string()),
                         exit_code: Some(0),

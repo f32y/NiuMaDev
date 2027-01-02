@@ -1202,6 +1202,7 @@ mod tests {
             hello_ms: 1_700_000_000_000,
             capabilities: Vec::new(),
             host_offer: None,
+            catalog_cursor: None,
         };
 
         let init_packet = client_hs.build_init_packet(&client_hello).unwrap();

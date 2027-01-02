@@ -140,10 +140,6 @@ pub enum ToolDiffChangeType {
     Deleted,
 }
 
-fn is_zero_u32(value: &u32) -> bool {
-    *value == 0
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -152,7 +148,7 @@ pub struct ToolDiffHunk {
     pub old_count: u32,
     pub new_start: u32,
     pub new_count: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_zero_u32")]
     pub omitted_before: u32,
 
     /// Lines prefixed with `' '` (context), `'+'` (added), or `'-'` (removed).
@@ -246,6 +242,8 @@ pub struct ToolDiff {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precomputed: Option<PrecomputedToolDiff>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub detail_omitted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -325,6 +323,10 @@ pub struct ThoughtItem {
     pub id: TranscriptItemId,
     pub turn: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub text_omitted: bool,
     pub streaming: bool,
     pub created_at_ms: u64,
 }
@@ -351,7 +353,15 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_text: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub input_omitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_text: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "nmd_base::utils::is_false")]
+    pub output_omitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

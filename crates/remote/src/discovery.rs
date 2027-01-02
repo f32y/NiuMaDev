@@ -11,6 +11,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::time::{Duration, Instant};
 
+use nmd_base::format::truncate_utf8_bytes;
 use nmd_base::id::DeviceId;
 use nmd_platform::net::{
     bind_multicast_udp_v4, bind_multicast_udp_v6, set_multicast_if_v4, set_multicast_if_v6,
@@ -896,20 +897,6 @@ fn encode_txt_rdata(entries: &[(&str, &str)]) -> Vec<u8> {
     }
 
     out
-}
-
-fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> &str {
-    if value.len() <= max_bytes {
-        return value;
-    }
-
-    let mut end = max_bytes;
-
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    &value[..end]
 }
 
 fn encode_response(

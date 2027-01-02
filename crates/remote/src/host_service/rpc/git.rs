@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use gpui_tokio::run_blocking;
+use nmd_base::format::truncate_utf8_bytes;
 use nmd_base::id::WorkspaceId;
 use nmd_platform::process::configure_no_window;
 use nmd_remote_core::protocol::{
@@ -22,7 +23,7 @@ use crate::host_service::rpc::to_json_value;
 
 const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(45);
-const DEFAULT_DIFF_MAX_BYTES: usize = 512 * 1024;
+const DEFAULT_DIFF_MAX_BYTES: usize = 256 * 1024;
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
 struct GitCommandOutput {
@@ -249,12 +250,14 @@ impl RemoteHostService {
         path: Option<String>,
         staged: Option<bool>,
         max_bytes: Option<u32>,
+        offset_bytes: Option<u64>,
     ) -> Result<Value, RemoteError> {
         let root = self.resolve_workspace_root(&workspace_id).await?;
         let is_staged = staged.unwrap_or(false);
         let limit = max_bytes
             .map(|val| (val as usize).clamp(1024, MAX_DIFF_BYTES))
             .unwrap_or(DEFAULT_DIFF_MAX_BYTES);
+        let offset = offset_bytes.unwrap_or(0) as usize;
 
         let clean_path = if let Some(raw) = path.as_deref().filter(|s| !s.trim().is_empty()) {
             let root_check = root.clone();
@@ -288,16 +291,33 @@ impl RemoteHostService {
             ));
         }
 
-        let mut diff = output.stdout;
-        let truncated = diff.len() > limit;
+        let full_diff = output.stdout;
+        let total_bytes = full_diff.len() as u64;
 
-        if truncated {
-            let mut cut = limit;
-            while cut > 0 && !diff.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            diff.truncate(cut);
+        if offset >= full_diff.len() {
+            return to_json_value(RemoteGitDiffPayload {
+                workspace_id,
+                path: clean_path,
+                staged: is_staged,
+                diff: String::new(),
+                truncated: false,
+                offset_bytes: offset as u64,
+                total_bytes,
+                next_offset_bytes: None,
+            });
         }
+
+        let mut start = offset;
+
+        while start < full_diff.len() && !full_diff.is_char_boundary(start) {
+            start += 1;
+        }
+
+        let slice = truncate_utf8_bytes(&full_diff[start..], limit);
+        let end = start.saturating_add(slice.len());
+        let diff = slice.to_string();
+        let next_offset_bytes = (end < full_diff.len()).then_some(end as u64);
+        let truncated = next_offset_bytes.is_some();
 
         to_json_value(RemoteGitDiffPayload {
             workspace_id,
@@ -305,6 +325,9 @@ impl RemoteHostService {
             staged: is_staged,
             diff,
             truncated,
+            offset_bytes: start as u64,
+            total_bytes,
+            next_offset_bytes,
         })
     }
 

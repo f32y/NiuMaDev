@@ -554,6 +554,8 @@ impl TranscriptReducer {
                         id: item_id.clone(),
                         turn: self.turn_counter.max(1),
                         text: delta,
+                        text_bytes: None,
+                        text_omitted: false,
                         streaming: true,
                         created_at_ms: now,
                     };
@@ -627,7 +629,11 @@ impl TranscriptReducer {
                         input_text: input_text
                             .filter(|text| !text.trim().is_empty())
                             .map(Arc::from),
+                        input_bytes: None,
+                        input_omitted: false,
                         output_text: None,
+                        output_bytes: None,
+                        output_omitted: false,
                         exit_code: None,
                         input_summary: None,
                         local_image_paths: None,
@@ -839,7 +845,11 @@ impl TranscriptReducer {
                 .input_text
                 .filter(|text| !text.trim().is_empty())
                 .map(Arc::from),
+            input_bytes: None,
+            input_omitted: false,
             output_text: update.output_text.map(Arc::from),
+            output_bytes: None,
+            output_omitted: false,
             exit_code: update.exit_code,
             input_summary: None,
             local_image_paths: None,

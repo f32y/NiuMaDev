@@ -109,23 +109,31 @@ impl BotMemoryTab {
             let window_handle = self.window_handle;
 
             let fut = call_tokio(cx, "remote read bot files failed", async move {
-                manager
-                    .read_bot_files(host_id, bot_id)
-                    .await
-                    .map_err(anyhow::Error::from)
+                let (soul, memory, history) = tokio::try_join!(
+                    manager.read_bot_file(host_id.clone(), bot_id.clone(), RemoteBotFileKind::Soul),
+                    manager.read_bot_file(
+                        host_id.clone(),
+                        bot_id.clone(),
+                        RemoteBotFileKind::Memory,
+                    ),
+                    manager.list_bot_memory_history(host_id, bot_id, None, Some(25)),
+                )
+                .map_err(anyhow::Error::from)?;
+
+                Ok((soul.content, memory.content, history))
             });
 
             cx.spawn(async move |this, cx| match fut.await {
-                Ok(files) => {
+                Ok((soul_md, memory_md, history)) => {
                     let _ = window_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.soul_editor.update(cx, |editor, cx| {
-                                editor.set_text(&files.soul_md, window, cx);
+                                editor.set_text(&soul_md, window, cx);
                             });
                             this.memory_editor.update(cx, |editor, cx| {
-                                editor.set_text(&files.memory_md, window, cx);
+                                editor.set_text(&memory_md, window, cx);
                             });
-                            this.history = files.history;
+                            this.history = history;
                             this.loaded = true;
                             this.loading = false;
                             this.load_error = None;

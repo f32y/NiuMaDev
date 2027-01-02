@@ -1,6 +1,7 @@
-//! Read-model projections building remote host hello, summaries, feed snapshots, and cached chat views.
+//! Read-model projections building remote host hello, summaries, incremental deltas, and cached chat views.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::mem;
 use std::path::Path;
 
@@ -10,22 +11,83 @@ use nmd_chat::provider_ops::{
 };
 use nmd_protocol::chat::{
     ArtifactStatus, ChatConfigOption, ChatDelta, ChatPhase, ChatSnapshot, PlanStepStatus,
-    ViewCursor, ViewOp, ViewSlotDelta, ViewSlots, classify_chat_feed_bucket,
-    derive_view_slots_activity, question_prompt_title,
+    ViewCursor, ViewOp, ViewSlotDelta, ViewSlots, derive_view_slots_activity,
+    question_prompt_title,
 };
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 use nmd_remote_core::protocol::{
     REMOTE_CAP_DUPLEX_V1, REMOTE_CAP_FS_V1, REMOTE_CAP_GIT_V1, REMOTE_CAP_MUTUAL_V1,
     REMOTE_CAP_MUX_V1, REMOTE_CAP_WORKBENCH_V1, REMOTE_PROTOCOL_MAJOR, RemoteBotSummary,
-    RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteFeedBlocker, RemoteFeedEntry,
-    RemoteHostHello, RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
+    RemoteCatalogCursor, RemoteChatSummary, RemoteError, RemoteErrorCode, RemoteEvent,
+    RemoteFeedBlocker, RemoteHostDelta, RemoteHostHello, RemoteHostInfo,
+    RemoteProviderModelsPayload, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_storage::records::{ChatListFilter, ChatRecord};
+use nmd_storage::utils::sha256_hex;
+use serde::Serialize;
 
 use crate::host_service::RemoteHostService;
+use crate::host_service::compaction::compact_chat_snapshot;
 use crate::host_service::config::current_platform;
 use crate::host_service::rpc::chat_err;
 use crate::lan_wt::advertised_cert_hashes;
+
+const INITIAL_HOST_INFO_CHATS_LIMIT: usize = 50;
+
+fn hash_json_digest<T: Serialize + ?Sized>(value: &T) -> String {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let full = sha256_hex(&bytes);
+    full[..16.min(full.len())].to_string()
+}
+
+fn select_initial_chats(
+    all_open: Vec<RemoteChatSummary>,
+    limit: usize,
+) -> (Vec<RemoteChatSummary>, bool) {
+    if all_open.len() <= limit {
+        return (all_open, false);
+    }
+
+    let mut priority = Vec::new();
+    let mut rest = Vec::new();
+
+    for chat in all_open {
+        if chat.pinned || chat.is_working() || chat.needs_attention() {
+            priority.push(chat);
+        } else {
+            rest.push(chat);
+        }
+    }
+
+    let remaining = limit.saturating_sub(priority.len());
+    let has_more = rest.len() > remaining;
+    priority.extend(rest.into_iter().take(remaining));
+    priority.sort_by_key(|chat| Reverse(chat.updated_at_ms));
+
+    (priority, has_more)
+}
+
+fn compute_catalog_cursor(
+    workspaces: &[RemoteWorkspaceSummary],
+    providers: &[RemoteProviderSummary],
+    bots_enabled: bool,
+    bots: &[RemoteBotSummary],
+    all_open_chats: &[RemoteChatSummary],
+) -> RemoteCatalogCursor {
+    let chats_max_updated_at_ms = all_open_chats
+        .iter()
+        .map(|chat| chat.updated_at_ms)
+        .max()
+        .unwrap_or(0);
+
+    RemoteCatalogCursor {
+        workspaces_hash: hash_json_digest(workspaces),
+        providers_hash: hash_json_digest(providers),
+        bots_hash: hash_json_digest(&(bots_enabled, bots)),
+        chats_max_updated_at_ms,
+        total_open_chats: all_open_chats.len().min(u32::MAX as usize) as u32,
+    }
+}
 
 impl RemoteHostService {
     pub(super) async fn build_host_hello(&self, mutual_accepted: bool) -> RemoteHostHello {
@@ -71,14 +133,19 @@ impl RemoteHostService {
         let cfg = self.load_stored_config().await;
         let bound = self.inner.transport.lock().bound_lan_addr;
 
-        let (workspaces, providers, chats) = tokio::join!(
+        let (workspaces, providers, all_chats) = tokio::join!(
             self.list_remote_workspaces(),
             self.list_remote_providers(),
             self.list_remote_chats(),
         );
 
-        let provider_quotas = self.inner.runtime.get_provider_quotas();
         let (bots_enabled, bots) = self.list_remote_bots();
+
+        let catalog_cursor =
+            compute_catalog_cursor(&workspaces, &providers, bots_enabled, &bots, &all_chats);
+
+        let (chats, has_more_chats) =
+            select_initial_chats(all_chats, INITIAL_HOST_INFO_CHATS_LIMIT);
 
         RemoteHostInfo {
             host_id: self.host_id(),
@@ -89,10 +156,81 @@ impl RemoteHostService {
             lan_addresses: self.resolve_advertised_lan_addresses(&cfg, bound).await,
             workspaces,
             providers,
-            provider_quotas,
             chats,
+            has_more_chats,
             bots_enabled,
             bots,
+            catalog_cursor: Some(catalog_cursor),
+        }
+    }
+
+    pub(super) async fn build_host_ready_or_delta(
+        &self,
+        client_cursor: Option<&RemoteCatalogCursor>,
+    ) -> RemoteEvent {
+        let Some(prev) = client_cursor else {
+            return RemoteEvent::HostReady {
+                info: Box::new(self.build_host_info().await),
+            };
+        };
+
+        let cfg = self.load_stored_config().await;
+        let bound = self.inner.transport.lock().bound_lan_addr;
+
+        let (workspaces, providers, all_chats) = tokio::join!(
+            self.list_remote_workspaces(),
+            self.list_remote_providers(),
+            self.list_remote_chats(),
+        );
+
+        let (bots_enabled, bots) = self.list_remote_bots();
+
+        let current_cursor =
+            compute_catalog_cursor(&workspaces, &providers, bots_enabled, &bots, &all_chats);
+
+        let out_workspaces =
+            (current_cursor.workspaces_hash != prev.workspaces_hash).then_some(workspaces);
+        let out_providers =
+            (current_cursor.providers_hash != prev.providers_hash).then_some(providers);
+
+        let bots_changed = current_cursor.bots_hash != prev.bots_hash;
+        let out_bots_enabled = bots_changed.then_some(bots_enabled);
+        let out_bots = bots_changed.then_some(bots);
+
+        let (out_chats, chats_full_replace, has_more_chats) = if current_cursor.total_open_chats
+            != prev.total_open_chats
+        {
+            let (selected, more) = select_initial_chats(all_chats, INITIAL_HOST_INFO_CHATS_LIMIT);
+            (Some(selected), true, more)
+        } else if current_cursor.chats_max_updated_at_ms > prev.chats_max_updated_at_ms {
+            let updated: Vec<RemoteChatSummary> = all_chats
+                .into_iter()
+                .filter(|chat| chat.updated_at_ms > prev.chats_max_updated_at_ms)
+                .collect();
+            let more = current_cursor.total_open_chats as usize > INITIAL_HOST_INFO_CHATS_LIMIT;
+            (Some(updated), false, more)
+        } else {
+            let more = current_cursor.total_open_chats as usize > INITIAL_HOST_INFO_CHATS_LIMIT;
+            (None, false, more)
+        };
+
+        RemoteEvent::HostDelta {
+            delta: Box::new(RemoteHostDelta {
+                host_id: self.host_id(),
+                host_name: cfg.device_name.clone(),
+                platform: current_platform(),
+                app_version: self.inner.app_version.clone(),
+                protocol_version: REMOTE_PROTOCOL_MAJOR,
+                lan_addresses: self.resolve_advertised_lan_addresses(&cfg, bound).await,
+                workspaces: out_workspaces,
+                providers: out_providers,
+                chats: out_chats,
+                chats_full_replace,
+                has_more_chats,
+                bots_enabled: out_bots_enabled,
+                bots: out_bots,
+                catalog_cursor: current_cursor,
+            }),
         }
     }
 
@@ -153,7 +291,9 @@ impl RemoteHostService {
             .into_iter()
             .map(|p| {
                 let ty = p.ty();
-                let models = model_caches.remove(&p.id).unwrap_or_default();
+                let model_count = model_caches
+                    .remove(&p.id)
+                    .map_or(0, |list| list.len().min(u32::MAX as usize) as u32);
 
                 RemoteProviderSummary {
                     id: p.id,
@@ -166,14 +306,39 @@ impl RemoteHostService {
                     },
                     accent_color: p.accent_color,
                     enabled: p.enabled,
-                    models,
+                    model_count,
                 }
             })
             .collect()
     }
 
+    pub(super) async fn get_remote_provider_models(
+        &self,
+        provider_id: Option<ProviderId>,
+    ) -> RemoteProviderModelsPayload {
+        let mut all_caches = self
+            .inner
+            .runtime
+            .db()
+            .read(|db| db.list_provider_model_caches())
+            .await
+            .unwrap_or_default();
+
+        let models = if let Some(pid) = provider_id {
+            let mut single = BTreeMap::new();
+            let list = all_caches.remove(&pid).unwrap_or_default();
+            single.insert(pid, list);
+            single
+        } else {
+            all_caches.into_iter().collect()
+        };
+
+        RemoteProviderModelsPayload { models }
+    }
+
     pub(super) async fn list_remote_chats(&self) -> Vec<RemoteChatSummary> {
-        self.list_remote_chats_filtered(None, false, false).await
+        self.list_remote_chats_filtered(None, false, false, None, None)
+            .await
     }
 
     pub(super) async fn list_remote_chats_filtered(
@@ -181,6 +346,8 @@ impl RemoteHostService {
         workspace_id: Option<WorkspaceId>,
         include_closed: bool,
         include_archived: bool,
+        before_updated_at_ms: Option<u64>,
+        limit: Option<u32>,
     ) -> Vec<RemoteChatSummary> {
         let records = self
             .inner
@@ -194,10 +361,16 @@ impl RemoteHostService {
             .await
             .unwrap_or_default();
 
-        records
+        let mut chats: Vec<RemoteChatSummary> = records
             .into_iter()
             .filter(|record| {
                 if record.backend_meta.bot_session.is_some() {
+                    return false;
+                }
+
+                if let Some(before) = before_updated_at_ms
+                    && record.updated_at_ms >= before
+                {
                     return false;
                 }
 
@@ -208,7 +381,13 @@ impl RemoteHostService {
                 }
             })
             .map(|record| self.record_to_summary(record))
-            .collect()
+            .collect();
+
+        if let Some(max_items) = limit {
+            chats.truncate(max_items as usize);
+        }
+
+        chats
     }
 
     pub(super) async fn build_chat_summary(&self, chat_id: &ChatId) -> Option<RemoteChatSummary> {
@@ -268,6 +447,8 @@ impl RemoteHostService {
                 .map(str::to_owned);
         }
 
+        let blocker = self.extract_feed_blocker(&record.chat_id);
+
         RemoteChatSummary {
             chat_id: record.chat_id,
             workspace_id: record.workspace_id,
@@ -299,76 +480,8 @@ impl RemoteHostService {
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             last_activity_at_ms: record.last_activity_at_ms,
+            blocker,
         }
-    }
-
-    pub(super) async fn build_feed_snapshot(&self) -> Vec<RemoteFeedEntry> {
-        let (ws_list, prov_list, chats) = tokio::join!(
-            self.list_remote_workspaces(),
-            self.list_remote_providers(),
-            self.list_remote_chats(),
-        );
-        let workspaces: HashMap<WorkspaceId, String> =
-            ws_list.into_iter().map(|ws| (ws.id, ws.name)).collect();
-        let providers: HashMap<ProviderId, String> =
-            prov_list.into_iter().map(|p| (p.id, p.name)).collect();
-        let mut entries = Vec::new();
-
-        for chat in chats {
-            if chat.lifecycle != ChatLifecycle::Open {
-                continue;
-            }
-
-            let blocker = self.extract_feed_blocker(&chat.chat_id);
-
-            let has_explicit_blocker = matches!(
-                blocker,
-                Some(
-                    RemoteFeedBlocker::Permission { .. }
-                        | RemoteFeedBlocker::Question { .. }
-                        | RemoteFeedBlocker::UrlElicitation { .. }
-                )
-            ) || chat.has_pending_permission
-                || chat.has_pending_question
-                || chat.has_pending_url_elicitation;
-
-            let bucket = classify_chat_feed_bucket(
-                chat.phase,
-                chat.is_hibernated,
-                has_explicit_blocker,
-                chat.active_subagent_count as usize,
-                chat.active_bg_task_count as usize,
-                chat.has_artifact_review
-                    || matches!(blocker, Some(RemoteFeedBlocker::ArtifactReview { .. })),
-                chat.has_unread,
-            );
-
-            let workspace_name = workspaces
-                .get(&chat.workspace_id)
-                .cloned()
-                .unwrap_or_else(|| "Workspace".to_string());
-            let provider_name = providers
-                .get(&chat.provider_id)
-                .cloned()
-                .unwrap_or_else(|| chat.provider_id.as_str().to_string());
-
-            entries.push(RemoteFeedEntry {
-                chat,
-                workspace_name,
-                provider_name,
-                bucket,
-                blocker,
-            });
-        }
-
-        entries.sort_by(|a, b| {
-            a.bucket
-                .sort_rank()
-                .cmp(&b.bucket.sort_rank())
-                .then_with(|| b.chat.updated_at_ms.cmp(&a.chat.updated_at_ms))
-        });
-
-        entries
     }
 
     pub(super) fn extract_feed_blocker(&self, chat_id: &ChatId) -> Option<RemoteFeedBlocker> {
@@ -422,6 +535,7 @@ impl RemoteHostService {
         if let Some(mut snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
             self.enrich_snapshot_config_options(chat_id, &mut snapshot)
                 .await;
+            compact_chat_snapshot(&mut snapshot);
             return Ok(snapshot);
         }
 
@@ -439,6 +553,7 @@ impl RemoteHostService {
         if let Some(mut snapshot) = rt.chat_snapshot(chat_id, Some(page_size)).await {
             self.enrich_snapshot_config_options(chat_id, &mut snapshot)
                 .await;
+            compact_chat_snapshot(&mut snapshot);
             return Ok(snapshot);
         }
 
@@ -464,6 +579,7 @@ impl RemoteHostService {
         };
         self.enrich_snapshot_config_options(chat_id, &mut snapshot)
             .await;
+        compact_chat_snapshot(&mut snapshot);
 
         Ok(snapshot)
     }
